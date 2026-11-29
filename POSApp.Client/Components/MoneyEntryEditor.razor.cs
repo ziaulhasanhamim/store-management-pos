@@ -163,7 +163,10 @@ public partial class MoneyEntryEditor
                 var converted = UserTime.ToUtcFromLocal(localDt);
                 foreach (var line in Lines)
                 {
-                    line.Input.TransactionTime = converted;
+                    if (line.Input.Id is null || !line.Input.TransactionTime.HasValue)
+                    {
+                        line.Input.TransactionTime = converted;
+                    }
                 }
             }
             else if (Data.CanBackdate && IsBackdating)

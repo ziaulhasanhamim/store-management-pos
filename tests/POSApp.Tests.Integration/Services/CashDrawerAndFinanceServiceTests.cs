@@ -415,6 +415,72 @@ public class CashDrawerAndFinanceServiceTests : PosIntegrationTestBase
     }
 
     [Test]
+    public async Task ReadAsync_HistoricalSupplierPayment_AdminCanEdit_NonAdminCannotEdit()
+    {
+        await using var scope = CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var entries = scope.ServiceProvider.GetRequiredService<MoneyEntryService>();
+        var supplier = await db.Suppliers.FirstAsync();
+
+        var today = AccountingCalendar.Today(null);
+        var yesterday = today.AddDays(-1);
+
+        // Record a backdated supplier payment to yesterday
+        var command = new MoneyEntryCommand(
+            RequestId: Guid.NewGuid(),
+            WorkingDate: yesterday,
+            Rows: [new MoneyEntryInput
+            {
+                RequestId = Guid.NewGuid(),
+                PartyId = supplier.Id,
+                Amount = 500m,
+                Method = PaymentMethod.Cash,
+                Notes = "Historical supplier payment",
+                TransactionTime = AccountingCalendar.At(yesterday, new TimeOnly(14, 0), null)
+            }]);
+
+        var saveResult = await entries.SaveAsync(AdminUser, "supplier-payments", command);
+        var paymentId = saveResult.Ids.Single();
+
+        // 1. Admin reads historical day: CanEdit must be true, LockedReason null
+        var adminPage = await entries.ReadAsync(AdminUser, "supplier-payments", date: yesterday);
+        var adminRow = adminPage.Rows.Single(r => r.Id == paymentId);
+        await adminRow.CanEdit.Should().BeTrue();
+        await adminRow.LockedReason.Should().BeNull();
+
+        // 2. Non-admin reads historical day: CanEdit must be false, LockedReason indicates admin-only
+        var inventoryPage = await entries.ReadAsync(InventoryUser, "supplier-payments", date: yesterday);
+        var inventoryRow = inventoryPage.Rows.Single(r => r.Id == paymentId);
+        await inventoryRow.CanEdit.Should().BeFalse();
+        await inventoryRow.LockedReason.Should().BeEqualTo("Only administrators can edit recorded entries");
+
+        // 3. Admin edits historical supplier payment (change amount from 500 to 750)
+        var editCommand = new MoneyEntryCommand(
+            RequestId: Guid.NewGuid(),
+            WorkingDate: yesterday,
+            Rows: [new MoneyEntryInput
+            {
+                Id = paymentId,
+                Revision = adminRow.Revision,
+                PartyId = supplier.Id,
+                Amount = 750m,
+                Method = PaymentMethod.Cash,
+                Notes = "Updated historical payment",
+                TransactionTime = adminRow.At
+            }]);
+
+        var editResult = await entries.SaveAsync(AdminUser, "supplier-payments", editCommand);
+        await editResult.Ids.Single().Should().BeEqualTo(paymentId);
+
+        // Verify edited payment
+        var updatedPage = await entries.ReadAsync(AdminUser, "supplier-payments", date: yesterday);
+        var updatedRow = updatedPage.Rows.Single(r => r.Id == paymentId);
+        await updatedRow.Amount.Should().BeEqualTo(750m);
+        await updatedRow.Notes.Should().BeEqualTo("Updated historical payment");
+        await updatedRow.CanEdit.Should().BeTrue();
+    }
+
+    [Test]
     public async Task ChangeDateAsync_WhenAdminBackdatesExpense_UpdatesTimestampAndAuditLog()
     {
         var today = AccountingCalendar.Today(null);

@@ -140,7 +140,7 @@ public sealed partial class MoneyEntryService
                     };
                     if (DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(occurred, AccountingCalendar.Zone(configuration)).DateTime) != date)
                     {
-                        throw new ValidationException("Only entries in the current open working day can be edited.");
+                        throw new ValidationException("Only entries in the viewed date can be edited.");
                     }
                 }
                 var before = entity is null ? null : Snapshot(entity);

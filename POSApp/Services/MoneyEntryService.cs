@@ -32,7 +32,7 @@ public sealed partial class MoneyEntryService(IServiceScopeFactory scopes, IConf
             day.ToDateTime(TimeOnly.MinValue, DateTimeKind.Unspecified), zone), TimeSpan.Zero);
         var from = Utc(selected);
         var through = Utc(selected.AddDays(1));
-        var closed = false;
+        var closed = await db.NonTradingDays.AsNoTracking().AnyAsync(d => d.Date == selected, ct);
         ExpenseCategoryOption[] categories = kind == "expenses"
             ? await db.ExpenseCategories.AsNoTracking().OrderBy(category => category.Name)
                 .Select(category => new ExpenseCategoryOption(category.Id, category.Name, category.IsArchived)).ToArrayAsync(ct)
@@ -62,7 +62,6 @@ public sealed partial class MoneyEntryService(IServiceScopeFactory scopes, IConf
             var reason = isVoided ? "Voided"
                 : payoutFee ? "Clearing payout fee"
                 : closed ? "Accounting period closed"
-                : selected != working ? "Select this working day to edit"
                 : invoice ? "Linked receipt payment"
                 : !admin ? "Only administrators can edit recorded entries"
                 : cashClosedIds.Contains(entity.Id) ? "Cash drawer already closed" : null;
