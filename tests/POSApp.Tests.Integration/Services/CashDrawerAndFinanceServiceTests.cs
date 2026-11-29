@@ -481,6 +481,94 @@ public class CashDrawerAndFinanceServiceTests : PosIntegrationTestBase
     }
 
     [Test]
+    public async Task ReadAsync_HistoricalExpense_AdminCanEdit_NonAdminCannotEdit()
+    {
+        await using var scope = CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var entries = scope.ServiceProvider.GetRequiredService<MoneyEntryService>();
+
+        var cat = new ExpenseCategoryDefinition
+        {
+            Name = "Snacks / refreshments",
+            NormalizedName = "SNACKS / REFRESHMENTS",
+            IsArchived = false
+        };
+        db.ExpenseCategories.Add(cat);
+        await db.SaveChangesAsync();
+
+        var today = AccountingCalendar.Today(null);
+        var yesterday = today.AddDays(-1);
+
+        // Record a backdated expense on yesterday
+        var command = new MoneyEntryCommand(
+            RequestId: Guid.NewGuid(),
+            WorkingDate: yesterday,
+            Rows: [new MoneyEntryInput
+            {
+                RequestId = Guid.NewGuid(),
+                CategoryId = cat.Id,
+                Amount = 100m,
+                Method = PaymentMethod.Cash,
+                Notes = "Tea and snacks",
+                TransactionTime = AccountingCalendar.At(yesterday, new TimeOnly(15, 30), null)
+            }]);
+
+        var saveResult = await entries.SaveAsync(AdminUser, "expenses", command);
+        var expenseId = saveResult.Ids.Single();
+
+        // 1. Admin reads historical day: CanEdit must be true, LockedReason null
+        var adminPage = await entries.ReadAsync(AdminUser, "expenses", date: yesterday);
+        var adminRow = adminPage.Rows.Single(r => r.Id == expenseId);
+        await adminRow.CanEdit.Should().BeTrue();
+        await adminRow.LockedReason.Should().BeNull();
+
+        // 2. SalesUser records their own expense on today: CanEdit must be false, LockedReason indicates admin-only
+        var salesCommand = new MoneyEntryCommand(
+            RequestId: Guid.NewGuid(),
+            WorkingDate: today,
+            Rows: [new MoneyEntryInput
+            {
+                RequestId = Guid.NewGuid(),
+                CategoryId = cat.Id,
+                Amount = 25m,
+                Method = PaymentMethod.Cash,
+                Notes = "Sales tea"
+            }]);
+        var salesSaveResult = await entries.SaveAsync(SalesUser, "expenses", salesCommand);
+        var salesExpenseId = salesSaveResult.Ids.Single();
+
+        var salesPage = await entries.ReadAsync(SalesUser, "expenses", date: today);
+        var salesRow = salesPage.Rows.Single(r => r.Id == salesExpenseId);
+        await salesRow.CanEdit.Should().BeFalse();
+        await salesRow.LockedReason.Should().BeEqualTo("Only administrators can edit recorded entries");
+
+        // 3. Admin edits historical expense (change amount from 100 to 150)
+        var editCommand = new MoneyEntryCommand(
+            RequestId: Guid.NewGuid(),
+            WorkingDate: yesterday,
+            Rows: [new MoneyEntryInput
+            {
+                Id = expenseId,
+                Revision = adminRow.Revision,
+                CategoryId = cat.Id,
+                Amount = 150m,
+                Method = PaymentMethod.Cash,
+                Notes = "Tea and snacks (corrected)",
+                TransactionTime = adminRow.At
+            }]);
+
+        var editResult = await entries.SaveAsync(AdminUser, "expenses", editCommand);
+        await editResult.Ids.Single().Should().BeEqualTo(expenseId);
+
+        // Verify edited expense
+        var updatedPage = await entries.ReadAsync(AdminUser, "expenses", date: yesterday);
+        var updatedRow = updatedPage.Rows.Single(r => r.Id == expenseId);
+        await updatedRow.Amount.Should().BeEqualTo(150m);
+        await updatedRow.Notes.Should().BeEqualTo("Tea and snacks (corrected)");
+        await updatedRow.CanEdit.Should().BeTrue();
+    }
+
+    [Test]
     public async Task ChangeDateAsync_WhenAdminBackdatesExpense_UpdatesTimestampAndAuditLog()
     {
         var today = AccountingCalendar.Today(null);
