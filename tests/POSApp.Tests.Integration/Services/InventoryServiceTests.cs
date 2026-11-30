@@ -240,4 +240,47 @@ public class InventoryServiceTests : PosIntegrationTestBase
         var balances = await db.InventoryBalances.Where(b => b.ProductId == productId).ToListAsync();
         await balances.Count.Should().BeEqualTo(0);
     }
+
+    [Test]
+    public async Task ReceiveAsync_WhenReturnExceedsOnHandStock_AllowsNegativeInventoryBalance()
+    {
+        await using var scope = CreateScope();
+        var inventory = scope.ServiceProvider.GetRequiredService<InventoryService>();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+
+        var productInput = new ProductInput
+        {
+            Name = "Awei H57 Smart Watch Return Item",
+            Unit = "piece",
+            CostPrice = 2500m,
+            SellingPrice = 3500m,
+            SupplierId = 1,
+            CategoryId = 1
+        };
+        var productId = await inventory.SaveProductAsync(InventoryUser, null, productInput);
+
+        var returnCommand = new ReceiveCommand(
+            RequestId: Guid.NewGuid(),
+            SupplierId: 1,
+            LocationId: 1,
+            Lines: [new ReceiveLine(productId, Quantity: -2, UnitCost: 2500m)],
+            Payment: 0m,
+            Method: PaymentMethod.Cash,
+            Invoice: "RET-001",
+            Notes: "Return to supplier with zero initial stock");
+
+        var result = await inventory.ReceiveAsync(InventoryUser, returnCommand);
+        await result.Should().NotBeNull();
+        await result.Total.Should().BeEqualTo(-5000m);
+
+        var balance = await db.InventoryBalances.AsNoTracking()
+            .SingleOrDefaultAsync(b => b.ProductId == productId && b.StockLocationId == 1);
+        await balance.Should().NotBeNull();
+        await balance!.QuantityOnHand.Should().BeEqualTo(-2m);
+
+        var movement = await db.InventoryMovements.AsNoTracking()
+            .SingleOrDefaultAsync(m => m.ProductId == productId && m.StockLocationId == 1 && m.Type == InventoryMovementType.PurchaseReturn);
+        await movement.Should().NotBeNull();
+        await movement!.Quantity.Should().BeEqualTo(-2m);
+    }
 }

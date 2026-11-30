@@ -1454,10 +1454,6 @@ public sealed class InventoryService(IServiceScopeFactory scopes, IConfiguration
                     stocks.Add(stock);
                 }
 
-                if (line.Quantity < 0 && stock.QuantityOnHand + line.Quantity < 0)
-                {
-                    throw new ValidationException($"There is not enough {product.Name} stock at this location to return.");
-                }
                 stock.QuantityOnHand += line.Quantity;
                 stock.UpdatedAt = now;
                 stock.UpdatedByUserId = actorId;
