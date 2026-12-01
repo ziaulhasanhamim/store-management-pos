@@ -197,6 +197,11 @@ else
             </div>
         </section>
 
+        @if (Report.VoidedCount > 0)
+        {
+            <p class="text-[11px] text-slate-500 mb-2">Showing or hiding voided rows does not change balances or totals. All signed postings and reversals are included.</p>
+        }
+
         <!-- Compact Formal Accounting Summary Bar -->
         <div class="summary-grid grid grid-cols-2 sm:grid-cols-4 border-y-2 border-black bg-slate-50/70 divide-y sm:divide-y-0 divide-x sm:divide-x divide-slate-200 my-4 text-center">
             <div class="py-2.5 px-2">
@@ -208,7 +213,7 @@ else
 
             <div class="py-2.5 px-2">
                 <span class="block text-[9px] font-bold uppercase tracking-wider text-slate-600">
-                    @(IsSupplier ? "Total In / Billed (+)" : "Total In / Invoiced (+)")
+                    Total debits (+)
                 </span>
                 <strong class="text-xs sm:text-sm font-bold font-mono text-slate-900 mt-0.5 block whitespace-nowrap">
                     @Money(Report.TotalDebit)
@@ -217,7 +222,7 @@ else
 
             <div class="py-2.5 px-2">
                 <span class="block text-[9px] font-bold uppercase tracking-wider text-slate-600">
-                    Total Out / Paid (-)
+                    Total credits (-)
                 </span>
                 <strong class="text-xs sm:text-sm font-bold font-mono text-slate-900 mt-0.5 block whitespace-nowrap">
                     @Money(Report.TotalCredit)

@@ -46,8 +46,9 @@ public sealed class BalanceIntegrityService(IServiceScopeFactory scopes)
             {
                 balance.SupplierId,
                 balance.CurrentBalance,
-                Latest = (balance.Entries.OrderBy(entry => entry.Id)
-                    .Select(entry => (decimal?)(entry.BalanceAfter - entry.Amount)).FirstOrDefault() ?? balance.OpeningBalance)
+                Latest = balance.OpeningBalance
+                    - (balance.Entries.Where(entry => entry.Type == BalanceEntryType.OpeningBalance)
+                        .Select(entry => (decimal?)entry.Amount).Sum() ?? 0)
                     + (balance.Entries.Select(entry => (decimal?)entry.Amount).Sum() ?? 0)
             }).ToArrayAsync(ct);
             foreach (var row in suppliers.Where(row => row.Latest != row.CurrentBalance))
@@ -58,8 +59,9 @@ public sealed class BalanceIntegrityService(IServiceScopeFactory scopes)
             {
                 balance.CustomerId,
                 balance.CurrentBalance,
-                Latest = (balance.Entries.OrderBy(entry => entry.Id)
-                    .Select(entry => (decimal?)(entry.BalanceAfter - entry.Amount)).FirstOrDefault() ?? balance.OpeningBalance)
+                Latest = balance.OpeningBalance
+                    - (balance.Entries.Where(entry => entry.Type == BalanceEntryType.OpeningBalance)
+                        .Select(entry => (decimal?)entry.Amount).Sum() ?? 0)
                     + (balance.Entries.Select(entry => (decimal?)entry.Amount).Sum() ?? 0)
             }).ToArrayAsync(ct);
             foreach (var row in customers.Where(row => row.Latest != row.CurrentBalance))

@@ -1,3 +1,4 @@
+using System.Data;
 using System.Security.Claims;
 using Microsoft.EntityFrameworkCore;
 using POSApp.Client.Enums;
@@ -169,6 +170,7 @@ public sealed class LedgerService(IServiceScopeFactory scopes, IConfiguration co
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         await StoreAccess.RequireAsync(db, actor, AppRoles.SalesAssociate, ct);
+        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
 
         var customer = await db.Customers.AsNoTracking()
             .Where(c => c.Id == customerId && !c.IsDeleted)
@@ -188,36 +190,15 @@ public sealed class LedgerService(IServiceScopeFactory scopes, IConfiguration co
         var throughUtc = new DateTimeOffset(TimeZoneInfo.ConvertTimeToUtc(
             effectiveEnd.AddDays(1).ToDateTime(TimeOnly.MinValue, DateTimeKind.Unspecified), zone), TimeSpan.Zero);
 
-        var priorEntry = await db.CustomerBalanceEntries.AsNoTracking()
-            .Where(e => e.CustomerBalance!.CustomerId == customerId && e.OccurredAt < fromUtc)
-            .OrderByDescending(e => e.OccurredAt)
-            .ThenByDescending(e => e.Id)
-            .Select(e => new { e.BalanceAfter })
-            .FirstOrDefaultAsync(ct);
-
-        decimal openingBalance;
-        if (priorEntry != null)
-        {
-            openingBalance = priorEntry.BalanceAfter;
-        }
-        else
-        {
-            var hasLaterOpeningEntry = await db.CustomerBalanceEntries.AsNoTracking()
-                .AnyAsync(e => e.CustomerBalance!.CustomerId == customerId && e.Type == BalanceEntryType.OpeningBalance && e.OccurredAt >= fromUtc, ct);
-
-            if (hasLaterOpeningEntry)
-            {
-                openingBalance = 0m;
-            }
-            else
-            {
-                var balanceOpening = await db.CustomerBalances.AsNoTracking()
-                    .Where(b => b.CustomerId == customerId)
-                    .Select(b => (decimal?)b.OpeningBalance)
-                    .FirstOrDefaultAsync(ct) ?? 0m;
-                openingBalance = balanceOpening;
-            }
-        }
+        // BalanceAfter is a posting-time snapshot; backdating does not rewrite it.
+        // Reverse every posting on/after the boundary from the authoritative balance,
+        // including later opening corrections and reversal entries.
+        var openingBalance = await db.CustomerBalances.AsNoTracking()
+            .Where(balance => balance.CustomerId == customerId)
+            .Select(balance => balance.CurrentBalance
+                - (balance.Entries.Where(entry => entry.OccurredAt >= fromUtc)
+                    .Select(entry => (decimal?)entry.Amount).Sum() ?? 0m))
+            .SingleOrDefaultAsync(ct);
 
         var periodEntries = await db.CustomerBalanceEntries.AsNoTracking()
             .Include(e => e.Sale)
@@ -249,10 +230,6 @@ public sealed class LedgerService(IServiceScopeFactory scopes, IConfiguration co
             if (isVoided)
             {
                 voidedCount++;
-                if (!includeVoided)
-                {
-                    continue;
-                }
             }
 
             decimal? debit = null;
@@ -269,6 +246,13 @@ public sealed class LedgerService(IServiceScopeFactory scopes, IConfiguration co
                 credit = Math.Abs(entry.Amount);
                 totalCredit += credit.Value;
                 runningBalance -= credit.Value;
+            }
+
+            // Visibility is a presentation filter. Never drop a signed posting from
+            // totals or the running balance: original/reversal pairs cancel there.
+            if (isVoided && !includeVoided)
+            {
+                continue;
             }
 
             string subject;
@@ -345,6 +329,7 @@ public sealed class LedgerService(IServiceScopeFactory scopes, IConfiguration co
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         await StoreAccess.RequireAsync(db, actor, AppRoles.InventoryManager, ct);
+        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
 
         var supplier = await db.Suppliers.AsNoTracking()
             .Where(s => s.Id == supplierId && !s.IsDeleted)
@@ -364,36 +349,15 @@ public sealed class LedgerService(IServiceScopeFactory scopes, IConfiguration co
         var throughUtc = new DateTimeOffset(TimeZoneInfo.ConvertTimeToUtc(
             effectiveEnd.AddDays(1).ToDateTime(TimeOnly.MinValue, DateTimeKind.Unspecified), zone), TimeSpan.Zero);
 
-        var priorEntry = await db.SupplierBalanceEntries.AsNoTracking()
-            .Where(e => e.SupplierBalance!.SupplierId == supplierId && e.OccurredAt < fromUtc)
-            .OrderByDescending(e => e.OccurredAt)
-            .ThenByDescending(e => e.Id)
-            .Select(e => new { e.BalanceAfter })
-            .FirstOrDefaultAsync(ct);
-
-        decimal openingBalance;
-        if (priorEntry != null)
-        {
-            openingBalance = priorEntry.BalanceAfter;
-        }
-        else
-        {
-            var hasLaterOpeningEntry = await db.SupplierBalanceEntries.AsNoTracking()
-                .AnyAsync(e => e.SupplierBalance!.SupplierId == supplierId && e.Type == BalanceEntryType.OpeningBalance && e.OccurredAt >= fromUtc, ct);
-
-            if (hasLaterOpeningEntry)
-            {
-                openingBalance = 0m;
-            }
-            else
-            {
-                var balanceOpening = await db.SupplierBalances.AsNoTracking()
-                    .Where(b => b.SupplierId == supplierId)
-                    .Select(b => (decimal?)b.OpeningBalance)
-                    .FirstOrDefaultAsync(ct) ?? 0m;
-                openingBalance = balanceOpening;
-            }
-        }
+        // BalanceAfter is a posting-time snapshot; backdating does not rewrite it.
+        // Reverse every posting on/after the boundary from the authoritative balance,
+        // including later opening corrections and reversal entries.
+        var openingBalance = await db.SupplierBalances.AsNoTracking()
+            .Where(balance => balance.SupplierId == supplierId)
+            .Select(balance => balance.CurrentBalance
+                - (balance.Entries.Where(entry => entry.OccurredAt >= fromUtc)
+                    .Select(entry => (decimal?)entry.Amount).Sum() ?? 0m))
+            .SingleOrDefaultAsync(ct);
 
         var periodEntries = await db.SupplierBalanceEntries.AsNoTracking()
             .Include(e => e.Purchase)
@@ -425,10 +389,6 @@ public sealed class LedgerService(IServiceScopeFactory scopes, IConfiguration co
             if (isVoided)
             {
                 voidedCount++;
-                if (!includeVoided)
-                {
-                    continue;
-                }
             }
 
             decimal? debit = null;
@@ -445,6 +405,13 @@ public sealed class LedgerService(IServiceScopeFactory scopes, IConfiguration co
                 credit = Math.Abs(entry.Amount);
                 totalCredit += credit.Value;
                 runningBalance -= credit.Value;
+            }
+
+            // Visibility is a presentation filter. Never drop a signed posting from
+            // totals or the running balance: original/reversal pairs cancel there.
+            if (isVoided && !includeVoided)
+            {
+                continue;
             }
 
             string subject;

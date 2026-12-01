@@ -122,4 +122,14 @@ public class LedgerServiceTests
         await report.Entries.Count.Should().BeEqualTo(1);
         await report.Entries[0].IsVoided.Should().BeFalse();
     }
+
+    [Test]
+    public async Task ResolveRange_LastMonthOnDecemberFirst_ReturnsAllOfNovemberInDhaka()
+    {
+        var (start, end, period) = LedgerService.ResolveRange("lastmonth", null, null, DhakaZone,
+            new DateTimeOffset(2026, 11, 30, 18, 0, 0, TimeSpan.Zero));
+        await start.Should().BeEqualTo(new DateOnly(2026, 11, 1));
+        await end.Should().BeEqualTo(new DateOnly(2026, 11, 30));
+        await period.Should().BeEqualTo("lastmonth");
+    }
 }
