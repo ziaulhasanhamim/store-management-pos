@@ -22,7 +22,9 @@ public sealed class AnalyticsService(IServiceScopeFactory scopes, IConfiguration
         DateOnly startDate,
         DateOnly endDate,
         int? locationId = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        int? supplierId = null,
+        string? search = null)
     {
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
@@ -38,14 +40,23 @@ public sealed class AnalyticsService(IServiceScopeFactory scopes, IConfiguration
             .Select(l => new StockLocationOption(l.Id, l.Name))
             .ToListAsync(ct);
 
+        var suppliers = await db.Suppliers.AsNoTracking()
+            .Where(s => !s.IsDeleted || s.Id == supplierId)
+            .OrderBy(s => s.Name)
+            .Select(s => new Lookup(s.Id, s.Name))
+            .ToListAsync(ct);
+
         var saleItems = await db.SaleItems.AsNoTracking()
             .Where(i => !i.Sale!.IsDeleted && i.Sale.Status == SaleStatus.Completed
                 && i.Sale.SoldAt >= fromUtc && i.Sale.SoldAt < throughUtc
-                && (locationId == null || i.Sale.StockLocationId == locationId.Value))
+                && (locationId == null || i.Sale.StockLocationId == locationId.Value)
+                && (supplierId == null || (i.Product != null && i.Product.SupplierId == supplierId.Value)))
             .Select(i => new
             {
                 i.ProductId,
                 i.ProductName,
+                Barcode = i.Product != null ? i.Product.Barcode : i.ProductSku,
+                SupplierName = i.Product != null && i.Product.Supplier != null ? i.Product.Supplier.Name : "",
                 i.Quantity,
                 i.UnitCost,
                 i.TotalAmount,
@@ -54,13 +65,39 @@ public sealed class AnalyticsService(IServiceScopeFactory scopes, IConfiguration
             })
             .ToListAsync(ct);
 
-        var overallRevenue = saleItems.Sum(i => i.TotalAmount);
-        var overallCost = canSeeCost ? saleItems.Sum(i => decimal.Round(i.UnitCost * i.Quantity, 2, MidpointRounding.AwayFromZero)) : 0m;
+        var tokens = ReportSearch.Parse(search);
+        var groupedCategories = saleItems
+            .GroupBy(i => new { i.CategoryId, i.CategoryName })
+            .Where(g =>
+            {
+                foreach (var token in tokens)
+                {
+                    var id = ReportSearch.TryParseId(token.Value);
+                    var matched = token.Field switch
+                    {
+                        "id" => g.Key.CategoryId == id,
+                        "category" => ReportSearch.Contains(g.Key.CategoryName, token.Value),
+                        "supplier" => g.Any(x => ReportSearch.Contains(x.SupplierName, token.Value)),
+                        "product" => g.Any(x => ReportSearch.Contains(x.ProductName, token.Value)),
+                        "barcode" => g.Any(x => ReportSearch.Contains(x.Barcode, token.Value)),
+                        _ => g.Key.CategoryId == id
+                            || ReportSearch.Contains(g.Key.CategoryName, token.Value)
+                            || g.Any(x => ReportSearch.Contains(x.ProductName, token.Value)
+                                || ReportSearch.Contains(x.Barcode, token.Value)
+                                || ReportSearch.Contains(x.SupplierName, token.Value))
+                    };
+                    if (!matched) return false;
+                }
+                return true;
+            })
+            .ToList();
+
+        var overallRevenue = groupedCategories.Sum(g => g.Sum(x => x.TotalAmount));
+        var overallCost = canSeeCost ? groupedCategories.Sum(g => g.Sum(x => decimal.Round(x.UnitCost * x.Quantity, 2, MidpointRounding.AwayFromZero))) : 0m;
         var overallProfit = canSeeCost ? overallRevenue - overallCost : 0m;
         var overallMargin = canSeeCost && overallRevenue > 0 ? (overallProfit / overallRevenue * 100) : 0m;
 
-        var categories = saleItems
-            .GroupBy(i => new { i.CategoryId, i.CategoryName })
+        var categories = groupedCategories
             .Select(g =>
             {
                 var revenue = g.Sum(x => x.TotalAmount);
@@ -99,7 +136,12 @@ public sealed class AnalyticsService(IServiceScopeFactory scopes, IConfiguration
             decimal.Round(overallMargin, 1),
             locations,
             categories
-        );
+        )
+        {
+            Suppliers = suppliers,
+            SupplierId = supplierId,
+            Search = search
+        };
     }
 
     public async Task<SupplierSalesPerformanceReportData> GetSupplierSalesPerformanceAsync(
@@ -107,7 +149,9 @@ public sealed class AnalyticsService(IServiceScopeFactory scopes, IConfiguration
         DateOnly startDate,
         DateOnly endDate,
         int? locationId = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        int? categoryId = null,
+        string? search = null)
     {
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
@@ -123,13 +167,23 @@ public sealed class AnalyticsService(IServiceScopeFactory scopes, IConfiguration
             .Select(l => new StockLocationOption(l.Id, l.Name))
             .ToListAsync(ct);
 
+        var categories = await db.Categories.AsNoTracking()
+            .Where(c => !c.IsDeleted || c.Id == categoryId)
+            .OrderBy(c => c.Name)
+            .Select(c => new CategoryOption(c.Id, c.Name))
+            .ToListAsync(ct);
+
         var saleItems = await db.SaleItems.AsNoTracking()
             .Where(i => !i.Sale!.IsDeleted && i.Sale.Status == SaleStatus.Completed
                 && i.Sale.SoldAt >= fromUtc && i.Sale.SoldAt < throughUtc
-                && (locationId == null || i.Sale.StockLocationId == locationId.Value))
+                && (locationId == null || i.Sale.StockLocationId == locationId.Value)
+                && (categoryId == null || (i.Product != null && i.Product.CategoryId == categoryId.Value)))
             .Select(i => new
             {
                 i.ProductId,
+                i.ProductName,
+                Barcode = i.Product != null ? i.Product.Barcode : i.ProductSku,
+                CategoryName = i.Product != null && i.Product.Category != null ? i.Product.Category.Name : "",
                 i.Quantity,
                 i.UnitCost,
                 i.TotalAmount,
@@ -140,7 +194,8 @@ public sealed class AnalyticsService(IServiceScopeFactory scopes, IConfiguration
 
         var stockBySupplier = await db.InventoryBalances.AsNoTracking()
             .Where(b => b.Product != null && !b.Product.IsDeleted
-                && (locationId == null || b.StockLocationId == locationId.Value))
+                && (locationId == null || b.StockLocationId == locationId.Value)
+                && (categoryId == null || b.Product.CategoryId == categoryId.Value))
             .GroupBy(b => b.Product!.SupplierId)
             .Select(g => new
             {
@@ -160,14 +215,11 @@ public sealed class AnalyticsService(IServiceScopeFactory scopes, IConfiguration
             .Where(s => allSupplierIds.Contains(s.Id))
             .ToDictionaryAsync(s => s.Id, s => s.Name, ct);
 
-        var overallRevenue = saleItems.Sum(i => i.TotalAmount);
-        var overallCost = canSeeCost ? saleItems.Sum(i => decimal.Round(i.UnitCost * i.Quantity, 2, MidpointRounding.AwayFromZero)) : 0m;
-        var overallProfit = canSeeCost ? overallRevenue - overallCost : 0m;
-        var overallStockVal = canSeeCost ? stockBySupplier.Values.Sum(s => s.Value) : 0m;
-
+        var tokens = ReportSearch.Parse(search);
         var suppliers = allSupplierIds
             .Select(supId =>
             {
+                var name = supplierNames.GetValueOrDefault(supId, "Supplier #" + supId);
                 var items = saleItems.Where(x => x.SupplierId == supId).ToList();
                 var rev = items.Sum(x => x.TotalAmount);
                 var cost = canSeeCost ? items.Sum(x => decimal.Round(x.UnitCost * x.Quantity, 2, MidpointRounding.AwayFromZero)) : 0m;
@@ -175,23 +227,54 @@ public sealed class AnalyticsService(IServiceScopeFactory scopes, IConfiguration
                 var margin = canSeeCost && rev > 0 ? (profit / rev * 100) : 0m;
                 var stock = stockBySupplier.GetValueOrDefault(supId);
 
-                return new SupplierSalesRow(
-                    supId,
-                    supplierNames.GetValueOrDefault(supId, "Supplier #" + supId),
-                    items.Select(x => x.ProductId).Distinct().Count(),
-                    items.Sum(x => x.Quantity),
-                    rev,
-                    cost,
-                    profit,
-                    decimal.Round(margin, 1),
-                    stock?.Units ?? 0m,
-                    canSeeCost ? (stock?.Value ?? 0m) : 0m
-                );
+                return new
+                {
+                    Row = new SupplierSalesRow(
+                        supId,
+                        name,
+                        items.Select(x => x.ProductId).Distinct().Count(),
+                        items.Sum(x => x.Quantity),
+                        rev,
+                        cost,
+                        profit,
+                        decimal.Round(margin, 1),
+                        stock?.Units ?? 0m,
+                        canSeeCost ? (stock?.Value ?? 0m) : 0m
+                    ),
+                    Items = items
+                };
             })
-            .Where(s => s.TotalRevenue > 0 || s.CurrentStockUnits > 0)
+            .Where(x => x.Row.TotalRevenue > 0 || x.Row.CurrentStockUnits > 0)
+            .Where(x =>
+            {
+                foreach (var token in tokens)
+                {
+                    var id = ReportSearch.TryParseId(token.Value);
+                    var matched = token.Field switch
+                    {
+                        "id" => x.Row.SupplierId == id,
+                        "supplier" => ReportSearch.Contains(x.Row.SupplierName, token.Value),
+                        "category" => x.Items.Any(i => ReportSearch.Contains(i.CategoryName, token.Value)),
+                        "product" => x.Items.Any(i => ReportSearch.Contains(i.ProductName, token.Value)),
+                        "barcode" => x.Items.Any(i => ReportSearch.Contains(i.Barcode, token.Value)),
+                        _ => x.Row.SupplierId == id
+                            || ReportSearch.Contains(x.Row.SupplierName, token.Value)
+                            || x.Items.Any(i => ReportSearch.Contains(i.CategoryName, token.Value)
+                                || ReportSearch.Contains(i.ProductName, token.Value)
+                                || ReportSearch.Contains(i.Barcode, token.Value))
+                    };
+                    if (!matched) return false;
+                }
+                return true;
+            })
+            .Select(x => x.Row)
             .OrderByDescending(s => s.TotalRevenue)
             .ThenByDescending(s => s.CurrentStockValue)
             .ToList();
+
+        var overallRevenue = suppliers.Sum(s => s.TotalRevenue);
+        var overallProfit = suppliers.Sum(s => s.GrossProfit);
+        var overallStockVal = canSeeCost ? suppliers.Sum(s => s.CurrentStockValue) : 0m;
 
         return new SupplierSalesPerformanceReportData(
             startDate,
@@ -202,7 +285,12 @@ public sealed class AnalyticsService(IServiceScopeFactory scopes, IConfiguration
             overallStockVal,
             locations,
             suppliers
-        );
+        )
+        {
+            Categories = categories,
+            CategoryId = categoryId,
+            Search = search
+        };
     }
 
     public async Task<InventoryVelocityReportData> GetInventoryVelocityAsync(
@@ -210,7 +298,9 @@ public sealed class AnalyticsService(IServiceScopeFactory scopes, IConfiguration
         int daysThreshold = 60,
         int? locationId = null,
         int? categoryId = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        int? supplierId = null,
+        string? search = null)
     {
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
@@ -228,9 +318,15 @@ public sealed class AnalyticsService(IServiceScopeFactory scopes, IConfiguration
             .ToListAsync(ct);
 
         var categories = await db.Categories.AsNoTracking()
-            .Where(c => !c.IsDeleted)
+            .Where(c => !c.IsDeleted || c.Id == categoryId)
             .OrderBy(c => c.Name)
             .Select(c => new CategoryOption(c.Id, c.Name))
+            .ToListAsync(ct);
+
+        var suppliers = await db.Suppliers.AsNoTracking()
+            .Where(s => !s.IsDeleted || s.Id == supplierId)
+            .OrderBy(s => s.Name)
+            .Select(s => new Lookup(s.Id, s.Name))
             .ToListAsync(ct);
 
         // Active products with stock
@@ -242,7 +338,8 @@ public sealed class AnalyticsService(IServiceScopeFactory scopes, IConfiguration
             .Where(b => b.Product != null && !b.Product.IsDeleted
                 && b.QuantityOnHand > 0
                 && (locationId == null || b.StockLocationId == locationId.Value)
-                && (categoryId == null || b.Product.CategoryId == categoryId.Value));
+                && (categoryId == null || b.Product.CategoryId == categoryId.Value)
+                && (supplierId == null || b.Product.SupplierId == supplierId.Value));
 
         var balances = await stockQuery.ToListAsync(ct);
 
@@ -328,6 +425,34 @@ public sealed class AnalyticsService(IServiceScopeFactory scopes, IConfiguration
             .ThenByDescending(i => i.TiedUpCapital)
             .ToList();
 
+        var tokens = ReportSearch.Parse(search);
+        items = items
+            .Where(i =>
+            {
+                foreach (var token in tokens)
+                {
+                    var id = ReportSearch.TryParseId(token.Value);
+                    var matched = token.Field switch
+                    {
+                        "id" => i.ProductId == id,
+                        "supplier" => ReportSearch.Contains(i.SupplierName, token.Value),
+                        "category" => ReportSearch.Contains(i.CategoryName, token.Value),
+                        "barcode" => ReportSearch.Contains(i.Barcode, token.Value),
+                        "product" => ReportSearch.Contains(i.ProductName, token.Value),
+                        "tier" => ReportSearch.Contains(i.Tier.ToString(), token.Value),
+                        _ => i.ProductId == id
+                            || ReportSearch.Contains(i.ProductName, token.Value)
+                            || ReportSearch.Contains(i.Barcode, token.Value)
+                            || ReportSearch.Contains(i.CategoryName, token.Value)
+                            || ReportSearch.Contains(i.SupplierName, token.Value)
+                            || ReportSearch.Contains(i.Tier.ToString(), token.Value)
+                    };
+                    if (!matched) return false;
+                }
+                return true;
+            })
+            .ToList();
+
         var totalDeadCapital = items.Where(i => i.Tier == StockVelocityTier.Dead).Sum(i => i.TiedUpCapital);
         var deadCount = items.Count(i => i.Tier == StockVelocityTier.Dead);
         var fastCount = items.Count(i => i.Tier == StockVelocityTier.Fast);
@@ -342,7 +467,12 @@ public sealed class AnalyticsService(IServiceScopeFactory scopes, IConfiguration
             locations,
             categories,
             items
-        );
+        )
+        {
+            Suppliers = suppliers,
+            SupplierId = supplierId,
+            Search = search
+        };
     }
 
     public async Task<MarginMatrixReportData> GetMarginMatrixAsync(
@@ -351,7 +481,10 @@ public sealed class AnalyticsService(IServiceScopeFactory scopes, IConfiguration
         DateOnly endDate,
         int? locationId = null,
         string mode = "ai",
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        int? categoryId = null,
+        int? supplierId = null,
+        string? search = null)
     {
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
@@ -368,14 +501,30 @@ public sealed class AnalyticsService(IServiceScopeFactory scopes, IConfiguration
             .Select(l => new StockLocationOption(l.Id, l.Name))
             .ToListAsync(ct);
 
+        var categories = await db.Categories.AsNoTracking()
+            .Where(c => !c.IsDeleted || c.Id == categoryId)
+            .OrderBy(c => c.Name)
+            .Select(c => new CategoryOption(c.Id, c.Name))
+            .ToListAsync(ct);
+
+        var suppliers = await db.Suppliers.AsNoTracking()
+            .Where(s => !s.IsDeleted || s.Id == supplierId)
+            .OrderBy(s => s.Name)
+            .Select(s => new Lookup(s.Id, s.Name))
+            .ToListAsync(ct);
+
         var saleItems = await db.SaleItems.AsNoTracking()
             .Where(i => !i.Sale!.IsDeleted && i.Sale.Status == SaleStatus.Completed
                 && i.Sale.SoldAt >= fromUtc && i.Sale.SoldAt < throughUtc
-                && (locationId == null || i.Sale.StockLocationId == locationId.Value))
+                && (locationId == null || i.Sale.StockLocationId == locationId.Value)
+                && (categoryId == null || (i.Product != null && i.Product.CategoryId == categoryId.Value))
+                && (supplierId == null || (i.Product != null && i.Product.SupplierId == supplierId.Value)))
             .Select(i => new
             {
                 i.ProductId,
                 i.ProductName,
+                Barcode = i.Product != null ? i.Product.Barcode : i.ProductSku,
+                SupplierName = i.Product != null && i.Product.Supplier != null ? i.Product.Supplier.Name : "Default Supplier",
                 i.Quantity,
                 i.UnitCost,
                 i.TotalAmount,
@@ -422,12 +571,55 @@ public sealed class AnalyticsService(IServiceScopeFactory scopes, IConfiguration
                     PreviousVolume: previousVol,
                     RecentMargin: decimal.Round(recentMargin, 1),
                     PreviousMargin: 0m
-                );
+                )
+                {
+                    SupplierName = first.SupplierName,
+                    Barcode = first.Barcode
+                };
             })
             .ToList();
 
         var mlService = portfolioMl ?? new PortfolioMLService();
-        return mlService.AnalyzePortfolio(startDate, endDate, locationId, locations, productStats, mode);
+        var analyzed = mlService.AnalyzePortfolio(startDate, endDate, locationId, locations, productStats, mode);
+        var matrixTokens = ReportSearch.Parse(search);
+        var filteredRows = analyzed.Items
+            .Where(item =>
+            {
+                foreach (var token in matrixTokens)
+                {
+                    var id = ReportSearch.TryParseId(token.Value);
+                    var matched = token.Field switch
+                    {
+                        "id" => item.ProductId == id,
+                        "supplier" => ReportSearch.Contains(item.SupplierName, token.Value),
+                        "category" => ReportSearch.Contains(item.CategoryName, token.Value),
+                        "barcode" => ReportSearch.Contains(item.Barcode, token.Value),
+                        "product" => ReportSearch.Contains(item.ProductName, token.Value),
+                        _ => item.ProductId == id
+                            || ReportSearch.Contains(item.ProductName, token.Value)
+                            || ReportSearch.Contains(item.Barcode, token.Value)
+                            || ReportSearch.Contains(item.CategoryName, token.Value)
+                            || ReportSearch.Contains(item.SupplierName, token.Value)
+                    };
+                    if (!matched) return false;
+                }
+                return true;
+            })
+            .ToList();
+
+        return analyzed with
+        {
+            Items = filteredRows,
+            StarsCount = filteredRows.Count(x => x.Quadrant == MarginQuadrant.Star),
+            CashCowsCount = filteredRows.Count(x => x.Quadrant == MarginQuadrant.CashCow),
+            OpportunitiesCount = filteredRows.Count(x => x.Quadrant == MarginQuadrant.Opportunity),
+            LaggardsCount = filteredRows.Count(x => x.Quadrant == MarginQuadrant.Laggard),
+            Categories = categories,
+            Suppliers = suppliers,
+            CategoryId = categoryId,
+            SupplierId = supplierId,
+            Search = search
+        };
     }
 
     public async Task<SalesTimelineReportData> GetSalesTimelineAsync(

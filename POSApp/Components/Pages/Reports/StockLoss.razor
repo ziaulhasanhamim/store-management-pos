@@ -31,7 +31,10 @@
 
 <ReportFilters Path="/reports/stock-loss" Range="Data?.Range" Locations="@(Data?.Locations ?? [])"
                Period="@Period" Start="@Start" End="@End"
-               LocationId="@LocationId" Search="@Search" PageSize="@PageSize" ShowLocation="true" />
+               LocationId="@LocationId" Search="@Search" PageSize="@PageSize" ShowLocation="true"
+               ShowSupplier="true" SupplierId="SupplierId" Suppliers="@(Data?.Suppliers ?? [])"
+               ShowCategory="true" CategoryId="CategoryId" Categories="@(Data?.Categories ?? [])"
+               SearchHint="Item, category, supplier, barcode, ID or notes" />
 
 @if (Loading)
 {
@@ -127,7 +130,9 @@ else if (Data is not null)
                             <td class="text-xs">@row.LocationName</td>
                             <td>
                                 <strong class="block text-sm">@row.ProductName</strong>
-                                <span class="font-mono text-[11px] text-slate-400">@(row.Barcode ?? $"Item #{row.ProductId}")</span>
+                                <span class="font-mono text-[11px] text-slate-400">
+                                    @string.Join(" · ", new[] { row.Category, row.Supplier, row.Barcode ?? $"Item #{row.ProductId}" }.Where(s => !string.IsNullOrWhiteSpace(s)))
+                                </span>
                             </td>
                             <td>
                                 <span class="inline-flex items-center rounded px-2 py-0.5 text-xs font-semibold @BadgeClass(row.Reason)">
@@ -189,6 +194,12 @@ else if (Data is not null)
     public int? LocationId { get; set; }
 
     [SupplyParameterFromQuery]
+    public int? SupplierId { get; set; }
+
+    [SupplyParameterFromQuery]
+    public int? CategoryId { get; set; }
+
+    [SupplyParameterFromQuery]
     public string? Search { get; set; }
 
     [SupplyParameterFromQuery]
@@ -219,7 +230,9 @@ else if (Data is not null)
                 Search,
                 Page,
                 PageSize,
-                HttpContext.RequestAborted);
+                HttpContext.RequestAborted,
+                SupplierId,
+                CategoryId);
         }
         catch (Exception ex)
         {
@@ -245,8 +258,8 @@ else if (Data is not null)
     };
 
     private string PageLink(int page) =>
-        $"/reports/stock-loss?period={Period}&start={Start:yyyy-MM-dd}&end={End:yyyy-MM-dd}&locationId={LocationId}&search={Uri.EscapeDataString(Search ?? "")}&page={page}&pageSize={PageSize}";
+        $"/reports/stock-loss?period={Period}&start={Start:yyyy-MM-dd}&end={End:yyyy-MM-dd}&locationId={LocationId}&supplierId={SupplierId}&categoryId={CategoryId}&search={Uri.EscapeDataString(Search ?? "")}&page={page}&pageSize={PageSize}";
 
     private string ExportLink =>
-        $"/api/reports/export/stock-loss?period={Period}&start={Start:yyyy-MM-dd}&end={End:yyyy-MM-dd}&locationId={LocationId}&search={Uri.EscapeDataString(Search ?? "")}";
+        $"/api/reports/export/stock-loss?period={Period}&start={Start:yyyy-MM-dd}&end={End:yyyy-MM-dd}&locationId={LocationId}&supplierId={SupplierId}&categoryId={CategoryId}&search={Uri.EscapeDataString(Search ?? "")}";
 }

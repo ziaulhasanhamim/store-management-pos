@@ -30,6 +30,16 @@
         </select>
     </div>
     <div>
+        <label for="value-category" class="field-label">Category</label>
+        <select id="value-category" class="field" name="categoryId">
+            <option value="">All categories</option>
+            @foreach (var category in Data?.Categories ?? [])
+            {
+                <option value="@category.Id" selected="@(CategoryId == category.Id)">@category.Name</option>
+            }
+        </select>
+    </div>
+    <div>
         <label for="value-location" class="field-label">Stock location</label>
         <select id="value-location" class="field" name="locationId">
             <option value="">All locations</option>
@@ -41,11 +51,15 @@
     </div>
     <div>
         <label for="value-search" class="field-label">Search</label>
-        <input id="value-search" class="field" name="search" value="@Search" placeholder="Name or barcode" data-auto-search="true" autocomplete="off" data-permanent />
+        <input id="value-search" class="field" name="search" value="@Search" placeholder="Name, category, supplier, barcode or ID" data-auto-search="true" autocomplete="off" data-permanent />
     </div>
     <input type="hidden" name="sort" value="@Sort" />
     <input type="hidden" name="pageSize" value="@PageSize" />
     <button class="btn-primary">Search</button>
+    @if (SupplierId is not null || CategoryId is not null || LocationId is not null || !string.IsNullOrWhiteSpace(Search))
+    {
+        <a href="/reports/inventory" class="btn-secondary">Clear</a>
+    }
 </form>
 @if (Data is not null)
 {
@@ -53,6 +67,7 @@
         <summary class="cursor-pointer font-semibold text-indigo-700">Export inventory · choose columns</summary>
         <form method="get" action="/api/reports/export/inventory" class="mt-3" data-enhance="false">
             <input type="hidden" name="supplierId" value="@SupplierId" />
+            <input type="hidden" name="categoryId" value="@CategoryId" />
             <input type="hidden" name="locationId" value="@LocationId" />
             <input type="hidden" name="search" value="@Search" />
             <input type="hidden" name="sort" value="@Sort" />
@@ -127,7 +142,9 @@
                 </HeaderTemplate>
                 <ChildContent>
                     <a href="@($"/items/{context.Id}")" class="font-semibold text-blue-700 text-xs hover:underline">@context.Name</a>
-                    <span class="mt-0.5 block font-mono text-[10px] text-slate-400">@context.Barcode @(context.Archived ? "· Archived" : "")</span>
+                    <span class="mt-0.5 block font-mono text-[10px] text-slate-400">
+                        @string.Join(" · ", new[] { context.Category, context.Barcode, context.Archived ? "Archived" : null }.Where(s => !string.IsNullOrWhiteSpace(s)))
+                    </span>
                 </ChildContent>
             </TemplateColumn>
             <TemplateColumn Title="Default supplier" SortBy="@sortBySupplier">
@@ -190,6 +207,9 @@
     public int? SupplierId { get; set; }
 
     [SupplyParameterFromQuery]
+    public int? CategoryId { get; set; }
+
+    [SupplyParameterFromQuery]
     public int? LocationId { get; set; }
 
     [SupplyParameterFromQuery]
@@ -233,7 +253,7 @@
 
     private InventoryValueReport? Data;
     private string? Error;
-    private static readonly string[] ExportColumns = ["Item ID", "Item", "Barcode", "Default supplier", "Quantity", "Cost price", "Stock value"];
+    private static readonly string[] ExportColumns = ["Item ID", "Item", "Category", "Barcode", "Default supplier", "Quantity", "Average cost", "Stock value"];
 
     protected override async Task OnParametersSetAsync()
     {
@@ -245,7 +265,7 @@
             pagination.ItemsPerPage = size;
 
             Data = await Valuation.ReadAsync(HttpContext.User, SupplierId, LocationId, Search, Page,
-                HttpContext.RequestAborted, Sort, size);
+                HttpContext.RequestAborted, Sort, size, CategoryId);
             TotalCount = Data.Count;
 
             var maxPageIndex = Math.Max(0, (TotalCount - 1) / pagination.ItemsPerPage);

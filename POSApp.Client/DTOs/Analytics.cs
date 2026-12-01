@@ -23,7 +23,12 @@ public record CategoryPerformanceReportData(
     decimal TotalProfit,
     decimal OverallMarginPercent,
     IReadOnlyList<StockLocationOption> Locations,
-    IReadOnlyList<CategoryPerformanceRow> Categories);
+    IReadOnlyList<CategoryPerformanceRow> Categories)
+{
+    public IReadOnlyList<Lookup> Suppliers { get; init; } = [];
+    public int? SupplierId { get; init; }
+    public string? Search { get; init; }
+}
 
 public record SupplierSalesRow(
     int SupplierId,
@@ -45,7 +50,12 @@ public record SupplierSalesPerformanceReportData(
     decimal TotalProfit,
     decimal TotalStockValue,
     IReadOnlyList<StockLocationOption> Locations,
-    IReadOnlyList<SupplierSalesRow> Suppliers);
+    IReadOnlyList<SupplierSalesRow> Suppliers)
+{
+    public IReadOnlyList<CategoryOption> Categories { get; init; } = [];
+    public int? CategoryId { get; init; }
+    public string? Search { get; init; }
+}
 
 public enum StockVelocityTier
 {
@@ -79,7 +89,12 @@ public record InventoryVelocityReportData(
     int FastMoversCount,
     IReadOnlyList<StockLocationOption> Locations,
     IReadOnlyList<CategoryOption> Categories,
-    IReadOnlyList<InventoryVelocityRow> Items);
+    IReadOnlyList<InventoryVelocityRow> Items)
+{
+    public IReadOnlyList<Lookup> Suppliers { get; init; } = [];
+    public int? SupplierId { get; init; }
+    public string? Search { get; init; }
+}
 
 public enum MarginQuadrant
 {
@@ -113,7 +128,11 @@ public record MarginMatrixRow(
     decimal ForecastMarginPercent = 0m,
     ProductTrendStatus TrendStatus = ProductTrendStatus.Stable,
     MarginQuadrant? ForecastQuadrant = null,
-    float ClusterDistance = 0f);
+    float ClusterDistance = 0f)
+{
+    public string? SupplierName { get; init; }
+    public string? Barcode { get; init; }
+}
 
 public record MarginMatrixReportData(
     DateOnly StartDate,
@@ -129,7 +148,14 @@ public record MarginMatrixReportData(
     IReadOnlyList<MarginMatrixRow> Items,
     bool IsMlPowered = false,
     bool IsFallback = false,
-    string AnalysisMode = "ai");
+    string AnalysisMode = "ai")
+{
+    public IReadOnlyList<CategoryOption> Categories { get; init; } = [];
+    public IReadOnlyList<Lookup> Suppliers { get; init; } = [];
+    public int? CategoryId { get; init; }
+    public int? SupplierId { get; init; }
+    public string? Search { get; init; }
+}
 
 public record SalesTimelinePoint(
     DateOnly Date,

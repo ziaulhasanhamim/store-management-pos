@@ -23,7 +23,11 @@ public sealed record ProductRawStat(
     decimal RecentVolume = 0m,
     decimal PreviousVolume = 0m,
     decimal RecentMargin = 0m,
-    decimal PreviousMargin = 0m);
+    decimal PreviousMargin = 0m)
+{
+    public string? SupplierName { get; init; }
+    public string? Barcode { get; init; }
+}
 
 /// <summary>
 /// Machine learning feature vector for product portfolio clustering.
@@ -125,7 +129,11 @@ public sealed class PortfolioMLService
                     trend,
                     forecastQuad,
                     ClusterDistance: 0f
-                );
+                )
+                {
+                    SupplierName = p.SupplierName,
+                    Barcode = p.Barcode
+                };
             })
             .OrderByDescending(x => x.Quadrant == MarginQuadrant.Star)
             .ThenByDescending(x => x.TotalProfit)
@@ -245,7 +253,11 @@ public sealed class PortfolioMLService
                 trend,
                 forecastQuad,
                 distance
-            ));
+            )
+            {
+                SupplierName = p.SupplierName,
+                Barcode = p.Barcode
+            });
         }
 
         return rows

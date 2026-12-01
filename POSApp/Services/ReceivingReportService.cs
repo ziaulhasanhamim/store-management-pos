@@ -9,7 +9,8 @@ namespace POSApp.Services;
 public sealed class ReceivingReportService(IServiceScopeFactory scopes, IConfiguration configuration)
 {
     public async Task<ReceivingActivityReport> ReadAsync(ClaimsPrincipal actor, string? period,
-        DateOnly? start, DateOnly? end, int? locationId = null, int page = 1, CancellationToken ct = default, string? search = null, string? sort = null, int pageSize = 30)
+        DateOnly? start, DateOnly? end, int? locationId = null, int page = 1, CancellationToken ct = default, string? search = null, string? sort = null, int pageSize = 30,
+        int? supplierId = null, int? categoryId = null)
     {
         return await StoreOperation.RunAsync<ReceivingActivityReport>(async () =>
         {
@@ -24,25 +25,60 @@ public sealed class ReceivingReportService(IServiceScopeFactory scopes, IConfigu
             {
                 throw new ValidationException("Choose an existing stock location.");
             }
+            var suppliers = await db.Suppliers.AsNoTracking().TagWith("ReceivingReport.Suppliers")
+                .Where(s => !s.IsDeleted || s.Id == supplierId)
+                .OrderBy(s => s.Name)
+                .Select(s => new Lookup(s.Id, s.Name))
+                .ToArrayAsync(ct);
+            var categories = await db.Categories.AsNoTracking().TagWith("ReceivingReport.Categories")
+                .Where(c => !c.IsDeleted || c.Id == categoryId)
+                .OrderBy(c => c.Name)
+                .Select(c => new Lookup(c.Id, c.Name))
+                .ToArrayAsync(ct);
 
-            var term = (search ?? "").Trim().ToLowerInvariant();
-            var normalizedTerm = NameNormalization.Normalize(term);
-            var numericId = int.TryParse(term.TrimStart('#'), out var parsed) ? parsed : -1;
+            var tokens = ReportSearch.Parse(search);
 
             var purchasesQuery = db.Purchases.AsNoTracking()
                 .Where(p => !p.IsDeleted && p.Status == PurchaseStatus.Received
                     && p.ReceivedAt >= range.FromUtc && p.ReceivedAt < range.ToUtc
-                    && (locationId == null || p.StockLocationId == locationId));
+                    && (locationId == null || p.StockLocationId == locationId)
+                    && (supplierId == null || p.SupplierId == supplierId)
+                    && (categoryId == null || p.Items.Any(i => i.Product != null && i.Product.CategoryId == categoryId)));
 
-            if (term.Length > 0)
+            foreach (var token in tokens)
             {
-                purchasesQuery = purchasesQuery.Where(p => p.Id == numericId
-                    || p.Supplier!.NormalizedName.Contains(normalizedTerm)
-                    || p.StockLocation!.NormalizedName.Contains(normalizedTerm)
-                    || (p.PurchaseNumber != null && p.PurchaseNumber.ToLower().Contains(term))
-                    || (p.SupplierInvoiceNumber != null && p.SupplierInvoiceNumber.ToLower().Contains(term))
-                    || p.Items.Any(i => i.ProductName.ToLower().Contains(term)
-                        || (i.Product != null && i.Product.Barcode != null && i.Product.Barcode.ToLower().Contains(term))));
+                var termLower = token.Value.ToLowerInvariant();
+                var termUpper = NameNormalization.Normalize(token.Value);
+                var numericId = ReportSearch.TryParseId(token.Value);
+                purchasesQuery = token.Field switch
+                {
+                    "id" => purchasesQuery.Where(p => p.Id == numericId || p.Items.Any(i => i.ProductId == numericId)),
+                    "supplier" => purchasesQuery.Where(p => p.Supplier!.NormalizedName.Contains(termUpper)
+                        || p.Items.Any(i => i.Product != null && i.Product.Supplier != null && i.Product.Supplier.NormalizedName.Contains(termUpper))),
+                    "category" => purchasesQuery.Where(p => p.Items.Any(i => i.Product != null && i.Product.Category != null
+                        && i.Product.Category.NormalizedName.Contains(termUpper))),
+                    "location" => purchasesQuery.Where(p => p.StockLocation!.NormalizedName.Contains(termUpper)),
+                    "reference" => purchasesQuery.Where(p => (p.PurchaseNumber != null && p.PurchaseNumber.ToLower().Contains(termLower))
+                        || (p.SupplierInvoiceNumber != null && p.SupplierInvoiceNumber.ToLower().Contains(termLower))),
+                    "barcode" => purchasesQuery.Where(p => p.Items.Any(i => i.ProductSku.ToLower().Contains(termLower)
+                        || (i.Product != null && i.Product.Barcode != null && i.Product.Barcode.ToLower().Contains(termLower)))),
+                    "product" => purchasesQuery.Where(p => p.Items.Any(i => i.ProductName.ToLower().Contains(termLower)
+                        || (i.Product != null && i.Product.NormalizedName.Contains(termUpper)))),
+                    "notes" => purchasesQuery.Where(p => p.Notes != null && p.Notes.ToLower().Contains(termLower)),
+                    _ => purchasesQuery.Where(p => p.Id == numericId
+                        || p.Supplier!.NormalizedName.Contains(termUpper)
+                        || p.StockLocation!.NormalizedName.Contains(termUpper)
+                        || (p.PurchaseNumber != null && p.PurchaseNumber.ToLower().Contains(termLower))
+                        || (p.SupplierInvoiceNumber != null && p.SupplierInvoiceNumber.ToLower().Contains(termLower))
+                        || (p.Notes != null && p.Notes.ToLower().Contains(termLower))
+                        || p.Items.Any(i => i.ProductId == numericId
+                            || i.ProductName.ToLower().Contains(termLower)
+                            || i.ProductSku.ToLower().Contains(termLower)
+                            || (i.Product != null && (i.Product.NormalizedName.Contains(termUpper)
+                                || (i.Product.Barcode != null && i.Product.Barcode.ToLower().Contains(termLower))
+                                || (i.Product.Category != null && i.Product.Category.NormalizedName.Contains(termUpper))
+                                || (i.Product.Supplier != null && i.Product.Supplier.NormalizedName.Contains(termUpper))))))
+                };
             }
 
             var purchaseTransactions = purchasesQuery.Select(p => new TransactionActivity
@@ -63,15 +99,38 @@ public sealed class ReceivingReportService(IServiceScopeFactory scopes, IConfigu
             });
 
             var transfersQuery = db.StockTransfers.AsNoTracking()
-                .Where(t => !t.IsVoided && t.OccurredAt >= range.FromUtc && t.OccurredAt < range.ToUtc);
+                .Where(t => !t.IsVoided && t.OccurredAt >= range.FromUtc && t.OccurredAt < range.ToUtc
+                    && (supplierId == null || t.Items.Any(i => i.Product != null && i.Product.SupplierId == supplierId))
+                    && (categoryId == null || t.Items.Any(i => i.Product != null && i.Product.CategoryId == categoryId)));
 
-            if (term.Length > 0)
+            foreach (var token in tokens)
             {
-                transfersQuery = transfersQuery.Where(t => t.Id == numericId
-                    || t.SourceLocation!.NormalizedName.Contains(normalizedTerm)
-                    || t.DestinationLocation!.NormalizedName.Contains(normalizedTerm)
-                    || t.Items.Any(i => i.Product!.NormalizedName.Contains(normalizedTerm)
-                        || (i.Product.Barcode != null && i.Product.Barcode.ToLower().Contains(term))));
+                var termLower = token.Value.ToLowerInvariant();
+                var termUpper = NameNormalization.Normalize(token.Value);
+                var numericId = ReportSearch.TryParseId(token.Value);
+                transfersQuery = token.Field switch
+                {
+                    "id" => transfersQuery.Where(t => t.Id == numericId || t.Items.Any(i => i.ProductId == numericId)),
+                    "supplier" => transfersQuery.Where(t => t.Items.Any(i => i.Product != null && i.Product.Supplier != null
+                        && i.Product.Supplier.NormalizedName.Contains(termUpper))),
+                    "category" => transfersQuery.Where(t => t.Items.Any(i => i.Product != null && i.Product.Category != null
+                        && i.Product.Category.NormalizedName.Contains(termUpper))),
+                    "location" => transfersQuery.Where(t => t.SourceLocation!.NormalizedName.Contains(termUpper)
+                        || t.DestinationLocation!.NormalizedName.Contains(termUpper)),
+                    "barcode" => transfersQuery.Where(t => t.Items.Any(i => i.Product != null && i.Product.Barcode != null
+                        && i.Product.Barcode.ToLower().Contains(termLower))),
+                    "product" => transfersQuery.Where(t => t.Items.Any(i => i.Product != null && i.Product.NormalizedName.Contains(termUpper))),
+                    "notes" => transfersQuery.Where(t => t.Notes.ToLower().Contains(termLower)),
+                    _ => transfersQuery.Where(t => t.Id == numericId
+                        || t.SourceLocation!.NormalizedName.Contains(termUpper)
+                        || t.DestinationLocation!.NormalizedName.Contains(termUpper)
+                        || t.Notes.ToLower().Contains(termLower)
+                        || t.Items.Any(i => i.ProductId == numericId
+                            || (i.Product != null && (i.Product.NormalizedName.Contains(termUpper)
+                                || (i.Product.Barcode != null && i.Product.Barcode.ToLower().Contains(termLower))
+                                || (i.Product.Category != null && i.Product.Category.NormalizedName.Contains(termUpper))
+                                || (i.Product.Supplier != null && i.Product.Supplier.NormalizedName.Contains(termUpper))))))
+                };
             }
 
             IQueryable<TransactionActivity> transferTransactions;
@@ -298,7 +357,11 @@ public sealed class ReceivingReportService(IServiceScopeFactory scopes, IConfigu
                 transferIn,
                 transferOut,
                 supplierPaid,
-                supplierUnpaid);
+                supplierUnpaid)
+            {
+                Suppliers = suppliers,
+                Categories = categories
+            };
         }, ct);
     }
 

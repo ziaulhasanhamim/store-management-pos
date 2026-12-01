@@ -44,7 +44,10 @@ public sealed record InventoryValueRow(
     decimal Quantity,
     decimal UnitCost,
     decimal Value,
-    bool Archived);
+    bool Archived)
+{
+    public string? Category { get; init; }
+}
 
 public sealed record InventoryValueReport(
     IReadOnlyList<InventoryValueRow> Rows,
@@ -53,4 +56,7 @@ public sealed record InventoryValueReport(
     decimal TotalValue,
     decimal? SupplierDue,
     IReadOnlyList<Lookup> Suppliers,
-    IReadOnlyList<Lookup> Locations);
+    IReadOnlyList<Lookup> Locations)
+{
+    public IReadOnlyList<Lookup> Categories { get; init; } = [];
+}

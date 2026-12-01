@@ -61,4 +61,7 @@ public sealed record StockIntelligenceReportData(
     bool IsCached,
     IReadOnlyList<StockIntelligenceRow> Items,
     IReadOnlyList<StockLocationOption> Locations,
-    IReadOnlyList<CategoryOption> Categories);
+    IReadOnlyList<CategoryOption> Categories)
+{
+    public IReadOnlyList<Lookup> Suppliers { get; init; } = [];
+}

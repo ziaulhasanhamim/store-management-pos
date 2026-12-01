@@ -16,8 +16,10 @@
     </div>
 </div>
 <ReportFilters Path="/reports/receiving" Period="@Period" Range="Data?.Range" Start="Start" End="End" Search="@Search" Sort="@Sort"
-    SortOptions="SortOptions" SearchHint="Purchase / transfer ID, supplier or location" PageSize="PageSize"
-    ShowLocation="true" LocationId="LocationId" Locations="@(Data?.Locations ?? [])" />
+    SortOptions="SortOptions" SearchHint="ID, invoice, supplier, item, category, barcode or location" PageSize="PageSize"
+    ShowLocation="true" LocationId="LocationId" Locations="@(Data?.Locations ?? [])"
+    ShowSupplier="true" SupplierId="SupplierId" Suppliers="@(Data?.Suppliers ?? [])"
+    ShowCategory="true" CategoryId="CategoryId" Categories="@(Data?.Categories ?? [])" />
 
 @if (Error is not null)
 {
@@ -226,6 +228,12 @@
     public int? LocationId { get; set; }
 
     [SupplyParameterFromQuery]
+    public int? SupplierId { get; set; }
+
+    [SupplyParameterFromQuery]
+    public int? CategoryId { get; set; }
+
+    [SupplyParameterFromQuery]
     public string? Search { get; set; }
 
     [SupplyParameterFromQuery]
@@ -267,7 +275,7 @@
         {
             var size = QueryPagination.Size(PageSize);
             Data = await Reports.ReadAsync(HttpContext.User, Period, Start, End, LocationId, Page,
-                HttpContext.RequestAborted, Search, Sort, size);
+                HttpContext.RequestAborted, Search, Sort, size, SupplierId, CategoryId);
         }
         catch (ValidationException exception)
         {

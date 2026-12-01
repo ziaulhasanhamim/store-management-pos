@@ -19,8 +19,10 @@
     </div>
 </div>
 <ReportFilters Path="/reports/items" Period="@Period" Range="Data?.Range" Start="Start" End="End" Search="@Search" Sort="@Sort"
-    SortOptions="SortOptions" SearchHint="Item name, barcode or ID" PageSize="PageSize"
-    ShowLocation="true" LocationId="LocationId" Locations="@(Data?.Locations ?? [])" />
+    SortOptions="SortOptions" SearchHint="Item, category, supplier, barcode or ID" PageSize="PageSize"
+    ShowLocation="true" LocationId="LocationId" Locations="@(Data?.Locations ?? [])"
+    ShowSupplier="true" SupplierId="SupplierId" Suppliers="@(Data?.Suppliers ?? [])"
+    ShowCategory="true" CategoryId="CategoryId" Categories="@(Data?.Categories ?? [])" />
 @if (Error is not null)
 {
     <p class="error-panel" role="alert">@Error</p>
@@ -103,9 +105,11 @@
                 </HeaderTemplate>
                 <ChildContent Context="item">
                     <a href="@($"/items/{item.ProductId}")" class="font-medium text-slate-900 hover:text-blue-600 block text-xs truncate max-w-[180px]" title="@item.Name">@item.Name</a>
-                    @if (!string.IsNullOrWhiteSpace(item.Barcode))
+                    @if (!string.IsNullOrWhiteSpace(item.Barcode) || !string.IsNullOrWhiteSpace(item.Category) || !string.IsNullOrWhiteSpace(item.Supplier))
                     {
-                        <span class="font-mono text-[10px] text-slate-400 block truncate max-w-[120px]" title="@item.Barcode">@item.Barcode</span>
+                        <span class="font-mono text-[10px] text-slate-400 block truncate max-w-[220px]" title="@($"{item.Category} · {item.Supplier} · {item.Barcode}")">
+                            @string.Join(" · ", new[] { item.Category, item.Supplier, item.Barcode }.Where(s => !string.IsNullOrWhiteSpace(s)))
+                        </span>
                     }
                 </ChildContent>
             </TemplateColumn>
@@ -248,6 +252,12 @@
     public int? LocationId { get; set; }
 
     [SupplyParameterFromQuery]
+    public int? SupplierId { get; set; }
+
+    [SupplyParameterFromQuery]
+    public int? CategoryId { get; set; }
+
+    [SupplyParameterFromQuery]
     public string? Search { get; set; }
 
     [SupplyParameterFromQuery]
@@ -313,7 +323,7 @@
             pagination.ItemsPerPage = size;
 
             Data = await Reports.ProductsAsync(HttpContext.User, Period, Start, End, Page,
-                HttpContext.RequestAborted, Search, Sort, LocationId, size);
+                HttpContext.RequestAborted, Search, Sort, LocationId, size, SupplierId, CategoryId);
             TotalCount = Data.Count;
 
             var maxPageIndex = Math.Max(0, (TotalCount - 1) / pagination.ItemsPerPage);

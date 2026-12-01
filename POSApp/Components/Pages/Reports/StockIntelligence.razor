@@ -136,8 +136,8 @@ else
         </div>
     </div>
 
-    <!-- Segment Filter Pills & Controls -->
-    <div class="mb-6 flex flex-wrap items-center justify-between gap-3">
+    <!-- Segment Filter Pills & Multi-Field Search Controls -->
+    <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div class="flex flex-wrap items-center gap-1.5 p-1 bg-slate-100 rounded-xl border border-slate-200">
             <a href="@FilterLink(null)" class="@(ActiveSegment == null ? "px-3 py-1.5 text-xs font-semibold rounded-lg bg-white text-slate-800 shadow-xs" : "px-3 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900")">
                 All Products (@Data.Items.Count)
@@ -158,21 +158,63 @@ else
                 ⚠️ Dead Stock Clearance (@Data.DeadStockSkuCount)
             </a>
         </div>
+    </div>
 
-        <!-- Location Filter -->
-        @if (Data.Locations.Count > 1)
-        {
-            <div class="flex items-center gap-2 text-xs">
-                <span class="text-slate-500 font-medium">Location:</span>
-                <select class="form-select text-xs py-1.5 pl-2.5 pr-8 rounded-lg border-slate-200" @onchange="OnLocationChanged">
-                    <option value="" selected="@(LocationId == null)">All Selling Locations</option>
+    <div class="report-filters no-print mb-6">
+        <form method="get" action="/reports/stock-intelligence" class="grid items-end gap-3 sm:grid-cols-2 lg:grid-cols-5" data-enhance data-auto-search="false">
+            @if (!string.IsNullOrEmpty(ActiveSegment))
+            {
+                <input type="hidden" name="segment" value="@ActiveSegment" />
+            }
+            @if (EffectivePageSize != 50)
+            {
+                <input type="hidden" name="pageSize" value="@EffectivePageSize" />
+            }
+            <div>
+                <label class="field-label" for="si-location">Location</label>
+                <select id="si-location" name="locationId" class="field">
+                    <option value="">All Selling Locations</option>
                     @foreach (var loc in Data.Locations)
                     {
                         <option value="@loc.Id" selected="@(LocationId == loc.Id)">@loc.Name</option>
                     }
                 </select>
             </div>
-        }
+            <div>
+                <label class="field-label" for="si-category">Category</label>
+                <select id="si-category" name="categoryId" class="field">
+                    <option value="">All categories</option>
+                    @foreach (var cat in Data.Categories)
+                    {
+                        <option value="@cat.Id" selected="@(CategoryId == cat.Id)">@cat.Name</option>
+                    }
+                </select>
+            </div>
+            <div>
+                <label class="field-label" for="si-supplier">Supplier</label>
+                <select id="si-supplier" name="supplierId" class="field">
+                    <option value="">All suppliers</option>
+                    @foreach (var sup in Data.Suppliers)
+                    {
+                        <option value="@sup.Id" selected="@(SupplierId == sup.Id)">@sup.Name</option>
+                    }
+                </select>
+            </div>
+            <div>
+                <label class="field-label" for="si-search">Search</label>
+                <input id="si-search" name="search" class="field" value="@Search" placeholder="Product, category, supplier, barcode or ID" maxlength="200" autocomplete="off" />
+            </div>
+            <div class="flex items-end gap-2">
+                <button type="submit" class="btn-primary flex-1 py-2 px-4">
+                    <Icon Name="search" Class="size-4 mr-1" />
+                    Search
+                </button>
+                @if (LocationId.HasValue || CategoryId.HasValue || SupplierId.HasValue || !string.IsNullOrWhiteSpace(Search))
+                {
+                    <a href="@FilterLink(ActiveSegment, clearFilters: true)" class="btn-secondary py-2 px-3">Clear</a>
+                }
+            </div>
+        </form>
     </div>
 
     <!-- Product Intelligence Table -->
@@ -427,6 +469,15 @@ else
     [SupplyParameterFromQuery]
     public int? LocationId { get; set; }
 
+    [SupplyParameterFromQuery]
+    public int? CategoryId { get; set; }
+
+    [SupplyParameterFromQuery]
+    public int? SupplierId { get; set; }
+
+    [SupplyParameterFromQuery]
+    public string? Search { get; set; }
+
     [SupplyParameterFromQuery(Name = "segment")]
     public string? ActiveSegment { get; set; }
 
@@ -444,7 +495,7 @@ else
     private string Currency => Configuration["StoreCurrency"] ?? "BDT";
 
     private string ExportCsvUrl =>
-        $"/api/reports/export/stock-intelligence?locationId={LocationId}";
+        $"/api/reports/export/stock-intelligence?locationId={LocationId}&categoryId={CategoryId}&supplierId={SupplierId}&search={Uri.EscapeDataString(Search ?? "")}";
 
     protected override async Task OnInitializedAsync()
     {
@@ -503,35 +554,79 @@ else
 
     private List<StockIntelligenceRow> FilterItems(IReadOnlyList<StockIntelligenceRow> items)
     {
-        return ActiveSegment switch
+        var categoryName = CategoryId.HasValue
+            ? Data?.Categories.FirstOrDefault(c => c.Id == CategoryId.Value)?.Name
+            : null;
+        var supplierName = SupplierId.HasValue
+            ? Data?.Suppliers.FirstOrDefault(s => s.Id == SupplierId.Value)?.Name
+            : null;
+        var tokens = ReportSearch.Parse(Search);
+
+        IEnumerable<StockIntelligenceRow> query = ActiveSegment switch
         {
-            "urgent" => items.Where(x => x.ReorderUrgency == StockReorderUrgency.Critical || x.ReorderUrgency == StockReorderUrgency.OrderSoon).ToList(),
-            "compounders" => items.Where(x => x.Segment == StockIntelligenceSegment.CapitalCompounder).ToList(),
-            "cashflow" => items.Where(x => x.Segment == StockIntelligenceSegment.CashFlowAnchor).ToList(),
-            "raregems" => items.Where(x => x.Segment == StockIntelligenceSegment.RareGem).ToList(),
-            "deadstock" => items.Where(x => x.Segment == StockIntelligenceSegment.DeadStockTrap).ToList(),
-            _ => items.ToList()
+            "urgent" => items.Where(x => x.ReorderUrgency == StockReorderUrgency.Critical || x.ReorderUrgency == StockReorderUrgency.OrderSoon),
+            "compounders" => items.Where(x => x.Segment == StockIntelligenceSegment.CapitalCompounder),
+            "cashflow" => items.Where(x => x.Segment == StockIntelligenceSegment.CashFlowAnchor),
+            "raregems" => items.Where(x => x.Segment == StockIntelligenceSegment.RareGem),
+            "deadstock" => items.Where(x => x.Segment == StockIntelligenceSegment.DeadStockTrap),
+            _ => items
         };
+
+        if (categoryName is not null)
+        {
+            query = query.Where(x => string.Equals(x.CategoryName, categoryName, StringComparison.OrdinalIgnoreCase));
+        }
+
+        if (supplierName is not null)
+        {
+            query = query.Where(x => string.Equals(x.SupplierName, supplierName, StringComparison.OrdinalIgnoreCase));
+        }
+
+        if (tokens.Count > 0)
+        {
+            query = query.Where(x =>
+            {
+                foreach (var token in tokens)
+                {
+                    var id = ReportSearch.TryParseId(token.Value);
+                    var matched = token.Field switch
+                    {
+                        "id" => x.ProductId == id,
+                        "supplier" => ReportSearch.Contains(x.SupplierName, token.Value),
+                        "category" => ReportSearch.Contains(x.CategoryName, token.Value),
+                        "barcode" => ReportSearch.Contains(x.Barcode, token.Value),
+                        "product" => ReportSearch.Contains(x.ProductName, token.Value),
+                        "tier" => ReportSearch.Contains(x.Segment.ToString(), token.Value)
+                            || ReportSearch.Contains(x.ReorderUrgency.ToString(), token.Value),
+                        _ => x.ProductId == id
+                            || ReportSearch.Contains(x.ProductName, token.Value)
+                            || ReportSearch.Contains(x.Barcode, token.Value)
+                            || ReportSearch.Contains(x.CategoryName, token.Value)
+                            || ReportSearch.Contains(x.SupplierName, token.Value)
+                            || ReportSearch.Contains(x.Segment.ToString(), token.Value)
+                    };
+                    if (!matched) return false;
+                }
+                return true;
+            });
+        }
+
+        return query.ToList();
     }
 
-    private string FilterLink(string? segment)
+    private string FilterLink(string? segment, bool clearFilters = false)
     {
         var query = new List<string>();
-        if (LocationId.HasValue) query.Add($"locationId={LocationId.Value}");
+        if (!clearFilters)
+        {
+            if (LocationId.HasValue) query.Add($"locationId={LocationId.Value}");
+            if (CategoryId.HasValue) query.Add($"categoryId={CategoryId.Value}");
+            if (SupplierId.HasValue) query.Add($"supplierId={SupplierId.Value}");
+            if (!string.IsNullOrWhiteSpace(Search)) query.Add($"search={Uri.EscapeDataString(Search)}");
+        }
         if (!string.IsNullOrEmpty(segment)) query.Add($"segment={segment}");
         if (EffectivePageSize != 50) query.Add($"pageSize={EffectivePageSize}");
-        return $"/reports/stock-intelligence?{string.Join("&", query)}";
-    }
-
-    private void OnLocationChanged(ChangeEventArgs e)
-    {
-        var val = e.Value?.ToString();
-        var id = int.TryParse(val, out var parsed) ? (int?)parsed : null;
-        var query = new List<string>();
-        if (id.HasValue) query.Add($"locationId={id.Value}");
-        if (!string.IsNullOrEmpty(ActiveSegment)) query.Add($"segment={ActiveSegment}");
-        if (EffectivePageSize != 50) query.Add($"pageSize={EffectivePageSize}");
-        Navigation.NavigateTo($"/reports/stock-intelligence?{string.Join("&", query)}");
+        return query.Count > 0 ? $"/reports/stock-intelligence?{string.Join("&", query)}" : "/reports/stock-intelligence";
     }
 
     private string Money(decimal amount) => $"{amount:N2} {Currency}";

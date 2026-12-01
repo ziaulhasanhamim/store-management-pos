@@ -18,6 +18,10 @@
                 {
                     <input type="hidden" name="supplierId" value="@SupplierId" />
                 }
+                @if (CategoryId is not null)
+                {
+                    <input type="hidden" name="categoryId" value="@CategoryId" />
+                }
                 <div class="mb-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
                     @foreach (var column in ExportColumns(exportKind))
                     {
@@ -50,7 +54,7 @@
             </div>
         }
     </div>
-    <form method="get" action="@Path" class="grid items-end gap-3 sm:grid-cols-2 xl:grid-cols-5" data-enhance data-auto-search="false">
+    <form method="get" action="@Path" class="grid items-end gap-3 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-6" data-enhance data-auto-search="false">
         <input type="hidden" id="report-period" name="period" value="@Period" />
         <input type="hidden" name="pageSize" value="@PageSize" />
         <input type="hidden" name="sort" value="@Sort" />
@@ -58,9 +62,10 @@
             <label class="field-label">Date range</label>
             <DateRangePicker Id="report-date-range" Start="@EffectiveStart" End="@EffectiveEnd" AutoSubmit="false" />
         </div>
-        <div class="@(ShowLocation ? "" : "sm:col-span-2")">
+        <div class="@(ShowLocation || ShowSupplier || ShowCategory ? "sm:col-span-2 lg:col-span-2" : "sm:col-span-2 lg:col-span-3")">
             <label class="field-label" for="report-search">Search</label>
-            <input id="report-search" name="search" class="field" value="@Search" placeholder="@SearchHint" maxlength="200" autocomplete="off" data-auto-search="false" />
+            <input id="report-search" name="search" class="field" value="@Search" placeholder="@SearchHint" maxlength="200" autocomplete="off" data-auto-search="false"
+                   title="Search across multiple fields or prefix with field:value (e.g. supplier:name, category:name, barcode:123)" />
         </div>
         @if (ShowLocation)
         {
@@ -75,10 +80,42 @@
                 </select>
             </div>
         }
-        <button class="btn-primary justify-center xl:col-start-5">
-            <Icon Name="search" />
-            Search
-        </button>
+        @if (ShowSupplier)
+        {
+            <div>
+                <label class="field-label" for="report-supplier">Supplier</label>
+                <select id="report-supplier" name="supplierId" class="field">
+                    <option value="">All suppliers</option>
+                    @foreach (var supplier in Suppliers ?? [])
+                    {
+                        <option value="@supplier.Id" selected="@(SupplierId == supplier.Id)">@supplier.Name</option>
+                    }
+                </select>
+            </div>
+        }
+        @if (ShowCategory)
+        {
+            <div>
+                <label class="field-label" for="report-category">Category</label>
+                <select id="report-category" name="categoryId" class="field">
+                    <option value="">All categories</option>
+                    @foreach (var category in Categories ?? [])
+                    {
+                        <option value="@category.Id" selected="@(CategoryId == category.Id)">@category.Name</option>
+                    }
+                </select>
+            </div>
+        }
+        <div class="flex items-center gap-2">
+            <button class="btn-primary flex-1 justify-center">
+                <Icon Name="search" />
+                Search
+            </button>
+            @if (HasActiveSearchOrFilters)
+            {
+                <a href="@ResetLink" class="btn-secondary whitespace-nowrap" title="Clear search and filters">Clear</a>
+            }
+        </div>
     </form>
 </div>
 
@@ -94,10 +131,10 @@
 
     private static IReadOnlyList<string> ExportColumns(string kind) => kind switch
     {
-        "sales" => ["Sale ID", "Receipt", "Customer", "Date (UTC)", "Sales", "Paid", "Due", "Cost", "Profit"],
-        "items" => ["Item ID", "Item", "Barcode", "Unit", "Net quantity", "Cost price", "Cost", "Subtotal", "Discount", "Sales", "Profit"],
-        "receiving" => ["ID", "Type", "Date (UTC)", "Item", "Barcode", "From", "To", "Quantity", "Unit cost", "Value"],
-        "inventory" => ["Item ID", "Item", "Barcode", "Default supplier", "Quantity", "Cost price", "Stock value"],
+        "sales" => ["Sale ID", "Receipt", "Customer", "Date", "Sales", "Paid", "Due", "Cost", "Profit"],
+        "items" => ["Item ID", "Item", "Category", "Supplier", "Barcode", "Unit", "Net quantity", "Average cost", "Cost", "Subtotal", "Discount", "Sales", "Profit"],
+        "receiving" => ["ID", "Type", "Date", "Item", "Barcode", "From", "To", "Quantity", "Unit cost", "Value"],
+        "inventory" => ["Item ID", "Item", "Category", "Barcode", "Default supplier", "Quantity", "Average cost", "Stock value"],
         _ => []
     };
 
@@ -123,7 +160,7 @@
     public string? Search { get; set; }
 
     [Parameter]
-    public string SearchHint { get; set; } = "Reference, ID or name";
+    public string SearchHint { get; set; } = "Reference, ID, supplier, category or name";
 
     [Parameter]
     public string Sort { get; set; } = "date-desc";
@@ -138,13 +175,28 @@
     public int? LocationId { get; set; }
 
     [Parameter]
+    public bool ShowSupplier { get; set; }
+
+    [Parameter]
     public int? SupplierId { get; set; }
+
+    [Parameter]
+    public bool ShowCategory { get; set; }
+
+    [Parameter]
+    public int? CategoryId { get; set; }
 
     [Parameter]
     public int PageSize { get; set; } = 30;
 
     [Parameter]
     public IReadOnlyList<Lookup> Locations { get; set; } = [];
+
+    [Parameter]
+    public IReadOnlyList<Lookup> Suppliers { get; set; } = [];
+
+    [Parameter]
+    public IReadOnlyList<Lookup> Categories { get; set; } = [];
 
     private static readonly Dictionary<string, string> Presets = new()
     {
@@ -156,7 +208,14 @@
         ["year"] = "This year"
     };
 
+    private bool HasActiveSearchOrFilters => !string.IsNullOrWhiteSpace(Search) || LocationId is not null || SupplierId is not null || CategoryId is not null;
+
+    private string ResetLink => ReportLinks.Create(Path, Period, Range?.Start, Range?.End,
+        search: null, sort: Sort, pageSize: QueryPagination.Size(PageSize));
+
     private string Link(string period) => ReportLinks.Create(Path, period, Range?.Start, Range?.End,
-        Search, Sort, locationId: LocationId, pageSize: QueryPagination.Size(PageSize));
-    private string DayLink(DateOnly date) => ReportLinks.Create(Path, "custom", date, date, Search, Sort, locationId: LocationId);
+        Search, Sort, locationId: LocationId, pageSize: QueryPagination.Size(PageSize),
+        supplierId: SupplierId, categoryId: CategoryId);
+    private string DayLink(DateOnly date) => ReportLinks.Create(Path, "custom", date, date, Search, Sort,
+        locationId: LocationId, supplierId: SupplierId, categoryId: CategoryId);
 }

@@ -16,7 +16,7 @@ public static class ReportEndpoints
     }
 
     public static async Task<IResult> ExportAsync(string kind, string? period, DateOnly? start, DateOnly? end,
-        int? locationId, int? supplierId, string? search, string? sort, HttpContext context, ReportService reports,
+        int? locationId, int? supplierId, int? categoryId, string? search, string? sort, HttpContext context, ReportService reports,
         ReceivingReportService receiving, InventoryService inventory, SupplierService suppliers,
         InventoryValuation valuation,
         string[]? columns = null)
@@ -29,8 +29,9 @@ public static class ReportEndpoints
         if (kind == "products")
         {
             var result = await inventory.ListAsync(context.User, search, ct: context.RequestAborted,
-                locationId: locationId, pageSize: limit + 1, sort: "id");
-            count = await inventory.CountAsync(context.User, search, context.RequestAborted);
+                locationId: locationId, pageSize: limit + 1, sort: "id", categoryId: categoryId, supplierId: supplierId);
+            count = await inventory.CountAsync(context.User, search, context.RequestAborted,
+                locationId: locationId, categoryId: categoryId, supplierId: supplierId);
             rows.Add(["Item ID", "Item", "Category", "Supplier", "Barcode", "Unit", "Stock", "Selling price", "Average cost", "Stock value"]);
             rows.AddRange(result.Select(item => new[] { Number(item.Id), item.Name, item.Category ?? "", item.Supplier,
                 item.Barcode ?? "", item.Unit, Number(item.Stock), Number(item.Price), item.Cost is not null ? Number(item.Cost.Value) : "",
@@ -48,17 +49,18 @@ public static class ReportEndpoints
         else if (kind == "inventory")
         {
             var data = await valuation.ReadAsync(context.User, supplierId, locationId, search, 1,
-                context.RequestAborted, sort, limit + 1);
+                context.RequestAborted, sort, limit + 1, categoryId);
             count = data.Count;
-            rows.Add(["Item ID", "Item", "Barcode", "Default supplier", "Quantity", "Average cost", "Stock value"]);
-            rows.AddRange(data.Rows.Select(item => new[] { Number(item.Id), item.Name, item.Barcode ?? "", item.Supplier,
+            rows.Add(["Item ID", "Item", "Category", "Barcode", "Default supplier", "Quantity", "Average cost", "Stock value"]);
+            rows.AddRange(data.Rows.Select(item => new[] { Number(item.Id), item.Name, item.Category ?? "", item.Barcode ?? "", item.Supplier,
                 Number(item.Quantity), Number(item.UnitCost), Number(item.Value) }));
-            rows.Add(["TOTAL", "", "", "", "", "", Number(data.TotalValue)]);
+            rows.Add(["TOTAL", "", "", "", "", "", "", Number(data.TotalValue)]);
         }
         else if (kind == "sales")
         {
             var data = await reports.ReadAsync(context.User, true, period, start, end,
-                ct: context.RequestAborted, search: search, sort: sort, locationId: locationId, pageSize: limit);
+                ct: context.RequestAborted, search: search, sort: sort, locationId: locationId, pageSize: limit,
+                supplierId: supplierId, categoryId: categoryId);
             range = data.Range;
             count = data.Count;
             rows.Add(data.CanViewCosts
@@ -75,19 +77,21 @@ public static class ReportEndpoints
         else if (kind == "items")
         {
             var data = await reports.ProductsAsync(context.User, period, start, end,
-                ct: context.RequestAborted, search: search, sort: sort, locationId: locationId, pageSize: limit);
+                ct: context.RequestAborted, search: search, sort: sort, locationId: locationId, pageSize: limit,
+                supplierId: supplierId, categoryId: categoryId);
             range = data.Range;
             count = data.Count;
-            rows.Add(["Item ID", "Item", "Barcode", "Unit", "Net quantity", "Average cost", "Cost", "Subtotal", "Discount", "Sales", "Profit"]);
-            rows.AddRange(data.Rows.Select(row => new[] { Number(row.ProductId), row.Name, row.Barcode, row.Unit,
+            rows.Add(["Item ID", "Item", "Category", "Supplier", "Barcode", "Unit", "Net quantity", "Average cost", "Cost", "Subtotal", "Discount", "Sales", "Profit"]);
+            rows.AddRange(data.Rows.Select(row => new[] { Number(row.ProductId), row.Name, row.Category ?? "", row.Supplier ?? "", row.Barcode, row.Unit,
                 Number(row.Quantity), row.AverageCost is not null ? Number(row.AverageCost.Value) : "", Number(row.Cost), Number(row.Subtotal),
                 Number(row.Discount), Number(row.Total), Number(row.Profit) }));
-            rows.Add(["TOTAL", "", "", "", "", "", Number(data.Cost), Number(data.Subtotal), Number(data.Discount), Number(data.Total), Number(data.Profit)]);
+            rows.Add(["TOTAL", "", "", "", "", "", "", "", Number(data.Cost), Number(data.Subtotal), Number(data.Discount), Number(data.Total), Number(data.Profit)]);
         }
         else if (kind == "receiving")
         {
             var data = await receiving.ReadAsync(context.User, period, start, end,
-                locationId, ct: context.RequestAborted, search: search, sort: sort, pageSize: limit);
+                locationId, ct: context.RequestAborted, search: search, sort: sort, pageSize: limit,
+                supplierId: supplierId, categoryId: categoryId);
             range = data.Range;
             count = data.Count;
             rows.Add(["ID", "Type", "Date", "Item", "Barcode", "From", "To", "Quantity", "Unit cost", "Value"]);
@@ -114,16 +118,17 @@ public static class ReportEndpoints
         else if (kind == "stock-loss")
         {
             var data = await reports.StockLossReportAsync(context.User, period, start, end,
-                locationId, search: search, page: 1, pageSize: limit, ct: context.RequestAborted);
+                locationId, search: search, page: 1, pageSize: limit, ct: context.RequestAborted,
+                supplierId: supplierId, categoryId: categoryId);
             range = data.Range;
             count = data.Rows.Count;
-            rows.Add(["Date", "Location", "Item ID", "Item", "Barcode", "Unit", "Reason", "Quantity Lost", "Unit Cost", "Total Financial Loss", "Notes"]);
+            rows.Add(["Date", "Location", "Item ID", "Item", "Category", "Supplier", "Barcode", "Unit", "Reason", "Quantity Lost", "Unit Cost", "Total Financial Loss", "Notes"]);
             rows.AddRange(data.Rows.Select(row => new[] {
                 userTime.Format(row.OccurredAt, "yyyy-MM-dd HH:mm:ss zzz"), row.LocationName, Number(row.ProductId), row.ProductName,
-                row.Barcode ?? "", row.Unit, row.Reason, Number(row.Quantity), Number(row.UnitCost),
+                row.Category ?? "", row.Supplier ?? "", row.Barcode ?? "", row.Unit, row.Reason, Number(row.Quantity), Number(row.UnitCost),
                 Number(row.TotalLoss), row.Notes ?? ""
             }));
-            rows.Add(["TOTAL", "", "", "", "", "", "", Number(data.TotalQuantity), "", Number(data.TotalFinancialLoss), ""]);
+            rows.Add(["TOTAL", "", "", "", "", "", "", "", "", Number(data.TotalQuantity), "", Number(data.TotalFinancialLoss), ""]);
         }
         else if (kind == "categories")
         {
@@ -131,7 +136,7 @@ public static class ReportEndpoints
             var config = context.RequestServices.GetRequiredService<IConfiguration>();
             var zone = AccountingCalendar.Zone(config);
             range = ReportService.ResolveRange(period, start, end, zone, DateTimeOffset.UtcNow);
-            var data = await analytics.GetCategoryPerformanceAsync(context.User, range.Start, range.End, locationId, context.RequestAborted);
+            var data = await analytics.GetCategoryPerformanceAsync(context.User, range.Start, range.End, locationId, context.RequestAborted, supplierId, search);
             count = data.Categories.Count;
             rows.Add(["Category ID", "Category Name", "Products Sold", "Units Sold", "Total Revenue", "Total Cost", "Gross Profit", "Margin %", "Revenue Share %", "Top Product"]);
             rows.AddRange(data.Categories.Select(c => new[] {
@@ -162,7 +167,7 @@ public static class ReportEndpoints
             var config = context.RequestServices.GetRequiredService<IConfiguration>();
             var zone = AccountingCalendar.Zone(config);
             range = ReportService.ResolveRange(period, start, end, zone, DateTimeOffset.UtcNow);
-            var data = await analytics.GetSupplierSalesPerformanceAsync(context.User, range.Start, range.End, locationId, context.RequestAborted);
+            var data = await analytics.GetSupplierSalesPerformanceAsync(context.User, range.Start, range.End, locationId, context.RequestAborted, categoryId, search);
             count = data.Suppliers.Count;
             rows.Add(["Supplier ID", "Supplier Name", "Distinct Items Sold", "Units Sold", "Total Revenue", "Total Cost", "Gross Profit", "Margin %", "Stock Units", "Stock Value"]);
             rows.AddRange(data.Suppliers.Select(s => new[] {
@@ -191,8 +196,8 @@ public static class ReportEndpoints
         {
             var analytics = context.RequestServices.GetRequiredService<AnalyticsService>();
             int threshold = int.TryParse(context.Request.Query["daysThreshold"], out var t) ? t : 60;
-            int? catId = int.TryParse(context.Request.Query["categoryId"], out var cid) ? cid : null;
-            var data = await analytics.GetInventoryVelocityAsync(context.User, threshold, locationId, catId, context.RequestAborted);
+            int? catId = categoryId ?? (int.TryParse(context.Request.Query["categoryId"], out var cid) ? cid : null);
+            var data = await analytics.GetInventoryVelocityAsync(context.User, threshold, locationId, catId, context.RequestAborted, supplierId, search);
             count = data.Items.Count;
             rows.Add(["Product ID", "Product Name", "Barcode", "Category", "Supplier", "Stock Qty", "Cost Price", "Selling Price", "Tied-Up Capital", "Last Sold Date", "Days Since Last Sale", "Units Sold in Period", "Velocity Tier"]);
             rows.AddRange(data.Items.Select(item => new[] {
@@ -225,15 +230,18 @@ public static class ReportEndpoints
             range = ReportService.ResolveRange(period, start, end, zone, DateTimeOffset.UtcNow);
             var mode = context.Request.Query["mode"].ToString();
             if (string.IsNullOrEmpty(mode)) mode = "ai";
-            var data = await analytics.GetMarginMatrixAsync(context.User, range.Start, range.End, locationId, mode, context.RequestAborted);
-            var quadrant = search;
-            var filtered = string.IsNullOrEmpty(quadrant) ? data.Items : data.Items.Where(i => i.Quadrant.ToString().Equals(quadrant, StringComparison.OrdinalIgnoreCase)).ToList();
+            var quadrant = context.Request.Query["quadrant"].ToString();
+            var data = await analytics.GetMarginMatrixAsync(context.User, range.Start, range.End, locationId, mode, context.RequestAborted, categoryId, supplierId, search);
+            var filtered = string.IsNullOrEmpty(quadrant)
+                ? data.Items
+                : data.Items.Where(i => i.Quadrant.ToString().Equals(quadrant, StringComparison.OrdinalIgnoreCase)).ToList();
             count = filtered.Count;
-            rows.Add(["Product ID", "Product Name", "Category", "Units Sold", "Total Revenue", "Total Cost", "Gross Profit", "Margin %", "Quadrant", "Forecast Units", "Forecast Margin %", "Trend Status"]);
+            rows.Add(["Product ID", "Product Name", "Category", "Supplier", "Units Sold", "Total Revenue", "Total Cost", "Gross Profit", "Margin %", "Quadrant", "Forecast Units", "Forecast Margin %", "Trend Status"]);
             rows.AddRange(filtered.Select(item => new[] {
                 Number(item.ProductId),
                 item.ProductName,
                 item.CategoryName,
+                item.SupplierName ?? "",
                 Number(item.UnitsSold),
                 Number(item.TotalRevenue),
                 Number(item.TotalCost),
@@ -244,7 +252,7 @@ public static class ReportEndpoints
                 Number(item.ForecastMarginPercent),
                 item.TrendStatus.ToString()
             }));
-            rows.Add(["TOTAL", $"{filtered.Count} products", "",
+            rows.Add(["TOTAL", $"{filtered.Count} products", "", "",
                 Number(filtered.Sum(i => i.UnitsSold)),
                 Number(filtered.Sum(i => i.TotalRevenue)),
                 Number(filtered.Sum(i => i.TotalCost)),
@@ -255,7 +263,7 @@ public static class ReportEndpoints
         else if (kind == "expenses")
         {
             var expenseReportService = context.RequestServices.GetRequiredService<ExpenseReportService>();
-            var catId = int.TryParse(context.Request.Query["categoryId"], out var cid) ? (int?)cid : null;
+            var catId = categoryId ?? (int.TryParse(context.Request.Query["categoryId"], out var cid) ? (int?)cid : null);
             var expenseCsv = await expenseReportService.ExportCsvAsync(context.User, period, start, end, locationId, catId, search, context.RequestAborted);
             return Results.File(Encoding.UTF8.GetPreamble().Concat(Encoding.UTF8.GetBytes(expenseCsv)).ToArray(),
                 "text/csv; charset=utf-8", $"expense-report-{period ?? "custom"}-{DateTime.UtcNow:yyyyMMddHHmmss}.csv");
@@ -264,7 +272,36 @@ public static class ReportEndpoints
         {
             var intelligence = context.RequestServices.GetRequiredService<StockIntelligenceService>();
             var data = await intelligence.GetStockIntelligenceAsync(context.User, locationId, false, context.RequestAborted);
-            count = data.Items.Count;
+            var catName = categoryId.HasValue ? data.Categories.FirstOrDefault(c => c.Id == categoryId.Value)?.Name : null;
+            var supName = supplierId.HasValue ? data.Suppliers.FirstOrDefault(s => s.Id == supplierId.Value)?.Name : null;
+            var tokens = ReportSearch.Parse(search);
+            var filteredItems = data.Items
+                .Where(i => (catName is null || string.Equals(i.CategoryName, catName, StringComparison.OrdinalIgnoreCase))
+                    && (supName is null || string.Equals(i.SupplierName, supName, StringComparison.OrdinalIgnoreCase)))
+                .Where(i =>
+                {
+                    foreach (var token in tokens)
+                    {
+                        var id = ReportSearch.TryParseId(token.Value);
+                        var matched = token.Field switch
+                        {
+                            "id" => i.ProductId == id,
+                            "supplier" => ReportSearch.Contains(i.SupplierName, token.Value),
+                            "category" => ReportSearch.Contains(i.CategoryName, token.Value),
+                            "barcode" => ReportSearch.Contains(i.Barcode, token.Value),
+                            "product" => ReportSearch.Contains(i.ProductName, token.Value),
+                            _ => i.ProductId == id
+                                || ReportSearch.Contains(i.ProductName, token.Value)
+                                || ReportSearch.Contains(i.Barcode, token.Value)
+                                || ReportSearch.Contains(i.CategoryName, token.Value)
+                                || ReportSearch.Contains(i.SupplierName, token.Value)
+                        };
+                        if (!matched) return false;
+                    }
+                    return true;
+                })
+                .ToList();
+            count = filteredItems.Count;
             rows.Add([
                 "Product ID", "Product Name", "Barcode", "Category", "Supplier",
                 "Current Stock", "Cost Price", "Realized Selling Price", "Realized Margin %",
@@ -273,7 +310,7 @@ public static class ReportEndpoints
                 "GMROI", "Profit Per Tk Invested", "Role Segment", "Reorder Urgency",
                 "Recommended Order Qty", "Estimated Order Cost", "Expected Profit Gain", "Is Dead Stock"
             ]);
-            rows.AddRange(data.Items.Take(limit).Select(i => new[]
+            rows.AddRange(filteredItems.Take(limit).Select(i => new[]
             {
                 Number(i.ProductId), i.ProductName, i.Barcode ?? "", i.CategoryName, i.SupplierName,
                 Number(i.CurrentStock), Number(i.CostPrice), Number(i.RealizedAvgPrice), Number(i.RealizedMarginPercent),

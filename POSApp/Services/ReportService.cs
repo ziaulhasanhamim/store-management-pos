@@ -35,7 +35,8 @@ public sealed partial class ReportService(IServiceScopeFactory scopes, IConfigur
     }
 
     public async Task<ReportPage> ReadAsync(ClaimsPrincipal actor, bool sales, string? period, DateOnly? start, DateOnly? end,
-        int page = 1, CancellationToken ct = default, string? search = null, string? sort = null, int? locationId = null, int pageSize = 30)
+        int page = 1, CancellationToken ct = default, string? search = null, string? sort = null, int? locationId = null, int pageSize = 30,
+        int? supplierId = null, int? categoryId = null)
     {
         return await StoreOperation.RunAsync<ReportPage>(async () =>
         {
@@ -46,20 +47,65 @@ public sealed partial class ReportService(IServiceScopeFactory scopes, IConfigur
             var actorId = await StoreAccess.RequireAsync(db, actor, sales ? AppRoles.SalesAssociate : AppRoles.InventoryManager, ct);
             var canViewCosts = await CanViewCostsAsync(db, actorId, ct);
             var locations = await LocationsAsync(db, locationId, ct);
-            var term = (search ?? "").Trim().ToLowerInvariant();
-            var normalizedTerm = NameNormalization.Normalize(term);
-            var numericId = int.TryParse(term.TrimStart('#'), out var parsed) ? parsed : -1;
+            var suppliers = await SuppliersAsync(db, supplierId, ct);
+            var categories = await CategoriesAsync(db, categoryId, ct);
+            var tokens = ReportSearch.Parse(search);
             IQueryable<ReportQueryRow> rows;
             IQueryable<Sale>? saleQuery = null;
             if (sales)
             {
                 saleQuery = db.Sales.AsNoTracking().Where(sale => !sale.IsDeleted && sale.Status == SaleStatus.Completed
                     && sale.SoldAt >= range.FromUtc && sale.SoldAt < range.ToUtc && (canViewCosts || sale.CashierId == actorId)
-                    && (locationId == null || sale.StockLocationId == locationId));
-                if (term.Length > 0)
+                    && (locationId == null || sale.StockLocationId == locationId)
+                    && (supplierId == null || sale.Items.Any(i => i.Product != null && i.Product.SupplierId == supplierId))
+                    && (categoryId == null || sale.Items.Any(i => i.Product != null && i.Product.CategoryId == categoryId)));
+                foreach (var token in tokens)
                 {
-                    saleQuery = saleQuery.Where(sale => sale.Id == numericId || sale.ReceiptNumber.ToLower().Contains(term)
-                        || (sale.Customer == null ? "walk-in" : sale.Customer.NormalizedName).Contains(normalizedTerm));
+                    var termLower = token.Value.ToLowerInvariant();
+                    var termUpper = NameNormalization.Normalize(token.Value);
+                    var numericId = ReportSearch.TryParseId(token.Value);
+                    var methods = ReportSearch.MatchPaymentMethods(token.Value);
+                    saleQuery = token.Field switch
+                    {
+                        "id" => saleQuery.Where(sale => sale.Id == numericId || sale.Items.Any(i => i.ProductId == numericId)),
+                        "reference" => saleQuery.Where(sale => sale.ReceiptNumber.ToLower().Contains(termLower)
+                            || sale.Payments.Any(p => !p.IsVoided && p.Reference != null && p.Reference.ToLower().Contains(termLower))),
+                        "customer" => saleQuery.Where(sale => sale.Customer == null
+                            ? "walk-in".Contains(termLower)
+                            : (sale.Customer.NormalizedName.Contains(termUpper)
+                                || (sale.Customer.Phone != null && sale.Customer.Phone.ToLower().Contains(termLower)))),
+                        "supplier" => saleQuery.Where(sale => sale.Items.Any(i => i.Product != null && i.Product.Supplier != null
+                            && i.Product.Supplier.NormalizedName.Contains(termUpper))),
+                        "category" => saleQuery.Where(sale => sale.Items.Any(i => i.Product != null && i.Product.Category != null
+                            && i.Product.Category.NormalizedName.Contains(termUpper))),
+                        "product" => saleQuery.Where(sale => sale.Items.Any(i => i.ProductName.ToLower().Contains(termLower)
+                            || (i.Product != null && i.Product.NormalizedName.Contains(termUpper)))),
+                        "barcode" => saleQuery.Where(sale => sale.Items.Any(i => i.ProductSku.ToLower().Contains(termLower)
+                            || (i.Product != null && i.Product.Barcode != null && i.Product.Barcode.ToLower().Contains(termLower)))),
+                        "location" => saleQuery.Where(sale => sale.StockLocation != null && sale.StockLocation.NormalizedName.Contains(termUpper)),
+                        "cashier" => saleQuery.Where(sale => sale.Cashier != null && sale.Cashier.UserName != null
+                            && sale.Cashier.UserName.ToLower().Contains(termLower)),
+                        "notes" => saleQuery.Where(sale => sale.Notes != null && sale.Notes.ToLower().Contains(termLower)),
+                        "method" => saleQuery.Where(sale => sale.Payments.Any(p => !p.IsVoided && methods.Contains(p.Method))),
+                        _ => saleQuery.Where(sale => sale.Id == numericId
+                            || sale.ReceiptNumber.ToLower().Contains(termLower)
+                            || (sale.Customer == null
+                                ? "walk-in".Contains(termLower)
+                                : (sale.Customer.NormalizedName.Contains(termUpper)
+                                    || (sale.Customer.Phone != null && sale.Customer.Phone.ToLower().Contains(termLower))))
+                            || (sale.Cashier != null && sale.Cashier.UserName != null && sale.Cashier.UserName.ToLower().Contains(termLower))
+                            || (sale.StockLocation != null && sale.StockLocation.NormalizedName.Contains(termUpper))
+                            || (sale.Notes != null && sale.Notes.ToLower().Contains(termLower))
+                            || sale.Payments.Any(p => !p.IsVoided && (methods.Contains(p.Method)
+                                || (p.Reference != null && p.Reference.ToLower().Contains(termLower))))
+                            || sale.Items.Any(i => i.ProductId == numericId
+                                || i.ProductName.ToLower().Contains(termLower)
+                                || i.ProductSku.ToLower().Contains(termLower)
+                                || (i.Product != null && (i.Product.NormalizedName.Contains(termUpper)
+                                    || (i.Product.Barcode != null && i.Product.Barcode.ToLower().Contains(termLower))
+                                    || (i.Product.Supplier != null && i.Product.Supplier.NormalizedName.Contains(termUpper))
+                                    || (i.Product.Category != null && i.Product.Category.NormalizedName.Contains(termUpper))))))
+                    };
                 }
                 rows = saleQuery.Select(sale => new ReportQueryRow
                 {
@@ -76,12 +122,35 @@ public sealed partial class ReportService(IServiceScopeFactory scopes, IConfigur
             {
                 var purchases = db.Purchases.AsNoTracking().Where(purchase => !purchase.IsDeleted && purchase.Status == PurchaseStatus.Received
                     && purchase.ReceivedAt >= range.FromUtc && purchase.ReceivedAt < range.ToUtc
-                    && (locationId == null || purchase.StockLocationId == locationId));
-                if (term.Length > 0)
+                    && (locationId == null || purchase.StockLocationId == locationId)
+                    && (supplierId == null || purchase.SupplierId == supplierId)
+                    && (categoryId == null || purchase.Items.Any(i => i.Product != null && i.Product.CategoryId == categoryId)));
+                foreach (var token in tokens)
                 {
-                    purchases = purchases.Where(purchase => purchase.Id == numericId || purchase.PurchaseNumber.ToLower().Contains(term)
-                        || purchase.Supplier!.NormalizedName.Contains(normalizedTerm)
-                        || purchase.SupplierInvoiceNumber != null && purchase.SupplierInvoiceNumber.ToLower().Contains(term));
+                    var termLower = token.Value.ToLowerInvariant();
+                    var termUpper = NameNormalization.Normalize(token.Value);
+                    var numericId = ReportSearch.TryParseId(token.Value);
+                    purchases = token.Field switch
+                    {
+                        "id" => purchases.Where(purchase => purchase.Id == numericId),
+                        "supplier" => purchases.Where(purchase => purchase.Supplier!.NormalizedName.Contains(termUpper)),
+                        "category" => purchases.Where(purchase => purchase.Items.Any(i => i.Product != null && i.Product.Category != null
+                            && i.Product.Category.NormalizedName.Contains(termUpper))),
+                        "product" or "barcode" => purchases.Where(purchase => purchase.Items.Any(i => i.ProductName.ToLower().Contains(termLower)
+                            || i.ProductSku.ToLower().Contains(termLower)
+                            || (i.Product != null && (i.Product.NormalizedName.Contains(termUpper)
+                                || (i.Product.Barcode != null && i.Product.Barcode.ToLower().Contains(termLower)))))),
+                        "reference" => purchases.Where(purchase => purchase.PurchaseNumber.ToLower().Contains(termLower)
+                            || (purchase.SupplierInvoiceNumber != null && purchase.SupplierInvoiceNumber.ToLower().Contains(termLower))),
+                        "notes" => purchases.Where(purchase => purchase.Notes != null && purchase.Notes.ToLower().Contains(termLower)),
+                        _ => purchases.Where(purchase => purchase.Id == numericId || purchase.PurchaseNumber.ToLower().Contains(termLower)
+                            || purchase.Supplier!.NormalizedName.Contains(termUpper)
+                            || (purchase.SupplierInvoiceNumber != null && purchase.SupplierInvoiceNumber.ToLower().Contains(termLower))
+                            || (purchase.Notes != null && purchase.Notes.ToLower().Contains(termLower))
+                            || purchase.Items.Any(i => i.ProductName.ToLower().Contains(termLower)
+                                || i.ProductSku.ToLower().Contains(termLower)
+                                || (i.Product != null && i.Product.Category != null && i.Product.Category.NormalizedName.Contains(termUpper))))
+                    };
                 }
                 rows = purchases.Select(purchase => new ReportQueryRow
                 {
@@ -158,7 +227,9 @@ public sealed partial class ReportService(IServiceScopeFactory scopes, IConfigur
             {
                 CanViewCosts = canViewCosts,
                 Cost = cost,
-                Locations = locations
+                Locations = locations,
+                Suppliers = suppliers,
+                Categories = categories
             };
         }, ct);
     }
@@ -179,7 +250,8 @@ public sealed partial class ReportService(IServiceScopeFactory scopes, IConfigur
 
     public async Task<StockLossReportPage> StockLossReportAsync(
         ClaimsPrincipal actor, string? period, DateOnly? start, DateOnly? end,
-        int? locationId = null, string? search = null, int page = 1, int pageSize = 50, CancellationToken ct = default)
+        int? locationId = null, string? search = null, int page = 1, int pageSize = 50, CancellationToken ct = default,
+        int? supplierId = null, int? categoryId = null)
     {
         return await StoreOperation.RunAsync<StockLossReportPage>(async () =>
         {
@@ -188,20 +260,46 @@ public sealed partial class ReportService(IServiceScopeFactory scopes, IConfigur
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
             await StoreAccess.RequireAsync(db, actor, AppPolicies.ManageInventory, ct);
             var locations = await LocationsAsync(db, locationId, ct);
-
-            var term = (search ?? "").Trim().ToLowerInvariant();
+            var suppliers = await SuppliersAsync(db, supplierId, ct);
+            var categories = await CategoriesAsync(db, categoryId, ct);
 
             var movementsQuery = db.InventoryMovements.AsNoTracking()
                 .Where(m => m.Quantity < 0
                     && (m.StockTakeItemId != null || m.StockAdjustmentItemId != null || m.Type == InventoryMovementType.Adjustment)
                     && m.OccurredAt >= range.FromUtc && m.OccurredAt < range.ToUtc
-                    && (locationId == null || m.StockLocationId == locationId.Value));
+                    && (locationId == null || m.StockLocationId == locationId.Value)
+                    && (supplierId == null || (m.Product != null && m.Product.SupplierId == supplierId.Value))
+                    && (categoryId == null || (m.Product != null && m.Product.CategoryId == categoryId.Value)));
 
-            if (!string.IsNullOrWhiteSpace(term))
+            foreach (var token in ReportSearch.Parse(search))
             {
-                movementsQuery = movementsQuery.Where(m =>
-                    (m.Product != null && (m.Product.Name.ToLower().Contains(term) || (m.Product.Barcode != null && m.Product.Barcode.Contains(term))))
-                    || (m.Notes != null && m.Notes.ToLower().Contains(term)));
+                var termLower = token.Value.ToLowerInvariant();
+                var termUpper = NameNormalization.Normalize(token.Value);
+                var productId = ReportSearch.TryParseId(token.Value);
+                movementsQuery = token.Field switch
+                {
+                    "id" => movementsQuery.Where(m => m.ProductId == productId),
+                    "supplier" => movementsQuery.Where(m => m.Product != null && m.Product.Supplier != null
+                        && m.Product.Supplier.NormalizedName.Contains(termUpper)),
+                    "category" => movementsQuery.Where(m => m.Product != null && m.Product.Category != null
+                        && m.Product.Category.NormalizedName.Contains(termUpper)),
+                    "barcode" => movementsQuery.Where(m => m.Product != null && m.Product.Barcode != null
+                        && m.Product.Barcode.ToLower().Contains(termLower)),
+                    "product" => movementsQuery.Where(m => m.Product != null
+                        && (m.Product.NormalizedName.Contains(termUpper) || m.Product.Name.ToLower().Contains(termLower))),
+                    "location" => movementsQuery.Where(m => m.StockLocation != null
+                        && m.StockLocation.NormalizedName.Contains(termUpper)),
+                    "notes" => movementsQuery.Where(m => m.Notes != null && m.Notes.ToLower().Contains(termLower)),
+                    _ => movementsQuery.Where(m =>
+                        m.ProductId == productId
+                        || (m.Product != null && (m.Product.NormalizedName.Contains(termUpper)
+                            || m.Product.Name.ToLower().Contains(termLower)
+                            || (m.Product.Barcode != null && m.Product.Barcode.ToLower().Contains(termLower))
+                            || (m.Product.Supplier != null && m.Product.Supplier.NormalizedName.Contains(termUpper))
+                            || (m.Product.Category != null && m.Product.Category.NormalizedName.Contains(termUpper))))
+                        || (m.StockLocation != null && m.StockLocation.NormalizedName.Contains(termUpper))
+                        || (m.Notes != null && m.Notes.ToLower().Contains(termLower)))
+                };
             }
 
             var totalQuantity = await movementsQuery.SumAsync(m => (decimal?)-m.Quantity, ct) ?? 0m;
@@ -217,6 +315,8 @@ public sealed partial class ReportService(IServiceScopeFactory scopes, IConfigur
                     ProductName = m.Product != null ? m.Product.Name : "Unknown Item",
                     Barcode = m.Product != null ? m.Product.Barcode : null,
                     Unit = m.Product != null ? m.Product.Unit : "pcs",
+                    CategoryName = m.Product != null && m.Product.Category != null ? m.Product.Category.Name : null,
+                    SupplierName = m.Product != null && m.Product.Supplier != null ? m.Product.Supplier.Name : null,
                     m.Quantity,
                     m.UnitCost,
                     m.Notes,
@@ -247,7 +347,11 @@ public sealed partial class ReportService(IServiceScopeFactory scopes, IConfigur
                     -r.Quantity,
                     r.UnitCost,
                     decimal.Round(-r.Quantity * r.UnitCost, 2, MidpointRounding.AwayFromZero),
-                    r.Notes))
+                    r.Notes)
+                {
+                    Category = r.CategoryName,
+                    Supplier = r.SupplierName
+                })
                 .ToList();
 
             return new StockLossReportPage(
@@ -259,6 +363,8 @@ public sealed partial class ReportService(IServiceScopeFactory scopes, IConfigur
                 current)
             {
                 Locations = locations,
+                Suppliers = suppliers,
+                Categories = categories,
                 Pagination = new PageInfo(current, limit, totalCount)
             };
         }, ct);
@@ -286,6 +392,20 @@ public sealed partial class ReportService(IServiceScopeFactory scopes, IConfigur
         }
         return locations;
     }
+
+    private static async Task<IReadOnlyList<Lookup>> SuppliersAsync(AppDbContext db, int? supplierId, CancellationToken ct) =>
+        await db.Suppliers.AsNoTracking().TagWith("Reports.Suppliers")
+            .Where(s => !s.IsDeleted || s.Id == supplierId)
+            .OrderBy(s => s.Name)
+            .Select(s => new Lookup(s.Id, s.Name))
+            .ToArrayAsync(ct);
+
+    private static async Task<IReadOnlyList<Lookup>> CategoriesAsync(AppDbContext db, int? categoryId, CancellationToken ct) =>
+        await db.Categories.AsNoTracking().TagWith("Reports.Categories")
+            .Where(c => !c.IsDeleted || c.Id == categoryId)
+            .OrderBy(c => c.Name)
+            .Select(c => new Lookup(c.Id, c.Name))
+            .ToArrayAsync(ct);
 
     private sealed class ReportQueryRow
     {

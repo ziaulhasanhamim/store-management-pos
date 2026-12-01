@@ -84,7 +84,7 @@ else
             </div>
         }
 
-        <form method="get" action="/reports/margin-matrix" class="grid items-end gap-3 sm:grid-cols-2 xl:grid-cols-4" data-enhance data-auto-search="false">
+        <form method="get" action="/reports/margin-matrix" class="grid items-end gap-3 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-6" data-enhance data-auto-search="false">
             <input type="hidden" name="period" value="custom" />
             <input type="hidden" name="quadrant" value="@QuadrantFilter" />
             <input type="hidden" name="mode" value="@Mode" />
@@ -105,11 +105,42 @@ else
                 </select>
             </div>
 
-            <div class="flex items-end">
-                <button type="submit" class="btn-primary w-full py-2 px-4">
+            <div>
+                <label class="field-label" for="filter-category">Category</label>
+                <select id="filter-category" name="categoryId" class="field">
+                    <option value="">All categories</option>
+                    @foreach (var cat in Data.Categories)
+                    {
+                        <option value="@cat.Id" selected="@(CategoryId == cat.Id)">@cat.Name</option>
+                    }
+                </select>
+            </div>
+
+            <div>
+                <label class="field-label" for="filter-supplier">Supplier</label>
+                <select id="filter-supplier" name="supplierId" class="field">
+                    <option value="">All suppliers</option>
+                    @foreach (var sup in Data.Suppliers)
+                    {
+                        <option value="@sup.Id" selected="@(SupplierId == sup.Id)">@sup.Name</option>
+                    }
+                </select>
+            </div>
+
+            <div>
+                <label class="field-label" for="filter-search">Search</label>
+                <input id="filter-search" name="search" class="field" value="@Search" placeholder="Product, category, supplier, barcode or ID" maxlength="200" autocomplete="off" />
+            </div>
+
+            <div class="flex items-end gap-2 sm:col-span-2 lg:col-span-4 xl:col-span-6 xl:justify-end">
+                <button type="submit" class="btn-primary py-2 px-5">
                     <Icon Name="search" Class="size-4 mr-1" />
                     Analyze matrix
                 </button>
+                @if (LocationId.HasValue || CategoryId.HasValue || SupplierId.HasValue || !string.IsNullOrWhiteSpace(Search) || !string.IsNullOrWhiteSpace(QuadrantFilter))
+                {
+                    <a href="@PresetLink(Period, clearFilters: true)" class="btn-secondary py-2 px-4">Clear filters</a>
+                }
             </div>
         </form>
     </div>
@@ -322,6 +353,12 @@ else
                                 <a href="/items/@item.ProductId" class="font-semibold text-blue-700 hover:underline">
                                     @item.ProductName
                                 </a>
+                                @if (!string.IsNullOrWhiteSpace(item.SupplierName) || !string.IsNullOrWhiteSpace(item.Barcode))
+                                {
+                                    <span class="block text-[11px] font-mono text-slate-400">
+                                        @string.Join(" · ", new[] { item.SupplierName, item.Barcode }.Where(s => !string.IsNullOrWhiteSpace(s)))
+                                    </span>
+                                }
                             </td>
                             <td class="text-slate-600">@item.CategoryName</td>
                             <td class="text-right tabular-nums font-semibold text-slate-800">@item.UnitsSold.ToString("N0")</td>
@@ -450,6 +487,15 @@ else
     [SupplyParameterFromQuery]
     public int? LocationId { get; set; }
 
+    [SupplyParameterFromQuery]
+    public int? CategoryId { get; set; }
+
+    [SupplyParameterFromQuery]
+    public int? SupplierId { get; set; }
+
+    [SupplyParameterFromQuery]
+    public string? Search { get; set; }
+
     [SupplyParameterFromQuery(Name = "quadrant")]
     public string? QuadrantFilter { get; set; }
 
@@ -480,7 +526,7 @@ else
     ).ToList() ?? [];
 
     private string ExportCsvUrl =>
-        $"/api/reports/export/margin-matrix?period={Period}&start={EffectiveStart:yyyy-MM-dd}&end={EffectiveEnd:yyyy-MM-dd}&locationId={LocationId}&mode={Mode}&search={Uri.EscapeDataString(QuadrantFilter ?? "")}";
+        $"/api/reports/export/margin-matrix?period={Period}&start={EffectiveStart:yyyy-MM-dd}&end={EffectiveEnd:yyyy-MM-dd}&locationId={LocationId}&categoryId={CategoryId}&supplierId={SupplierId}&mode={Mode}&quadrant={Uri.EscapeDataString(QuadrantFilter ?? "")}&search={Uri.EscapeDataString(Search ?? "")}";
 
     protected override async Task OnInitializedAsync()
     {
@@ -495,7 +541,10 @@ else
                 range.End,
                 LocationId,
                 Mode,
-                HttpContext.RequestAborted);
+                HttpContext.RequestAborted,
+                CategoryId,
+                SupplierId,
+                Search);
         }
         catch (ValidationException ex)
         {
@@ -519,11 +568,17 @@ else
         }
     }
 
-    private string PresetLink(string preset)
+    private string PresetLink(string preset, bool clearFilters = false)
     {
         var query = new List<string> { $"period={preset}", $"mode={Mode}" };
-        if (LocationId.HasValue) query.Add($"locationId={LocationId.Value}");
-        if (!string.IsNullOrEmpty(QuadrantFilter)) query.Add($"quadrant={QuadrantFilter}");
+        if (!clearFilters)
+        {
+            if (LocationId.HasValue) query.Add($"locationId={LocationId.Value}");
+            if (CategoryId.HasValue) query.Add($"categoryId={CategoryId.Value}");
+            if (SupplierId.HasValue) query.Add($"supplierId={SupplierId.Value}");
+            if (!string.IsNullOrEmpty(QuadrantFilter)) query.Add($"quadrant={QuadrantFilter}");
+            if (!string.IsNullOrWhiteSpace(Search)) query.Add($"search={Uri.EscapeDataString(Search)}");
+        }
         return $"/reports/margin-matrix?{string.Join("&", query)}";
     }
 
@@ -533,7 +588,10 @@ else
         if (Start.HasValue) query.Add($"start={Start.Value:yyyy-MM-dd}");
         if (End.HasValue) query.Add($"end={End.Value:yyyy-MM-dd}");
         if (LocationId.HasValue) query.Add($"locationId={LocationId.Value}");
+        if (CategoryId.HasValue) query.Add($"categoryId={CategoryId.Value}");
+        if (SupplierId.HasValue) query.Add($"supplierId={SupplierId.Value}");
         if (!string.IsNullOrEmpty(quadrant)) query.Add($"quadrant={quadrant}");
+        if (!string.IsNullOrWhiteSpace(Search)) query.Add($"search={Uri.EscapeDataString(Search)}");
         return $"/reports/margin-matrix?{string.Join("&", query)}";
     }
 
@@ -543,7 +601,10 @@ else
         if (Start.HasValue) query.Add($"start={Start.Value:yyyy-MM-dd}");
         if (End.HasValue) query.Add($"end={End.Value:yyyy-MM-dd}");
         if (LocationId.HasValue) query.Add($"locationId={LocationId.Value}");
+        if (CategoryId.HasValue) query.Add($"categoryId={CategoryId.Value}");
+        if (SupplierId.HasValue) query.Add($"supplierId={SupplierId.Value}");
         if (!string.IsNullOrEmpty(QuadrantFilter)) query.Add($"quadrant={QuadrantFilter}");
+        if (!string.IsNullOrWhiteSpace(Search)) query.Add($"search={Uri.EscapeDataString(Search)}");
         return $"/reports/margin-matrix?{string.Join("&", query)}";
     }
 

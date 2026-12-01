@@ -28,6 +28,8 @@ public sealed record ReportPage(
     int Page)
 {
     public IReadOnlyList<Lookup> Locations { get; init; } = [];
+    public IReadOnlyList<Lookup> Suppliers { get; init; } = [];
+    public IReadOnlyList<Lookup> Categories { get; init; } = [];
     public bool CanViewCosts { get; init; }
     public decimal? Cost { get; init; }
     public decimal? Profit => Cost is not null ? Total - Cost.Value : null;
@@ -63,6 +65,8 @@ public sealed record SalesReportLine(int ProductId, string Name, string Barcode,
 public sealed record ProductSalesRow(int ProductId, string Name, string Barcode, string Unit,
     decimal Quantity, decimal Cost, decimal Subtotal, decimal Discount, decimal Total)
 {
+    public string? Category { get; init; }
+    public string? Supplier { get; init; }
     public decimal Profit => Total - Cost;
     public decimal? AverageCost => Quantity == 0 ? null : Cost / Quantity;
     public decimal? AveragePrice => Quantity == 0 ? null : Total / Quantity;
@@ -72,6 +76,8 @@ public sealed record ProductSalesReport(IReadOnlyList<ProductSalesRow> Rows, Rep
     int Count, int Page, decimal Cost, decimal Subtotal, decimal Discount, decimal Total)
 {
     public IReadOnlyList<Lookup> Locations { get; init; } = [];
+    public IReadOnlyList<Lookup> Suppliers { get; init; } = [];
+    public IReadOnlyList<Lookup> Categories { get; init; } = [];
     public decimal Profit => Total - Cost;
 }
 
@@ -88,7 +94,11 @@ public sealed record StockLossReportRow(
     decimal Quantity,
     decimal UnitCost,
     decimal TotalLoss,
-    string? Notes);
+    string? Notes)
+{
+    public string? Category { get; init; }
+    public string? Supplier { get; init; }
+}
 
 public sealed record StockLossReportPage(
     IReadOnlyList<StockLossReportRow> Rows,
@@ -99,5 +109,7 @@ public sealed record StockLossReportPage(
     int Page)
 {
     public IReadOnlyList<Lookup> Locations { get; init; } = [];
+    public IReadOnlyList<Lookup> Suppliers { get; init; } = [];
+    public IReadOnlyList<Lookup> Categories { get; init; } = [];
     public PageInfo? Pagination { get; init; }
 }

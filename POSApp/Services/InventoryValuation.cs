@@ -8,7 +8,7 @@ namespace POSApp.Services;
 public sealed class InventoryValuation(IServiceScopeFactory scopes)
 {
     public async Task<InventoryValueReport> ReadAsync(ClaimsPrincipal actor, int? supplierId = null, int? locationId = null,
-        string? search = null, int page = 1, CancellationToken ct = default, string? sort = null, int pageSize = 30)
+        string? search = null, int page = 1, CancellationToken ct = default, string? sort = null, int pageSize = 30, int? categoryId = null)
     {
         return await StoreOperation.RunAsync<InventoryValueReport>(async () =>
         {
@@ -16,17 +16,33 @@ public sealed class InventoryValuation(IServiceScopeFactory scopes)
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
             await StoreAccess.RequireAsync(db, actor, AppRoles.InventoryManager, ct);
             var products = db.Products.AsNoTracking().TagWith("Inventory.Valuation").Where(product => (!product.IsDeleted || product.InventoryBalances.Any(stock => stock.QuantityOnHand != 0))
-                && (supplierId == null || product.SupplierId == supplierId));
-            if (!string.IsNullOrWhiteSpace(search))
+                && (supplierId == null || product.SupplierId == supplierId)
+                && (categoryId == null || product.CategoryId == categoryId));
+            foreach (var token in ReportSearch.Parse(search))
             {
-                var term = search.Trim();
-                var normalizedTerm = NameNormalization.Normalize(term);
-                _ = int.TryParse(term, out var productId);
-                products = products.Where(product => product.NormalizedName.Contains(normalizedTerm)
-                    || (product.Barcode != null && product.Barcode.ToLower().Contains(term.ToLower()))
-                    || (product.Supplier != null && product.Supplier.NormalizedName.Contains(normalizedTerm))
-                    || (product.Category != null && product.Category.NormalizedName.Contains(normalizedTerm))
-                    || product.Id == productId);
+                var termLower = token.Value.ToLowerInvariant();
+                var termUpper = NameNormalization.Normalize(token.Value);
+                var productId = ReportSearch.TryParseId(token.Value);
+                products = token.Field switch
+                {
+                    "id" => products.Where(product => product.Id == productId),
+                    "supplier" => products.Where(product => product.Supplier != null && product.Supplier.NormalizedName.Contains(termUpper)),
+                    "category" => products.Where(product => product.Category != null && product.Category.NormalizedName.Contains(termUpper)),
+                    "barcode" => products.Where(product => product.Barcode != null && product.Barcode.ToLower().Contains(termLower)),
+                    "product" => products.Where(product => product.NormalizedName.Contains(termUpper)
+                        || (product.Description != null && product.Description.ToLower().Contains(termLower))
+                        || product.AttributeValues.Any(av => av.Value.ToLower().Contains(termLower)
+                            || (av.DisplayValue != null && av.DisplayValue.ToLower().Contains(termLower)))),
+                    _ => products.Where(product => product.NormalizedName.Contains(termUpper)
+                        || (product.Barcode != null && product.Barcode.ToLower().Contains(termLower))
+                        || (product.Description != null && product.Description.ToLower().Contains(termLower))
+                        || product.Unit.ToLower().Contains(termLower)
+                        || (product.Supplier != null && product.Supplier.NormalizedName.Contains(termUpper))
+                        || (product.Category != null && product.Category.NormalizedName.Contains(termUpper))
+                        || product.AttributeValues.Any(av => av.Value.ToLower().Contains(termLower)
+                            || (av.DisplayValue != null && av.DisplayValue.ToLower().Contains(termLower)))
+                        || product.Id == productId)
+                };
             }
             var query = products.Select(product => new ValueQuery
             {
@@ -35,6 +51,7 @@ public sealed class InventoryValuation(IServiceScopeFactory scopes)
                 Barcode = product.Barcode,
                 Unit = product.Unit,
                 Supplier = product.Supplier!.Name,
+                Category = product.Category != null ? product.Category.Name : "",
                 Quantity = product.InventoryBalances.Where(stock => locationId == null || stock.StockLocationId == locationId)
                     .Select(stock => (decimal?)stock.QuantityOnHand).Sum() ?? 0,
                 UnitCost = product.CostPrice,
@@ -74,10 +91,18 @@ public sealed class InventoryValuation(IServiceScopeFactory scopes)
                 .Select(balance => (decimal?)balance.CurrentBalance).SingleOrDefaultAsync(ct) ?? 0;
             var suppliers = await db.Suppliers.Where(supplier => !supplier.IsDeleted || supplier.Id == supplierId)
                 .OrderBy(supplier => supplier.Name).Select(supplier => new Lookup(supplier.Id, supplier.Name)).ToArrayAsync(ct);
+            var categories = await db.Categories.Where(category => !category.IsDeleted || category.Id == categoryId)
+                .OrderBy(category => category.Name).Select(category => new Lookup(category.Id, category.Name)).ToArrayAsync(ct);
             var locations = await db.StockLocations.Where(location => !location.IsDeleted || location.Id == locationId)
                 .OrderBy(location => location.Name).Select(location => new Lookup(location.Id, location.Name)).ToArrayAsync(ct);
             return new(rows.Select(row => new InventoryValueRow(row.Id, row.Name, row.Barcode, row.Unit, row.Supplier,
-                row.Quantity, row.UnitCost, row.Value, row.Archived)).ToArray(), count, currentPage, value, due, suppliers, locations);
+                row.Quantity, row.UnitCost, row.Value, row.Archived)
+            {
+                Category = row.Category
+            }).ToArray(), count, currentPage, value, due, suppliers, locations)
+            {
+                Categories = categories
+            };
         }, ct);
     }
 
@@ -88,6 +113,7 @@ public sealed class InventoryValuation(IServiceScopeFactory scopes)
         public string? Barcode { get; set; }
         public string Unit { get; set; } = "";
         public string Supplier { get; set; } = "";
+        public string Category { get; set; } = "";
         public decimal Quantity { get; set; }
         public decimal UnitCost { get; set; }
         public decimal Value { get; set; }

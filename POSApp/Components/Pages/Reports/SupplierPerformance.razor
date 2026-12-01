@@ -58,7 +58,7 @@ else
             }
         </div>
 
-        <form method="get" action="/reports/suppliers-sales" class="grid items-end gap-3 sm:grid-cols-2 xl:grid-cols-4" data-enhance data-auto-search="false">
+        <form method="get" action="/reports/suppliers-sales" class="grid items-end gap-3 sm:grid-cols-2 xl:grid-cols-6" data-enhance data-auto-search="false">
             <input type="hidden" name="period" value="custom" />
             <div class="sm:col-span-2">
                 <label class="field-label">Date range</label>
@@ -76,11 +76,31 @@ else
                 </select>
             </div>
 
-            <div class="flex items-end">
-                <button type="submit" class="btn-primary w-full py-2 px-4">
+            <div>
+                <label class="field-label" for="filter-category">Category</label>
+                <select id="filter-category" name="categoryId" class="field">
+                    <option value="">All categories</option>
+                    @foreach (var cat in Data.Categories)
+                    {
+                        <option value="@cat.Id" selected="@(CategoryId == cat.Id)">@cat.Name</option>
+                    }
+                </select>
+            </div>
+
+            <div>
+                <label class="field-label" for="filter-search">Search</label>
+                <input id="filter-search" name="search" class="field" value="@Search" placeholder="Supplier, category, item or barcode" maxlength="200" autocomplete="off" />
+            </div>
+
+            <div class="flex items-end gap-2">
+                <button type="submit" class="btn-primary flex-1 py-2 px-4">
                     <Icon Name="search" Class="size-4 mr-1" />
-                    Filter suppliers
+                    Filter
                 </button>
+                @if (LocationId.HasValue || CategoryId.HasValue || !string.IsNullOrWhiteSpace(Search))
+                {
+                    <a href="@PresetLink(Period, clearFilters: true)" class="btn-secondary py-2 px-3">Clear</a>
+                }
             </div>
         </form>
     </div>
@@ -286,6 +306,12 @@ else
     [SupplyParameterFromQuery]
     public int? LocationId { get; set; }
 
+    [SupplyParameterFromQuery]
+    public int? CategoryId { get; set; }
+
+    [SupplyParameterFromQuery]
+    public string? Search { get; set; }
+
     private SupplierSalesPerformanceReportData? Data;
     private string? Error;
 
@@ -305,7 +331,7 @@ else
     private string Currency => Configuration["CurrencyCode"] ?? "BDT";
 
     private string ExportCsvUrl =>
-        $"/api/reports/export/suppliers-sales?period={Period}&start={EffectiveStart:yyyy-MM-dd}&end={EffectiveEnd:yyyy-MM-dd}&locationId={LocationId}";
+        $"/api/reports/export/suppliers-sales?period={Period}&start={EffectiveStart:yyyy-MM-dd}&end={EffectiveEnd:yyyy-MM-dd}&locationId={LocationId}&categoryId={CategoryId}&search={Uri.EscapeDataString(Search ?? "")}";
 
     protected override async Task OnInitializedAsync()
     {
@@ -319,7 +345,9 @@ else
                 range.Start,
                 range.End,
                 LocationId,
-                HttpContext.RequestAborted);
+                HttpContext.RequestAborted,
+                CategoryId,
+                Search);
         }
         catch (ValidationException ex)
         {
@@ -343,10 +371,15 @@ else
         }
     }
 
-    private string PresetLink(string preset)
+    private string PresetLink(string preset, bool clearFilters = false)
     {
         var query = new List<string> { $"period={preset}" };
-        if (LocationId.HasValue) query.Add($"locationId={LocationId.Value}");
+        if (!clearFilters)
+        {
+            if (LocationId.HasValue) query.Add($"locationId={LocationId.Value}");
+            if (CategoryId.HasValue) query.Add($"categoryId={CategoryId.Value}");
+            if (!string.IsNullOrWhiteSpace(Search)) query.Add($"search={Uri.EscapeDataString(Search)}");
+        }
         return $"/reports/suppliers-sales?{string.Join("&", query)}";
     }
 

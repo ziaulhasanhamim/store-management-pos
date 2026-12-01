@@ -84,5 +84,7 @@ public sealed record ReceivingActivityReport(IReadOnlyList<ReceivingActivityRow>
     IReadOnlyList<Lookup> Locations, int Count, int Page, decimal PurchaseValue,
     decimal TransferInValue, decimal TransferOutValue, decimal SupplierPaid, decimal SupplierUnpaid)
 {
+    public IReadOnlyList<Lookup> Suppliers { get; init; } = [];
+    public IReadOnlyList<Lookup> Categories { get; init; } = [];
     public decimal NetValue => PurchaseValue + TransferInValue - TransferOutValue;
 }

@@ -59,7 +59,7 @@ else
             }
         </div>
 
-        <form method="get" action="/reports/inventory-velocity" class="grid items-end gap-3 sm:grid-cols-2 xl:grid-cols-4" data-enhance data-auto-search="false">
+        <form method="get" action="/reports/inventory-velocity" class="grid items-end gap-3 sm:grid-cols-2 xl:grid-cols-5" data-enhance data-auto-search="false">
             <input type="hidden" name="daysThreshold" value="@DaysThreshold" />
 
             <div>
@@ -84,11 +84,31 @@ else
                 </select>
             </div>
 
-            <div class="flex items-end sm:col-span-2 xl:col-span-2">
-                <button type="submit" class="btn-primary w-full py-2 px-4">
+            <div>
+                <label class="field-label" for="filter-supplier">Supplier</label>
+                <select id="filter-supplier" name="supplierId" class="field">
+                    <option value="">All suppliers</option>
+                    @foreach (var sup in Data.Suppliers)
+                    {
+                        <option value="@sup.Id" selected="@(SupplierId == sup.Id)">@sup.Name</option>
+                    }
+                </select>
+            </div>
+
+            <div>
+                <label class="field-label" for="filter-search">Search</label>
+                <input id="filter-search" name="search" class="field" value="@Search" placeholder="Item, category, supplier, barcode or tier" maxlength="200" autocomplete="off" />
+            </div>
+
+            <div class="flex items-end gap-2">
+                <button type="submit" class="btn-primary flex-1 py-2 px-4">
                     <Icon Name="search" Class="size-4 mr-1" />
                     Apply filters
                 </button>
+                @if (LocationId.HasValue || CategoryId.HasValue || SupplierId.HasValue || !string.IsNullOrWhiteSpace(Search))
+                {
+                    <a href="@ThresholdLink(DaysThreshold, clearFilters: true)" class="btn-secondary py-2 px-3">Clear</a>
+                }
             </div>
         </form>
     </div>
@@ -319,6 +339,12 @@ else
     [SupplyParameterFromQuery]
     public int? CategoryId { get; set; }
 
+    [SupplyParameterFromQuery]
+    public int? SupplierId { get; set; }
+
+    [SupplyParameterFromQuery]
+    public string? Search { get; set; }
+
     private InventoryVelocityReportData? Data;
     private string? Error;
 
@@ -333,7 +359,7 @@ else
     private string Currency => Configuration["CurrencyCode"] ?? "BDT";
 
     private string ExportCsvUrl =>
-        $"/api/reports/export/inventory-velocity?daysThreshold={DaysThreshold}&locationId={LocationId}&categoryId={CategoryId}";
+        $"/api/reports/export/inventory-velocity?daysThreshold={DaysThreshold}&locationId={LocationId}&categoryId={CategoryId}&supplierId={SupplierId}&search={Uri.EscapeDataString(Search ?? "")}";
 
     protected override async Task OnInitializedAsync()
     {
@@ -344,7 +370,9 @@ else
                 DaysThreshold,
                 LocationId,
                 CategoryId,
-                HttpContext.RequestAborted);
+                HttpContext.RequestAborted,
+                SupplierId,
+                Search);
         }
         catch (ValidationException ex)
         {
@@ -368,11 +396,16 @@ else
         }
     }
 
-    private string ThresholdLink(int days)
+    private string ThresholdLink(int days, bool clearFilters = false)
     {
         var query = new List<string> { $"daysThreshold={days}" };
-        if (LocationId.HasValue) query.Add($"locationId={LocationId.Value}");
-        if (CategoryId.HasValue) query.Add($"categoryId={CategoryId.Value}");
+        if (!clearFilters)
+        {
+            if (LocationId.HasValue) query.Add($"locationId={LocationId.Value}");
+            if (CategoryId.HasValue) query.Add($"categoryId={CategoryId.Value}");
+            if (SupplierId.HasValue) query.Add($"supplierId={SupplierId.Value}");
+            if (!string.IsNullOrWhiteSpace(Search)) query.Add($"search={Uri.EscapeDataString(Search)}");
+        }
         return $"/reports/inventory-velocity?{string.Join("&", query)}";
     }
 

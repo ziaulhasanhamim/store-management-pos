@@ -18,8 +18,10 @@
     </div>
 </div>
 <ReportFilters Path="@Path" Period="@Period" Range="Data?.Range" Start="Start" End="End" Search="@Search" Sort="@Sort"
-    SortOptions="SortOptions" SearchHint="ID, reference or customer"
-    ShowLocation="true" LocationId="LocationId" Locations="@(Data?.Locations ?? [])" />
+    SortOptions="SortOptions" SearchHint="ID, receipt, customer, item, supplier, category or method"
+    ShowLocation="true" LocationId="LocationId" Locations="@(Data?.Locations ?? [])"
+    ShowSupplier="true" SupplierId="SupplierId" Suppliers="@(Data?.Suppliers ?? [])"
+    ShowCategory="true" CategoryId="CategoryId" Categories="@(Data?.Categories ?? [])" />
 
 @if (Error is not null)
 {
@@ -318,6 +320,12 @@
     public int? LocationId { get; set; }
 
     [Parameter]
+    public int? SupplierId { get; set; }
+
+    [Parameter]
+    public int? CategoryId { get; set; }
+
+    [Parameter]
     public string? Search { get; set; }
 
     [Parameter]
@@ -406,7 +414,7 @@
         {
             var size = QueryPagination.Size(PageSize);
             Data = await Reports.ReadAsync(HttpContext.User, Sales, Period, Start, End, Page,
-                HttpContext.RequestAborted, Search, Sort, LocationId, size);
+                HttpContext.RequestAborted, Search, Sort, LocationId, size, SupplierId, CategoryId);
 
             if (Sales && Data is not null && Data.Range.Start != Data.Range.End)
             {

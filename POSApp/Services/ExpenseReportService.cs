@@ -37,10 +37,26 @@ public sealed class ExpenseReportService(IServiceScopeFactory scopes, IConfigura
             query = query.Where(e => e.CategoryDefinitionId == categoryId.Value);
         }
 
-        if (!string.IsNullOrWhiteSpace(search))
+        foreach (var token in ReportSearch.Parse(search))
         {
-            var term = search.Trim().ToLowerInvariant();
-            query = query.Where(e => e.Notes.ToLower().Contains(term) || (e.ReceiptReference != null && e.ReceiptReference.ToLower().Contains(term)));
+            var termLower = token.Value.ToLowerInvariant();
+            var expenseId = ReportSearch.TryParseId(token.Value);
+            var methods = ReportSearch.MatchPaymentMethods(token.Value);
+            query = token.Field switch
+            {
+                "id" => query.Where(e => e.Id == expenseId),
+                "category" => query.Where(e => e.CategoryDefinition != null && e.CategoryDefinition.Name.ToLower().Contains(termLower)),
+                "location" => query.Where(e => e.StockLocation != null && e.StockLocation.Name.ToLower().Contains(termLower)),
+                "reference" => query.Where(e => e.ReceiptReference != null && e.ReceiptReference.ToLower().Contains(termLower)),
+                "notes" => query.Where(e => e.Notes.ToLower().Contains(termLower)),
+                "method" => query.Where(e => methods.Contains(e.Method)),
+                _ => query.Where(e => e.Id == expenseId
+                    || e.Notes.ToLower().Contains(termLower)
+                    || (e.ReceiptReference != null && e.ReceiptReference.ToLower().Contains(termLower))
+                    || (e.CategoryDefinition != null && e.CategoryDefinition.Name.ToLower().Contains(termLower))
+                    || (e.StockLocation != null && e.StockLocation.Name.ToLower().Contains(termLower))
+                    || methods.Contains(e.Method))
+            };
         }
 
         var expenses = await query.OrderByDescending(e => e.OccurredAt).ToListAsync(ct);

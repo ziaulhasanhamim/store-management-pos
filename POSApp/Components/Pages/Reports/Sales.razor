@@ -2,7 +2,8 @@
 @attribute [Authorize(Policy = AppPolicies.MakeSales)]
 @attribute [StreamRendering]
 
-<TransactionReport Sales="true" Period="@Period" Start="Start" End="End" Page="Page" PageSize="PageSize" Search="@Search" Sort="@Sort" LocationId="LocationId" />
+<TransactionReport Sales="true" Period="@Period" Start="Start" End="End" Page="Page" PageSize="PageSize" Search="@Search" Sort="@Sort"
+    LocationId="LocationId" SupplierId="SupplierId" CategoryId="CategoryId" />
 
 @code {
     [SupplyParameterFromQuery]
@@ -16,6 +17,12 @@
 
     [SupplyParameterFromQuery]
     public int? LocationId { get; set; }
+
+    [SupplyParameterFromQuery]
+    public int? SupplierId { get; set; }
+
+    [SupplyParameterFromQuery]
+    public int? CategoryId { get; set; }
 
     [SupplyParameterFromQuery]
     public string? Search { get; set; }

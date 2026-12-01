@@ -81,6 +81,12 @@ public sealed class StockIntelligenceService
             .Select(c => new CategoryOption(c.Id, c.Name))
             .ToListAsync(ct);
 
+        var suppliers = await db.Suppliers.AsNoTracking()
+            .Where(s => !s.IsDeleted)
+            .OrderBy(s => s.Name)
+            .Select(s => new Lookup(s.Id, s.Name))
+            .ToListAsync(ct);
+
         // 1. Fetch current inventory balances
         var balancesQuery = db.InventoryBalances.AsNoTracking()
             .Include(b => b.Product)
@@ -422,7 +428,10 @@ public sealed class StockIntelligenceService
             IsCached: false,
             sortedRows,
             locations,
-            categories);
+            categories)
+        {
+            Suppliers = suppliers
+        };
     }
 
     public async Task SetUserDeadStockOverrideAsync(

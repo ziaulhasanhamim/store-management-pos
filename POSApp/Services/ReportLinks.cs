@@ -5,7 +5,8 @@ namespace POSApp.Services;
 public static class ReportLinks
 {
     public static string Create(string path, string? period, DateOnly? start, DateOnly? end,
-        string? search = null, string? sort = null, int page = 1, int? locationId = null, int pageSize = 30)
+        string? search = null, string? sort = null, int page = 1, int? locationId = null, int pageSize = 30,
+        int? supplierId = null, int? categoryId = null)
     {
         return QueryHelpers.AddQueryString(path, new Dictionary<string, string?>
         {
@@ -16,6 +17,8 @@ public static class ReportLinks
             ["sort"] = sort,
             ["page"] = page.ToString(),
             ["locationId"] = locationId?.ToString(),
+            ["supplierId"] = supplierId?.ToString(),
+            ["categoryId"] = categoryId?.ToString(),
             ["pageSize"] = pageSize.ToString()
         });
     }
