@@ -22,15 +22,15 @@
         </nav>
         <h1 class="mt-1">AI Stock Intelligence & Reordering</h1>
         <p class="text-sm text-slate-500">
-            Lifetime machine-learning procurement engine: GMROI capital efficiency, must-have cash-flow anchors, and ML dead-stock clearance
+            Demand, purchasing and stockout trends for selling locations, with suggested reorder quantities.
         </p>
     </div>
     <div class="flex flex-wrap items-center gap-2 no-print">
         <form method="post" @formname="retrain-ai" @onsubmit="RetrainAsync" data-enhance class="inline-block">
             <AntiforgeryToken />
-            <button type="submit" class="btn-secondary text-indigo-700 bg-indigo-50 border-indigo-200 hover:bg-indigo-100 transition" title="Perform a full database re-scan and retrain ML classification models">
+            <button type="submit" class="btn-secondary text-indigo-700 bg-indigo-50 border-indigo-200 hover:bg-indigo-100 transition" title="Refresh sales, receipts, stock history and model scores">
                 <Icon Name="refresh-cw" Class="size-4 mr-1.5" />
-                Retrain AI Engine
+                Refresh Analysis
             </button>
         </form>
         <a href="@ExportCsvUrl" class="btn-secondary" download>
@@ -58,7 +58,7 @@
 
 @if (Data is null)
 {
-    <LoadingPanel Message="Scanning lifetime sales, purchase lead-times and training AI inventory models…" />
+    <LoadingPanel Message="Analyzing sales, receipts and daily inventory history…" />
 }
 else
 {
@@ -72,11 +72,11 @@ else
                 <div class="flex items-center gap-2">
                     <span class="text-sm font-semibold text-white">ML.NET Supervised & Capital Optimization Engine</span>
                     <span class="px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-                        @(Data.IsCached ? "24h Cached Model" : "Live Retrained")
+                        @(Data.IsCached ? "Cached analysis" : "Fresh analysis")
                     </span>
                 </div>
                 <p class="text-xs text-slate-400 mt-0.5">
-                    Analyzed at @Data.ModelTrainedAt.ToLocalTime().ToString("dd MMM yyyy, hh:mm tt") • Zero static ReorderLevel reliance • True realized sales pricing (MRP excluded)
+                    Analyzed at @TimeZoneInfo.ConvertTime(Data.ModelTrainedAt, AccountingCalendar.Zone(Configuration)).ToString("dd MMM yyyy, hh:mm tt")
                 </p>
             </div>
         </div>
@@ -106,9 +106,9 @@ else
                 <span class="stat-pill bg-indigo-100 text-indigo-800 text-xs px-2.5 py-0.5 rounded-full font-semibold">@Data.CapitalCompounderCount SKUs</span>
             </div>
             <div class="mt-3">
-                <span class="text-2xl font-bold font-mono text-indigo-900 tabular-nums">Top GMROI</span>
+                <span class="text-2xl font-bold font-mono text-indigo-900 tabular-nums">Top Capital Efficiency</span>
             </div>
-            <p class="mt-1 text-xs text-slate-500">High gross profit per working capital Taka invested</p>
+            <p class="mt-1 text-xs text-slate-500">Historical gross profit relative to current inventory at cost</p>
         </div>
 
         <!-- Cash Flow Anchors -->
@@ -144,6 +144,9 @@ else
             </a>
             <a href="@FilterLink("urgent")" class="@(ActiveSegment == "urgent" ? "px-3 py-1.5 text-xs font-semibold rounded-lg bg-white text-rose-700 shadow-xs" : "px-3 py-1.5 text-xs font-medium text-slate-600 hover:text-rose-600")">
                 🔴 Order Now (@Data.UrgentReorderSkuCount)
+            </a>
+            <a href="@FilterLink("stockouts")" class="@(ActiveSegment == "stockouts" ? "px-3 py-1.5 text-xs font-semibold rounded-lg bg-white text-rose-700 shadow-xs" : "px-3 py-1.5 text-xs font-medium text-slate-600 hover:text-rose-600")">
+                Recent Stockouts (@Data.Items.Count(item => item.StockoutDays > 0))
             </a>
             <a href="@FilterLink("compounders")" class="@(ActiveSegment == "compounders" ? "px-3 py-1.5 text-xs font-semibold rounded-lg bg-white text-indigo-700 shadow-xs" : "px-3 py-1.5 text-xs font-medium text-slate-600 hover:text-indigo-600")">
                 💎 Capital Compounders (@Data.CapitalCompounderCount)
@@ -217,6 +220,9 @@ else
         </form>
     </div>
 
+    <p class="text-xs text-slate-600">Stockouts count trading days in the last 90 days that ended without sellable stock.
+        Sales windows exclude today and count units sold before returns. Receipt quantities cover recorded history.</p>
+
     <!-- Product Intelligence Table -->
     <div class="bg-white rounded-xl border border-slate-200/80 shadow-xs overflow-hidden">
         <div class="overflow-x-auto">
@@ -226,15 +232,17 @@ else
                         <th class="py-3 px-3.5">Product / Category</th>
                         <th class="py-3 px-3">Role Segment</th>
                         <th class="py-3 px-3 text-right">Current Stock</th>
-                        <th class="py-3 px-3 text-right">Daily Velocity</th>
+                        <th class="py-3 px-3 text-right">Demand / Trading Day</th>
                         <th class="py-3 px-3 text-right">Days Supply</th>
+                        <th class="py-3 px-3">Sales &amp; Receipts</th>
+                        <th class="py-3 px-3">Stockouts</th>
                         <th class="py-3 px-3 text-right">Realized Price</th>
                         <th class="py-3 px-3 text-right">Unit Profit</th>
-                        <th class="py-3 px-3 text-right">GMROI</th>
+                        <th class="py-3 px-3 text-right">Profit / On-hand Cost</th>
                         <th class="py-3 px-3 text-center">Urgency</th>
                         <th class="py-3 px-3 text-right">Recommended Order</th>
                         <th class="py-3 px-3 text-right">Investment Req.</th>
-                        <th class="py-3 px-3 text-center">Dead Stock ML & Action</th>
+                        <th class="py-3 px-3 text-center">Dead Stock Signal</th>
                     </tr>
                 </thead>
                 <tbody class="divide-y divide-slate-100">
@@ -249,7 +257,7 @@ else
                     @if (filteredItems.Count == 0)
                     {
                         <tr>
-                            <td colspan="12" class="py-10 text-center text-slate-400">
+                            <td colspan="14" class="py-10 text-center text-slate-400">
                                 No products found matching the selected filter criteria.
                             </td>
                         </tr>
@@ -303,12 +311,18 @@ else
 
                             <!-- Current Stock -->
                             <td class="py-3 px-3 text-right font-mono tabular-nums @(item.CurrentStock <= 0 ? "font-bold text-rose-600" : "text-slate-800")">
-                                @item.CurrentStock.ToString("N0")
+                                @item.CurrentStock.ToString("0.###")
                             </td>
 
                             <!-- Daily Velocity -->
                             <td class="py-3 px-3 text-right font-mono tabular-nums text-slate-700">
                                 @item.DailyVelocity.ToString("N3")
+                                <div class="text-slate-500">@item.ForecastUnitsNext30TradingDays.ToString("0.##") next 30 trading days</div>
+                                <div class="text-slate-500">@item.ForecastMethod</div>
+                                @if (item.ForecastWeeklyError is { } error)
+                                {
+                                    <div class="text-slate-500">@error.ToString("0.##") units average backtest error per week</div>
+                                }
                                 <span class="text-[10px] text-slate-400 block">units/day</span>
                             </td>
 
@@ -323,6 +337,29 @@ else
                                     <span class="@(item.DaysOfSupply <= 7 ? "text-rose-600 font-bold" : item.DaysOfSupply <= 15 ? "text-amber-600 font-medium" : "text-slate-700")">
                                         @item.DaysOfSupply.ToString("N0") d
                                     </span>
+                                }
+                            </td>
+
+                            <td class="py-3 px-3 whitespace-nowrap">
+                                <div>@item.UnitsSoldLast30Days.ToString("0.###") sold in 30d · @item.UnitsSoldLast90Days.ToString("0.###") in 90d</div>
+                                <div>@item.UnitsReceived.ToString("0.###") received across @item.ReceiptCount receipts</div>
+                                @if (item.UnitsReturnedToSupplier > 0)
+                                {
+                                    <div>@item.UnitsReturnedToSupplier.ToString("0.###") returned to supplier</div>
+                                }
+                            </td>
+                            <td class="py-3 px-3 whitespace-nowrap">
+                                @if (item.ObservedTradingDays == 0)
+                                {
+                                    <span>Unknown</span>
+                                }
+                                else
+                                {
+                                    <div>@item.StockoutDays of @item.ObservedTradingDays tracked trading days</div>
+                                    @if (item.CurrentStock <= 0)
+                                    {
+                                        <div>Current: @item.CurrentStockoutDays full trading days</div>
+                                    }
                                 }
                             </td>
 
@@ -371,6 +408,11 @@ else
                                             ORDER SOON
                                         </span>
                                         break;
+                                    case StockReorderUrgency.AwaitingStock:
+                                        <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-100 text-amber-800">
+                                            CHECK INCOMING ORDER
+                                        </span>
+                                        break;
                                     case StockReorderUrgency.Liquidate:
                                         <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-200 text-slate-700">
                                             LIQUIDATE
@@ -393,12 +435,14 @@ else
                             <td class="py-3 px-3 text-right font-mono tabular-nums font-bold @(item.RecommendedOrderQty > 0 ? "text-indigo-600 text-sm" : "text-slate-400")">
                                 @if (item.RecommendedOrderQty > 0)
                                 {
-                                    <span>+@item.RecommendedOrderQty.ToString("N0")</span>
+                                    <span>+@item.RecommendedOrderQty.ToString("0.###")</span>
                                 }
                                 else
                                 {
                                     <span>0</span>
                                 }
+                                <div class="text-slate-500">Target @item.TargetStock.ToString("0.###") · @item.UnitsOnOrder.ToString("0.###") on order</div>
+                                <div class="text-slate-500">@item.LeadTimeDays d lead @(item.LeadTimeSamples == 0 ? "(assumed)" : $"({item.LeadTimeSamples} receipts)")</div>
                             </td>
 
                             <!-- Investment Required -->
@@ -406,7 +450,7 @@ else
                                 @if (item.EstimatedOrderCost > 0)
                                 {
                                     <span>@Money(item.EstimatedOrderCost)</span>
-                                    <span class="text-[10px] text-emerald-600 block">+@Money(item.ExpectedProfitReturn) profit</span>
+                                    <span class="text-[10px] text-emerald-600 block">@Money(item.ExpectedProfitReturn) potential gross profit</span>
                                 }
                                 else
                                 {
@@ -417,7 +461,7 @@ else
                             <!-- Dead Stock ML Probability & User Feedback Action -->
                             <td class="py-3 px-3 text-center whitespace-nowrap">
                                 <div class="flex items-center justify-center gap-1.5">
-                                    <span class="text-[10px] font-mono text-slate-500" title="ML Model Dead Stock Probability">
+                                    <span class="text-[10px] font-mono text-slate-500" title="Dead stock model score">
                                         @((item.DeadStockProbability * 100).ToString("N0"))%
                                     </span>
 
@@ -492,7 +536,7 @@ else
     private StockIntelligenceReportData? Data { get; set; }
     private string? Error { get; set; }
     private string? SuccessMessage { get; set; }
-    private string Currency => Configuration["StoreCurrency"] ?? "BDT";
+    private string Currency => Configuration["CurrencyCode"] ?? "BDT";
 
     private string ExportCsvUrl =>
         $"/api/reports/export/stock-intelligence?locationId={LocationId}&categoryId={CategoryId}&supplierId={SupplierId}&search={Uri.EscapeDataString(Search ?? "")}";
@@ -526,7 +570,7 @@ else
     private async Task RetrainAsync()
     {
         await LoadDataAsync(forceRefresh: true);
-        SuccessMessage = "AI Stock Intelligence model successfully retrained against full database history.";
+        if (Error is null) SuccessMessage = "Stock intelligence refreshed.";
     }
 
     private async Task SetOverrideAsync(int productId, bool? isDeadStock)
@@ -565,6 +609,7 @@ else
         IEnumerable<StockIntelligenceRow> query = ActiveSegment switch
         {
             "urgent" => items.Where(x => x.ReorderUrgency == StockReorderUrgency.Critical || x.ReorderUrgency == StockReorderUrgency.OrderSoon),
+            "stockouts" => items.Where(x => x.StockoutDays > 0).OrderByDescending(x => x.StockoutDays),
             "compounders" => items.Where(x => x.Segment == StockIntelligenceSegment.CapitalCompounder),
             "cashflow" => items.Where(x => x.Segment == StockIntelligenceSegment.CashFlowAnchor),
             "raregems" => items.Where(x => x.Segment == StockIntelligenceSegment.RareGem),

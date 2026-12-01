@@ -1,3 +1,4 @@
+using System.Data;
 using System.Security.Claims;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Hybrid;
@@ -14,15 +15,18 @@ public sealed class StockIntelligenceService
     private readonly IServiceScopeFactory _scopes;
     private readonly HybridCache _cache;
     private readonly DeadStockMLService _mlService;
-    private static readonly TimeSpan CacheDuration = TimeSpan.FromHours(24);
+    private readonly IConfiguration _configuration;
+    private static readonly TimeSpan CacheDuration = TimeSpan.FromMinutes(15);
 
     public StockIntelligenceService(
         IServiceScopeFactory scopes,
         HybridCache cache,
+        IConfiguration configuration,
         DeadStockMLService? mlService = null)
     {
         _scopes = scopes;
         _cache = cache;
+        _configuration = configuration;
         _mlService = mlService ?? new DeadStockMLService();
     }
 
@@ -32,7 +36,11 @@ public sealed class StockIntelligenceService
         bool forceRefresh = false,
         CancellationToken ct = default)
     {
-        var cacheKey = $"StockIntelligence_AllHistory_Loc_{locationId?.ToString() ?? "All"}";
+        await using var scope = _scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var actorId = await StoreAccess.RequireAsync(db, actor, AppRoles.SalesAssociate, ct);
+        var canSeeCost = await RolePermissionService.HasPolicyAsync(db, actorId, AppPolicies.ViewCostPrice, ct);
+        var cacheKey = $"StockIntelligence_v2_{AccountingCalendar.Today(_configuration):yyyyMMdd}_{locationId}_{canSeeCost}";
 
         if (forceRefresh)
         {
@@ -47,27 +55,36 @@ public sealed class StockIntelligenceService
 
         var tags = new[] { "stock-intelligence", $"stock-intelligence-loc-{locationId?.ToString() ?? "all"}" };
 
+        var computedHere = false;
         var report = await _cache.GetOrCreateAsync(
             cacheKey,
-            async token => await ComputeStockIntelligenceAsync(actor, locationId, token),
+            async token =>
+            {
+                computedHere = true;
+                return await ComputeStockIntelligenceAsync(locationId, canSeeCost, token);
+            },
             entryOptions,
             tags,
             ct);
 
-        return report with { IsCached = !forceRefresh };
+        return report with { IsCached = !computedHere };
     }
 
     private async Task<StockIntelligenceReportData> ComputeStockIntelligenceAsync(
-        ClaimsPrincipal actor,
         int? locationId,
+        bool canSeeCost,
         CancellationToken ct)
     {
         await using var scope = _scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        var actorId = await StoreAccess.RequireAsync(db, actor, AppRoles.SalesAssociate, ct);
-        var canSeeCost = await RolePermissionService.HasPolicyAsync(db, actorId, AppPolicies.ViewCostPrice, ct);
-
+        await using var snapshot = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
         var now = DateTimeOffset.UtcNow;
+        var zone = AccountingCalendar.Zone(_configuration);
+        DateOnly LocalDate(DateTimeOffset at) => DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(at, zone).DateTime);
+        var today = LocalDate(now);
+        var historyStart = today.AddDays(-StockDemand.HistoryDays);
+        var from = AccountingCalendar.At(historyStart, TimeOnly.MinValue, _configuration);
+        var through = AccountingCalendar.At(today, TimeOnly.MinValue, _configuration);
 
         var locations = await db.StockLocations.AsNoTracking()
             .Where(l => !l.IsDeleted && l.CanSell)
@@ -87,73 +104,51 @@ public sealed class StockIntelligenceService
             .Select(s => new Lookup(s.Id, s.Name))
             .ToListAsync(ct);
 
-        // 1. Fetch current inventory balances
-        var balancesQuery = db.InventoryBalances.AsNoTracking()
-            .Include(b => b.Product)
-            .ThenInclude(p => p!.Category)
-            .Include(b => b.Product)
-            .ThenInclude(p => p!.Supplier)
-            .Where(b => b.Product != null && !b.Product.IsDeleted);
+        var locationIds = locations.Where(l => locationId == null || l.Id == locationId).Select(l => l.Id).ToArray();
+        if (locationId.HasValue && locationIds.Length == 0)
+            throw new System.ComponentModel.DataAnnotations.ValidationException("Choose an active selling location.");
 
-        if (locationId.HasValue)
-        {
-            balancesQuery = balancesQuery.Where(b => b.StockLocationId == locationId.Value);
-        }
+        var products = await db.Products.AsNoTracking().Include(p => p.Category).Include(p => p.Supplier)
+            .Where(p => !p.IsDeleted && !p.IsNonStocked).ToListAsync(ct);
 
-        var balances = await balancesQuery.ToListAsync(ct);
+        var balances = await db.InventoryBalances.AsNoTracking()
+            .Where(b => locationIds.Contains(b.StockLocationId) && !b.Product!.IsDeleted && !b.Product.IsNonStocked)
+            .Select(b => new { b.ProductId, b.StockLocationId, b.QuantityOnHand, b.CreatedAt }).ToListAsync(ct);
+        var balancesByProduct = balances.ToLookup(b => b.ProductId);
+        var moves = await db.InventoryMovements.AsNoTracking()
+            .Where(m => m.OccurredAt >= from && locationIds.Contains(m.StockLocationId)
+                && !m.Product!.IsDeleted && !m.Product.IsNonStocked)
+            .Select(m => new { m.ProductId, m.StockLocationId, m.OccurredAt, m.Quantity }).ToListAsync(ct);
+        var movesByProduct = moves.ToLookup(m => m.ProductId);
+        var closures = (await db.NonTradingDays.AsNoTracking()
+            .Where(d => d.Date >= historyStart && d.Date < today)
+            .Select(d => new { d.Date, d.StockLocationId }).ToListAsync(ct))
+            .Select(d => (d.Date, d.StockLocationId)).ToHashSet();
 
-        // Map product balances
-        var productBalances = balances
-            .GroupBy(b => b.ProductId)
-            .ToDictionary(
-                g => g.Key,
-                g => new
-                {
-                    Product = g.First().Product!,
-                    TotalStock = g.Sum(x => x.QuantityOnHand)
-                });
-
-        // 2. Fetch full lifetime sales items for these products (NO date filter)
-        var salesQuery = db.SaleItems.AsNoTracking()
-            .Where(i => !i.Sale!.IsDeleted && i.Sale.Status == SaleStatus.Completed);
-
-        if (locationId.HasValue)
-        {
-            salesQuery = salesQuery.Where(i => i.Sale!.StockLocationId == locationId.Value);
-        }
-
-        var salesAggregates = await salesQuery
-            .GroupBy(i => i.ProductId)
+        var salesQuery = db.SaleItems.AsNoTracking().Where(i => !i.Sale!.IsDeleted
+            && i.Sale.Status == SaleStatus.Completed && i.Sale.SoldAt <= now
+            && locationIds.Contains(i.Sale.StockLocationId) && !i.Product!.IsDeleted && !i.Product.IsNonStocked);
+        var recentSales = await salesQuery.Where(i => i.Quantity > 0 && i.Sale!.SoldAt >= from && i.Sale.SoldAt < through)
+            .Select(i => new { i.ProductId, i.Sale!.StockLocationId, i.Sale.SoldAt, i.Quantity }).ToListAsync(ct);
+        var salesByProduct = recentSales.ToLookup(s => s.ProductId);
+        var salesAggregates = await salesQuery.GroupBy(i => i.ProductId)
             .Select(g => new
             {
                 ProductId = g.Key,
                 TotalQuantity = g.Sum(x => x.Quantity),
                 TotalRevenue = g.Sum(x => x.TotalAmount),
                 TotalCost = g.Sum(x => x.UnitCost * x.Quantity),
-                OrderCount = g.Select(x => x.SaleId).Distinct().Count(),
-                FirstSaleAt = g.Min(x => (DateTimeOffset?)x.Sale!.SoldAt),
-                LastSaleAt = g.Max(x => (DateTimeOffset?)x.Sale!.SoldAt)
-            })
-            .ToDictionaryAsync(x => x.ProductId, ct);
+                OrderCount = g.Where(x => x.Quantity > 0).Select(x => x.SaleId).Distinct().Count(),
+                LastSaleAt = g.Where(x => x.Quantity > 0).Max(x => (DateTimeOffset?)x.Sale!.SoldAt)
+            }).ToDictionaryAsync(x => x.ProductId, ct);
 
-        // 3. Fetch purchase history for lead time & restock cadence
-        var purchaseAggregates = await db.Purchases.AsNoTracking()
-            .Where(p => !p.IsDeleted && p.Status == PurchaseStatus.Received && p.ReceivedAt.HasValue)
-            .SelectMany(p => p.Items.Select(item => new
-            {
-                item.ProductId,
-                LeadDays = (p.ReceivedAt!.Value - p.OrderedAt).TotalDays,
-                p.ReceivedAt
-            }))
-            .GroupBy(x => x.ProductId)
-            .Select(g => new
-            {
-                ProductId = g.Key,
-                RestockCount = g.Count(),
-                AvgLeadDays = g.Average(x => x.LeadDays),
-                LastReceivedAt = g.Max(x => x.ReceivedAt)
-            })
-            .ToDictionaryAsync(x => x.ProductId, ct);
+        var purchaseLines = await db.PurchaseItems.AsNoTracking()
+            .Where(i => !i.Purchase!.IsDeleted && locationIds.Contains(i.Purchase.StockLocationId)
+                && (i.Purchase.Status == PurchaseStatus.Ordered
+                    || (i.Purchase.Status == PurchaseStatus.Received && i.Purchase.ReceivedAt <= now)))
+            .Select(i => new { i.ProductId, i.PurchaseId, i.Quantity, i.Purchase!.Status,
+                i.Purchase.OrderedAt, i.Purchase.ReceivedAt }).ToListAsync(ct);
+        var purchasesByProduct = purchaseLines.ToLookup(i => i.ProductId);
 
         // 4. Fetch user AI feedback / overrides
         var userFeedbacks = await db.ProductAiFeedbacks.AsNoTracking()
@@ -163,13 +158,45 @@ public sealed class StockIntelligenceService
         var productProfiles = new List<ProductDeadStockProfile>();
         var intermediateData = new List<IntermediateItem>();
 
-        foreach (var (productId, info) in productBalances)
+        await snapshot.CommitAsync(ct);
+
+        foreach (var p in products)
         {
-            var p = info.Product;
-            var currentStock = Math.Max(0m, info.TotalStock);
+            ct.ThrowIfCancellationRequested();
+            var productId = p.Id;
+            var stockRows = balancesByProduct[productId];
+            var movementRows = movesByProduct[productId];
+            var saleRows = salesByProduct[productId];
+            var purchaseRows = purchasesByProduct[productId];
+            var sites = stockRows.Select(x => x.StockLocationId).Concat(movementRows.Select(x => x.StockLocationId))
+                .Concat(saleRows.Select(x => x.StockLocationId)).Distinct();
+            var history = sites.Select(site =>
+            {
+                var balance = stockRows.FirstOrDefault(x => x.StockLocationId == site);
+                var siteMoves = movementRows.Where(x => x.StockLocationId == site && x.OccurredAt <= now)
+                    .GroupBy(x => LocalDate(x.OccurredAt)).ToDictionary(g => g.Key, g => g.Sum(x => x.Quantity));
+                var tracked = siteMoves.Keys.Select(x => (DateOnly?)x)
+                    .Append(balance == null ? null : LocalDate(balance.CreatedAt)).Min();
+                var current = (balance?.QuantityOnHand ?? 0m)
+                    - movementRows.Where(m => m.StockLocationId == site && m.OccurredAt > now).Sum(m => m.Quantity);
+                return new StockHistoryLocation(site, current, tracked, siteMoves,
+                    saleRows.Where(x => x.StockLocationId == site).GroupBy(x => LocalDate(x.SoldAt))
+                        .ToDictionary(g => g.Key, g => g.Sum(x => x.Quantity)));
+            }).ToArray();
+            if (locationId.HasValue && history.Length == 0 && !purchaseRows.Any()
+                && !salesAggregates.ContainsKey(productId))
+                continue;
+            var demand = StockDemand.Analyze(today, history, closures);
+            var currentStock = history.Sum(x => Math.Max(0m, x.CurrentStock));
             var costPrice = canSeeCost ? p.CostPrice : 0m;
             var sales = salesAggregates.GetValueOrDefault(productId);
-            var purchaseInfo = purchaseAggregates.GetValueOrDefault(productId);
+            var receipts = purchaseRows.Where(x => x.Status == PurchaseStatus.Received && x.Quantity > 0).ToArray();
+            var leadSamples = receipts.DistinctBy(x => x.PurchaseId)
+                .Select(x => (x.ReceivedAt!.Value - x.OrderedAt).TotalDays)
+                .Where(days => days > 0 && days <= 365).Order().ToArray();
+            var leadTimeDays = leadSamples.Length == 0 ? 3
+                : (int)Math.Ceiling((leadSamples[(leadSamples.Length - 1) / 2] + leadSamples[leadSamples.Length / 2]) / 2);
+            var unitsOnOrder = purchaseRows.Where(x => x.Status == PurchaseStatus.Ordered && x.Quantity > 0).Sum(x => x.Quantity);
             var userOverride = userFeedbacks.GetValueOrDefault(productId);
 
             var totalQtySold = sales?.TotalQuantity ?? 0m;
@@ -183,25 +210,10 @@ public sealed class StockIntelligenceService
             var realizedUnitProfit = canSeeCost && totalQtySold > 0 ? (realizedPrice - realizedCost) : 0m;
             var realizedMargin = canSeeCost && totalRev > 0 ? (totalProfit / totalRev * 100m) : 0m;
 
-            // Days calculation
-            int daysSinceLastSale;
-            decimal dailyVelocity;
-
-            if (sales?.LastSaleAt is not null)
-            {
-                daysSinceLastSale = Math.Max(0, (int)(now - sales.LastSaleAt.Value).TotalDays);
-                var activeDays = Math.Max(1.0, (sales.LastSaleAt.Value - (sales.FirstSaleAt ?? sales.LastSaleAt.Value)).TotalDays);
-                dailyVelocity = totalQtySold / (decimal)Math.Max(7.0, activeDays);
-            }
-            else
-            {
-                daysSinceLastSale = Math.Max(30, (int)(now - p.CreatedAt).TotalDays);
-                dailyVelocity = 0m;
-            }
-
+            var daysSinceLastSale = Math.Max(0, today.DayNumber - LocalDate(sales?.LastSaleAt ?? p.CreatedAt).DayNumber);
+            var dailyVelocity = demand.DailyDemand;
             var tiedUpCapital = canSeeCost ? currentStock * costPrice : 0m;
-            var restockCount = purchaseInfo?.RestockCount ?? 0;
-            var leadTimeDays = purchaseInfo?.AvgLeadDays > 0 ? Math.Clamp((int)Math.Round(purchaseInfo.AvgLeadDays), 1, 30) : 3;
+            var restockCount = receipts.Select(x => x.PurchaseId).Distinct().Count();
 
             productProfiles.Add(new ProductDeadStockProfile(
                 productId,
@@ -231,7 +243,11 @@ public sealed class StockIntelligenceService
                 tiedUpCapital,
                 leadTimeDays,
                 userOverride,
-                sales?.OrderCount ?? 0));
+                sales?.OrderCount ?? 0,
+                demand, receipts.Sum(x => x.Quantity),
+                -purchaseRows.Where(x => x.Status == PurchaseStatus.Received && x.Quantity < 0).Sum(x => x.Quantity),
+                unitsOnOrder, restockCount, leadSamples.Length,
+                receipts.Max(x => x.ReceivedAt)));
         }
 
         // 6. ML Dead Stock Classification
@@ -240,27 +256,35 @@ public sealed class StockIntelligenceService
         // 7. Statistical cutoffs for portfolio role assignment (ONLY evaluated over products with actual sales history)
         var activeItems = intermediateData.Where(x => x.TotalUnitsSold > 0).ToList();
         var activeProfits = activeItems.Select(x => x.TotalProfit).OrderBy(x => x).ToList();
-        var activeGmrois = activeItems.Select(x => x.TiedUpCapital > 0 ? x.TotalProfit / x.TiedUpCapital : x.TotalProfit).OrderBy(x => x).ToList();
+        var activeGmrois = activeItems.Select(x => x.TiedUpCapital > 0 ? x.TotalProfit / x.TiedUpCapital : 0m).OrderBy(x => x).ToList();
         var activeVelocities = activeItems.Select(x => x.DailyVelocity).OrderBy(x => x).ToList();
 
         var topProfitCutoff = activeProfits.Count > 0 ? Math.Max(500m, GetPercentile(activeProfits, 0.70m)) : 500m;
         var topGmroiCutoff = activeGmrois.Count > 0 ? Math.Max(1.0m, GetPercentile(activeGmrois, 0.70m)) : 1.0m;
         var highVelocityCutoff = activeVelocities.Count > 0 ? Math.Max(0.10m, GetPercentile(activeVelocities, 0.65m)) : 0.10m;
 
+        var recentTradingFraction = Enumerable.Range(1, 30).Count(offset =>
+        {
+            var day = today.AddDays(-offset);
+            return !closures.Contains((day, null))
+                && locationIds.Any(id => !closures.Contains((day, id)));
+        }) / 30m;
         var rows = new List<StockIntelligenceRow>(intermediateData.Count);
 
         foreach (var item in intermediateData)
         {
             var p = item.Product;
             var mlResult = mlClassifications.GetValueOrDefault(item.Product.Id);
-            var isDeadStock = mlResult?.IsDeadStock ?? false;
+            var isDeadStock = item.CurrentStock > 0 && (item.UserOverride
+                ?? (item.Demand.ObservedDays - item.Demand.StockoutDays >= 30
+                    && (item.LastReceivedAt is null || item.LastReceivedAt < now.AddDays(-30))
+                    && (mlResult?.IsDeadStock ?? false)));
             var deadProb = mlResult?.Probability ?? 0f;
-            var isOverridden = mlResult?.IsUserOverridden ?? false;
 
-            // GMROI = Total Gross Profit / Average Working Capital Invested (0 if no sales)
+            // This uses current stock cost as the denominator, not a historical average.
             var gmroi = item.TotalUnitsSold > 0 && item.TiedUpCapital > 0
                 ? decimal.Round(item.TotalProfit / item.TiedUpCapital, 2, MidpointRounding.AwayFromZero)
-                : (item.TotalUnitsSold > 0 ? item.TotalProfit : 0m);
+                : 0m;
             var profitPerTk = item.TotalUnitsSold > 0 && item.TotalCost > 0
                 ? decimal.Round(item.TotalProfit / item.TotalCost, 2, MidpointRounding.AwayFromZero)
                 : 0m;
@@ -294,73 +318,29 @@ public sealed class StockIntelligenceService
                 segment = StockIntelligenceSegment.StandardActive;
             }
 
-            // Dynamic Procurement Reorder Recommendation (STRICTLY NO ReorderLevel used)
-            int bufferDays;
-            decimal targetStock;
-            StockReorderUrgency urgency;
-            decimal recommendedOrderQty = 0m;
-
-            if (segment == StockIntelligenceSegment.DeadStockTrap)
+            var bufferDays = segment switch
             {
-                bufferDays = 0;
-                targetStock = 0m;
-                urgency = StockReorderUrgency.Liquidate;
-                recommendedOrderQty = 0m;
-            }
-            else if (segment == StockIntelligenceSegment.RareGem)
-            {
-                // Slow but highly profitable: maintain small safety stock (1-2 pieces)
-                bufferDays = Math.Max(2, item.LeadTimeDays);
-                targetStock = item.CurrentStock <= 0 ? 1m : 1m;
-                if (item.CurrentStock <= 0)
-                {
-                    recommendedOrderQty = 1m;
-                    urgency = StockReorderUrgency.Critical;
-                }
-                else
-                {
-                    urgency = StockReorderUrgency.Healthy;
-                }
-            }
-            else
-            {
-                bufferDays = segment switch
-                {
-                    StockIntelligenceSegment.CashFlowAnchor => Math.Max(7, item.LeadTimeDays * 2), // Protect staple availability
-                    StockIntelligenceSegment.CapitalCompounder => Math.Max(5, (int)(item.LeadTimeDays * 1.5)),
-                    _ => Math.Max(3, item.LeadTimeDays)
-                };
-
-                targetStock = Math.Ceiling(item.DailyVelocity * (item.LeadTimeDays + bufferDays));
-
-                // Always ensure at least 1 unit buffer for active items with sales history
-                if (targetStock < 1m && item.TotalUnitsSold > 0)
-                {
-                    targetStock = 1m;
-                }
-
-                recommendedOrderQty = Math.Max(0m, targetStock - item.CurrentStock);
-
-                if (recommendedOrderQty > 0)
-                {
-                    if (item.CurrentStock <= 0 || daysOfSupply <= item.LeadTimeDays)
-                    {
-                        urgency = StockReorderUrgency.Critical;
-                    }
-                    else
-                    {
-                        urgency = StockReorderUrgency.OrderSoon;
-                    }
-                }
-                else if (daysOfSupply >= 90)
-                {
-                    urgency = StockReorderUrgency.Overstocked;
-                }
-                else
-                {
-                    urgency = StockReorderUrgency.Healthy;
-                }
-            }
+                StockIntelligenceSegment.CashFlowAnchor => 7,
+                StockIntelligenceSegment.CapitalCompounder => 5,
+                _ => 3
+            };
+            var horizon = item.LeadTimeDays + bufferDays;
+            // Convert trading-day demand to the calendar-day replenishment horizon.
+            var tradingDays = horizon * Math.Clamp(recentTradingFraction, 0m, 1m);
+            var demandUntilRestock = item.DailyVelocity * tradingDays;
+            var safetyStock = (item.Demand.BacktestError ?? 0m) * bufferDays / 7m;
+            var targetStock = isDeadStock || item.DailyVelocity == 0 ? 0m
+                : RoundOrder(demandUntilRestock + safetyStock, p.AllowFractionUnit);
+            var recommendedOrderQty = RoundOrder(
+                Math.Max(0m, targetStock - item.CurrentStock - item.UnitsOnOrder), p.AllowFractionUnit);
+            var atRisk = targetStock > 0 && (item.CurrentStock == 0 || daysOfSupply <= item.LeadTimeDays);
+            var urgency = isDeadStock ? StockReorderUrgency.Liquidate
+                : recommendedOrderQty > 0 && atRisk ? StockReorderUrgency.Critical
+                : recommendedOrderQty > 0 ? StockReorderUrgency.OrderSoon
+                : atRisk && item.UnitsOnOrder > 0 ? StockReorderUrgency.AwaitingStock
+                : item.CurrentStock > 0 && item.DailyVelocity > 0 && daysOfSupply >= 90
+                    ? StockReorderUrgency.Overstocked
+                : StockReorderUrgency.Healthy;
 
             var estOrderCost = canSeeCost ? recommendedOrderQty * item.CostPrice : 0m;
             var expProfitReturn = canSeeCost ? recommendedOrderQty * item.RealizedUnitProfit : 0m;
@@ -393,13 +373,30 @@ public sealed class StockIntelligenceService
                 isDeadStock,
                 item.UserOverride,
                 deadProb,
-                item.LeadTimeDays));
+                item.LeadTimeDays)
+            {
+                UnitsSoldLast30Days = item.Demand.Sold30,
+                UnitsSoldLast90Days = item.Demand.Sold90,
+                UnitsReceived = item.UnitsReceived,
+                UnitsReturnedToSupplier = item.UnitsReturnedToSupplier,
+                UnitsOnOrder = item.UnitsOnOrder,
+                ReceiptCount = item.ReceiptCount,
+                ObservedTradingDays = item.Demand.ObservedDays,
+                StockoutDays = item.Demand.StockoutDays,
+                CurrentStockoutDays = item.Demand.CurrentStockoutDays,
+                ForecastUnitsNext30TradingDays = decimal.Round(item.DailyVelocity * 30, 2),
+                ForecastWeeklyError = item.Demand.BacktestError is { } error ? decimal.Round(error, 2) : null,
+                ForecastMethod = item.Demand.Method,
+                LeadTimeSamples = item.LeadTimeSamples,
+                TargetStock = targetStock
+            });
         }
 
         // Order rows by urgency and opportunity
         var sortedRows = rows
             .OrderBy(r => r.ReorderUrgency == StockReorderUrgency.Critical ? 0 :
                           r.ReorderUrgency == StockReorderUrgency.OrderSoon ? 1 :
+                          r.ReorderUrgency == StockReorderUrgency.AwaitingStock ? 2 :
                           r.Segment == StockIntelligenceSegment.CapitalCompounder ? 2 :
                           r.Segment == StockIntelligenceSegment.CashFlowAnchor ? 3 :
                           r.ReorderUrgency == StockReorderUrgency.Liquidate ? 4 : 5)
@@ -484,8 +481,10 @@ public sealed class StockIntelligenceService
     public async Task InvalidateCacheAsync(CancellationToken ct = default)
     {
         await _cache.RemoveByTagAsync("stock-intelligence", ct);
-        await _cache.RemoveAsync("StockIntelligence_AllHistory_Loc_All", ct);
     }
+
+    private static decimal RoundOrder(decimal quantity, bool fractional) =>
+        fractional ? Math.Ceiling(quantity * 1000m) / 1000m : Math.Ceiling(quantity);
 
     private static decimal GetPercentile(List<decimal> sorted, decimal percentile)
     {
@@ -510,5 +509,12 @@ public sealed class StockIntelligenceService
         decimal TiedUpCapital,
         int LeadTimeDays,
         bool? UserOverride,
-        int OrderCount);
+        int OrderCount,
+        StockDemand Demand,
+        decimal UnitsReceived,
+        decimal UnitsReturnedToSupplier,
+        decimal UnitsOnOrder,
+        int ReceiptCount,
+        int LeadTimeSamples,
+        DateTimeOffset? LastReceivedAt);
 }

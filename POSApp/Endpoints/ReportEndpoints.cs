@@ -307,8 +307,12 @@ public static class ReportEndpoints
                 "Current Stock", "Cost Price", "Realized Selling Price", "Realized Margin %",
                 "Realized Unit Profit", "Total Units Sold", "Total Revenue", "Total Profit",
                 "Daily Velocity", "Days Of Supply", "Days Since Last Sale", "Tied Up Capital",
-                "GMROI", "Profit Per Tk Invested", "Role Segment", "Reorder Urgency",
-                "Recommended Order Qty", "Estimated Order Cost", "Expected Profit Gain", "Is Dead Stock"
+                "Lifetime Gross Profit / Current Stock Cost", "Profit Per Tk Invested", "Role Segment", "Reorder Urgency",
+                "Recommended Order Qty", "Estimated Order Cost", "Potential Gross Profit at Historical Unit Margin", "Is Dead Stock",
+                "Sold Last 30 Days", "Sold Last 90 Days", "Lifetime Units Received", "Lifetime Units Returned to Supplier",
+                "Receipt Count", "Units on Order", "Tracked Trading Days", "Stockout Trading Days",
+                "Current Stockout Trading Days", "Forecast Next 30 Trading Days", "Forecast Method",
+                "Weekly Backtest Error (Units)", "Lead Time Days", "Lead Time Samples", "Target Stock"
             ]);
             rows.AddRange(filteredItems.Take(limit).Select(i => new[]
             {
@@ -318,7 +322,13 @@ public static class ReportEndpoints
                 Number(i.DailyVelocity), Number(i.DaysOfSupply), i.DaysSinceLastSale.ToString(), Number(i.TiedUpCapital),
                 Number(i.Gmroi), Number(i.ProfitPerInvestmentTk), i.Segment.ToString(), i.ReorderUrgency.ToString(),
                 Number(i.RecommendedOrderQty), Number(i.EstimatedOrderCost), Number(i.ExpectedProfitReturn),
-                i.IsDeadStock ? "Yes" : "No"
+                i.IsDeadStock ? "Yes" : "No",
+                Number(i.UnitsSoldLast30Days), Number(i.UnitsSoldLast90Days), Number(i.UnitsReceived),
+                Number(i.UnitsReturnedToSupplier), Number(i.ReceiptCount), Number(i.UnitsOnOrder),
+                Number(i.ObservedTradingDays), Number(i.StockoutDays), Number(i.CurrentStockoutDays),
+                Number(i.ForecastUnitsNext30TradingDays), i.ForecastMethod,
+                i.ForecastWeeklyError is { } error ? Number(error) : "", Number(i.LeadTimeDays),
+                Number(i.LeadTimeSamples), Number(i.TargetStock)
             }));
         }
         else if (kind == "customer-ledger")

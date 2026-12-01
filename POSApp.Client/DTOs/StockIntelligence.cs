@@ -15,7 +15,8 @@ public enum StockReorderUrgency
     OrderSoon = 2,  // Stock below target buffer
     Healthy = 3,    // Adequate inventory on hand
     Overstocked = 4,// Inventory far exceeds demand cycle
-    Liquidate = 5   // Dead stock: do not reorder, clear out
+    Liquidate = 5,  // Dead stock: do not reorder, clear out
+    AwaitingStock = 6
 }
 
 public sealed record StockIntelligenceRow(
@@ -46,7 +47,23 @@ public sealed record StockIntelligenceRow(
     bool IsDeadStock,
     bool? UserDeadStockOverride,
     float DeadStockProbability,
-    int LeadTimeDays);
+    int LeadTimeDays)
+{
+    public decimal UnitsSoldLast30Days { get; init; }
+    public decimal UnitsSoldLast90Days { get; init; }
+    public decimal UnitsReceived { get; init; }
+    public decimal UnitsReturnedToSupplier { get; init; }
+    public decimal UnitsOnOrder { get; init; }
+    public int ReceiptCount { get; init; }
+    public int ObservedTradingDays { get; init; }
+    public int StockoutDays { get; init; }
+    public int CurrentStockoutDays { get; init; }
+    public decimal ForecastUnitsNext30TradingDays { get; init; }
+    public decimal? ForecastWeeklyError { get; init; }
+    public string ForecastMethod { get; init; } = "";
+    public int LeadTimeSamples { get; init; }
+    public decimal TargetStock { get; init; }
+}
 
 public sealed record StockIntelligenceReportData(
     decimal TotalInventoryInvestment,
