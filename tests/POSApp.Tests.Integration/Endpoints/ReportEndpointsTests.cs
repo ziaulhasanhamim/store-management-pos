@@ -117,4 +117,20 @@ public class ReportEndpointsTests : PosIntegrationTestBase
             throw new InvalidOperationException($"Status: {response.StatusCode}\nContent: {content}");
         }
     }
+
+    [Test]
+    public async Task GetStockIntelligencePage_WhenAdmin_UsesCompactColumnsAndInfoPopover()
+    {
+        var response = await AdminClient.GetAsync("/reports/stock-intelligence");
+        var content = await response.Content.ReadAsStringAsync();
+        if (response.StatusCode != HttpStatusCode.OK)
+        {
+            throw new InvalidOperationException($"Status: {response.StatusCode}\nContent: {content}");
+        }
+
+        await content.Contains("Demand/day").Should().BeEqualTo(true);
+        await content.Contains("popovertarget=\"stock-info-1\"").Should().BeEqualTo(true);
+        await content.Contains("id=\"stock-info-1\"").Should().BeEqualTo(true);
+        await content.Contains("Demand / Trading Day").Should().BeEqualTo(false);
+    }
 }
