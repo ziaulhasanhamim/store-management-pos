@@ -3,7 +3,6 @@
 @page "/finance/day"
 @page "/finance/month"
 @attribute [Authorize(Policy = AppPolicies.ManageUsers)]
-@using System.ComponentModel.DataAnnotations
 @inject ClosingService Closings
 @inject NavigationManager Navigation
 @inject IConfiguration Configuration
@@ -12,15 +11,22 @@
 <div class="page-heading no-print">
     <div>
         <h1>@(Kind == ClosingKind.Month ? "Monthly Financial Summary" : "Daily Financial Summary")</h1>
-        <p class="text-xs text-slate-500 mt-1">Real-time continuous financial calculation based on current transactions</p>
     </div>
     <div class="flex flex-wrap gap-2">
-        <a class="btn-primary" href="@($"/api/finance/summary.xlsx?date={Selected:yyyy-MM-dd}&period={Period}{(LocationId.HasValue ? $"&locationId={LocationId.Value}" : "")}")" data-enhance-nav="false">Export Excel (.xlsx)</a>
+        <a class="btn-primary" href="@($"/api/finance/summary.xlsx?date={Selected:yyyy-MM-dd}&period={PeriodValue}{(LocationId.HasValue ? $"&locationId={LocationId.Value}" : "")}")" data-enhance-nav="false">Export Excel</a>
         <button type="button" class="btn-secondary" data-print>Print / PDF</button>
     </div>
 </div>
 
-<form method="get" action="@(Kind == ClosingKind.Month ? "/finance/month" : "/finance/day")" class="no-print mb-6 flex flex-wrap items-end gap-4" data-enhance data-submit-indication="true">
+<form method="get" action="@(Kind == ClosingKind.Month ? "/finance/month" : "/finance/day")" class="no-print panel mb-5 flex flex-wrap items-end gap-3 p-4" data-enhance data-submit-indication="true">
+    @if (Kind == ClosingKind.Month && Date.HasValue)
+    {
+        <input type="hidden" name="date" value="@Date.Value.ToString("yyyy-MM-dd")" />
+    }
+    @if (Kind == ClosingKind.Month && ActiveTab != "profit")
+    {
+        <input type="hidden" name="tab" value="@ActiveTab" />
+    }
     <div>
         <label class="field-label" for="summary-date">@(Kind == ClosingKind.Month ? "Month" : "Day")</label>
         @if (Kind == ClosingKind.Month)
@@ -35,15 +41,15 @@
     <div>
         <label class="field-label" for="location-filter">Stock location</label>
         <select id="location-filter" name="locationId" class="field">
-            <option value="">All locations (Consolidated)</option>
+            <option value="">All locations</option>
             @foreach (var loc in Locations)
             {
                 <option value="@loc.Id" selected="@(LocationId == loc.Id)">@loc.Name</option>
             }
         </select>
     </div>
-    <button class="btn-secondary">View calculation</button>
-    <a href="@(Kind == ClosingKind.Month ? $"/finance/day{(LocationId.HasValue ? $"?locationId={LocationId.Value}" : "")}" : $"/finance/month{(LocationId.HasValue ? $"?locationId={LocationId.Value}" : "")}")" class="btn-secondary">@(Kind == ClosingKind.Month ? "Switch to Day" : "Switch to Month")</a>
+    <button type="submit" class="btn-primary">Apply filters</button>
+    <a href="@SwitchPeriodLink" class="btn-secondary">@(Kind == ClosingKind.Month ? "Daily finance" : "Monthly finance")</a>
     <a href="/finance" class="btn-secondary">Finance overview</a>
 </form>
 
@@ -60,7 +66,14 @@ else
 {
     <FinanceLoad TData="ClosingTotals" Load="LoadAsync" Message="Calculating dynamic summary…">
         <ChildContent Context="loaded">
-            <FinancialSummaryView Data="loaded" Kind="Kind" />
+            @if (Kind == ClosingKind.Month && loaded.Monthly is { } monthly)
+            {
+                <MonthlyBreakdown Data="monthly" Totals="loaded" ActiveTab="@ActiveTab" ReturnDate="ReturnDate" />
+            }
+            else
+            {
+                <FinancialSummaryView Data="loaded" />
+            }
         </ChildContent>
     </FinanceLoad>
 }
@@ -81,18 +94,30 @@ else
     [SupplyParameterFromQuery(Name = "locationId")]
     public int? LocationId { get; set; }
 
+    [SupplyParameterFromQuery(Name = "tab")]
+    public string? Tab { get; set; }
+
     private IReadOnlyList<StockLocationOption> Locations = [];
     private DateOnly Selected;
     private string? Error;
     private bool Initialized;
-    private ClosingKind Kind => Period == "month" ? ClosingKind.Month : ClosingKind.Day;
+    private ClosingKind Kind;
+    private string PeriodValue => Kind == ClosingKind.Month ? "month" : "day";
+
+    private string ActiveTab => Tab is "balances" or "suppliers" or "activity" ? Tab : "profit";
+    private DateOnly ReturnDate => Date is { } day && day.Year == Selected.Year && day.Month == Selected.Month ? day : Selected;
+    private string SwitchPeriodLink =>
+        (Kind == ClosingKind.Month ? $"/finance/day?date={ReturnDate:yyyy-MM-dd}" : $"/finance/month?month={Selected:yyyy-MM}&date={Selected:yyyy-MM-dd}")
+        + (LocationId.HasValue ? $"&locationId={LocationId}" : "");
 
     protected override async Task OnParametersSetAsync()
     {
         try
         {
             var path = new Uri(Navigation.Uri).AbsolutePath;
-            Period = path == "/finance/month" || path == "/finance/closing" && Period == "month" ? "month" : "day";
+            Kind = path == "/finance/month" || ((path is "/finance/closing" or "/finance/summary") && Period == "month")
+                ? ClosingKind.Month
+                : ClosingKind.Day;
             Locations = await Closings.LocationsAsync(HttpContext.User, HttpContext.RequestAborted);
             Selected = Date ?? await Closings.SelectedAsync(HttpContext.User, HttpContext.RequestAborted);
             if (Kind == ClosingKind.Month)

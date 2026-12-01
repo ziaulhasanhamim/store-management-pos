@@ -629,6 +629,43 @@ public class CashDrawerAndFinanceServiceTests : PosIntegrationTestBase
     }
 
     [Test]
+    public async Task DailyFinance_ShowsCountVarianceOnlyOnTheRecordedDay()
+    {
+        await using var scope = CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var drawers = scope.ServiceProvider.GetRequiredService<CashDrawerService>();
+        var closings = scope.ServiceProvider.GetRequiredService<ClosingService>();
+        var drawer = await db.CashDrawers.SingleAsync(d => d.StockLocationId == 1);
+        var countedAt = PostgresTimestamp(DateTimeOffset.UtcNow).AddMinutes(-5);
+        var date = DateOnly.FromDateTime(countedAt.ToBusinessTime().DateTime);
+        drawer.OpeningDate = date.AddDays(-2);
+        await db.SaveChangesAsync();
+
+        var countId = await drawers.SubmitCountAsync(AdminUser, new CashCountInput
+        {
+            LocationId = 1,
+            CountedCash = drawer.CurrentCash - 50m,
+            CountedAt = countedAt,
+            IsBackdate = true,
+            Notes = "Cash shortage at the count checkpoint"
+        });
+        var count = await db.CashCounts.AsNoTracking().SingleAsync(c => c.Id == countId);
+
+        var report = await closings.ReadAsync(AdminUser, date, ClosingKind.Day, locationId: 1);
+        var row = report.Locations.Single();
+        await row.Status.Should().BeEqualTo("Count pending review");
+        await row.Expected.Should().BeEqualTo(count.ExpectedCash);
+        await row.Counted.Should().BeEqualTo(count.CountedCash);
+        await row.Difference.Should().BeEqualTo(-50m);
+
+        var priorDay = await closings.ReadAsync(AdminUser, date.AddDays(-1), ClosingKind.Day, locationId: 1);
+        var uncounted = priorDay.Locations.Single();
+        await uncounted.Status.Should().BeEqualTo("No count recorded");
+        await uncounted.Counted.HasValue.Should().BeFalse();
+        await uncounted.Difference.HasValue.Should().BeFalse();
+    }
+
+    [Test]
     public async Task PhysicalCashCount_Balanced_CompletesImmediately_AndSetsCheckpoint()
     {
         await using var scope = CreateScope();

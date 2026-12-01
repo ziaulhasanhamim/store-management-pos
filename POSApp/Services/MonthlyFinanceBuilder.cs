@@ -170,7 +170,8 @@ internal static class MonthlyFinanceBuilder
             || (sessionVariances.TryGetValue(date, out var cashDiff) && cashDiff != 0)
         ).ToList();
 
-        if (workingDates.Count == 0 && candidateDays.Count > 0)
+        var hasActivity = workingDates.Count > 0;
+        if (!hasActivity && candidateDays.Count > 0)
         {
             workingDates.Add(totals.Start);
         }
@@ -186,7 +187,7 @@ internal static class MonthlyFinanceBuilder
                 SupplierPaid = dailySupplierPaid.GetValueOrDefault(date),
                 StockReceived = dailyStockReceived.GetValueOrDefault(date),
                 ExpenseCategories = dayCategoriesByDate.GetValueOrDefault(date) ?? [],
-                IsWorkingDay = true
+                IsWorkingDay = hasActivity
             };
         }).ToArray();
         var categories = expenses.GroupBy(expense => new

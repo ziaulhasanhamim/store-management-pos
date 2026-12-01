@@ -256,32 +256,59 @@ public class ClosingService(IServiceScopeFactory scopes, IConfiguration configur
         return totals;
     }
 
-    private static async Task<IReadOnlyList<LocationCashClosing>> LocationClosingsAsync(
+    private async Task<IReadOnlyList<LocationCashClosing>> LocationClosingsAsync(
         AppDbContext db, DateOnly date, CancellationToken ct, int? locationId = null)
     {
-        var drawers = await db.CashDrawers.Where(drawer => drawer.OpeningDate <= date
-                && (locationId == null || drawer.StockLocationId == locationId.Value))
+        var from = Utc(date);
+        var through = Utc(date.AddDays(1));
+        var drawers = await db.CashDrawers.AsNoTracking()
+            .Where(drawer => drawer.OpeningDate <= date && (locationId == null || drawer.StockLocationId == locationId.Value))
             .OrderBy(drawer => drawer.StockLocation!.Name)
-            .Select(drawer => new { drawer.Id, Name = drawer.StockLocation == null ? "Legacy / unassigned" : drawer.StockLocation.Name, drawer.OpeningBalance, drawer.CurrentCash, drawer.CurrentSessionId })
+            .Include(drawer => drawer.StockLocation)
+            .ToArrayAsync(ct);
+        var counts = await db.CashCounts.AsNoTracking()
+            .Where(count => count.CountedAt >= from && count.CountedAt < through && !count.IsDeleted
+                && (count.Status == CashCountStatus.Completed || count.Status == CashCountStatus.VarianceAccepted
+                    || count.Status == CashCountStatus.PendingReview)
+                && (locationId == null || count.StockLocationId == locationId.Value))
+            .OrderByDescending(count => count.CountedAt).ThenByDescending(count => count.Id)
+            .Select(count => new { count.CashDrawerId, count.Status, count.ExpectedCash, count.CountedCash, count.AcceptedVariance })
+            .ToArrayAsync(ct);
+        var sessions = await db.CashSessions.AsNoTracking()
+            .Where(session => session.BusinessDate == date && (locationId == null || session.StockLocationId == locationId.Value))
+            .OrderByDescending(session => session.OpenedAt).ThenByDescending(session => session.Id)
+            .Select(session => new { session.Id, session.CashDrawerId, session.OpeningCash, session.ExpectedCash, session.ActualClosingCash, session.Difference, session.ClosedAt })
             .ToArrayAsync(ct);
 
-        var sessions = await db.CashSessions.Where(session => (locationId == null || session.StockLocationId == locationId.Value))
-            .OrderByDescending(session => session.OpenedAt)
-            .Select(session => new { session.Id, session.CashDrawerId, session.BusinessDate, session.OpenedAt, session.OpeningCash, session.ExpectedCash, session.ActualClosingCash, session.Difference, session.ClosedAt })
-            .Take(100)
-            .ToArrayAsync(ct);
-
-        return drawers.Select(drawer =>
+        var now = DateTimeOffset.UtcNow;
+        var end = through > now ? now : through.AddTicks(-10);
+        var rows = new List<LocationCashClosing>(drawers.Length);
+        foreach (var drawer in drawers)
         {
-            var session = sessions.Where(session => session.CashDrawerId == drawer.Id).FirstOrDefault();
-            if (session != null && session.BusinessDate == date)
+            var name = drawer.StockLocation?.Name ?? "Legacy / unassigned";
+            var count = counts.FirstOrDefault(count => count.CashDrawerId == drawer.Id);
+            var session = sessions.FirstOrDefault(session => session.CashDrawerId == drawer.Id);
+            if (count is null && session is not null)
             {
-                return new LocationCashClosing(drawer.Name, session.Id, session.ClosedAt == null ? "Open" : "Counted and closed",
-                    session.OpeningCash, session.ExpectedCash, session.ActualClosingCash, session.Difference);
+                rows.Add(new(name, session.Id, session.ClosedAt is null ? "Open" : "Counted and closed",
+                    session.OpeningCash, session.ExpectedCash, session.ActualClosingCash, session.Difference));
+                continue;
             }
-            var held = drawer.CurrentCash;
-            return new LocationCashClosing(drawer.Name, null, "Continuous register · active balance", held, held, held, 0);
-        }).ToArray();
+
+            var opening = drawer.OpeningDate == date ? drawer.OpeningBalance
+                : await CashDrawerService.CalculateLiveBalanceAsync(db, drawer, from.AddTicks(-10), ct, configuration);
+            if (count is not null)
+            {
+                var status = count.Status == CashCountStatus.PendingReview ? "Count pending review" : "Count recorded";
+                rows.Add(new(name, null, status, opening, count.ExpectedCash, count.CountedCash,
+                    count.AcceptedVariance ?? (count.CountedCash - count.ExpectedCash)));
+                continue;
+            }
+
+            var expected = end < from ? opening : await CashDrawerService.CalculateLiveBalanceAsync(db, drawer, end, ct, configuration);
+            rows.Add(new(name, null, "No count recorded", opening, expected, null, null));
+        }
+        return rows;
     }
 
     private DateTimeOffset Utc(DateOnly date)

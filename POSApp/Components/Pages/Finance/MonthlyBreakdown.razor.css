@@ -1,0 +1,118 @@
+.finance-kpis {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 9.5rem), 1fr));
+    gap: .75rem;
+}
+
+.finance-kpis > div {
+    padding: .875rem 1rem;
+    border: 1px solid #dbe3ee;
+    border-radius: .75rem;
+    background: white;
+}
+
+.finance-kpis dt {
+    color: #475569;
+    font-size: .8125rem;
+}
+
+.finance-kpis dd {
+    margin-top: .25rem;
+    font-size: clamp(1rem, 2vw, 1.375rem);
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+}
+
+.finance-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .25rem;
+    border-bottom: 1px solid #dbe3ee;
+}
+
+.finance-tabs a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 2.75rem;
+    padding: .5rem .75rem;
+    border-bottom: 2px solid transparent;
+    color: #475569;
+    font-size: .875rem;
+    font-weight: 600;
+}
+
+.finance-tabs a:hover {
+    color: #1d4ed8;
+    background: #eff6ff;
+}
+
+.finance-tabs a[aria-current="page"] {
+    border-color: #1d4ed8;
+    color: #1e40af;
+}
+
+.finance-balances td {
+    text-align: end;
+    font-variant-numeric: tabular-nums;
+}
+
+.finance-balances th[scope="rowgroup"] {
+    background: #f1f5f9;
+    color: #334155;
+}
+
+.finance-info-button {
+    display: inline-grid;
+    place-items: center;
+    min-width: 2.25rem;
+    min-height: 2.25rem;
+    border-radius: .5rem;
+    color: #1e40af;
+    cursor: pointer;
+}
+
+.finance-info-button:hover {
+    background: #eff6ff;
+}
+
+.finance-tabs a:focus-visible,
+.finance-info-button:focus-visible {
+    outline: 2px solid #1d4ed8;
+    outline-offset: 2px;
+}
+
+.finance-info-panel {
+    position: fixed;
+    inset: 0;
+    width: min(28rem, calc(100vw - 2rem));
+    max-height: calc(100dvh - 2rem);
+    margin: auto;
+    padding: 1rem;
+    overflow: auto;
+    border: 1px solid #cbd5e1;
+    border-radius: .75rem;
+    background: white;
+    color: #1e293b;
+    box-shadow: 0 16px 48px rgb(15 23 42 / .2);
+}
+
+.finance-info-panel::backdrop {
+    background: rgb(15 23 42 / .18);
+}
+
+.finance-day-detail {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: .375rem .875rem;
+}
+
+.finance-day-detail dd {
+    text-align: end;
+    font-variant-numeric: tabular-nums;
+}
+
+@media screen {
+    .finance-inactive {
+        display: none;
+    }
+}

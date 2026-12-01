@@ -1,7 +1,7 @@
 <section class="panel mt-6">
     <div class="panel-heading">
         <div>
-            <h2>Day activity · @Date.ToString("dd MMM yyyy")</h2>
+            <h3>Payments &amp; stock movements</h3>
             <p class="mt-1 text-xs text-slate-500">Active payments and stock movements only. Corrections replace the original posting; internal cash transfers are excluded.</p>
         </div>
     </div>
@@ -15,35 +15,7 @@
             <a href="/finance/clearing" class="font-semibold text-indigo-700 underline hover:text-indigo-900">View clearing & record payout &rarr;</a>
         </div>
     }
-    <div class="grid gap-6 p-5 lg:grid-cols-2">
-        <div>
-            <h3 class="mb-3 font-semibold">Expenses by category</h3>
-            <div class="table-scroll">
-                <table class="data-table">
-                    <thead>
-                        <tr>
-                            <th>Category</th>
-                            <th class="text-right">Spent</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        @foreach (var category in Data.Categories)
-                        {
-                            <tr>
-                                <td>@(category.Name ?? category.Category.ToString())</td>
-                                <td class="text-right">@Money(category.Amount)</td>
-                            </tr>
-                        }
-                    </tbody>
-                    <tfoot>
-                        <tr>
-                            <th>Total expenses</th>
-                            <td class="text-right">@Money(Data.Categories.Sum(category => category.Amount))</td>
-                        </tr>
-                    </tfoot>
-                </table>
-            </div>
-        </div>
+    <div class="p-5">
         <div>
             <h3 class="mb-3 font-semibold">Payments at a glance</h3>
             <div class="table-scroll">
@@ -298,9 +270,6 @@
 @code {
     [Parameter, EditorRequired]
     public DailyFinanceDetails Data { get; set; } = default!;
-
-    [Parameter]
-    public DateOnly Date { get; set; }
 
     private IEnumerable<IGrouping<string, DayPayment>> Groups => Data.Payments.GroupBy(payment => payment.Type).OrderBy(group => group.Key);
     private string Money(decimal amount) => $"{Configuration["CurrencyCode"] ?? "BDT"} {amount:N2}";
