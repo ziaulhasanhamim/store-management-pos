@@ -133,8 +133,6 @@ public static class FinanceExportService
         }
 
         var grossProfit = totals.Revenue - totals.Cogs;
-        var operatingExpenses = totals.Expenses + totals.Salaries;
-        var netProfit = grossProfit - operatingExpenses + totals.StockVariance;
 
         DrawKpiTable("Trading & Profitability",
         [
@@ -144,7 +142,8 @@ public static class FinanceExportService
             ("Operating Expenses", -totals.Expenses, false, true),
             ("Staff Salaries / Payroll", -totals.Salaries, false, true),
             ("Stock Adjustment / Variance", totals.StockVariance, false, false),
-            ("Net Operating Profit", netProfit, true, false)
+            ("Cash count difference", FinanceProfit.CashVariance(totals), false, false),
+            ("Net Operating Profit", FinanceProfit.Net(totals), true, false)
         ]);
 
         var totalInflows = totals.CashIn + totals.BankIn;
@@ -161,7 +160,7 @@ public static class FinanceExportService
             ("Expected Closing Cash", totals.ClosingCash, false, false),
             ("Expected Closing Bank", totals.ClosingBank, false, false),
             ("Counted Cash (Drawers)", totals.CountedCash ?? totals.ClosingCash, false, false),
-            ("Cash Variance / Drawer Discrepancy", totals.Difference ?? totals.CashVariance, true, false)
+            ("Cash Variance / Drawer Discrepancy", FinanceProfit.CashVariance(totals), true, false)
         ]);
 
         DrawKpiTable("Receivables & Payables Position",
@@ -297,7 +296,7 @@ public static class FinanceExportService
 
         var zone = BusinessTime.AmbientZone ?? TimeZoneInfo.Utc;
         var r = 2;
-        foreach (var p in payments.OrderBy(p => p.At))
+        foreach (var p in payments.OrderBy(payment => payment.At))
         {
             ws.Cell(r, 1).Value = TimeZoneInfo.ConvertTime(p.At.ToUniversalTime(), zone).ToString("HH:mm:ss", CultureInfo.InvariantCulture);
             ws.Cell(r, 2).Value = p.IsStockIn ? "Stock In (Supplier)" : p.Type;
@@ -316,7 +315,7 @@ public static class FinanceExportService
         }
 
         ws.Cell(r, 1).Value = "Total Net Flow";
-        ws.Cell(r, 6).FormulaA1 = $"=SUM(F2:F{r - 1})";
+        ws.Cell(r, 6).FormulaA1 = $"=SUMIF(B2:B{r - 1},\"<>Stock In (Supplier)\",F2:F{r - 1})";
         ws.Cell(r, 6).Style.NumberFormat.Format = CurrencyFormat;
 
         var totalRange = ws.Range(r, 1, r, 7);

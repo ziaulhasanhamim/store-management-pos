@@ -259,7 +259,8 @@ public class MonthlyFinanceDetailsTests
                 Payments:
                 [
                     new DayPayment(DateTimeOffset.UtcNow, "Sale", "Walk-in", "Cash drawer", PaymentMethod.Cash, 1500m, "Bill #101"),
-                    new DayPayment(DateTimeOffset.UtcNow, "Expense", "Local Shop", "Cash drawer", PaymentMethod.Cash, -200m, "Snacks")
+                    new DayPayment(DateTimeOffset.UtcNow, "Expense", "Local Shop", "Cash drawer", PaymentMethod.Cash, -200m, "Snacks"),
+                    new DayPayment(DateTimeOffset.UtcNow, "Supplier payments", "Supplier", "Main Store", PaymentMethod.Cash, 500m, "Stock receipt") { IsStockIn = true }
                 ]
             )
         };
@@ -278,6 +279,8 @@ public class MonthlyFinanceDetailsTests
         var overview = workbook.Worksheet("Day Overview");
         await overview.Cell("A1").GetString().Should().BeEqualTo("RETAILPOS");
         await overview.Cell("A2").GetString().Should().Contain("Daily Financial Closing Report");
+        var netProfit = overview.Column(1).CellsUsed().Single(cell => cell.GetString() == "Net Operating Profit");
+        await netProfit.CellRight().GetValue<decimal>().Should().BeEqualTo(2250m);
 
         var drawers = workbook.Worksheet("Cash Drawers");
         await drawers.Cell("A2").GetString().Should().BeEqualTo("Main Store");
@@ -291,5 +294,7 @@ public class MonthlyFinanceDetailsTests
         var payments = workbook.Worksheet("Itemized Transactions");
         await payments.Cell("B2").GetString().Should().BeEqualTo("Sale");
         await payments.Cell("F2").GetValue<decimal>().Should().BeEqualTo(1500m);
+        await payments.Cell("A5").GetString().Should().BeEqualTo("Total Net Flow");
+        await payments.Cell("F5").GetValue<decimal>().Should().BeEqualTo(1300m);
     }
 }
