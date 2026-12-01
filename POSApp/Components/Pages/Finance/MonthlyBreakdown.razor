@@ -247,22 +247,24 @@
         </section>
     }
 
-    <section class="panel table-scroll mb-4">
+    <section class="relative panel table-scroll mb-4">
         <div class="panel-heading"><h2>Daily activity</h2></div>
-        <table class="data-table">
+        <table class="data-table compact-table monthly-activity-table">
             <thead>
                 <tr>
                     <th scope="col">Date</th>
                     <th scope="col" class="text-right">Net sales</th>
+                    <th scope="col" class="text-right">Gross profit</th>
+                    <th scope="col" class="text-right">Supplier payments</th>
                     <th scope="col" class="text-right">Expenses &amp; payroll</th>
                     <th scope="col" class="text-right">Net profit</th>
-                    <th scope="col" class="no-print text-right"><span class="sr-only">Details</span></th>
+                    <th scope="col" class="no-print text-right" aria-label="Details"></th>
                 </tr>
             </thead>
             <tbody>
                 @if (WorkingDays.Length == 0)
                 {
-                    <tr><td colspan="5">No activity recorded for this month.</td></tr>
+                    <tr><td colspan="7">No activity recorded for this month.</td></tr>
                 }
                 @foreach (var day in WorkingDays)
                 {
@@ -273,6 +275,8 @@
                             <a class="whitespace-nowrap text-blue-700 hover:underline" href="@($"/finance/day?date={day.Date:yyyy-MM-dd}{LocationQuery}")">@dayLabel</a>
                         </th>
                         <td class="text-right">@Money(day.Sales)</td>
+                        <td class="text-right">@Money(day.SalesProfit)</td>
+                        <td class="text-right">@Money(day.SupplierPaid)</td>
                         <td class="text-right">@Money(day.TotalSpend)</td>
                         <td class="text-right font-semibold @(day.NetProfit < 0 ? "text-rose-700" : "")">@Money(day.NetProfit)</td>
                         <td class="no-print text-right">
@@ -283,11 +287,9 @@
                                     <button type="button" class="finance-info-button" popovertarget="@infoId" popovertargetaction="hide" aria-label="Close daily details">×</button>
                                 </div>
                                 <dl class="finance-day-detail">
-                                    <dt>Sales profit</dt><dd>@Money(day.SalesProfit)</dd>
                                     <dt>Expenses</dt><dd>@Money(day.Expenses)</dd>
                                     <dt>Payroll paid</dt><dd>@Money(day.Payroll)</dd>
                                     <dt>Stock received</dt><dd>@Money(day.StockReceived)</dd>
-                                    <dt>Supplier payments</dt><dd>@Money(day.SupplierPaid)</dd>
                                     <dt>Stock adjustments</dt><dd>@Money(day.StockVariance)</dd>
                                     <dt>Cash count difference</dt><dd>@Money(day.CashVariance)</dd>
                                 </dl>
@@ -306,7 +308,7 @@
                     </tr>
                 }
             </tbody>
-            <tfoot><tr><th scope="row">Month total</th><td class="text-right">@Money(Data.TotalSales)</td><td class="text-right">@Money(Data.TotalSpend)</td><td class="text-right">@Money(Data.NetProfit)</td><td class="no-print"></td></tr></tfoot>
+            <tfoot><tr><th scope="row">Month total</th><td class="text-right">@Money(Data.TotalSales)</td><td class="text-right">@Money(Data.SalesProfit)</td><td class="text-right">@Money(Data.TotalSupplierPaid)</td><td class="text-right">@Money(Data.TotalSpend)</td><td class="text-right">@Money(Data.NetProfit)</td><td class="no-print"></td></tr></tfoot>
         </table>
     </section>
     @if (Data.SelectedLocationName == null && Data.LocationBreakdown.Count > 0)

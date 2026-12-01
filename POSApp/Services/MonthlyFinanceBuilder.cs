@@ -71,7 +71,7 @@ internal static class MonthlyFinanceBuilder
                 && move.ReversesMovementId == null
                 && !db.CashMovements.Any(reverse => reverse.ReversesMovementId == move.Id)
                 && (locationId == null || (move.CashDrawer != null && move.CashDrawer.StockLocationId == locationId.Value) || (move.CashSession != null && move.CashSession.StockLocationId == locationId.Value)))
-            .Select(move => new { move.OccurredAt, Amount = -move.Amount })
+            .Select(move => new { move.OccurredAt, SupplierId = move.SupplierPayment == null ? (int?)null : move.SupplierPayment.SupplierBalance!.SupplierId, Amount = -move.Amount })
             .ToArrayAsync(ct);
 
         var bankSupplierPayments = locationId == null
@@ -80,30 +80,20 @@ internal static class MonthlyFinanceBuilder
                     && move.Kind == CashMovementKind.SupplierPayment
                     && move.ReversesMovementId == null
                     && !db.BankMovements.Any(reverse => reverse.ReversesMovementId == move.Id))
-                .Select(move => new { move.OccurredAt, Amount = -move.Amount })
+                .Select(move => new { move.OccurredAt, SupplierId = move.SupplierPayment == null ? (int?)null : move.SupplierPayment.SupplierBalance!.SupplierId, Amount = -move.Amount })
                 .ToArrayAsync(ct)
             : [];
 
-        var dailySupplierPaid = cashSupplierPayments.Concat(bankSupplierPayments)
-            .GroupBy(move => Date(move.OccurredAt))
-            .ToDictionary(group => group.Key, group => group.Sum(move => move.Amount));
-
-        var directSupplierPayments = await db.SupplierPayments.AsNoTracking()
-            .Where(payment => !payment.IsVoided && payment.PaidAt >= from && payment.PaidAt < through
-                && (locationId == null
-                    || (payment.Purchase != null && payment.Purchase.StockLocationId == locationId.Value)
-                    || db.CashMovements.Any(m => m.SupplierPaymentId == payment.Id && m.CashDrawer != null && m.CashDrawer.StockLocationId == locationId.Value)))
-            .Select(payment => new { payment.PaidAt, payment.Amount })
-            .ToArrayAsync(ct);
-
-        var directByDate = directSupplierPayments
-            .GroupBy(payment => Date(payment.PaidAt))
-            .ToDictionary(group => group.Key, group => group.Sum(p => p.Amount));
-
-        foreach (var (d, amt) in directByDate)
-        {
-            dailySupplierPaid[d] = Math.Max(dailySupplierPaid.GetValueOrDefault(d), amt);
-        }
+        var unpostedSupplierPayments = await FinancePaymentReader.LegacySupplierPayments(db, from, through, locationId)
+            .Select(payment => new
+            {
+                OccurredAt = payment.PaidAt,
+                SupplierId = (int?)payment.SupplierBalance!.SupplierId,
+                payment.Amount
+            }).ToArrayAsync(ct);
+        var supplierPayments = cashSupplierPayments.Concat(bankSupplierPayments).Concat(unpostedSupplierPayments).ToArray();
+        var dailySupplierPaid = supplierPayments.GroupBy(row => Date(row.OccurredAt))
+            .ToDictionary(group => group.Key, group => group.Sum(row => row.Amount));
 
         var purchases = await db.Purchases.AsNoTracking()
             .Where(purchase => !purchase.IsDeleted && purchase.ReceivedAt >= from && purchase.ReceivedAt < through
@@ -129,33 +119,9 @@ internal static class MonthlyFinanceBuilder
                     .OrderBy(category => category.Name)
                     .ToArray());
 
-        var varianceMovements = await db.CashMovements.AsNoTracking()
-            .Where(m => m.OccurredAt >= from && m.OccurredAt <= through
-                && m.Kind == CashMovementKind.Variance
-                && (locationId == null || (m.CashDrawer != null && m.CashDrawer.StockLocationId == locationId.Value)))
-            .Select(m => new { CreatedAt = m.OccurredAt, Difference = m.Amount })
-            .ToListAsync(ct);
-
-        var legacySessions = await db.CashSessions.AsNoTracking()
-            .Where(session => session.OpenedAt >= from && session.OpenedAt <= through
-                && session.ClosedAt != null && session.Difference != null
-                && (locationId == null || session.StockLocationId == locationId.Value || (session.CashDrawer != null && session.CashDrawer.StockLocationId == locationId.Value))
-                && !db.CashMovements.Any(m => m.Kind == CashMovementKind.Variance && m.OccurredAt == session.ClosedAt))
-            .Select(session => new { CreatedAt = session.OpenedAt, Difference = session.Difference!.Value })
-            .ToListAsync(ct);
-
-        var acceptedCounts = await db.CashCounts.AsNoTracking()
-            .Where(c => c.CountedAt >= from && c.CountedAt <= through
-                && (c.Status == CashCountStatus.Completed || c.Status == CashCountStatus.VarianceAccepted || c.Status == CashCountStatus.Accepted)
-                && !c.IsDeleted
-                && (locationId == null || c.StockLocationId == locationId.Value)
-                && !db.CashMovements.Any(m => m.Kind == CashMovementKind.Variance && m.OccurredAt == c.CountedAt))
-            .Select(c => new { CreatedAt = c.CountedAt, Difference = c.AcceptedVariance ?? c.Difference })
-            .ToListAsync(ct);
-
-        var sessionVariances = varianceMovements.Concat(legacySessions).Concat(acceptedCounts)
-            .GroupBy(s => Date(s.CreatedAt))
-            .ToDictionary(g => g.Key, g => g.Sum(s => s.Difference));
+        var sessionVariances = (await FinancePaymentReader.CashVariancesAsync(db, from, through, locationId, ct))
+            .GroupBy(row => Date(row.At))
+            .ToDictionary(group => group.Key, group => group.Sum(row => row.Amount));
 
         var totalDays = totals.End.DayNumber - totals.Start.DayNumber + 1;
         var candidateDays = Enumerable.Range(0, totalDays).Select(offset => totals.Start.AddDays(offset)).ToList();
@@ -213,45 +179,9 @@ internal static class MonthlyFinanceBuilder
             .Select(g => new { SupplierId = g.Key, StockTotal = g.Sum(p => p.TotalAmount) })
             .ToDictionaryAsync(x => x.SupplierId, x => x.StockTotal, ct);
 
-        // Supplier payments by supplier in this month (cash + bank)
-        var cashPaymentsBySupplier = await db.CashMovements.AsNoTracking()
-            .Where(m => m.OccurredAt >= from && m.OccurredAt < through
-                && m.Kind == CashMovementKind.SupplierPayment
-                && m.SupplierPaymentId != null
-                && m.CashTransferId == null
-                && m.ReversesMovementId == null
-                && !db.CashMovements.Any(r => r.ReversesMovementId == m.Id)
-                && (locationId == null || (m.CashDrawer != null && m.CashDrawer.StockLocationId == locationId.Value) || (m.CashSession != null && m.CashSession.StockLocationId == locationId.Value)))
-            .Select(m => new { m.SupplierPayment!.SupplierBalance!.SupplierId, Amount = -m.Amount })
-            .ToArrayAsync(ct);
-
-        var bankPaymentsBySupplier = locationId == null
-            ? await db.BankMovements.AsNoTracking()
-                .Where(m => m.OccurredAt >= from && m.OccurredAt < through
-                    && m.Kind == CashMovementKind.SupplierPayment
-                    && m.SupplierPaymentId != null
-                    && m.ReversesMovementId == null
-                    && !db.BankMovements.Any(r => r.ReversesMovementId == m.Id))
-                .Select(m => new { m.SupplierPayment!.SupplierBalance!.SupplierId, Amount = -m.Amount })
-                .ToArrayAsync(ct)
-            : [];
-
-        var paymentsBySupplier = cashPaymentsBySupplier.Concat(bankPaymentsBySupplier)
-            .GroupBy(x => x.SupplierId)
-            .ToDictionary(g => g.Key, g => g.Sum(x => x.Amount));
-
-        var directPaymentsBySupplier = await db.SupplierPayments.AsNoTracking()
-            .Where(payment => !payment.IsVoided && payment.PaidAt >= from && payment.PaidAt < through
-                && (locationId == null
-                    || (payment.Purchase != null && payment.Purchase.StockLocationId == locationId.Value)
-                    || db.CashMovements.Any(m => m.SupplierPaymentId == payment.Id && m.CashDrawer != null && m.CashDrawer.StockLocationId == locationId.Value)))
-            .Select(payment => new { payment.SupplierBalance!.SupplierId, Amount = payment.Amount })
-            .ToArrayAsync(ct);
-
-        foreach (var group in directPaymentsBySupplier.GroupBy(x => x.SupplierId))
-        {
-            paymentsBySupplier[group.Key] = Math.Max(paymentsBySupplier.GetValueOrDefault(group.Key), group.Sum(x => x.Amount));
-        }
+        var paymentsBySupplier = supplierPayments.Where(row => row.SupplierId.HasValue)
+            .GroupBy(row => row.SupplierId!.Value)
+            .ToDictionary(group => group.Key, group => group.Sum(row => row.Amount));
 
         var allSupplierIds = purchasesBySupplier.Keys.Concat(paymentsBySupplier.Keys).Distinct().ToList();
 

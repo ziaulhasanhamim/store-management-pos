@@ -66,11 +66,7 @@ internal static class DailyFinanceBuilder
                     "Bank / digital", move.Method, move.Amount, move.Notes)).ToArrayAsync(ct)
             : [];
 
-        var directSupplierPayments = await db.SupplierPayments.AsNoTracking()
-            .Where(payment => !payment.IsVoided && payment.PaidAt >= from && payment.PaidAt < through
-                && (locationId == null || (payment.Purchase != null && payment.Purchase.StockLocationId == locationId.Value))
-                && !db.CashMovements.Any(m => m.SupplierPaymentId == payment.Id)
-                && !db.BankMovements.Any(m => m.SupplierPaymentId == payment.Id))
+        var directSupplierPayments = await FinancePaymentReader.LegacySupplierPayments(db, from, through, locationId)
             .Select(p => new PaymentSnapshot(
                 p.PaidAt, CashMovementKind.SupplierPayment, false,
                 p.SupplierBalance!.Supplier!.Name,

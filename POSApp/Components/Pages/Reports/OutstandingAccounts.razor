@@ -1,0 +1,100 @@
+@page "/reports/outstanding-accounts"
+@attribute [Authorize(Policy = AppPolicies.ManageUsers)]
+@attribute [StreamRendering]
+@inject ReportService Reports
+
+<PageTitle>Outstanding accounts</PageTitle>
+<div class="page-heading">
+    <div>
+        <a href="/reports" class="text-sm text-blue-700 hover:underline">Reports</a>
+        <h1>Outstanding accounts</h1>
+        <p class="text-sm text-slate-600">Prioritize collections and supplier payments using current account balances.</p>
+    </div>
+</div>
+<nav class="mb-4 flex flex-wrap gap-2 no-print" aria-label="Account type">
+    <a href="@AccountLink(false, IsCredit)" class="filter-chip @(!IsSupplier ? "active" : "")" aria-current="@(!IsSupplier ? "page" : null)">Customers</a>
+    <a href="@AccountLink(true, IsCredit)" class="filter-chip @(IsSupplier ? "active" : "")" aria-current="@(IsSupplier ? "page" : null)">Suppliers</a>
+</nav>
+<form method="get" action="/reports/outstanding-accounts" class="panel no-print mb-5 flex flex-wrap items-end gap-3 p-4" data-enhance>
+    <input type="hidden" name="party" value="@(IsSupplier ? "suppliers" : "customers")" />
+    <div>
+        <label class="field-label" for="outstanding-search">Account name</label>
+        <input class="field" id="outstanding-search" name="search" value="@Search" maxlength="100" />
+    </div>
+    <div>
+        <label class="field-label" for="outstanding-balance">Balance type</label>
+        <select id="outstanding-balance" class="field" name="balance">
+            <option value="due" selected="@(!IsCredit)">@(IsSupplier ? "Payables" : "Receivables")</option>
+            <option value="credit" selected="@IsCredit">Credits</option>
+        </select>
+    </div>
+    <button type="submit" class="btn-primary">Apply filters</button>
+</form>
+
+@if (Data is null)
+{
+    <LoadingPanel Message="Loading outstanding accounts…" />
+}
+else
+{
+    <dl class="mb-5 grid gap-3 sm:grid-cols-2">
+        <div class="panel p-4"><dt>@(IsSupplier ? "Total payable" : "Total receivable")</dt><dd class="text-xl font-semibold">@Money(Data.Due)</dd></div>
+        <div class="panel p-4"><dt>@(IsSupplier ? "Credit with suppliers" : "Customer credit")</dt><dd class="text-xl font-semibold">@Money(Data.Credit)</dd></div>
+    </dl>
+    <section class="panel table-scroll">
+        <div class="panel-heading"><h2>@(IsCredit ? "Credit balances" : IsSupplier ? "Supplier payables" : "Customer receivables")</h2></div>
+        @if (Data.Rows.Items.Count == 0)
+        {
+            <p class="p-4 text-sm text-slate-600">No accounts match these filters.</p>
+        }
+        else
+        {
+            <table class="data-table">
+                <thead><tr><th scope="col">Account</th><th scope="col" class="text-right">@(IsCredit ? "Credit" : "Due")</th></tr></thead>
+                <tbody>
+                    @foreach (var row in Data.Rows.Items)
+                    {
+                        <tr @key="row.Id">
+                            <th scope="row"><a class="text-blue-700 hover:underline" href="@($"/{(IsSupplier ? "suppliers" : "customers")}/{row.Id}/ledger")">@row.Name</a></th>
+                            <td class="text-right">@Money(Math.Abs(row.Balance))</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        }
+    </section>
+    @if (Data.Rows.Pagination.Pages > 1)
+    {
+        var pagination = Data.Rows.Pagination;
+        <nav class="mt-4 flex flex-wrap items-center gap-3" aria-label="Account pages">
+            @if (pagination.Number > 1)
+            {
+                <a class="btn-secondary" href="@AccountLink(IsSupplier, IsCredit, pagination.Number - 1)">Previous</a>
+            }
+            <span>@pagination.First–@pagination.Last of @pagination.Total</span>
+            @if (pagination.Number < pagination.Pages)
+            {
+                <a class="btn-secondary" href="@AccountLink(IsSupplier, IsCredit, pagination.Number + 1)">Next</a>
+            }
+        </nav>
+    }
+}
+
+@code {
+    [CascadingParameter] private HttpContext HttpContext { get; set; } = default!;
+    [SupplyParameterFromQuery] public string? Party { get; set; }
+    [SupplyParameterFromQuery] public string? Balance { get; set; }
+    [SupplyParameterFromQuery] public string? Search { get; set; }
+    [SupplyParameterFromQuery] public int Page { get; set; }
+
+    private OutstandingAccountsReport? Data;
+    private bool IsSupplier => Party == "suppliers";
+    private bool IsCredit => Balance == "credit";
+
+    protected override async Task OnParametersSetAsync() =>
+        Data = await Reports.OutstandingAccountsAsync(HttpContext.User, IsSupplier, IsCredit, Search, Page, HttpContext.RequestAborted);
+
+    private string Money(decimal amount) => $"{Configuration["CurrencyCode"] ?? "BDT"} {amount:N2}";
+    private string AccountLink(bool supplier, bool credit, int page = 1) =>
+        $"/reports/outstanding-accounts?party={(supplier ? "suppliers" : "customers")}&balance={(credit ? "credit" : "due")}&page={page}&search={Uri.EscapeDataString(Search ?? "")}";
+}

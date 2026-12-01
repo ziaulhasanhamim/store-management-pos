@@ -629,6 +629,40 @@ public class CashDrawerAndFinanceServiceTests : PosIntegrationTestBase
     }
 
     [Test]
+    public async Task FinanceReports_AddUnpostedSupplierPaymentsWithoutDuplicatingLedgerPostings()
+    {
+        await using var scope = CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var closings = scope.ServiceProvider.GetRequiredService<ClosingService>();
+        var config = scope.ServiceProvider.GetRequiredService<Microsoft.Extensions.Configuration.IConfiguration>();
+        var date = new DateOnly(2026, 11, 16);
+        var at = AccountingCalendar.At(date, new TimeOnly(10, 0), config);
+        var drawer = await db.CashDrawers.SingleAsync(row => row.StockLocationId == 1);
+        var balance = new SupplierBalance { SupplierId = 1 };
+        db.SupplierBalances.Add(balance);
+        await db.SaveChangesAsync();
+        var posted = new SupplierPayment { SupplierBalanceId = balance.Id, Amount = 120m, Method = PaymentMethod.Cash, PaidAt = at.AddDays(-1) };
+        var legacy = new SupplierPayment { SupplierBalanceId = balance.Id, Amount = 30m, Method = PaymentMethod.Cash, PaidAt = at };
+        db.SupplierPayments.AddRange(posted, legacy);
+        await db.SaveChangesAsync();
+        db.CashMovements.Add(new CashMovement
+        {
+            RequestId = Guid.NewGuid(), CashDrawerId = drawer.Id, OccurredAt = at, CreatedByUserId = 1,
+            Kind = CashMovementKind.SupplierPayment, SupplierPaymentId = posted.Id, Amount = -120m, Notes = "Posted on the corrected day"
+        });
+        await db.SaveChangesAsync();
+
+        var day = await closings.ReadAsync(AdminUser, date, ClosingKind.Day);
+        var month = await closings.ReadAsync(AdminUser, date, ClosingKind.Month);
+        await day.SupplierPaid.Should().BeEqualTo(150m);
+        await day.Daily!.Payments.Where(row => row.Type == "Supplier payments" && !row.IsStockIn)
+            .Sum(row => -row.Amount).Should().BeEqualTo(150m);
+        await month.Monthly!.Days.Single(row => row.Date == date).SupplierPaid.Should().BeEqualTo(150m);
+        await month.Monthly.TotalSupplierPaid.Should().BeEqualTo(150m);
+        await month.Monthly.Suppliers.Single(row => row.SupplierId == 1).PaymentsMade.Should().BeEqualTo(150m);
+    }
+
+    [Test]
     public async Task DailyFinance_ShowsCountVarianceOnlyOnTheRecordedDay()
     {
         await using var scope = CreateScope();
@@ -737,6 +771,13 @@ public class CashDrawerAndFinanceServiceTests : PosIntegrationTestBase
         // Drawer balance now matches the physical count anchor
         var finalDrawer = await db.CashDrawers.AsNoTracking().SingleAsync(d => d.Id == drawer.Id);
         await finalDrawer.CurrentCash.Should().BeEqualTo(countedCash);
+
+        var finance = scope.ServiceProvider.GetRequiredService<ClosingService>();
+        var daily = await finance.ReadAsync(AdminUser, reviewedCount.BusinessDate, ClosingKind.Day);
+        var monthly = await finance.ReadAsync(AdminUser, reviewedCount.BusinessDate, ClosingKind.Month);
+        await daily.CashVariance.Should().BeEqualTo(-150m);
+        await monthly.Monthly!.Days.Single(row => row.Date == reviewedCount.BusinessDate)
+            .CashVariance.Should().BeEqualTo(-150m);
         await finalDrawer.LastCountedCash.Should().BeEqualTo(countedCash);
     }
 

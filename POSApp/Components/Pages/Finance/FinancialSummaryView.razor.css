@@ -1,0 +1,58 @@
+.day-kpis {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 9.5rem), 1fr));
+    gap: .75rem;
+}
+
+.day-kpis > div {
+    padding: .875rem 1rem;
+    border: 1px solid #dbe3ee;
+    border-radius: .75rem;
+    background: white;
+}
+
+.day-kpis dt {
+    color: #475569;
+    font-size: .8125rem;
+}
+
+.day-kpis dd {
+    margin-top: .25rem;
+    font-size: clamp(1rem, 2vw, 1.375rem);
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+}
+
+.day-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .25rem;
+    border-bottom: 1px solid #dbe3ee;
+}
+
+.day-tabs a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 2.75rem;
+    padding: .5rem .75rem;
+    border-bottom: 2px solid transparent;
+    color: #475569;
+    font-size: .875rem;
+    font-weight: 600;
+}
+
+.day-tabs a:hover {
+    color: #1d4ed8;
+    background: #eff6ff;
+}
+
+.day-tabs a[aria-current="page"] {
+    border-color: #1d4ed8;
+    color: #1e40af;
+}
+
+@media screen {
+    .day-inactive {
+        display: none;
+    }
+}

@@ -116,3 +116,11 @@
         display: none;
     }
 }
+
+@media print {
+    .monthly-activity-table th,
+    .monthly-activity-table td {
+        padding: .25rem;
+        white-space: normal;
+    }
+}

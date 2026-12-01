@@ -1,0 +1,129 @@
+@page "/reports/sales-timing"
+@attribute [Authorize(Policy = AppPolicies.ManageUsers)]
+@attribute [StreamRendering]
+@using System.ComponentModel.DataAnnotations
+@inject ReportService Reports
+
+<PageTitle>Sales timing</PageTitle>
+<div class="page-heading">
+    <div>
+        <a href="/reports" class="text-sm text-blue-700 hover:underline">Reports</a>
+        <h1>Sales timing</h1>
+        <p class="text-sm text-slate-600">Compare sales by weekday and hour to plan staffing.</p>
+    </div>
+    <button type="button" class="btn-secondary no-print" data-print>Print / PDF</button>
+</div>
+
+<form method="get" action="/reports/sales-timing" class="panel no-print mb-5 flex flex-wrap items-end gap-3 p-4" data-enhance>
+    <div>
+        <label for="timing-start" class="field-label">From</label>
+        <input id="timing-start" name="start" type="date" class="field" value="@((Data?.Range.Start ?? Start ?? Today.AddDays(-29)).ToString("yyyy-MM-dd"))" required />
+    </div>
+    <div>
+        <label for="timing-end" class="field-label">Through</label>
+        <input id="timing-end" name="end" type="date" class="field" value="@((Data?.Range.End ?? End ?? Today).ToString("yyyy-MM-dd"))" required />
+    </div>
+    <div>
+        <label for="timing-location" class="field-label">Location</label>
+        <select id="timing-location" name="locationId" class="field">
+            <option value="">All locations</option>
+            @foreach (var location in Data?.Locations ?? [])
+            {
+                <option value="@location.Id" selected="@(LocationId == location.Id)">@location.Name</option>
+            }
+        </select>
+    </div>
+    <button type="submit" class="btn-primary">Apply filters</button>
+</form>
+
+@if (Error is not null)
+{
+    <p class="error-panel" role="alert">@Error</p>
+}
+else if (Data is null)
+{
+    <LoadingPanel Message="Loading sales timing…" />
+}
+else
+{
+    var count = Data.Hours.Sum(row => row.Sales);
+    var returns = Data.Hours.Sum(row => row.Returns);
+    var busiestHour = Enumerable.Range(0, 24).MaxBy(hour => Data.Hours[hour].Sales);
+    <p class="mb-4 text-sm text-slate-600">
+        @Data.Range.Start.ToString("dd MMM yyyy") – @Data.Range.End.ToString("dd MMM yyyy") · @Data.TimeZone
+    </p>
+    @if (count + returns == 0)
+    {
+        <p class="panel p-4">No sales or returns for this period.</p>
+    }
+    else
+    {
+        <dl class="mb-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div class="panel p-4"><dt>Net sales</dt><dd class="text-xl font-semibold">@Money(Data.Hours.Sum(row => row.NetSales))</dd></div>
+            <div class="panel p-4"><dt>Sales receipts</dt><dd class="text-xl font-semibold">@count</dd></div>
+            <div class="panel p-4"><dt>Return receipts</dt><dd class="text-xl font-semibold">@returns</dd></div>
+            <div class="panel p-4"><dt>Busiest hour by sales receipts</dt><dd class="text-xl font-semibold">@(count > 0 ? HourLabel(busiestHour) : "—")</dd></div>
+        </dl>
+        <div class="grid items-start gap-4 xl:grid-cols-2">
+            @TimingTable("Weekdays", Data.Weekdays, WeekdayLabel)
+            @TimingTable("Hours", Data.Hours, HourLabel)
+        </div>
+        <p class="mt-3 text-sm text-slate-600">Net sales include discounts and returns at the time each receipt was recorded.</p>
+    }
+}
+
+@code {
+    [CascadingParameter] private HttpContext HttpContext { get; set; } = default!;
+    [SupplyParameterFromQuery] public DateOnly? Start { get; set; }
+    [SupplyParameterFromQuery] public DateOnly? End { get; set; }
+    [SupplyParameterFromQuery] public int? LocationId { get; set; }
+
+    private SalesTimingReport? Data;
+    private string? Error;
+    private DateOnly Today => AccountingCalendar.Today(Configuration);
+
+    protected override async Task OnParametersSetAsync()
+    {
+        Error = null;
+        try
+        {
+            Data = await Reports.SalesTimingAsync(HttpContext.User, Start, End, LocationId, HttpContext.RequestAborted);
+        }
+        catch (ValidationException error)
+        {
+            Error = error.Message;
+        }
+    }
+
+    private string Money(decimal amount) => $"{Configuration["CurrencyCode"] ?? "BDT"} {amount:N2}";
+    private static string HourLabel(int hour) => $"{hour:00}:00–{hour:00}:59";
+    private static string WeekdayLabel(int day) =>
+        System.Globalization.CultureInfo.CurrentCulture.DateTimeFormat.GetDayName((DayOfWeek)((day + 1) % 7));
+
+    private RenderFragment TimingTable(string heading, IReadOnlyList<SalesTimingBucket> rows, Func<int, string> label) =>
+        @<section class="panel table-scroll">
+            <div class="panel-heading"><h2>@heading</h2></div>
+            <table class="data-table compact-table">
+                <thead>
+                    <tr>
+                        <th scope="col">Time</th>
+                        <th scope="col" class="text-right">Sales</th>
+                        <th scope="col" class="text-right">Returns</th>
+                        <th scope="col" class="text-right">Net sales</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @for (var index = 0; index < rows.Count; index++)
+                    {
+                        var row = rows[index];
+                        <tr>
+                            <th scope="row">@label(index)</th>
+                            <td class="text-right">@row.Sales</td>
+                            <td class="text-right">@row.Returns</td>
+                            <td class="text-right">@Money(row.NetSales)</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </section>;
+}

@@ -23,7 +23,7 @@
     {
         <input type="hidden" name="date" value="@Date.Value.ToString("yyyy-MM-dd")" />
     }
-    @if (Kind == ClosingKind.Month && ActiveTab != "profit")
+    @if (ActiveTab != "profit")
     {
         <input type="hidden" name="tab" value="@ActiveTab" />
     }
@@ -72,7 +72,7 @@ else
             }
             else
             {
-                <FinancialSummaryView Data="loaded" />
+                <FinancialSummaryView Data="loaded" ActiveTab="@ActiveTab" />
             }
         </ChildContent>
     </FinanceLoad>
@@ -104,7 +104,12 @@ else
     private ClosingKind Kind;
     private string PeriodValue => Kind == ClosingKind.Month ? "month" : "day";
 
-    private string ActiveTab => Tab is "balances" or "suppliers" or "activity" ? Tab : "profit";
+    private string ActiveTab => (Kind, Tab) switch
+    {
+        (ClosingKind.Month, "balances" or "suppliers" or "activity") => Tab!,
+        (ClosingKind.Day, "payments" or "drawers") => Tab!,
+        _ => "profit"
+    };
     private DateOnly ReturnDate => Date is { } day && day.Year == Selected.Year && day.Month == Selected.Month ? day : Selected;
     private string SwitchPeriodLink =>
         (Kind == ClosingKind.Month ? $"/finance/day?date={ReturnDate:yyyy-MM-dd}" : $"/finance/month?month={Selected:yyyy-MM}&date={Selected:yyyy-MM-dd}")

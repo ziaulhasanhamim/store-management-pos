@@ -2,7 +2,7 @@
     <div class="panel-heading">
         <div>
             <h3>Payments &amp; stock movements</h3>
-            <p class="mt-1 text-xs text-slate-500">Active payments and stock movements only. Corrections replace the original posting; internal cash transfers are excluded.</p>
+            <p class="mt-1 text-xs text-slate-500">Payments show money in and out. Stock receipts and costs are listed separately.</p>
         </div>
     </div>
     @if (Data.AwaitingPayout is not null && Data.AwaitingPayout.TotalAmount > 0)
@@ -15,30 +15,22 @@
             <a href="/finance/clearing" class="font-semibold text-indigo-700 underline hover:text-indigo-900">View clearing & record payout &rarr;</a>
         </div>
     }
-    <div class="p-5">
-        <div>
-            <h3 class="mb-3 font-semibold">Payments at a glance</h3>
-            <div class="table-scroll">
-                <table class="data-table">
-                    <thead>
-                        <tr>
-                            <th>Activity</th>
-                            <th class="text-right">In</th>
-                            <th class="text-right">Out</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        @foreach (var group in Groups)
-                        {
-                            @if (group.Key == "Supplier payments")
-                            {
-                                <tr>
-                                    <td>@group.Key</td>
-                                    <td class="text-right text-slate-400">—</td>
-                                    <td class="text-right">@Money(-group.Where(row => !row.IsStockIn && row.Amount < 0).Sum(row => row.Amount))</td>
-                                </tr>
-                            }
-                            else
+    @if (Groups.Count > 0)
+    {
+        <div class="p-5">
+            <div>
+                <h3 class="mb-3 font-semibold">Payments at a glance</h3>
+                <div class="table-scroll">
+                    <table class="data-table">
+                        <thead>
+                            <tr>
+                                <th>Activity</th>
+                                <th class="text-right">In</th>
+                                <th class="text-right">Out</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var group in Groups)
                             {
                                 <tr>
                                     <td>@group.Key</td>
@@ -46,19 +38,20 @@
                                     <td class="text-right">@Money(-group.Where(row => row.Amount < 0).Sum(row => row.Amount))</td>
                                 </tr>
                             }
-                        }
-                    </tbody>
-                    <tfoot>
-                        <tr>
-                            <th>Total cash & bank</th>
-                            <td class="text-right">@Money(Data.Payments.Where(row => !row.IsStockIn && row.Amount > 0).Sum(row => row.Amount))</td>
-                            <td class="text-right">@Money(-Data.Payments.Where(row => !row.IsStockIn && row.Amount < 0).Sum(row => row.Amount))</td>
-                        </tr>
-                    </tfoot>
-                </table>
+                        </tbody>
+                        <tfoot>
+                            <tr>
+                                <th>Total payments</th>
+                                <td class="text-right">@Money(Data.Payments.Where(row => !row.IsStockIn && row.Amount > 0).Sum(row => row.Amount))</td>
+                                <td class="text-right">@Money(-Data.Payments.Where(row => !row.IsStockIn && row.Amount < 0).Sum(row => row.Amount))</td>
+                            </tr>
+                        </tfoot>
+                    </table>
+                </div>
             </div>
         </div>
-    </div>
+
+    }
 
     @if (Data.StockActivity is not null && (Data.StockActivity.Inward.Count > 0 || Data.StockActivity.Outward.Count > 0))
     {
@@ -75,7 +68,7 @@
                     </span>
                     <span class="inline-flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-1 font-medium text-amber-800">
                         <span class="size-2 rounded-full bg-amber-600"></span>
-                        Stock Out (COGS): <strong>@Money(Data.StockActivity.TotalStockOutValue)</strong> (@Data.StockActivity.TotalStockOutUnits.ToString("0.##") units)
+                        Stock out at cost: <strong>@Money(Data.StockActivity.TotalStockOutValue)</strong> (@Data.StockActivity.TotalStockOutUnits.ToString("0.##") units)
                     </span>
                     <span class="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1 font-medium text-slate-700">
                         Net: <strong>@Money(Data.StockActivity.NetStockValueChange)</strong> (@(Data.StockActivity.NetStockUnitsChange >= 0 ? "+" : "")@Data.StockActivity.NetStockUnitsChange.ToString("0.##") units)
@@ -203,25 +196,10 @@
 
     @foreach (var group in Groups)
     {
-        <details class="day-payment-group" open="@(group.Key == "Supplier payments")">
+        <details class="day-payment-group">
             <summary>
-                @if (group.Key == "Supplier payments")
-                {
-                    var stockIn = group.Where(r => r.IsStockIn).Sum(r => r.Amount);
-                    var paidOut = -group.Where(r => !r.IsStockIn && r.Amount < 0).Sum(r => r.Amount);
-                    var stockCount = group.Count(r => r.IsStockIn);
-                    var payCount = group.Count(r => !r.IsStockIn);
-                    <span>
-                        Supplier payments & stock received
-                        <small>· @(stockCount > 0 ? $"{stockCount} stock {(stockCount == 1 ? "receipt" : "receipts")}" : "")@(stockCount > 0 && payCount > 0 ? ", " : "")@(payCount > 0 ? $"{payCount} {(payCount == 1 ? "payment" : "payments")}" : "")</small>
-                    </span>
-                    <strong>Stock in: @Money(stockIn) · Paid: @Money(paidOut)</strong>
-                }
-                else
-                {
-                    <span>@group.Key <small>· @group.Count() payments</small></span>
-                    <strong>@Money(group.Sum(row => row.Amount))</strong>
-                }
+                <span>@group.Key <small>· @group.Count() entries</small></span>
+                <strong>@Money(group.Sum(row => row.Amount))</strong>
             </summary>
             <div class="table-scroll">
                 <table class="data-table">
@@ -232,7 +210,7 @@
                             <th>Cash location / bank</th>
                             <th>Method</th>
                             <th>Notes</th>
-                            <th class="text-right">@(group.Key == "Supplier payments" ? "Received (Stock In)" : "Received")</th>
+                            <th class="text-right">Received</th>
                             <th class="text-right">Paid out</th>
                         </tr>
                     </thead>
@@ -261,7 +239,7 @@
             </div>
         </details>
     }
-    @if (Data.Payments.Count == 0)
+    @if (Groups.Count == 0)
     {
         <p class="p-5 text-sm text-slate-500">No payments recorded for this day.</p>
     }
@@ -271,6 +249,9 @@
     [Parameter, EditorRequired]
     public DailyFinanceDetails Data { get; set; } = default!;
 
-    private IEnumerable<IGrouping<string, DayPayment>> Groups => Data.Payments.GroupBy(payment => payment.Type).OrderBy(group => group.Key);
+    private IReadOnlyList<IGrouping<string, DayPayment>> Groups = [];
+
+    protected override void OnParametersSet() => Groups = Data.Payments.Where(payment => !payment.IsStockIn)
+        .GroupBy(payment => payment.Type).OrderBy(group => group.Key).ToArray();
     private string Money(decimal amount) => $"{Configuration["CurrencyCode"] ?? "BDT"} {amount:N2}";
 }

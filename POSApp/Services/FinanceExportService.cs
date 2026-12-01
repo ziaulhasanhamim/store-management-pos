@@ -536,7 +536,7 @@ public static class FinanceExportService
             ("Operational expenses", monthly?.Expenses ?? totals.Expenses, false, true),
             ("Payroll payouts (Salaries & advances)", monthly?.Payroll ?? totals.PayrollPaid, false, true),
             ("Total spend (Expenses + Payroll)", (monthly?.Expenses ?? totals.Expenses) + (monthly?.Payroll ?? totals.PayrollPaid), false, true),
-            ("Net trading profit", monthly?.NetProfit ?? (totals.Revenue - totals.Cogs - totals.Expenses - totals.Salaries), true, false)
+            ("Net trading profit", monthly?.NetProfit ?? FinanceProfit.Net(totals), true, false)
         ]);
 
         if (monthly is not null)

@@ -172,37 +172,19 @@ public class ClosingService(IServiceScopeFactory scopes, IConfiguration configur
                 && (locationId == null || purchase.StockLocationId == locationId.Value))
             .Select(purchase => (decimal?)purchase.TotalAmount).SumAsync(ct) ?? 0;
 
-        var supplierPaidDirect = await db.SupplierPayments.AsNoTracking()
-            .Where(payment => !payment.IsVoided
-                && ((payment.PaidAt >= from && payment.PaidAt < through)
-                    || db.CashMovements.Any(m => m.SupplierPaymentId == payment.Id && m.OccurredAt >= from && m.OccurredAt < through)
-                    || db.BankMovements.Any(m => m.SupplierPaymentId == payment.Id && m.OccurredAt >= from && m.OccurredAt < through))
-                && (locationId == null
-                    || (payment.Purchase != null && payment.Purchase.StockLocationId == locationId.Value)
-                    || db.CashMovements.Any(m => m.SupplierPaymentId == payment.Id && m.CashDrawer != null && m.CashDrawer.StockLocationId == locationId.Value)))
-            .Select(payment => (decimal?)payment.Amount).SumAsync(ct) ?? 0m;
+        var unpostedSupplierPayments = await FinancePaymentReader.LegacySupplierPayments(db, from, through, locationId)
+            .SumAsync(payment => payment.Amount, ct);
 
         var supplierPaidLedger = -(cash.Where(move => move.Kind == CashMovementKind.SupplierPayment).Sum(move => move.Amount)
             + bank.Where(move => move.Kind == CashMovementKind.SupplierPayment).Sum(move => move.Amount));
 
-        var supplierPaid = Math.Max(supplierPaidDirect, supplierPaidLedger);
+        var supplierPaid = supplierPaidLedger + unpostedSupplierPayments;
 
         var (supplierDue, customerDue) = await FinancePositionReader.DuesAtAsync(db, through, ct);
         var stockValue = await FinancePositionReader.StockValueAtAsync(db, through, ct, locationId);
 
-        var sessionVariance = await db.CashSessions.Where(session => session.OpenedAt >= from && session.OpenedAt < through && session.ClosedAt != null
-                && (locationId == null || session.StockLocationId == locationId.Value))
-            .Select(session => session.Difference ?? 0).SumAsync(ct);
-
-        var countVariance = (await db.CashCounts.Where(c => c.CountedAt >= from && c.CountedAt < through
-                && (c.Status == CashCountStatus.Completed || c.Status == CashCountStatus.VarianceAccepted || c.Status == CashCountStatus.Accepted)
-                && !c.IsDeleted
-                && (locationId == null || c.StockLocationId == locationId.Value))
-            .Select(c => c.AcceptedVariance ?? (c.CountedCash - c.ExpectedCash))
-            .ToArrayAsync(ct))
-            .Sum();
-
-        var variance = sessionVariance + countVariance;
+        var variance = (await FinancePaymentReader.CashVariancesAsync(db, from, through, locationId, ct))
+            .Sum(row => row.Amount);
 
         var drawers = await db.CashDrawers.AsNoTracking()
             .Where(d => locationId == null || d.StockLocationId == locationId.Value)
