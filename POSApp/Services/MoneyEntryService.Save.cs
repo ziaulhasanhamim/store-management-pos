@@ -319,6 +319,57 @@ public sealed partial class MoneyEntryService
             }
             await db.SaveChangesAsync(ct);
             var ids = entities.Select(entity => entity.Id).ToArray();
+            var warnings = new List<string>();
+            if (kind is "expenses" or "supplier-payments")
+            {
+                var negativeDrawers = db.CashMovements.Local
+                    .Where(m => m.Amount < 0 && m.CashDrawer is { CurrentCash: < 0 })
+                    .Select(m => m.CashDrawer!)
+                    .Distinct()
+                    .ToArray();
+                if (negativeDrawers.Length > 0)
+                {
+                    var locIds = negativeDrawers.Where(d => d.StockLocationId.HasValue).Select(d => d.StockLocationId!.Value).Distinct().ToArray();
+                    var locNames = await db.StockLocations.AsNoTracking()
+                        .Where(l => locIds.Contains(l.Id))
+                        .ToDictionaryAsync(l => l.Id, l => l.Name, ct);
+                    foreach (var drawer in negativeDrawers)
+                    {
+                        var locName = drawer.StockLocationId.HasValue && locNames.TryGetValue(drawer.StockLocationId.Value, out var name)
+                            ? name
+                            : "Cash drawer";
+                        warnings.Add($"Cash balance at {locName} is now negative ({drawer.CurrentCash:N2}).");
+                    }
+                }
+
+                var negativeBank = db.BankMovements.Local
+                    .Where(m => m.Amount < 0 && m.BankAccount is { CurrentBalance: < 0 })
+                    .Select(m => m.BankAccount!)
+                    .FirstOrDefault();
+                if (negativeBank is not null)
+                {
+                    warnings.Add($"Bank balance is now negative ({negativeBank.CurrentBalance:N2}).");
+                }
+
+                if (kind == "supplier-payments")
+                {
+                    var negativeSuppliers = db.SupplierBalances.Local
+                        .Where(b => b.CurrentBalance < 0 && partyIds.Contains(b.SupplierId))
+                        .ToArray();
+                    if (negativeSuppliers.Length > 0)
+                    {
+                        var supplierIds = negativeSuppliers.Select(b => b.SupplierId).Distinct().ToArray();
+                        var supplierNames = await db.Suppliers.AsNoTracking()
+                            .Where(s => supplierIds.Contains(s.Id))
+                            .ToDictionaryAsync(s => s.Id, s => s.Name, ct);
+                        foreach (var bal in negativeSuppliers)
+                        {
+                            var name = supplierNames.TryGetValue(bal.SupplierId, out var sName) ? sName : $"Supplier #{bal.SupplierId}";
+                            warnings.Add($"Supplier balance for {name} is negative ({bal.CurrentBalance:N2} advance/overpayment).");
+                        }
+                    }
+                }
+            }
             db.FinancialEntryBatches.Add(new FinancialEntryBatch
             {
                 RequestId = input.RequestId, Kind = kind, WorkingDate = date,
@@ -326,7 +377,7 @@ public sealed partial class MoneyEntryService
             });
             await db.SaveChangesAsync(ct);
             await transaction.CommitAsync(ct);
-            return new(ids);
+            return new(ids) { Warnings = warnings };
         }, ct);
     }
 

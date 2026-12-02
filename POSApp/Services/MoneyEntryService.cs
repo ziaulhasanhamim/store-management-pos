@@ -139,14 +139,35 @@ public sealed partial class MoneyEntryService(IServiceScopeFactory scopes, IConf
         }
         var activeLocations = await db.StockLocations.AsNoTracking().Where(l => !l.IsDeleted).OrderBy(l => l.Name)
             .Select(l => new StockLocationOption(l.Id, l.Name)).ToListAsync(ct);
+        var sellingLocations = await db.StockLocations.AsNoTracking()
+            .Where(l => l.CanSell && !l.IsDeleted)
+            .OrderBy(l => l.Name)
+            .Select(l => new { l.Id, l.Name })
+            .ToListAsync(ct);
+        var drawerCashByLocation = await db.CashDrawers.AsNoTracking()
+            .Where(d => d.StockLocationId != null)
+            .ToDictionaryAsync(d => d.StockLocationId!.Value, d => d.CurrentCash, ct);
+        var drawerBalances = sellingLocations
+            .Select(l => new LocationBalanceOption(l.Id, l.Name, drawerCashByLocation.GetValueOrDefault(l.Id)))
+            .ToArray();
         var userLocation = await db.Users.Where(u => u.Id == actorId).Select(u => u.CashLocationId).FirstOrDefaultAsync(ct);
+        int? resolvedCashLocationId = userLocation.HasValue && sellingLocations.Any(l => l.Id == userLocation.Value)
+            ? userLocation.Value
+            : sellingLocations.Count == 1 ? sellingLocations[0].Id : null;
+        var bankBalance = await db.BankAccounts.AsNoTracking()
+            .Where(a => a.Code == "MAIN")
+            .Select(a => (decimal?)a.CurrentBalance)
+            .SingleOrDefaultAsync(ct) ?? 0m;
 
         return new(kind, working, selected, !closed, admin, total, count, categories, parties, rows)
         {
             CanBackdate = admin,
             Pagination = pagination,
             Locations = activeLocations,
-            UserDefaultLocationId = userLocation
+            UserDefaultLocationId = userLocation,
+            ResolvedCashLocationId = resolvedCashLocationId,
+            BankBalance = bankBalance,
+            DrawerBalances = drawerBalances
         };
     }
 

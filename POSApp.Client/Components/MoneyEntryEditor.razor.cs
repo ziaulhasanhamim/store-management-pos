@@ -45,6 +45,7 @@ public partial class MoneyEntryEditor
     private Guid BatchId = Guid.NewGuid();
     private string? Error;
     private string? Notice;
+    private List<string> SaveWarnings = [];
     private string NewCategory = "";
     private int CategoryVersion;
     private bool Busy;
@@ -96,6 +97,7 @@ public partial class MoneyEntryEditor
     {
         Error = null;
         Notice = null;
+        SaveWarnings = [];
         IsBackdating = false;
         SelectedTime = new(12, 0);
         BatchId = Guid.NewGuid();
@@ -154,6 +156,7 @@ public partial class MoneyEntryEditor
         Busy = true;
         Error = null;
         Notice = null;
+        SaveWarnings = [];
         var committed = false;
         try
         {
@@ -198,6 +201,7 @@ public partial class MoneyEntryEditor
             Lines = [];
             AddLine();
             Notice = $"Saved {result.Ids.Count} {(result.Ids.Count == 1 ? "entry" : "entries")} for {Data.Date:dd MMM yyyy}. Ready for a new entry.";
+            SaveWarnings = result.Warnings.ToList();
             Data = await Entries.ReadAsync(Data.Kind, Data.Date, Data.Pagination?.Number ?? 1, Data.Pagination?.Size ?? 30);
         }
         catch (Exception exception)
@@ -296,6 +300,123 @@ public partial class MoneyEntryEditor
     };
 
     private string Money(decimal amount) => $"{amount:N2} {Currency}";
+
+    private IReadOnlyList<string> GetPendingNegativeWarnings()
+    {
+        if (!IsExpense && !IsSupplier)
+        {
+            return [];
+        }
+
+        var warnings = new List<string>();
+        var currentDay = Data.Date == Data.WorkingDate;
+        var cashDeltaByLocation = new Dictionary<int, decimal>();
+        var hasCashLineByLocation = new HashSet<int>();
+        decimal bankOutflow = 0m;
+
+        foreach (var line in Lines)
+        {
+            var amount = line.ValidAmount && line.Input.Amount > 0 ? line.Input.Amount : 0m;
+            var existing = line.Input.Id is int existingId
+                ? Data.Rows.FirstOrDefault(r => r.Id == existingId)
+                : null;
+
+            if (line.Input.Method == PaymentMethod.Cash)
+            {
+                var locId = IsExpense
+                    ? (line.Input.StockLocationId ?? Data.ResolvedCashLocationId)
+                    : Data.ResolvedCashLocationId;
+                if (locId is int cashLocId)
+                {
+                    hasCashLineByLocation.Add(cashLocId);
+                    cashDeltaByLocation[cashLocId] = cashDeltaByLocation.GetValueOrDefault(cashLocId) + amount;
+                }
+            }
+            else
+            {
+                bankOutflow += amount;
+            }
+
+            if (existing is not null)
+            {
+                if (existing.Method == PaymentMethod.Cash)
+                {
+                    var oldLocId = existing.StockLocationId ?? Data.ResolvedCashLocationId;
+                    if (oldLocId is int oldCashLocId)
+                    {
+                        cashDeltaByLocation[oldCashLocId] = cashDeltaByLocation.GetValueOrDefault(oldCashLocId) - existing.Amount;
+                    }
+                }
+                else
+                {
+                    bankOutflow -= existing.Amount;
+                }
+            }
+        }
+
+        if (currentDay)
+        {
+            foreach (var drawer in Data.DrawerBalances)
+            {
+                var outflow = cashDeltaByLocation.GetValueOrDefault(drawer.LocationId);
+                var projected = drawer.CashBalance - outflow;
+                if (outflow > 0 && projected < 0)
+                {
+                    warnings.Add(drawer.CashBalance >= 0
+                        ? $"Cash balance at {drawer.LocationName} ({Money(drawer.CashBalance)}) will become negative ({Money(projected)}) after saving."
+                        : $"Cash balance at {drawer.LocationName} is already negative ({Money(drawer.CashBalance)}) and will become {Money(projected)} after saving.");
+                }
+                else if (drawer.CashBalance < 0 && hasCashLineByLocation.Contains(drawer.LocationId))
+                {
+                    warnings.Add($"Cash balance at {drawer.LocationName} is currently negative ({Money(drawer.CashBalance)}).");
+                }
+            }
+
+            if (Data.BankBalance is decimal bankBal && bankOutflow > 0 && bankBal - bankOutflow < 0)
+            {
+                var projectedBank = bankBal - bankOutflow;
+                warnings.Add(bankBal >= 0
+                    ? $"Bank balance ({Money(bankBal)}) will become negative ({Money(projectedBank)}) after saving."
+                    : $"Bank balance is already negative ({Money(bankBal)}) and will become {Money(projectedBank)} after saving.");
+            }
+        }
+
+        if (IsSupplier)
+        {
+            var supplierDelta = new Dictionary<int, decimal>();
+            foreach (var line in Lines)
+            {
+                var amount = line.ValidAmount && line.Input.Amount > 0 ? line.Input.Amount : 0m;
+                if (line.Input.PartyId > 0 && amount > 0)
+                {
+                    supplierDelta[line.Input.PartyId] = supplierDelta.GetValueOrDefault(line.Input.PartyId) + amount;
+                }
+                if (line.Input.Id is int existingId)
+                {
+                    var existing = Data.Rows.FirstOrDefault(r => r.Id == existingId);
+                    if (existing is not null && existing.PartyId > 0)
+                    {
+                        supplierDelta[existing.PartyId] = supplierDelta.GetValueOrDefault(existing.PartyId) - existing.Amount;
+                    }
+                }
+            }
+
+            foreach (var (partyId, delta) in supplierDelta)
+            {
+                if (delta <= 0)
+                {
+                    continue;
+                }
+                var party = Data.Parties.FirstOrDefault(p => p.Id == partyId);
+                if (party is not null && party.Balance - delta < 0)
+                {
+                    warnings.Add($"Supplier balance for {party.Name} will become negative ({Money(party.Balance - delta)} advance/overpayment).");
+                }
+            }
+        }
+
+        return warnings;
+    }
 
     private sealed class DraftLine
     {

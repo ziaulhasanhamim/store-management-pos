@@ -1753,4 +1753,92 @@ public class CashDrawerAndFinanceServiceTests : PosIntegrationTestBase
         await acceptedRow.CountedCash.Should().BeEqualTo(200m);
         await acceptedRow.Variance.Should().BeEqualTo(700m);
     }
+
+    [Test]
+    public async Task MoneyEntry_SupplierPaymentAndExpense_AllowNegativeCashAndBankBalance_WithWarnings()
+    {
+        await using var scope = CreateScope();
+        var entries = scope.ServiceProvider.GetRequiredService<MoneyEntryService>();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+
+        var page = await entries.ReadAsync(AdminUser, "supplier-payments");
+        await page.ResolvedCashLocationId.Should().BeEqualTo(1);
+        await page.DrawerBalances.Count.Should().BeGreaterThan(0);
+        await page.BankBalance.HasValue.Should().BeEqualTo(true);
+
+        var startCash = page.DrawerBalances.Single(d => d.LocationId == 1).CashBalance;
+        var payCashAmount = Math.Max(0m, startCash) + 500m;
+
+        var supplierResult = await entries.SaveAsync(AdminUser, "supplier-payments", new MoneyEntryCommand(
+            Guid.NewGuid(),
+            page.WorkingDate,
+            [
+                new MoneyEntryInput
+                {
+                    PartyId = 1,
+                    Amount = payCashAmount,
+                    Method = PaymentMethod.Cash,
+                    Notes = "Advance payment beyond drawer cash"
+                }
+            ]));
+
+        await supplierResult.Ids.Count.Should().BeEqualTo(1);
+        await supplierResult.Warnings.Any(w => w.Contains("Cash balance", StringComparison.OrdinalIgnoreCase) && w.Contains("negative", StringComparison.OrdinalIgnoreCase)).Should().BeEqualTo(true);
+        await supplierResult.Warnings.Any(w => w.Contains("Supplier balance", StringComparison.OrdinalIgnoreCase) && w.Contains("negative", StringComparison.OrdinalIgnoreCase)).Should().BeEqualTo(true);
+
+        var drawer = await db.CashDrawers.AsNoTracking().SingleAsync(d => d.StockLocationId == 1);
+        await drawer.CurrentCash.Should().BeEqualTo(startCash - payCashAmount);
+        await drawer.CurrentCash.Should().BeLessThan(0m);
+
+        var cat = new ExpenseCategoryDefinition { Name = $"Utility-{Guid.NewGuid():N}"[..16], NormalizedName = $"UTILITY-{Guid.NewGuid():N}"[..16] };
+        db.ExpenseCategories.Add(cat);
+        await db.SaveChangesAsync();
+
+        var startBank = page.BankBalance!.Value;
+        var payBankAmount = Math.Max(0m, startBank) + 250m;
+
+        var expenseResult = await entries.SaveAsync(AdminUser, "expenses", new MoneyEntryCommand(
+            Guid.NewGuid(),
+            page.WorkingDate,
+            [
+                new MoneyEntryInput
+                {
+                    CategoryId = cat.Id,
+                    Amount = payBankAmount,
+                    Method = PaymentMethod.BankTransfer,
+                    Notes = "Bank expense beyond current balance"
+                }
+            ]));
+
+        await expenseResult.Ids.Count.Should().BeEqualTo(1);
+        await expenseResult.Warnings.Any(w => w.Contains("Bank balance", StringComparison.OrdinalIgnoreCase) && w.Contains("negative", StringComparison.OrdinalIgnoreCase)).Should().BeEqualTo(true);
+
+        var bank = await db.BankAccounts.AsNoTracking().SingleAsync(b => b.Code == "MAIN");
+        await bank.CurrentBalance.Should().BeEqualTo(startBank - payBankAmount);
+        await bank.CurrentBalance.Should().BeLessThan(0m);
+    }
+
+    [Test]
+    public async Task CashDrawer_OwnerWithdrawalBeyondBalance_AllowsNegativeLocationCashBalance()
+    {
+        await using var scope = CreateScope();
+        var drawerService = scope.ServiceProvider.GetRequiredService<CashDrawerService>();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+
+        var before = await db.CashDrawers.AsNoTracking().SingleAsync(d => d.StockLocationId == 1);
+        var withdrawAmount = Math.Max(0m, before.CurrentCash) + 1500m;
+
+        await drawerService.AdjustAsync(AdminUser, new CashAdjustmentInput
+        {
+            RequestId = Guid.NewGuid(),
+            LocationId = 1,
+            Payout = true,
+            Amount = withdrawAmount,
+            Notes = "Owner withdrawal beyond cash balance"
+        });
+
+        var drawer = await db.CashDrawers.AsNoTracking().SingleAsync(d => d.StockLocationId == 1);
+        await drawer.CurrentCash.Should().BeEqualTo(before.CurrentCash - withdrawAmount);
+        await drawer.CurrentCash.Should().BeLessThan(0m);
+    }
 }

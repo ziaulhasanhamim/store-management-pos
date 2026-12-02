@@ -1153,7 +1153,7 @@ public sealed class CashDrawerService(IServiceScopeFactory scopes, IConfiguratio
         if (!isHistorical)
         {
             var newCash = drawer.CurrentCash + movement.Amount;
-            StoreAccess.Money(newCash, "Location cash balance");
+            StoreAccess.Money(newCash, "Location cash balance", negative: true);
             drawer.CurrentCash = newCash;
             drawer.UpdatedAt = DateTimeOffset.UtcNow;
             drawer.UpdatedByUserId = movement.CreatedByUserId;
@@ -1208,7 +1208,7 @@ public sealed class CashDrawerService(IServiceScopeFactory scopes, IConfiguratio
         if (!isHistorical)
         {
             var newCash = drawer.CurrentCash + delta;
-            StoreAccess.Money(newCash, "Location cash balance");
+            StoreAccess.Money(newCash, "Location cash balance", negative: true);
             drawer.CurrentCash = newCash;
             drawer.UpdatedAt = DateTimeOffset.UtcNow;
             drawer.UpdatedByUserId = actorId;
@@ -1256,7 +1256,7 @@ public sealed class CashDrawerService(IServiceScopeFactory scopes, IConfiguratio
         if (!isHistorical)
         {
             var newCash = drawer.CurrentCash - movement.Amount;
-            StoreAccess.Money(newCash, "Location cash balance");
+            StoreAccess.Money(newCash, "Location cash balance", negative: true);
             drawer.CurrentCash = newCash;
             drawer.UpdatedAt = DateTimeOffset.UtcNow;
             drawer.UpdatedByUserId = actorId;

@@ -19,7 +19,11 @@ public sealed record MoneyEntryInput
 }
 
 public sealed record MoneyEntryCommand(Guid RequestId, DateOnly WorkingDate, IReadOnlyList<MoneyEntryInput> Rows);
-public sealed record MoneyEntryResult(IReadOnlyList<int> Ids);
+public sealed record LocationBalanceOption(int LocationId, string LocationName, decimal CashBalance);
+public sealed record MoneyEntryResult(IReadOnlyList<int> Ids)
+{
+    public IReadOnlyList<string> Warnings { get; init; } = [];
+}
 public sealed record ExpenseCategoryOption(int Id, string Name, bool IsArchived);
 public sealed record ExpenseCategoryInput(int? Id, string Name, bool IsArchived = false);
 public sealed class ExpenseCategoryEditInput
@@ -48,6 +52,9 @@ public sealed record MoneyEntryPage(string Kind, DateOnly WorkingDate, DateOnly 
     public PageInfo? Pagination { get; init; }
     public IReadOnlyList<StockLocationOption> Locations { get; init; } = [];
     public int? UserDefaultLocationId { get; init; }
+    public int? ResolvedCashLocationId { get; init; }
+    public decimal? BankBalance { get; init; }
+    public IReadOnlyList<LocationBalanceOption> DrawerBalances { get; init; } = [];
 
     [JsonIgnore]
     public IReadOnlyList<DailyExpenseCategory> ExpenseCategories => Rows
