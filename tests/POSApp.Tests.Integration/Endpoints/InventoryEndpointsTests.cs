@@ -136,6 +136,15 @@ public class InventoryEndpointsTests : PosIntegrationTestBase
         var categoryId = await create.Content.ReadFromJsonAsync<int>();
         await categoryId.Should().BeGreaterThan(0);
 
+        var listPage = await InventoryClient.GetAsync("/items/categories");
+        var listHtml = await listPage.Content.ReadAsStringAsync();
+        if (listPage.StatusCode != HttpStatusCode.OK)
+        {
+            throw new InvalidOperationException($"Status: {listPage.StatusCode}\nContent: {listHtml}");
+        }
+        await listHtml.Contains($"/items/categories?id={categoryId}").Should().BeEqualTo(true);
+        await listHtml.Contains(">Edit<").Should().BeEqualTo(true);
+
         var editPage = await InventoryClient.GetAsync($"/items/categories?id={categoryId}");
         var html = await editPage.Content.ReadAsStringAsync();
         if (editPage.StatusCode != HttpStatusCode.OK)
@@ -144,6 +153,7 @@ public class InventoryEndpointsTests : PosIntegrationTestBase
         }
         await html.Contains("Edit category").Should().BeEqualTo(true);
         await html.Contains("Save changes").Should().BeEqualTo(true);
+        await html.Contains($"value=\"{categoryId}\"").Should().BeEqualTo(true);
 
         var update = await InventoryClient.PostAsJsonAsync("/api/inventory/items/categories", new CategoryInput
         {
