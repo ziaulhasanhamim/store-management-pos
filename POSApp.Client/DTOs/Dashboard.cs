@@ -42,4 +42,4 @@ public sealed record StockAlertItem(
     decimal Stock,
     string Unit,
     string Supplier,
-    int ReorderLevel = 5);
+    int ReorderLevel = 0);

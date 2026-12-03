@@ -421,4 +421,31 @@ public class InventoryServiceTests : PosIntegrationTestBase
             }));
         await secondId.Should().BeGreaterThan(0);
     }
+
+    [Test]
+    public async Task ProductDefaults_ReorderLevelIsZero_WhenNotSpecified()
+    {
+        var input = new ProductInput
+        {
+            Name = "Default Reorder Item",
+            Unit = "piece",
+            CostPrice = 10m,
+            SellingPrice = 20m,
+            SupplierId = 1,
+            CategoryId = 1
+        };
+
+        await input.ReorderLevel.Should().BeEqualTo(0);
+
+        await using var scope = CreateScope();
+        var inventory = scope.ServiceProvider.GetRequiredService<InventoryService>();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+
+        var productId = await inventory.SaveProductAsync(InventoryUser, null, input);
+        var saved = await db.Products.AsNoTracking().SingleAsync(p => p.Id == productId);
+        await saved.ReorderLevel.Should().BeEqualTo(0);
+
+        var defaultProduct = await db.Products.AsNoTracking().SingleAsync(p => p.Id == 1);
+        await defaultProduct.ReorderLevel.Should().BeEqualTo(0);
+    }
 }

@@ -115,7 +115,7 @@ internal static class PosModelConfiguration
             entity.Property(x => x.Barcode).HasMaxLength(64);
             entity.Property(x => x.Unit).HasMaxLength(32);
             entity.Property(x => x.AllowFractionUnit).HasDefaultValue(false);
-            entity.Property(x => x.ReorderLevel).HasDefaultValue(5);
+            entity.Property(x => x.ReorderLevel).HasDefaultValue(0);
         });
         builder.Entity<ProductAiFeedback>(entity =>
         {

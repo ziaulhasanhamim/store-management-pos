@@ -26,7 +26,7 @@ public sealed class ProductInput
     public decimal SellingPrice { get; set; }
 
     [Range(0, 1000000, ErrorMessage = "Reorder level must be between 0 and 1,000,000.")]
-    public int ReorderLevel { get; set; } = 5;
+    public int ReorderLevel { get; set; } = 0;
 
     [StringLength(2000)]
     public string? Description { get; set; }
@@ -126,7 +126,7 @@ public sealed record ItemRow(
     int SupplierId = 0,
     string Supplier = "",
     bool IsNonStocked = false,
-    int ReorderLevel = 5)
+    int ReorderLevel = 0)
 {
     public IReadOnlyList<ItemAttributeDisplay> Attributes { get; init; } = [];
 }

@@ -2017,7 +2017,7 @@ namespace POSApp.Persistence.Migrations
                     b.Property<int>("ReorderLevel")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("integer")
-                        .HasDefaultValue(5);
+                        .HasDefaultValue(0);
 
                     b.Property<decimal>("SellingPrice")
                         .HasPrecision(18, 2)
