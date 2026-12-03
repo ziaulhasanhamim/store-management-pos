@@ -33,7 +33,7 @@ builder.Services.ConfigureApplicationCookie(o =>
     {
         o.LoginPath = "/account/login";
         o.AccessDeniedPath = "/account/access-denied";
-        o.ExpireTimeSpan = TimeSpan.FromHours(12);
+        o.ExpireTimeSpan = TimeSpan.FromDays(365);
         o.SlidingExpiration = true;
         o.Cookie.HttpOnly = true;
         o.Cookie.SameSite = SameSiteMode.Lax;

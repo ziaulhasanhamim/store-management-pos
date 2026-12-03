@@ -1,5 +1,8 @@
 using System.Net;
+using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using POSApp.Client.Security;
 using POSApp.Services;
 using POSApp.Tests.Integration.Infrastructure;
@@ -29,5 +32,21 @@ public class UserAdministrationIntegrationTests : PosIntegrationTestBase
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
         await Assert.That(content).DoesNotContain("We couldn't load this user");
         await Assert.That(content).Contains("Edit team member");
+    }
+
+    [Test]
+    public async Task ApplicationCookie_UsesLongSlidingExpiration_AndLoginDefaultsKeepSignedIn()
+    {
+        var cookieOptions = Services.GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>()
+            .Get(IdentityConstants.ApplicationScheme);
+
+        await Assert.That(cookieOptions.ExpireTimeSpan).IsEqualTo(TimeSpan.FromDays(365));
+        await Assert.That(cookieOptions.SlidingExpiration).IsTrue();
+
+        var loginPage = await AnonymousClient.GetAsync("/account/login");
+        await Assert.That(loginPage.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        var html = await loginPage.Content.ReadAsStringAsync();
+        await Assert.That(html).Contains("Keep me signed in");
+        await Assert.That(html).Contains("checked");
     }
 }
