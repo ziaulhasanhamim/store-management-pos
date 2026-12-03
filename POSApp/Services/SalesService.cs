@@ -226,6 +226,10 @@ public sealed class SalesService(IServiceScopeFactory scopes, IConfiguration? co
             var subtotal = pricing.Subtotal;
             var unitDiscounts = pricing.UnitDiscounts;
             var discount = pricing.DiscountAmount;
+            if (discount > 0)
+            {
+                await StoreAccess.RequireAsync(db, actor, AppPolicies.ApplyDiscount, ct);
+            }
             var total = pricing.TotalAmount;
             var paymentPlan = pricing.PaymentPlan;
             var paidAmount = pricing.PaidAmount;

@@ -522,7 +522,7 @@ public class CashDrawerAndFinanceServiceTests : PosIntegrationTestBase
         await adminRow.CanEdit.Should().BeTrue();
         await adminRow.LockedReason.Should().BeNull();
 
-        // 2. SalesUser records their own expense on today: CanEdit must be false, LockedReason indicates admin-only
+        // 2. Cashier (InventoryUser) records their own expense on today: CanEdit must be false, LockedReason indicates admin-only
         var salesCommand = new MoneyEntryCommand(
             RequestId: Guid.NewGuid(),
             WorkingDate: today,
@@ -532,12 +532,12 @@ public class CashDrawerAndFinanceServiceTests : PosIntegrationTestBase
                 CategoryId = cat.Id,
                 Amount = 25m,
                 Method = PaymentMethod.Cash,
-                Notes = "Sales tea"
+                Notes = "Cashier tea"
             }]);
-        var salesSaveResult = await entries.SaveAsync(SalesUser, "expenses", salesCommand);
+        var salesSaveResult = await entries.SaveAsync(InventoryUser, "expenses", salesCommand);
         var salesExpenseId = salesSaveResult.Ids.Single();
 
-        var salesPage = await entries.ReadAsync(SalesUser, "expenses", date: today);
+        var salesPage = await entries.ReadAsync(InventoryUser, "expenses", date: today);
         var salesRow = salesPage.Rows.Single(r => r.Id == salesExpenseId);
         await salesRow.CanEdit.Should().BeFalse();
         await salesRow.LockedReason.Should().BeEqualTo("Only administrators can edit recorded entries");
@@ -1840,5 +1840,134 @@ public class CashDrawerAndFinanceServiceTests : PosIntegrationTestBase
         var drawer = await db.CashDrawers.AsNoTracking().SingleAsync(d => d.StockLocationId == 1);
         await drawer.CurrentCash.Should().BeEqualTo(before.CurrentCash - withdrawAmount);
         await drawer.CurrentCash.Should().BeLessThan(0m);
+    }
+
+    [Test]
+    public async Task MoneyEntryAndFinanceServices_ShowAdminAddedExpensesInCashierUi()
+    {
+        await using var scope = CreateScope();
+        var entries = scope.ServiceProvider.GetRequiredService<MoneyEntryService>();
+        var finance = scope.ServiceProvider.GetRequiredService<FinanceService>();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+
+        var categoryName = $"Utilities-{Guid.NewGuid():N}";
+        var category = await db.ExpenseCategories.FirstOrDefaultAsync(c => !c.IsArchived);
+        if (category is null)
+        {
+            category = new ExpenseCategoryDefinition
+            {
+                Name = categoryName,
+                NormalizedName = categoryName.ToUpperInvariant(),
+                IsArchived = false
+            };
+            db.ExpenseCategories.Add(category);
+            await db.SaveChangesAsync();
+        }
+        var today = AccountingCalendar.Today(null);
+
+        var adminExpense = await entries.SaveAsync(AdminUser, "expenses", new MoneyEntryCommand(
+            RequestId: Guid.NewGuid(),
+            WorkingDate: today,
+            Rows: [new MoneyEntryInput
+            {
+                RequestId = Guid.NewGuid(),
+                CategoryId = category.Id,
+                Amount = 250m,
+                Method = PaymentMethod.Cash,
+                Notes = "Admin paid electricity bill"
+            }]));
+        var adminExpenseId = adminExpense.Ids.Single();
+
+        var cashierExpense = await entries.SaveAsync(InventoryUser, "expenses", new MoneyEntryCommand(
+            RequestId: Guid.NewGuid(),
+            WorkingDate: today,
+            Rows: [new MoneyEntryInput
+            {
+                RequestId = Guid.NewGuid(),
+                CategoryId = category.Id,
+                Amount = 150m,
+                Method = PaymentMethod.Cash,
+                Notes = "Cashier bought stationary"
+            }]));
+        var cashierExpenseId = cashierExpense.Ids.Single();
+
+        var cashierPage = await entries.ReadAsync(InventoryUser, "expenses", date: today);
+        await cashierPage.Rows.Any(r => r.Id == adminExpenseId && !r.CanEdit).Should().BeTrue();
+        await cashierPage.Rows.Any(r => r.Id == cashierExpenseId).Should().BeTrue();
+        await cashierPage.Total.Should().BeGreaterThanOrEqualTo(400m);
+
+        var cashierFinance = await finance.ReadAsync(InventoryUser, "today", today, today);
+        await cashierFinance.Expenses.Any(e => e.Id == adminExpenseId).Should().BeTrue();
+        await cashierFinance.Expenses.Any(e => e.Id == cashierExpenseId).Should().BeTrue();
+    }
+
+    [Test]
+    public async Task DynamicPolicies_PayrollPaymentClearingExpensesAndReports_FollowRolePermissions()
+    {
+        await using var scope = CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var entries = scope.ServiceProvider.GetRequiredService<MoneyEntryService>();
+        var employees = scope.ServiceProvider.GetRequiredService<EmployeeService>();
+        var finance = scope.ServiceProvider.GetRequiredService<FinanceService>();
+        var clearing = scope.ServiceProvider.GetRequiredService<PaymentClearingService>();
+        var statements = scope.ServiceProvider.GetRequiredService<StatementService>();
+
+        var today = AccountingCalendar.Today(null);
+        var originalMatrix = await POSApp.Security.RolePermissionService.GetMatrixAsync(db);
+
+        try
+        {
+            // By default, SalesAssociate does not have ManagePayroll, ManagePaymentClearing, ViewFinancialReports, or RecordExpense
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => entries.ReadAsync(SalesUser, "expenses", today));
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => employees.SaveAsync(SalesUser, new EmployeeInput { Name = "Denied Staff", MonthlySalary = 10000m }));
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => finance.ProfitAsync(SalesUser, "today", today, today, null));
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => statements.ReadAsync(SalesUser, "cash", "today"));
+
+            var defaultFinance = await finance.ReadAsync(SalesUser, "today", today, today, payrollOnly: true);
+            await defaultFinance.CanManagePayroll.Should().BeFalse();
+
+            var defaultClearing = await clearing.GetPageDataAsync(SalesUser);
+            await defaultClearing.CanManagePayouts.Should().BeFalse();
+
+            // Admin grants ManagePayroll, ManagePaymentClearing, ViewFinancialReports, and RecordExpense to SalesAssociate
+            var granted = new HashSet<(string RoleName, string PolicyName)>();
+            foreach (var row in originalMatrix)
+            {
+                if (row.CashierGranted) granted.Add((POSApp.Client.Security.AppRoles.InventoryManager, row.PolicyName));
+                if (row.SalesAssociateGranted) granted.Add((POSApp.Client.Security.AppRoles.SalesAssociate, row.PolicyName));
+                if (row.InventoryViewerGranted) granted.Add((POSApp.Client.Security.AppRoles.InventoryViewer, row.PolicyName));
+            }
+            granted.Add((POSApp.Client.Security.AppRoles.SalesAssociate, POSApp.Security.AppPolicies.RecordExpense));
+            granted.Add((POSApp.Client.Security.AppRoles.SalesAssociate, POSApp.Security.AppPolicies.ManagePayroll));
+            granted.Add((POSApp.Client.Security.AppRoles.SalesAssociate, POSApp.Security.AppPolicies.ManagePaymentClearing));
+            granted.Add((POSApp.Client.Security.AppRoles.SalesAssociate, POSApp.Security.AppPolicies.ViewFinancialReports));
+            await POSApp.Security.RolePermissionService.SaveMatrixAsync(db, 1, granted);
+
+            var empId = await employees.SaveAsync(SalesUser, new EmployeeInput { Name = $"Custom Staff {Guid.NewGuid():N}"[..24], MonthlySalary = 15000m });
+            await empId.Should().BeGreaterThan(0);
+
+            var customFinance = await finance.ReadAsync(SalesUser, "today", today, today, payrollOnly: true);
+            await customFinance.CanManagePayroll.Should().BeTrue();
+
+            var customClearing = await clearing.GetPageDataAsync(SalesUser);
+            await customClearing.CanManagePayouts.Should().BeTrue();
+
+            var expensePage = await entries.ReadAsync(SalesUser, "expenses", today);
+            await expensePage.Should().NotBeNull();
+
+            var statement = await statements.ReadAsync(SalesUser, "cash", "today");
+            await statement.Should().NotBeNull();
+        }
+        finally
+        {
+            var restore = new HashSet<(string RoleName, string PolicyName)>();
+            foreach (var row in originalMatrix)
+            {
+                if (row.CashierGranted) restore.Add((POSApp.Client.Security.AppRoles.InventoryManager, row.PolicyName));
+                if (row.SalesAssociateGranted) restore.Add((POSApp.Client.Security.AppRoles.SalesAssociate, row.PolicyName));
+                if (row.InventoryViewerGranted) restore.Add((POSApp.Client.Security.AppRoles.InventoryViewer, row.PolicyName));
+            }
+            await POSApp.Security.RolePermissionService.SaveMatrixAsync(db, 1, restore);
+        }
     }
 }

@@ -9,12 +9,12 @@ public static class PaymentClearingEndpoints
 {
     public static RouteGroupBuilder MapPaymentClearingEndpoints(this RouteGroupBuilder group)
     {
-        group.RequireAuthorization(AppPolicies.MakeSales);
+        group.RequireAuthorization(AppPolicies.ManagePaymentClearing);
         group.AddEndpointFilter<StoreRequestFilter>();
         group.MapGet("/antiforgery", GetToken);
         group.MapGet("/", GetPageDataAsync);
         group.MapGet("/unsettled", GetUnsettledSalesAsync);
-        group.MapPost("/payout", RecordPayoutAsync).RequireAuthorization(AppPolicies.ManageUsers);
+        group.MapPost("/payout", RecordPayoutAsync);
         return group;
     }
 

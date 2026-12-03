@@ -12,7 +12,7 @@ public sealed class PartyAccountService(IServiceScopeFactory scopes, IConfigurat
     {
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        await StoreAccess.RequireAsync(db, actor, AppRoles.Admin, ct);
+        await StoreAccess.RequireAsync(db, actor, AppPolicies.ManageParties, ct);
         IQueryable<PartyRow> partiesQuery = suppliers
             ? db.Suppliers.Where(party => !party.IsDeleted).OrderBy(party => party.Name).ThenBy(party => party.Id)
                 .Select(party => new PartyRow(party.Id, party.Name, party.Phone, party.Balance == null ? 0 : party.Balance.OpeningBalance,
@@ -45,7 +45,7 @@ public sealed class PartyAccountService(IServiceScopeFactory scopes, IConfigurat
             }
             await using var scope = scopes.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-            var actorId = await StoreAccess.RequireAsync(db, actor, AppRoles.Admin, ct);
+            var actorId = await StoreAccess.RequireAsync(db, actor, AppPolicies.ManageParties, ct);
             await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
             var hash = StoreOperation.Fingerprint(input);
             var reference = $"CUSTOMER-PAY-{input.RequestId:N}";
@@ -121,7 +121,7 @@ public sealed class PartyAccountService(IServiceScopeFactory scopes, IConfigurat
             }
             await using var scope = scopes.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-            var actorId = await StoreAccess.RequireAsync(db, actor, AppRoles.Admin, ct);
+            var actorId = await StoreAccess.RequireAsync(db, actor, AppPolicies.ManageParties, ct);
             await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
             var hash = StoreOperation.Fingerprint(input);
             var date = await AccountingCalendar.SelectedAsync(db, actorId, configuration, ct);

@@ -10,7 +10,8 @@ public sealed partial class MoneyEntryService(IServiceScopeFactory scopes, IConf
 {
     private static string Role(string kind) => kind switch
     {
-        "expenses" or "customer-payments" => AppRoles.SalesAssociate,
+        "expenses" => AppPolicies.RecordExpense,
+        "customer-payments" => AppRoles.SalesAssociate,
         "supplier-payments" => AppRoles.InventoryManager,
         _ => throw new ValidationException("Choose expenses, supplier payments or customer payments.")
     };
@@ -76,8 +77,7 @@ public sealed partial class MoneyEntryService(IServiceScopeFactory scopes, IConf
         }
         if (kind == "expenses")
         {
-            var query = db.Expenses.AsNoTracking().Where(expense => expense.OccurredAt >= from && expense.OccurredAt < through
-                && (admin || expense.CreatedByUserId == actorId));
+            var query = db.Expenses.AsNoTracking().Where(expense => expense.OccurredAt >= from && expense.OccurredAt < through);
             total = await query.Where(expense => !expense.IsVoided).Select(expense => (decimal?)expense.Amount).SumAsync(ct) ?? 0;
             count = await query.Where(expense => !expense.IsVoided).CountAsync(ct);
             var categoryPage = await query.Select(expense => expense.CategoryDefinitionId ?? -(int)expense.Category)
@@ -176,7 +176,7 @@ public sealed partial class MoneyEntryService(IServiceScopeFactory scopes, IConf
     {
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        await StoreAccess.RequireAsync(db, actor, AppRoles.Admin, ct);
+        await StoreAccess.RequireAsync(db, actor, AppPolicies.RecordExpense, ct);
         return await db.ExpenseCategories.AsNoTracking().OrderBy(category => category.Name).ThenBy(category => category.Id)
             .Select(category => new ExpenseCategoryOption(category.Id, category.Name, category.IsArchived))
             .ToPageAsync(page, pageSize, ct);
@@ -186,7 +186,7 @@ public sealed partial class MoneyEntryService(IServiceScopeFactory scopes, IConf
     {
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        await StoreAccess.RequireAsync(db, actor, AppRoles.Admin, ct);
+        await StoreAccess.RequireAsync(db, actor, AppPolicies.RecordExpense, ct);
         return await db.ExpenseCategories.AsNoTracking().Where(category => category.Id == id)
             .Select(category => new ExpenseCategoryOption(category.Id, category.Name, category.IsArchived)).SingleOrDefaultAsync(ct);
     }
@@ -200,7 +200,7 @@ public sealed partial class MoneyEntryService(IServiceScopeFactory scopes, IConf
         }
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        await StoreAccess.RequireAsync(db, actor, AppRoles.Admin, ct);
+        await StoreAccess.RequireAsync(db, actor, AppPolicies.RecordExpense, ct);
         if (await db.ExpenseCategories.AnyAsync(category => category.Id != input.Id
             && category.NormalizedName == NameNormalization.Normalize(name), ct))
         {

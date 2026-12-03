@@ -8,7 +8,7 @@
     <div class="flex gap-3">
         @if (Kind == "expenses")
         {
-            <AuthorizeView Policy="@AppPolicies.ManageUsers">
+            <AuthorizeView Policy="@AppPolicies.RecordExpense">
                 <a class="btn-secondary" href="/expenses/categories">Categories</a>
             </AuthorizeView>
         }
@@ -22,7 +22,7 @@
         }
         @if (Kind is "supplier-payments" or "customer-payments")
         {
-            <AuthorizeView Policy="@AppPolicies.ManageUsers">
+            <AuthorizeView Policy="@AppPolicies.ManageParties">
                 <a class="btn-secondary" href="@($"/accounts/{(Kind == "supplier-payments" ? "suppliers" : "customers")}/adjust?partyId={PartyId}")">Adjust balance / opening</a>
             </AuthorizeView>
         }

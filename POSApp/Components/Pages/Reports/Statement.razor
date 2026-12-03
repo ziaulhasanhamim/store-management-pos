@@ -1,5 +1,5 @@
 @page "/reports/statements/{Account}"
-@attribute [Authorize(Policy = AppPolicies.ManageUsers)]
+@attribute [Authorize(Policy = AppPolicies.ViewFinancialReports)]
 @attribute [StreamRendering]
 @inject StatementService Statements
 @inject ILogger<Statement> Logger

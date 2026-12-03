@@ -1,5 +1,5 @@
 @page "/reports/sales-timing"
-@attribute [Authorize(Policy = AppPolicies.ManageUsers)]
+@attribute [Authorize(Policy = AppPolicies.ViewFinancialReports)]
 @attribute [StreamRendering]
 @using System.ComponentModel.DataAnnotations
 @inject ReportService Reports

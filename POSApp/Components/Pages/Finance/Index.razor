@@ -10,7 +10,7 @@
 </div>
 <WorkdayBoard />
 <div class="grid gap-4 md:grid-cols-2">
-    <AuthorizeView Policy="@AppPolicies.ManageUsers">
+    <AuthorizeView Policy="@AppPolicies.ViewFinancialReports">
         <HubCard Href="/finance/day" Title="Daily finance" Hint="Profit, payments and drawer reconciliation" IconName="dashboard" />
         <HubCard Href="/finance/month" Title="Monthly finance" Hint="Profit, closing balances and daily activity" IconName="history" />
     </AuthorizeView>
@@ -19,7 +19,7 @@
         <HubCard Href="/cash-drawer" Title="Location cash drawers" Hint="Open, count, reconcile and move cash" IconName="wallet" />
     </AuthorizeView>
     <HubCard Href="/finance/people" Title="People & payroll" Hint="Customers, employees and salary payments" IconName="users" />
-    <AuthorizeView Policy="@AppPolicies.ManageUsers">
+    <AuthorizeView Policy="@AppPolicies.ManageDebtAndBanking">
         <HubCard Href="/finance/accounts" Title="Balances & accounts" Hint="Bank funds, loans and opening balances" IconName="wallet" />
     </AuthorizeView>
 </div>

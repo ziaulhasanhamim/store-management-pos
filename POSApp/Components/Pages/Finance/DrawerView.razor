@@ -2,15 +2,16 @@
     <a href="/cash-drawer" class="@(View == "drawer" ? "filter-chip active" : "filter-chip")">Operate / count</a>
     <a href="/cash-drawer?view=counts" class="@(View == "counts" ? "filter-chip active" : "filter-chip")">Count checkpoints</a>
     <a href="/cash-drawer?view=locations" class="@(View == "locations" ? "filter-chip active" : "filter-chip")">Locations</a>
-    @if (Data.Admin)
+    @if (Data.CanManageCashTransfers || Data.Admin)
     {
         <a href="/cash-drawer?view=transfer" class="@(View == "transfer" ? "filter-chip active" : "filter-chip")">Cash movements</a>
+    }
+    <AuthorizeView Policy="@AppPolicies.ManageDebtAndBanking">
         <a href="/finance/bank" class="filter-chip">Bank & digital balance</a>
-    }
-    @if (Data.Admin)
-    {
+    </AuthorizeView>
+    <AuthorizeView Policy="@AppPolicies.ViewFinancialReports">
         <a href="/reports/statements/cash" class="filter-chip">Cash statement</a>
-    }
+    </AuthorizeView>
     <a href="/cash-drawer?view=history" class="@(View == "history" ? "filter-chip active" : "filter-chip")">Session history</a>
 </nav>
 <DrawerControls Data="Data" View="@View" Location="Location" Transfer="Transfer" Assignment="Assignment" SelectLocationAsync="SelectLocationAsync" TransferAsync="TransferAsync" AssignAsync="AssignAsync" Saved="@Saved" SavedAmt="@SavedAmt" SavedSrc="@SavedSrc" SavedDst="@SavedDst" />
@@ -134,7 +135,7 @@
                             The drawer book balance remains unadjusted until an admin reviews and accepts this variance. Accepting establishes an immutable physical cash anchor without posting synthetic movements.
                         </p>
                     </div>
-                    @if (Data.Admin)
+                    @if (Data.CanManageCashTransfers || Data.Admin)
                     {
                         <div class="shrink-0 flex flex-col gap-2">
                             @if (Data.UndepositedServicingProfit > 0)
@@ -151,10 +152,13 @@
                                 <button type="submit" class="btn-primary text-xs py-2 px-3 whitespace-nowrap" data-pending-text="Accepting…" disabled="@(Data.UndepositedServicingProfit > 0)">
                                     Accept Variance (Set Anchor)
                                 </button>
-                                <button type="button" class="btn-secondary text-xs py-2 px-3 whitespace-nowrap text-rose-700 hover:text-rose-900 border-rose-200"
-                                        onclick="if (confirm('Are you sure you want to delete / dismiss this pending cash count?')) { document.getElementById('delete-count-id-input').value = '@Data.PendingCount.Id'; document.getElementById('cash-count-delete-form').requestSubmit(); }">
-                                    Delete Count
-                                </button>
+                                @if (Data.Admin)
+                                {
+                                    <button type="button" class="btn-secondary text-xs py-2 px-3 whitespace-nowrap text-rose-700 hover:text-rose-900 border-rose-200"
+                                            onclick="if (confirm('Are you sure you want to delete / dismiss this pending cash count?')) { document.getElementById('delete-count-id-input').value = '@Data.PendingCount.Id'; document.getElementById('cash-count-delete-form').requestSubmit(); }">
+                                        Delete Count
+                                    </button>
+                                }
                             </form>
                         </div>
                     }
@@ -478,11 +482,13 @@
         }
     </section>
 }
-@if (View == "drawer" && Data is { Admin: true, Current: { } statementSession })
+@if (View == "drawer" && Data is { Current: { } statementSession })
 {
-    <AccountStatement DrawerId="statementSession.DrawerId" Date="statementSession.BusinessDate" />
+    <AuthorizeView Policy="@AppPolicies.ViewFinancialReports">
+        <AccountStatement DrawerId="statementSession.DrawerId" Date="statementSession.BusinessDate" />
+    </AuthorizeView>
 }
-@if (View == "transfer" && Data is { Admin: true, Current: { ClosedAt: null } currentSession })
+@if (View == "transfer" && Data is { Current: { ClosedAt: null } currentSession } && (Data.CanManageCashTransfers || Data.Admin))
 {
     <CashMovementForm SessionId="currentSession.Id" Adjustment="Adjustment" AdjustAsync="AdjustAsync" />
 }

@@ -76,7 +76,7 @@
     </section>
 
 }
-@if (Data.Admin)
+@if (Data.CanManageCashTransfers || Data.Admin)
 {
     @if (View == "transfer")
     {
@@ -130,6 +130,9 @@
             </form>
         </section>
     }
+}
+@if (Data.Admin)
+{
     @if (View == "locations" && Data.Unassigned.Count > 0)
     {
         <section class="panel mb-6 p-6">

@@ -11,12 +11,22 @@ namespace POSApp.Services;
 
 public sealed class PaymentClearingService(IServiceScopeFactory scopes, IConfiguration configuration)
 {
+    private static async Task<int> RequireClearingAccessAsync(AppDbContext db, ClaimsPrincipal actor, CancellationToken ct)
+    {
+        if (await StoreAccess.HasPolicyAsync(db, actor, AppPolicies.ManagePaymentClearing, ct))
+        {
+            return await StoreAccess.RequireAsync(db, actor, AppPolicies.ManagePaymentClearing, ct);
+        }
+
+        return await StoreAccess.RequireAsync(db, actor, AppRoles.SalesAssociate, ct);
+    }
+
     public async Task<PaymentClearingPageData> GetPageDataAsync(
         ClaimsPrincipal actor, int? locationId = null, PaymentMethod? method = null, CancellationToken ct = default)
     {
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        await StoreAccess.RequireAsync(db, actor, AppRoles.SalesAssociate, ct);
+        await RequireClearingAccessAsync(db, actor, ct);
 
         var locations = await db.StockLocations.AsNoTracking()
             .Where(l => !l.IsDeleted && l.CanSell)
@@ -47,7 +57,7 @@ public sealed class PaymentClearingService(IServiceScopeFactory scopes, IConfigu
         var ageing = await GetAgeingReportAsync(actor, ct);
         var feeTrends = await GetFeeAnalyticsAsync(actor, ct: ct);
         var workingDate = AccountingCalendar.Today(configuration);
-        var canManage = await StoreAccess.HasPolicyAsync(db, actor, AppRoles.Admin, ct);
+        var canManage = await StoreAccess.HasPolicyAsync(db, actor, AppPolicies.ManagePaymentClearing, ct);
 
         return new PaymentClearingPageData(
             summary,
@@ -64,7 +74,7 @@ public sealed class PaymentClearingService(IServiceScopeFactory scopes, IConfigu
     {
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        await StoreAccess.RequireAsync(db, actor, AppRoles.SalesAssociate, ct);
+        await RequireClearingAccessAsync(db, actor, ct);
 
         var query = db.PaymentClearingEntries.AsNoTracking()
             .Where(e => e.Status == PaymentClearingStatus.Unsettled
@@ -98,7 +108,7 @@ public sealed class PaymentClearingService(IServiceScopeFactory scopes, IConfigu
     {
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        await StoreAccess.RequireAsync(db, actor, AppRoles.SalesAssociate, ct);
+        await RequireClearingAccessAsync(db, actor, ct);
 
         var today = AccountingCalendar.Today(configuration);
 
@@ -151,7 +161,7 @@ public sealed class PaymentClearingService(IServiceScopeFactory scopes, IConfigu
 
             await using var scope = scopes.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-            var actorId = await StoreAccess.RequireAsync(db, actor, AppRoles.Admin, ct);
+            var actorId = await StoreAccess.RequireAsync(db, actor, AppPolicies.ManagePaymentClearing, ct);
 
             await using var transaction = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, ct);
 
@@ -299,7 +309,7 @@ public sealed class PaymentClearingService(IServiceScopeFactory scopes, IConfigu
     {
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        await StoreAccess.RequireAsync(db, actor, AppRoles.SalesAssociate, ct);
+        await RequireClearingAccessAsync(db, actor, ct);
 
         var query = db.PaymentPayouts.AsNoTracking()
             .Include(p => p.StockLocation)
@@ -336,7 +346,7 @@ public sealed class PaymentClearingService(IServiceScopeFactory scopes, IConfigu
     {
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        await StoreAccess.RequireAsync(db, actor, AppRoles.SalesAssociate, ct);
+        await RequireClearingAccessAsync(db, actor, ct);
 
         var today = AccountingCalendar.Today(configuration);
 
@@ -372,7 +382,7 @@ public sealed class PaymentClearingService(IServiceScopeFactory scopes, IConfigu
     {
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        await StoreAccess.RequireAsync(db, actor, AppRoles.SalesAssociate, ct);
+        await RequireClearingAccessAsync(db, actor, ct);
 
         var today = AccountingCalendar.Today(configuration);
         var startMonth = new DateOnly(today.Year, today.Month, 1).AddMonths(-(months - 1));

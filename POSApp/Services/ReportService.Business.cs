@@ -22,7 +22,7 @@ public sealed partial class ReportService
 
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        await StoreAccess.RequireAsync(db, actor, AppRoles.Admin, ct);
+        await StoreAccess.RequireAsync(db, actor, AppPolicies.ViewFinancialReports, ct);
         var locations = await LocationsAsync(db, locationId, ct);
         var sales = db.Sales.AsNoTracking().Where(sale => !sale.IsDeleted && sale.Status == SaleStatus.Completed
                 && sale.SoldAt >= range.FromUtc && sale.SoldAt < range.ToUtc
@@ -45,7 +45,7 @@ public sealed partial class ReportService
     {
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        await StoreAccess.RequireAsync(db, actor, AppRoles.Admin, ct);
+        await StoreAccess.RequireAsync(db, actor, AppPolicies.ViewFinancialReports, ct);
 
         var term = NameNormalization.Normalize((search ?? "").Trim());
         var balances = suppliers

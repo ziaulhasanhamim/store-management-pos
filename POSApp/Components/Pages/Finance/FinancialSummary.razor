@@ -2,7 +2,7 @@
 @page "/finance/closing"
 @page "/finance/day"
 @page "/finance/month"
-@attribute [Authorize(Policy = AppPolicies.ManageUsers)]
+@attribute [Authorize(Policy = AppPolicies.ViewFinancialReports)]
 @inject ClosingService Closings
 @inject NavigationManager Navigation
 @inject IConfiguration Configuration

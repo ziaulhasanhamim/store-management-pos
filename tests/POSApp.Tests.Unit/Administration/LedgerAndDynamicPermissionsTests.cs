@@ -39,7 +39,16 @@ public class DynamicPermissionsAndCashShortageTests
 
         // Admin default
         await RolePermissionService.GetDefaultPermission(AppRoles.Admin, AppPolicies.ManageDebtAndBanking).Should().BeEqualTo(true);
+        await RolePermissionService.GetDefaultPermission(AppRoles.Admin, AppPolicies.ManagePaymentClearing).Should().BeEqualTo(true);
+        await RolePermissionService.GetDefaultPermission(AppRoles.Admin, AppPolicies.ManageCashTransfers).Should().BeEqualTo(true);
         await RolePermissionService.ConfigurablePolicies.Any(p => p.PolicyName == AppPolicies.ManageDebtAndBanking).Should().BeTrue();
+        await RolePermissionService.ConfigurablePolicies.Any(p => p.PolicyName == AppPolicies.ManagePaymentClearing).Should().BeTrue();
+        await RolePermissionService.ConfigurablePolicies.Any(p => p.PolicyName == AppPolicies.ManageCashTransfers).Should().BeTrue();
+
+        // Newly added policies default to false for non-admin roles until granted
+        await RolePermissionService.GetDefaultPermission(AppRoles.InventoryManager, AppPolicies.ManagePaymentClearing).Should().BeEqualTo(false);
+        await RolePermissionService.GetDefaultPermission(AppRoles.SalesAssociate, AppPolicies.ManagePaymentClearing).Should().BeEqualTo(false);
+        await RolePermissionService.GetDefaultPermission(AppRoles.InventoryManager, AppPolicies.ManageCashTransfers).Should().BeEqualTo(false);
     }
 
     [Test]

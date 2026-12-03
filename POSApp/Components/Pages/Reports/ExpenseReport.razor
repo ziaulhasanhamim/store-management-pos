@@ -1,5 +1,5 @@
 @page "/reports/expenses"
-@attribute [Authorize(Policy = AppPolicies.MakeSales)]
+@attribute [Authorize(Policy = AppPolicies.ViewFinancialReports)]
 @using System.Security.Claims
 @using POSApp.Client.DTOs
 @using POSApp.Client.Enums

@@ -1,5 +1,5 @@
 @page "/payroll"
-@attribute [Authorize(Policy = AppPolicies.ManageUsers)]
+@attribute [Authorize(Policy = AppPolicies.ManagePayroll)]
 @using System.ComponentModel.DataAnnotations
 @using System.Globalization
 @inject FinanceService Finance

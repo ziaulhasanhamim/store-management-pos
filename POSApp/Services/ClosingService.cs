@@ -14,11 +14,22 @@ public class ClosingService(IServiceScopeFactory scopes, IConfiguration configur
     public Task<DateOnly> SelectedAsync(ClaimsPrincipal actor, CancellationToken ct = default) =>
         Task.FromResult(AccountingCalendar.Today(configuration));
 
+    private static async Task RequireReportOrSalesAccessAsync(AppDbContext db, ClaimsPrincipal actor, CancellationToken ct)
+    {
+        if (await StoreAccess.HasPolicyAsync(db, actor, AppPolicies.ViewFinancialReports, ct))
+        {
+            await StoreAccess.RequireAsync(db, actor, AppPolicies.ViewFinancialReports, ct);
+            return;
+        }
+
+        await StoreAccess.RequireAsync(db, actor, AppRoles.SalesAssociate, ct);
+    }
+
     public async Task<IReadOnlyList<StockLocationOption>> LocationsAsync(ClaimsPrincipal actor, CancellationToken ct = default)
     {
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        await StoreAccess.RequireAsync(db, actor, AppRoles.SalesAssociate, ct);
+        await RequireReportOrSalesAccessAsync(db, actor, ct);
         return await db.StockLocations.AsNoTracking()
             .Where(l => !l.IsDeleted)
             .OrderBy(l => l.Name)
@@ -32,7 +43,7 @@ public class ClosingService(IServiceScopeFactory scopes, IConfiguration configur
         {
             await using var scope = scopes.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-            var actorId = await StoreAccess.RequireAsync(db, actor, AppRoles.Admin, ct);
+            var actorId = await StoreAccess.RequireAsync(db, actor, AppPolicies.ViewFinancialReports, ct);
             var today = AccountingCalendar.Today(configuration);
             var from = Utc(today);
             var through = Utc(today.AddDays(1));
@@ -68,7 +79,7 @@ public class ClosingService(IServiceScopeFactory scopes, IConfiguration configur
         {
             await using var scope = scopes.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-            await StoreAccess.RequireAsync(db, actor, AppRoles.SalesAssociate, ct);
+            await RequireReportOrSalesAccessAsync(db, actor, ct);
 
             if (date == default || !Enum.IsDefined(kind))
             {

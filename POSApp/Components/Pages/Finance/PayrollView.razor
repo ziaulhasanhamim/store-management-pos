@@ -52,7 +52,7 @@
     }
     <RangePicker Path="/payroll" Period="@Period" Range="Data.Range" />
     <div class="mb-6 grid gap-4 sm:grid-cols-3">
-        @if (Data.Admin)
+        @if (Data.CanManagePayroll || Data.Admin)
         {
             <div class="metric">
                 <p>Payroll expense (paid)</p>
@@ -67,7 +67,7 @@
         }
     </div>
     <div class="mb-6 max-w-3xl">
-        @if (Data.Admin)
+        @if (Data.CanManagePayroll || Data.Admin)
         {
             <section class="panel p-6">
                 <div class="mb-4 flex items-center justify-between gap-3">
@@ -130,7 +130,7 @@
             </section>
         }
     </div>
-    @if (Data.Admin)
+    @if (Data.CanManagePayroll || Data.Admin)
     {
         <section class="panel table-scroll">
             <div class="panel-heading">
@@ -147,7 +147,10 @@
                         <th class="text-right">New advance</th>
                         <th class="text-right">Paid out</th>
                         <th>Method / notes</th>
-                        <th class="text-right">Actions</th>
+                        @if (Data.Admin)
+                        {
+                            <th class="text-right">Actions</th>
+                        }
                     </tr>
                 </thead>
                 <tbody>
@@ -162,20 +165,23 @@
                             <td class="text-right">@Money(entry.AdvanceCreated)</td>
                             <td class="text-right">@Money(entry.Paid)</td>
                             <td>@SplitPayments.MethodName(entry.Method) · @entry.Notes</td>
-                            <td class="text-right">
-                                <div class="inline-flex items-center justify-end gap-2">
-                                    <form method="post" @formname="@($"void-payroll-{entry.Id}")" @onsubmit="() => VoidPayrollAsync.InvokeAsync((entry.Id, entry.Employee, entry.Paid))" class="inline" data-enhance>
-                                        <AntiforgeryToken />
-                                        <button type="submit" class="btn-danger py-1 px-2.5 text-xs font-semibold rounded-lg hover:bg-rose-50 text-rose-700 border border-rose-200 transition-colors inline-flex items-center gap-1"
-                                                onclick="return confirm('Void payroll payment #@entry.Id of @Money(entry.Paid) for @entry.Employee? This will reverse the cash/bank transaction and restore employee salary balance.')">
-                                            Void
-                                        </button>
-                                    </form>
-                                    <a href="@($"/admin/records/payroll/{entry.Id}/edit")" class="text-xs text-slate-500 hover:text-slate-800 underline">
-                                        Details
-                                    </a>
-                                </div>
-                            </td>
+                            @if (Data.Admin)
+                            {
+                                <td class="text-right">
+                                    <div class="inline-flex items-center justify-end gap-2">
+                                        <form method="post" @formname="@($"void-payroll-{entry.Id}")" @onsubmit="() => VoidPayrollAsync.InvokeAsync((entry.Id, entry.Employee, entry.Paid))" class="inline" data-enhance>
+                                            <AntiforgeryToken />
+                                            <button type="submit" class="btn-danger py-1 px-2.5 text-xs font-semibold rounded-lg hover:bg-rose-50 text-rose-700 border border-rose-200 transition-colors inline-flex items-center gap-1"
+                                                    onclick="return confirm('Void payroll payment #@entry.Id of @Money(entry.Paid) for @entry.Employee? This will reverse the cash/bank transaction and restore employee salary balance.')">
+                                                Void
+                                            </button>
+                                        </form>
+                                        <a href="@($"/admin/records/payroll/{entry.Id}/edit")" class="text-xs text-slate-500 hover:text-slate-800 underline">
+                                            Details
+                                        </a>
+                                    </div>
+                                </td>
+                            }
                         </tr>
                     }
                 </tbody>

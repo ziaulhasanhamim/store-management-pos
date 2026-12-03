@@ -9,7 +9,9 @@
     </div>
 </div>
 <div class="grid gap-4 md:grid-cols-2">
-    <HubCard Href="/expenses" Title="Expenses" Hint="Add daily expenses in batches and edit entries" IconName="wallet" />
+    <AuthorizeView Policy="@AppPolicies.RecordExpense">
+        <HubCard Href="/expenses" Title="Expenses" Hint="Add daily expenses in batches and edit entries" IconName="wallet" />
+    </AuthorizeView>
     <HubCard Href="/customers/payments" Title="Customer collections" Hint="Collect previous dues and track customer credit" IconName="users" />
     <AuthorizeView Policy="@AppPolicies.ManageInventory">
         <HubCard Href="/suppliers/payments" Title="Supplier payments" Hint="Settle supplier balances" IconName="receive" />

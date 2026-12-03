@@ -1,9 +1,11 @@
 @attribute [StreamRendering]
 @using System.ComponentModel.DataAnnotations
 @using System.Text.Json
+@using Microsoft.AspNetCore.Authorization
 @using POSApp.Client.DTOs
 @inject ReportService Reports
 @inject AnalyticsService Analytics
+@inject IAuthorizationService Authorization
 @inject NavigationManager Navigation
 @inject IJSRuntime JS
 @inject ILogger<TransactionReport> Logger
@@ -337,8 +339,8 @@
     [Parameter]
     public int PageSize { get; set; } = 30;
 
-    private bool CanViewCosts => Data?.CanViewCosts
-        ?? (HttpContext.User.IsInRole(AppRoles.Admin) || HttpContext.User.IsInRole(AppRoles.InventoryManager));
+    private bool CanViewCosts => Data?.CanViewCosts ?? CanViewCostPolicy;
+    private bool CanViewCostPolicy;
     private int ColumnCount => CanViewCosts && Sales ? 8 : 6;
     private ReportPage? Data;
     private SalesTimelineReportData? Timeline;
@@ -405,6 +407,7 @@
 
     protected override async Task OnParametersSetAsync()
     {
+        CanViewCostPolicy = (await Authorization.AuthorizeAsync(HttpContext.User, AppPolicies.ViewCostPrice)).Succeeded;
         Sort = string.IsNullOrWhiteSpace(Sort) ? "id" : Sort;
         Period = string.IsNullOrWhiteSpace(Period) ? "today" : Period;
         Data = null;

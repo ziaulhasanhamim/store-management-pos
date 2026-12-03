@@ -32,7 +32,7 @@ public sealed partial class StockAdjustmentService(IServiceScopeFactory scopes, 
             }
             await using var scope = scopes.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-            var actorId = await StoreAccess.RequireAsync(db, actor, AppRoles.Admin, ct);
+            var actorId = await StoreAccess.RequireAsync(db, actor, AppPolicies.ManageStockAdjustment, ct);
             await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
             var previous = await db.StockAdjustments.Include(adjustment => adjustment.Items)
                 .SingleOrDefaultAsync(adjustment => adjustment.RequestId == input.RequestId, ct);

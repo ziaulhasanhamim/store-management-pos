@@ -9,8 +9,8 @@ public static class FinanceEndpoints
     public static RouteGroupBuilder MapFinanceEndpoints(this RouteGroupBuilder group)
     {
         group.AddEndpointFilter<StoreRequestFilter>();
-        group.MapGet("/summary.xlsx", ExportClosingExcelAsync).RequireAuthorization(AppPolicies.ManageUsers);
-        group.MapGet("/closing.xlsx", ExportClosingExcelAsync).RequireAuthorization(AppPolicies.ManageUsers);
+        group.MapGet("/summary.xlsx", ExportClosingExcelAsync).RequireAuthorization(AppPolicies.ViewFinancialReports);
+        group.MapGet("/closing.xlsx", ExportClosingExcelAsync).RequireAuthorization(AppPolicies.ViewFinancialReports);
         group.MapGet("/cash-drawer/expected-at", GetHistoricalExpectedCashAsync).RequireAuthorization(AppPolicies.ManageDrawer);
         return group;
     }

@@ -1,5 +1,5 @@
 @page "/expenses"
-@attribute [Authorize(Policy = AppPolicies.MakeSales)]
+@attribute [Authorize(Policy = AppPolicies.RecordExpense)]
 
 <MoneyEntriesPage Kind="expenses" Date="Date" Page="Page" PageSize="PageSize" />
 

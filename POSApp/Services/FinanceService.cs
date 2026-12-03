@@ -110,7 +110,11 @@ public sealed class FinanceService(IServiceScopeFactory scopes, IConfiguration c
             }
             await using var scope = scopes.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-            var actorId = await StoreAccess.RequireAsync(db, actor, AppRoles.Admin, ct);
+            var actorId = await StoreAccess.RequireAsync(db, actor, AppPolicies.ManagePayroll, ct);
+            if (input.IsBackdate && !await CashDrawerService.IsAdminAsync(db, actorId, ct))
+            {
+                throw new UnauthorizedAccessException("Only administrators can record backdated payroll entries.");
+            }
             await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
             var hash = StoreOperation.Fingerprint(new
             {
@@ -213,7 +217,7 @@ public sealed class FinanceService(IServiceScopeFactory scopes, IConfiguration c
         if (!payrollOnly)
         {
             var expenses = db.Expenses.AsNoTracking().Where(expense => !expense.IsVoided && expense.OccurredAt >= range.FromUtc
-                && expense.OccurredAt < range.ToUtc && (admin || expense.CreatedByUserId == actorId));
+                && expense.OccurredAt < range.ToUtc);
             var summary = await expenses.GroupBy(expense => 1)
                 .Select(group => new { Total = group.Sum(expense => expense.Amount), Count = group.Count() }).SingleOrDefaultAsync(ct);
             total = summary?.Total ?? 0;
@@ -237,7 +241,8 @@ public sealed class FinanceService(IServiceScopeFactory scopes, IConfiguration c
         decimal salaries = 0;
         decimal advances = 0;
         decimal outflow = 0;
-        if (admin)
+        var canManagePayroll = admin || await StoreAccess.HasPolicyAsync(db, actor, AppPolicies.ManagePayroll, ct);
+        if (canManagePayroll)
         {
             var entries = db.PayrollEntries.AsNoTracking().Where(entry => !entry.IsVoided && entry.OccurredAt >= range.FromUtc && entry.OccurredAt < range.ToUtc);
             var payrollSummary = await entries.GroupBy(entry => 1).Select(group => new
@@ -269,7 +274,11 @@ public sealed class FinanceService(IServiceScopeFactory scopes, IConfiguration c
             }).ToArray();
             salaries = outflow;
         }
-        return new(range, rows, total, count, currentPage, payroll, staff, salaries, advances, outflow, admin) { PayrollPagination = payrollPagination };
+        return new(range, rows, total, count, currentPage, payroll, staff, salaries, advances, outflow, admin)
+        {
+            PayrollPagination = payrollPagination,
+            CanManagePayroll = canManagePayroll
+        };
     }
 
     public async Task<ProfitReport> ProfitAsync(ClaimsPrincipal actor, string? period, DateOnly? start, DateOnly? end,
@@ -284,7 +293,7 @@ public sealed class FinanceService(IServiceScopeFactory scopes, IConfiguration c
             }
             await using var scope = scopes.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-            await StoreAccess.RequireAsync(db, actor, AppRoles.Admin, ct);
+            await StoreAccess.RequireAsync(db, actor, AppPolicies.ViewFinancialReports, ct);
             await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
             var sales = await db.Sales.AsNoTracking().Where(sale => !sale.IsDeleted && sale.Status == SaleStatus.Completed
                     && sale.SoldAt >= range.FromUtc && sale.SoldAt < range.ToUtc)

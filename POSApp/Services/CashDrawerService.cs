@@ -224,8 +224,10 @@ public sealed class CashDrawerService(IServiceScopeFactory scopes, IConfiguratio
             }
         }
 
+        var canManageCashTransfers = admin || await StoreAccess.HasPolicyAsync(db, actor, AppPolicies.ManageCashTransfers, ct);
         return new(current, viewed ?? current, movements?.Items ?? [], breakdown, recent.Items, admin)
         {
+            CanManageCashTransfers = canManageCashTransfers,
             CurrentCash = liveDrawerCash,
             MovementPagination = movements?.Pagination,
             SessionPagination = recent.Pagination,
@@ -402,7 +404,7 @@ public sealed class CashDrawerService(IServiceScopeFactory scopes, IConfiguratio
             input.Confirmed = true;
             await using var scope = scopes.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-            var actorId = await StoreAccess.RequireAsync(db, actor, AppRoles.Admin, ct);
+            var actorId = await StoreAccess.RequireAsync(db, actor, AppPolicies.ManageCashTransfers, ct);
             await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
 
             var count = await db.CashCounts.Include(c => c.CashDrawer).Include(c => c.VarianceMovement)
@@ -996,7 +998,7 @@ public sealed class CashDrawerService(IServiceScopeFactory scopes, IConfiguratio
             }
             await using var scope = scopes.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-            var actorId = await StoreAccess.RequireAsync(db, actor, AppRoles.Admin, ct);
+            var actorId = await StoreAccess.RequireAsync(db, actor, AppPolicies.ManageCashTransfers, ct);
             await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
             var previous = await db.CashTransfers.Include(transfer => transfer.SourceDrawer)
                 .Include(transfer => transfer.DestinationDrawer).SingleOrDefaultAsync(transfer => transfer.RequestId == input.RequestId, ct);
@@ -1053,7 +1055,7 @@ public sealed class CashDrawerService(IServiceScopeFactory scopes, IConfiguratio
             }
             await using var scope = scopes.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-            var actorId = await StoreAccess.RequireAsync(db, actor, AppRoles.Admin, ct);
+            var actorId = await StoreAccess.RequireAsync(db, actor, AppPolicies.ManageCashTransfers, ct);
             await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
             var previous = await db.CashMovements.SingleOrDefaultAsync(move => move.RequestId == input.RequestId, ct);
             if (previous is not null)

@@ -33,7 +33,7 @@ public sealed class StatementService(IServiceScopeFactory scopes, IConfiguration
             }
             await using var scope = scopes.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-            var actorId = await StoreAccess.RequireAsync(db, actor, AppRoles.Admin, ct);
+            var actorId = await StoreAccess.RequireAsync(db, actor, AppPolicies.ViewFinancialReports, ct);
             IQueryable<Entry> events;
             IReadOnlyList<Lookup> drawers = [];
             decimal undatedOpening = 0;

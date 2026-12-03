@@ -2,7 +2,9 @@
 @page "/suppliers/{Id:int}/ledger"
 @attribute [Authorize(Policy = AppPolicies.MakeSales)]
 @attribute [StreamRendering]
+@using Microsoft.AspNetCore.Authorization
 @inject LedgerService Ledger
+@inject IAuthorizationService Authorization
 @inject NavigationManager Navigation
 @inject ILogger<PartyLedgerPage> Logger
 
@@ -419,7 +421,7 @@ else
 
         if (IsSupplier)
         {
-            if (!HttpContext.User.IsInRole(AppRoles.Admin) && !HttpContext.User.IsInRole(AppRoles.InventoryManager))
+            if (!(await Authorization.AuthorizeAsync(HttpContext.User, AppPolicies.ManageInventory)).Succeeded)
             {
                 AccessDenied = true;
                 Loading = false;

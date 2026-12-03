@@ -1,5 +1,5 @@
 @page "/accounts/{Kind}/adjust"
-@attribute [Authorize(Policy = AppPolicies.ManageUsers)]
+@attribute [Authorize(Policy = AppPolicies.ManageParties)]
 @attribute [StreamRendering]
 @using System.ComponentModel.DataAnnotations
 @inject PartyAccountService AccountsService

@@ -18,6 +18,8 @@ public static class AppPolicies
     public const string ViewFinancialReports = "ViewFinancialReports";
     public const string ManageDebtAndBanking = "ManageDebtAndBanking";
     public const string ManageDebt = ManageDebtAndBanking;
+    public const string ManagePaymentClearing = "ManagePaymentClearing";
+    public const string ManageCashTransfers = "ManageCashTransfers";
 
     public static IServiceCollection AddPosAuthorization(this IServiceCollection services)
     {
@@ -37,6 +39,8 @@ public static class AppPolicies
             options.AddPolicy(VoidSale, policy => policy.RequireRole(AppRoles.Admin));
             options.AddPolicy(ViewFinancialReports, policy => policy.Requirements.Add(new DynamicPolicyRequirement(ViewFinancialReports)));
             options.AddPolicy(ManageDebtAndBanking, policy => policy.Requirements.Add(new DynamicPolicyRequirement(ManageDebtAndBanking)));
+            options.AddPolicy(ManagePaymentClearing, policy => policy.Requirements.Add(new DynamicPolicyRequirement(ManagePaymentClearing)));
+            options.AddPolicy(ManageCashTransfers, policy => policy.Requirements.Add(new DynamicPolicyRequirement(ManageCashTransfers)));
         });
     }
 }

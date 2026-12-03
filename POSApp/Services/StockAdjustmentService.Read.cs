@@ -12,7 +12,7 @@ public sealed partial class StockAdjustmentService
     {
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        var actorId = await StoreAccess.RequireAsync(db, actor, AppRoles.Admin, ct);
+        var actorId = await StoreAccess.RequireAsync(db, actor, AppPolicies.ManageStockAdjustment, ct);
         var locations = await db.StockLocations.AsNoTracking()
             .Where(location => !location.IsDeleted)
             .OrderBy(location => location.Name)
@@ -42,7 +42,7 @@ public sealed partial class StockAdjustmentService
     {
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        await StoreAccess.RequireAsync(db, actor, AppRoles.Admin, ct);
+        await StoreAccess.RequireAsync(db, actor, AppPolicies.ManageStockAdjustment, ct);
         await ValidateLocationAsync(db, locationId, ct);
         if (string.IsNullOrWhiteSpace(search))
         {
@@ -86,7 +86,7 @@ public sealed partial class StockAdjustmentService
     {
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        await StoreAccess.RequireAsync(db, actor, AppRoles.Admin, ct);
+        await StoreAccess.RequireAsync(db, actor, AppPolicies.ManageStockAdjustment, ct);
         return await db.StockAdjustments.AsNoTracking().Where(adjustment => !adjustment.IsVoided).OrderByDescending(adjustment => adjustment.Id).Take(100)
             .Select(adjustment => new StockAdjustmentHistory(adjustment.Id, adjustment.StockLocation!.Name, adjustment.Date,
                 adjustment.Items.Count, adjustment.Items.Sum(item => item.Quantity * item.UnitCost)))
@@ -97,7 +97,7 @@ public sealed partial class StockAdjustmentService
     {
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        await StoreAccess.RequireAsync(db, actor, AppRoles.Admin, ct);
+        await StoreAccess.RequireAsync(db, actor, AppPolicies.ManageStockAdjustment, ct);
         return await db.StockAdjustments.AsNoTracking().Where(adjustment => !adjustment.IsVoided).OrderByDescending(adjustment => adjustment.Id)
             .Select(adjustment => new StockAdjustmentHistory(adjustment.Id, adjustment.StockLocation!.Name, adjustment.Date,
                 adjustment.Items.Count, adjustment.Items.Sum(item => item.Quantity * item.UnitCost)))
@@ -108,7 +108,7 @@ public sealed partial class StockAdjustmentService
     {
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        await StoreAccess.RequireAsync(db, actor, AppRoles.Admin, ct);
+        await StoreAccess.RequireAsync(db, actor, AppPolicies.ManageStockAdjustment, ct);
         var adjustment = await db.StockAdjustments.AsNoTracking().Include(item => item.StockLocation).Include(item => item.Items)
             .SingleOrDefaultAsync(item => item.Id == id, ct) ?? throw new ValidationException("Stock adjustments not found.");
         var by = await db.Users.Where(user => user.Id == adjustment.CreatedByUserId).Select(user => user.UserName).SingleOrDefaultAsync(ct);

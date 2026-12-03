@@ -111,6 +111,7 @@ public sealed record CashDrawerPage(CashSessionRow? Current, CashSessionRow? Vie
     public PageInfo? CountsPagination { get; init; }
     public DateOnly? CountsFromDate { get; init; }
     public DateOnly? CountsToDate { get; init; }
+    public bool CanManageCashTransfers { get; init; }
 }
 
 public sealed record CashLocationRow(int Id, string Name, decimal Balance, bool Initialized, int? SessionId, bool ClosedToday)
@@ -223,6 +224,7 @@ public sealed record FinancePage(ReportRange Range, IReadOnlyList<ExpenseRow> Ex
     decimal Salaries, decimal AdvancesPaid, decimal PayrollOutflow, bool Admin)
 {
     public PageInfo? PayrollPagination { get; init; }
+    public bool CanManagePayroll { get; init; }
 }
 public sealed record ProfitPeriod(string Label, decimal Revenue, decimal Cogs, decimal Expenses, decimal Salaries)
 {

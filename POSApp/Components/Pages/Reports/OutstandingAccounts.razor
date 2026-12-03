@@ -1,5 +1,5 @@
 @page "/reports/outstanding-accounts"
-@attribute [Authorize(Policy = AppPolicies.ManageUsers)]
+@attribute [Authorize(Policy = AppPolicies.ViewFinancialReports)]
 @attribute [StreamRendering]
 @inject ReportService Reports
 

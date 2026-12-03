@@ -17,7 +17,7 @@ public sealed class EmployeeService(IServiceScopeFactory scopes, IConfiguration 
         StoreAccess.Money(input.MonthlySalary, "Monthly salary");
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        var actorId = await StoreAccess.RequireAsync(db, actor, AppRoles.Admin, ct);
+        var actorId = await StoreAccess.RequireAsync(db, actor, AppPolicies.ManagePayroll, ct);
         var employee = input.Id is not null
             ? await db.Employees.SingleOrDefaultAsync(employee => employee.Id == input.Id.Value && !employee.IsDeleted, ct)
                 ?? throw new ValidationException("Employee not found.")
@@ -45,7 +45,7 @@ public sealed class EmployeeService(IServiceScopeFactory scopes, IConfiguration 
     {
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        await StoreAccess.RequireAsync(db, actor, AppRoles.Admin, ct);
+        await StoreAccess.RequireAsync(db, actor, AppPolicies.ManagePayroll, ct);
         return await db.Employees.AsNoTracking().Where(employee => employee.Id == id && !employee.IsDeleted)
             .Select(employee => new EmployeeInput
             {
@@ -67,7 +67,7 @@ public sealed class EmployeeService(IServiceScopeFactory scopes, IConfiguration 
             }
             await using var scope = scopes.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-            var actorId = await StoreAccess.RequireAsync(db, actor, AppRoles.Admin, ct);
+            var actorId = await StoreAccess.RequireAsync(db, actor, AppPolicies.ManagePayroll, ct);
             await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
             var date = await AccountingCalendar.SelectedAsync(db, actorId, configuration, ct);
             var month = new DateOnly(date.Year, date.Month, 1);
@@ -144,7 +144,7 @@ public sealed class EmployeeService(IServiceScopeFactory scopes, IConfiguration 
         month = new(month.Year, month.Month, 1);
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        await StoreAccess.RequireAsync(db, actor, AppRoles.Admin, ct);
+        await StoreAccess.RequireAsync(db, actor, AppPolicies.ManagePayroll, ct);
         return await EmployeePayrollReader.ReadAsync(db, month, configuration, ct, page, pageSize, search);
     }
 }

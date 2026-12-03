@@ -20,11 +20,11 @@
         [
             ("/reports", "Reports hub", AppPolicies.MakeSales),
             ("/reports/sales", "Sales", AppPolicies.MakeSales),
-            ("/reports/expenses", "Expense analysis", AppPolicies.MakeSales),
+            ("/reports/expenses", "Expense analysis", AppPolicies.ViewFinancialReports),
             ("/reports/servicing", "Servicing report", AppPolicies.MakeSales),
             ("/reports/statements/stock", "Stock ledger", AppPolicies.ManageInventory),
-            ("/reports/statements/cash", "Cash ledger", AppPolicies.ManageUsers),
-            ("/reports/statements/bank", "Bank ledger", AppPolicies.ManageUsers)
+            ("/reports/statements/cash", "Cash ledger", AppPolicies.ViewFinancialReports),
+            ("/reports/statements/bank", "Bank ledger", AppPolicies.ViewFinancialReports)
         ],
         "servicing" =>
         [
@@ -42,12 +42,12 @@
         "finance" =>
         [
             ("/finance", "Finance hub", AppPolicies.MakeSales),
-            ("/finance/day", "Daily summary", AppPolicies.ManageUsers),
-            ("/finance/month", "Monthly summary", AppPolicies.ManageUsers),
-            ("/finance/clearing", "Card & wallet clearing", AppPolicies.MakeSales),
+            ("/finance/day", "Daily summary", AppPolicies.ViewFinancialReports),
+            ("/finance/month", "Monthly summary", AppPolicies.ViewFinancialReports),
+            ("/finance/clearing", "Card & wallet clearing", AppPolicies.ManagePaymentClearing),
             ("/finance/payments", "Payments", AppPolicies.MakeSales),
             ("/finance/people", "People & payroll", AppPolicies.MakeSales),
-            ("/finance/accounts", "Balances & accounts", AppPolicies.ManageUsers)
+            ("/finance/accounts", "Balances & accounts", AppPolicies.ManageDebtAndBanking)
         ],
         "inventory" =>
         [

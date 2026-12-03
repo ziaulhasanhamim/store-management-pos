@@ -44,12 +44,14 @@ public static class RolePermissionService
         (AppPolicies.ManageDrawer, "Open & count cash drawer", "Allow opening, counting, and closing location cash drawer shifts."),
         (AppPolicies.ManageInventory, "Manage items, stock & receiving", "Allow adding/editing items, receiving shipments, and managing inventory."),
         (AppPolicies.ManageStockAdjustment, "Stock additions & write-offs", "Allow recording direct stock additions and damaged/expired stock write-offs."),
-        (AppPolicies.RecordExpense, "Record store expenses", "Allow recording operational store expenses and payouts."),
-        (AppPolicies.ManagePayroll, "Manage payroll & staff accounts", "Allow viewing staff balances and recording salary/bonus advances."),
-        (AppPolicies.ManageParties, "Manage customers & suppliers", "Allow creating, updating, and managing customer and supplier directories."),
+        (AppPolicies.RecordExpense, "Record expenses & categories", "Allow viewing and recording store expenses and managing expense categories."),
+        (AppPolicies.ManagePayroll, "Manage payroll & staff accounts", "Allow managing employees, monthly salaries, staff balances, and recording salary/bonus payments."),
+        (AppPolicies.ManageParties, "Manage party balances & adjustments", "Allow creating customer/supplier accounts and adjusting balances or opening dues."),
         (AppPolicies.ApplyDiscount, "Apply sales discounts", "Allow applying line-item or invoice discounts during checkout."),
-        (AppPolicies.ViewFinancialReports, "View financial reports", "Allow viewing profit & loss statements and period closing summaries."),
-        (AppPolicies.ManageDebtAndBanking, "Manage debt & banking", "Allow viewing bank & digital accounts, fund transfers, lender balances, and recording borrowing and repayments.")
+        (AppPolicies.ViewFinancialReports, "View financial reports", "Allow viewing profit & loss statements, financial summaries, cash/bank statements, and outstanding accounts."),
+        (AppPolicies.ManageDebtAndBanking, "Manage debt & banking", "Allow viewing bank & digital accounts, fund transfers, lender balances, and recording borrowing and repayments."),
+        (AppPolicies.ManagePaymentClearing, "Card & wallet payment clearing", "Allow viewing unsettled card and wallet clearing balances and recording provider payouts."),
+        (AppPolicies.ManageCashTransfers, "Cash transfers & drawer adjustments", "Allow transferring cash between locations, recording manual drawer adjustments, and approving count variances.")
     ];
 
     public static readonly string[] ConfigurableRoles =
@@ -79,6 +81,8 @@ public static class RolePermissionService
         AppRoles.InventoryViewer or AppPolicies.ViewCostPrice => AppPolicies.ViewCostPrice,
         AppPolicies.ManageDebtAndBanking => AppPolicies.ManageDebtAndBanking,
         "ManageDebt" => AppPolicies.ManageDebtAndBanking,
+        AppPolicies.ManagePaymentClearing => AppPolicies.ManagePaymentClearing,
+        AppPolicies.ManageCashTransfers => AppPolicies.ManageCashTransfers,
         _ => roleOrPolicy
     };
 

@@ -17,7 +17,7 @@ public sealed class ExpenseReportService(IServiceScopeFactory scopes, IConfigura
     {
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        await StoreAccess.RequireAsync(db, actor, AppRoles.SalesAssociate, ct);
+        await StoreAccess.RequireAsync(db, actor, AppPolicies.ViewFinancialReports, ct);
 
         var zone = AccountingCalendar.Zone(configuration);
         var range = ReportService.ResolveRange(period, start, end, zone, DateTimeOffset.UtcNow);

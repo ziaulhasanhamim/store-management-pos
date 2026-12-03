@@ -6,13 +6,13 @@ public static class MoneyEntryEndpoints
 {
     public static RouteGroupBuilder MapMoneyEntryEndpoints(this RouteGroupBuilder group)
     {
-        group.RequireAuthorization(AppPolicies.MakeSales);
+        group.RequireAuthorization();
         group.AddEndpointFilter<StoreRequestFilter>();
         group.MapGet("/antiforgery", GetToken);
         group.MapGet("/{kind}", ReadAsync);
         group.MapPost("/{kind}", SaveAsync);
         group.MapDelete("/{kind}/{id:int}", DeleteAsync);
-        group.MapPost("/categories", SaveCategoryAsync).RequireAuthorization(AppPolicies.ManageUsers);
+        group.MapPost("/categories", SaveCategoryAsync).RequireAuthorization(AppPolicies.RecordExpense);
         return group;
     }
 
