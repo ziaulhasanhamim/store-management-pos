@@ -6,13 +6,13 @@
 
 .finance-kpis > div {
     padding: .875rem 1rem;
-    border: 1px solid #dbe3ee;
+    border: 1px solid #E5DBEE;
     border-radius: .75rem;
     background: white;
 }
 
 .finance-kpis dt {
-    color: #475569;
+    color: #514767;
     font-size: .8125rem;
 }
 
@@ -27,7 +27,7 @@
     display: flex;
     flex-wrap: wrap;
     gap: .25rem;
-    border-bottom: 1px solid #dbe3ee;
+    border-bottom: 1px solid #E5DBEE;
 }
 
 .finance-tabs a {
@@ -36,19 +36,19 @@
     min-height: 2.75rem;
     padding: .5rem .75rem;
     border-bottom: 2px solid transparent;
-    color: #475569;
+    color: #514767;
     font-size: .875rem;
     font-weight: 600;
 }
 
 .finance-tabs a:hover {
-    color: #1d4ed8;
-    background: #eff6ff;
+    color: #583777;
+    background: #F7F2FA;
 }
 
 .finance-tabs a[aria-current="page"] {
-    border-color: #1d4ed8;
-    color: #1e40af;
+    border-color: #8359A6;
+    color: #42285B;
 }
 
 .finance-balances td {
@@ -57,8 +57,8 @@
 }
 
 .finance-balances th[scope="rowgroup"] {
-    background: #f1f5f9;
-    color: #334155;
+    background: #F2ECF8;
+    color: #39314D;
 }
 
 .finance-info-button {
@@ -67,17 +67,17 @@
     min-width: 2.25rem;
     min-height: 2.25rem;
     border-radius: .5rem;
-    color: #1e40af;
+    color: #583777;
     cursor: pointer;
 }
 
 .finance-info-button:hover {
-    background: #eff6ff;
+    background: #F7F2FA;
 }
 
 .finance-tabs a:focus-visible,
 .finance-info-button:focus-visible {
-    outline: 2px solid #1d4ed8;
+    outline: 2px solid #8359A6;
     outline-offset: 2px;
 }
 

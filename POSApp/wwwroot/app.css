@@ -1,8 +1,31 @@
+:root {
+    --dream-lavender: #CDB4DB;
+    --dream-blush: #FFC8DD;
+    --dream-rose: #FFAFCC;
+    --dream-sky: #BDE0FE;
+    --dream-azure: #A2D2FF;
+    --dream-ink: #1D172B;
+    --dream-ink-soft: #514767;
+    --dream-muted: #6E6485;
+    --dream-canvas: #FAF7FC;
+    --dream-surface: #FFFFFF;
+    --dream-border: #E5DBEE;
+}
+
 html, body {
-    font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    font-family: "Inter", "Source Sans 3", "Hind Siliguri", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    font-size: 16px;
+    line-height: 1.5;
+    color: var(--dream-ink);
+    background-color: var(--dream-canvas);
     overflow-x: hidden;
     width: 100%;
     max-width: 100vw;
+    -webkit-font-smoothing: antialiased;
+}
+
+h1, h2, h3, .font-display {
+    font-family: "Poppins", "Inter", "Hind Siliguri", ui-sans-serif, system-ui, sans-serif;
 }
 h1:focus { outline: none; }
 .blazor-error-boundary { background: #b91c1c; padding: 1rem; color: white; }

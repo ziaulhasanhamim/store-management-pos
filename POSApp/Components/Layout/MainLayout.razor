@@ -200,7 +200,7 @@
                     <AuthorizeView Policy="@AppPolicies.ManageUsers" Context="importsAuth">
                         <ImportIndicator @rendermode="InteractiveAuto" />
                     </AuthorizeView>
-                    <span class="flex size-8 shrink-0 items-center justify-center rounded-full bg-blue-50 text-xs font-bold text-blue-700">
+                    <span class="flex size-8 shrink-0 items-center justify-center rounded-full bg-linear-to-br from-[#CDB4DB] via-[#FFC8DD] to-[#A2D2FF] text-xs font-bold text-[#1D172B] ring-1 ring-[#CDB4DB]/60">
                         @auth.User.Identity?.Name?.FirstOrDefault().ToString().ToUpperInvariant()
                     </span>
                     <span class="hidden md:inline max-w-40 truncate text-sm font-medium text-slate-700" title="@auth.User.Identity?.Name">
