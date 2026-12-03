@@ -173,7 +173,7 @@ else if (Data is not null)
                             <a href="@TabUrl("sales")" class="@TabChipClass("sales")">
                                 <Icon Name="cart" Class="size-4" />
                                 <span>Today's Sales</span>
-                                <span class="@TabBadgeClass("sales")">@Data.RecentSales.Count</span>
+                                <span class="@TabBadgeClass("sales")">@Data.TodayOrdersCount</span>
                             </a>
                         </AuthorizeView>
 
@@ -181,16 +181,16 @@ else if (Data is not null)
                             <a href="@TabUrl("deliveries")" class="@TabChipClass("deliveries")">
                                 <Icon Name="receive" Class="size-4" />
                                 <span>Recent Deliveries</span>
-                                <span class="@TabBadgeClass("deliveries")">@Data.Receipts.Count</span>
+                                <span class="@TabBadgeClass("deliveries")">@Data.TotalReceiptsCount</span>
                             </a>
                         </AuthorizeView>
 
                         <a href="@TabUrl("alerts")" class="@TabChipClass("alerts")">
-                            <Icon Name="alert" Class="@(Data.StockAlerts.Count > 0 ? "size-4 text-amber-500" : "size-4")" />
+                            <Icon Name="alert" Class="@(Data.StockAlertsCount > 0 ? "size-4 text-amber-500" : "size-4")" />
                             <span>Stock Alerts</span>
-                            @if (Data.StockAlerts.Count > 0)
+                            @if (Data.StockAlertsCount > 0)
                             {
-                                <span class="ml-1 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-700">@Data.StockAlerts.Count</span>
+                                <span class="ml-1 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-700">@Data.StockAlertsCount</span>
                             }
                             else
                             {

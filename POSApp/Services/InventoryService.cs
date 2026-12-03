@@ -1132,10 +1132,13 @@ public sealed class InventoryService(IServiceScopeFactory scopes, IConfiguration
             : null;
 
         decimal? due = canManageInventory ? (await db.SupplierBalances.SumAsync(b => (decimal?)b.CurrentBalance, ct) ?? 0m) : null;
+        var receiptsQuery = db.Purchases
+            .Where(purchase => !purchase.IsDeleted && purchase.Status == PurchaseStatus.Received);
+        var totalReceiptsCount = canManageInventory ? await receiptsQuery.CountAsync(ct) : 0;
         var receipts = canManageInventory
-            ? await ReceiptQuery(db.Purchases
-                .Where(purchase => !purchase.IsDeleted && purchase.Status == PurchaseStatus.Received)
-                .OrderByDescending(purchase => purchase.Id)
+            ? await ReceiptQuery(receiptsQuery
+                .OrderByDescending(purchase => purchase.ReceivedAt ?? purchase.OrderedAt)
+                .ThenByDescending(purchase => purchase.Id)
                 .Take(6)).ToListAsync(ct)
             : [];
 
@@ -1156,9 +1159,9 @@ public sealed class InventoryService(IServiceScopeFactory scopes, IConfiguration
         }
 
         var recentSales = canMakeSales
-            ? await db.Sales.AsNoTracking()
-                .Where(s => !s.IsDeleted && s.Status == SaleStatus.Completed)
+            ? await salesQuery
                 .OrderByDescending(s => s.SoldAt)
+                .ThenByDescending(s => s.Id)
                 .Take(6)
                 .Select(s => new RecentSaleRow(
                     s.Id,
@@ -1196,9 +1199,11 @@ public sealed class InventoryService(IServiceScopeFactory scopes, IConfiguration
             .FirstOrDefaultAsync(ct);
 
         // Critical stock alerts (items out of stock or low)
-        var stockAlerts = await db.Products.AsNoTracking()
+        var stockAlertsQuery = db.Products.AsNoTracking()
             .Where(p => !p.IsDeleted && !p.IsNonStocked
-                && p.InventoryBalances.Sum(b => (decimal?)b.QuantityOnHand ?? 0) <= (decimal)p.ReorderLevel)
+                && p.InventoryBalances.Sum(b => (decimal?)b.QuantityOnHand ?? 0) <= (decimal)p.ReorderLevel);
+        var stockAlertsCount = await stockAlertsQuery.CountAsync(ct);
+        var stockAlerts = await stockAlertsQuery
             .OrderBy(p => p.InventoryBalances.Sum(b => (decimal?)b.QuantityOnHand ?? 0))
             .ThenBy(p => p.Name)
             .Take(6)
@@ -1230,7 +1235,9 @@ public sealed class InventoryService(IServiceScopeFactory scopes, IConfiguration
             BusinessDate = businessDate,
             LocationName = locationName,
             RecentSales = recentSales,
-            StockAlerts = stockAlerts
+            TotalReceiptsCount = totalReceiptsCount,
+            StockAlerts = stockAlerts,
+            StockAlertsCount = stockAlertsCount
         };
     }
 
@@ -1241,7 +1248,7 @@ public sealed class InventoryService(IServiceScopeFactory scopes, IConfiguration
             purchase.Supplier!.Name,
             purchase.ReceivedAt ?? purchase.OrderedAt,
             purchase.TotalAmount,
-            purchase.Payments.Select(payment => (decimal?)payment.Amount).Sum() ?? 0));
+            purchase.Payments.Where(payment => !payment.IsVoided).Select(payment => (decimal?)payment.Amount).Sum() ?? 0));
 
     public async Task<IReadOnlyList<ReceiptRow>> ReceiptsAsync(ClaimsPrincipal actor, CancellationToken ct = default)
     {

@@ -20,7 +20,9 @@ public sealed record DashboardData(
     public DateOnly BusinessDate { get; init; }
     public string? LocationName { get; init; }
     public IReadOnlyList<RecentSaleRow> RecentSales { get; init; } = [];
+    public int TotalReceiptsCount { get; init; }
     public IReadOnlyList<StockAlertItem> StockAlerts { get; init; } = [];
+    public int StockAlertsCount { get; init; }
 }
 
 public sealed record RecentSaleRow(

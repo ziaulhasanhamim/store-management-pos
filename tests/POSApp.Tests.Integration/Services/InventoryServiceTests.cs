@@ -1,8 +1,10 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using POSApp.Client.DTOs;
 using POSApp.Client.Enums;
 using POSApp.Persistence;
+using POSApp.Persistence.Entities;
 using POSApp.Services;
 using POSApp.Tests.Integration.Infrastructure;
 
@@ -282,5 +284,95 @@ public class InventoryServiceTests : PosIntegrationTestBase
             .SingleOrDefaultAsync(m => m.ProductId == productId && m.StockLocationId == 1 && m.Type == InventoryMovementType.PurchaseReturn);
         await movement.Should().NotBeNull();
         await movement!.Quantity.Should().BeEqualTo(-2m);
+    }
+
+    [Test]
+    public async Task DashboardAsync_FiltersTodaySales_OrdersRecentDeliveriesByDate_AndReportsTrueBadgeCounts()
+    {
+        await using var scope = CreateScope();
+        var inventory = scope.ServiceProvider.GetRequiredService<InventoryService>();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var config = scope.ServiceProvider.GetRequiredService<IConfiguration>();
+        var today = AccountingCalendar.Today(config);
+
+        for (var i = 1; i <= 7; i++)
+        {
+            await inventory.SaveProductAsync(InventoryUser, null, new ProductInput
+            {
+                Name = $"Low Stock Item {i}",
+                Unit = "piece",
+                CostPrice = 10m,
+                SellingPrice = 20m,
+                ReorderLevel = 5,
+                SupplierId = 1,
+                CategoryId = 1
+            });
+        }
+
+        var yesterdaySale = new Sale
+        {
+            ReceiptNumber = "SAL-YESTERDAY",
+            StockLocationId = 1,
+            CashierId = 1,
+            Status = SaleStatus.Completed,
+            SoldAt = AccountingCalendar.At(today.AddDays(-1), new TimeOnly(21, 14), config),
+            TotalAmount = 500m
+        };
+        yesterdaySale.Items.Add(new SaleItem { SaleId = 0, ProductId = 1, Quantity = 1m, UnitPrice = 500m, UnitCost = 300m });
+        db.Sales.Add(yesterdaySale);
+
+        for (var i = 1; i <= 7; i++)
+        {
+            var sale = new Sale
+            {
+                ReceiptNumber = $"SAL-TODAY-{i}",
+                StockLocationId = 1,
+                CashierId = 1,
+                Status = SaleStatus.Completed,
+                SoldAt = AccountingCalendar.At(today, new TimeOnly(9 + i, 0), config),
+                TotalAmount = 100m * i
+            };
+            sale.Items.Add(new SaleItem { SaleId = 0, ProductId = 1, Quantity = 1m, UnitPrice = 100m * i, UnitCost = 50m });
+            db.Sales.Add(sale);
+        }
+
+        for (var i = 1; i <= 6; i++)
+        {
+            db.Purchases.Add(new Purchase
+            {
+                PurchaseNumber = $"PUR-RECENT-{i}",
+                SupplierId = 1,
+                StockLocationId = 1,
+                Status = PurchaseStatus.Received,
+                OrderedAt = AccountingCalendar.At(today, new TimeOnly(8, i), config),
+                ReceivedAt = AccountingCalendar.At(today, new TimeOnly(8, i), config),
+                TotalAmount = 200m
+            });
+        }
+        db.Purchases.Add(new Purchase
+        {
+            PurchaseNumber = "PUR-BACKDATED-OLDER",
+            SupplierId = 1,
+            StockLocationId = 1,
+            Status = PurchaseStatus.Received,
+            OrderedAt = AccountingCalendar.At(today.AddDays(-5), new TimeOnly(10, 0), config),
+            ReceivedAt = AccountingCalendar.At(today.AddDays(-5), new TimeOnly(10, 0), config),
+            TotalAmount = 999m
+        });
+
+        await db.SaveChangesAsync();
+
+        var dashboard = await inventory.DashboardAsync(AdminUser);
+
+        await dashboard.TodayOrdersCount.Should().BeEqualTo(7);
+        await dashboard.RecentSales.Count.Should().BeEqualTo(6);
+        await dashboard.RecentSales.Any(s => s.ReceiptNumber == "SAL-YESTERDAY").Should().BeEqualTo(false);
+        await dashboard.RecentSales[0].ReceiptNumber.Should().BeEqualTo("SAL-TODAY-7");
+
+        await dashboard.TotalReceiptsCount.Should().BeGreaterThanOrEqualTo(7);
+        await dashboard.Receipts[0].Number.Should().BeEqualTo("PUR-RECENT-6");
+
+        await dashboard.StockAlerts.Count.Should().BeEqualTo(6);
+        await dashboard.StockAlertsCount.Should().BeGreaterThanOrEqualTo(7);
     }
 }
