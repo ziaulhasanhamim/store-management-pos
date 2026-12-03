@@ -2,6 +2,7 @@
 @attribute [Authorize(Policy = AppPolicies.ManageInventory)]
 @using System.ComponentModel.DataAnnotations
 @inject InventoryService Inventory
+@inject NavigationManager Navigation
 
 <PageTitle>Categories · @(Configuration["StoreName"] ?? "RetailPOS")</PageTitle>
 
@@ -19,16 +20,22 @@
 {
     <p class="error-panel mb-5" role="alert">@Error</p>
 }
-@if (Saved)
+@if (SavedMessage is not null)
 {
-    <p class="success-panel mb-5" role="status">Category added.</p>
+    <p class="success-panel mb-5" role="status">@SavedMessage</p>
 }
-
+@if (Input is null)
+{
+    <LoadingPanel Message="Loading categories…" />
+}
+else
+{
 <div class="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)]">
     <section class="panel p-5">
-        <h2 class="mb-4 font-semibold">Add a category</h2>
+        <h2 class="mb-4 font-semibold">@(Input.Id is null ? "Add a category" : "Edit category")</h2>
         <EditForm method="post" Model="Input" FormName="category" OnValidSubmit="SaveAsync" Enhance data-submit-indication="true">
             <DataAnnotationsValidator />
+            <input type="hidden" name="Input.Id" value="@Input.Id" />
             <div>
                 <label class="field-label" for="category-name">Name</label>
                 <InputText id="category-name" class="field" @bind-Value="Input.Name" maxlength="120" />
@@ -38,10 +45,24 @@
                 <label class="field-label" for="category-description">Description (optional)</label>
                 <InputTextArea id="category-description" class="field" @bind-Value="Input.Description" rows="3" maxlength="500" />
             </div>
-            <button type="submit" class="btn-primary mt-5" data-pending-text="Saving…">
-                <Icon Name="plus" />
-                Add category
-            </button>
+            <div class="mt-5 flex flex-wrap items-center gap-3">
+                <button type="submit" class="btn-primary" data-pending-text="Saving…">
+                    @if (Input.Id is null)
+                    {
+                        <Icon Name="plus" />
+                        <span>Add category</span>
+                    }
+                    else
+                    {
+                        <Icon Name="check" />
+                        <span>Save changes</span>
+                    }
+                </button>
+                @if (Input.Id is not null)
+                {
+                    <a href="/items/categories" class="btn-secondary">Cancel</a>
+                }
+            </div>
         </EditForm>
     </section>
 
@@ -59,47 +80,94 @@
             <ul class="divide-y divide-slate-100">
                 @foreach (var category in CategoryList)
                 {
-                    <li class="flex items-center gap-3 px-5 py-3">
-                        <Icon Name="tag" />
-                        <span class="font-medium">@category.Name</span>
+                    var editing = Input.Id == category.Id;
+                    <li class="flex items-center justify-between gap-3 px-5 py-3 @(editing ? "bg-blue-50/50" : "")">
+                        <div class="flex min-w-0 items-start gap-3">
+                            <span class="mt-0.5 shrink-0"><Icon Name="tag" /></span>
+                            <div class="min-w-0">
+                                <div class="flex flex-wrap items-center gap-2">
+                                    <span class="font-medium text-slate-900">@category.Name</span>
+                                    <span class="badge">@category.ProductCount @(category.ProductCount == 1 ? "item" : "items")</span>
+                                </div>
+                                @if (!string.IsNullOrWhiteSpace(category.Description))
+                                {
+                                    <p class="mt-0.5 text-xs text-slate-500 truncate" title="@category.Description">@category.Description</p>
+                                }
+                            </div>
+                        </div>
+                        <a href="@($"/items/categories?id={category.Id}")" class="btn-secondary text-xs py-1 px-2.5 shrink-0">Edit</a>
                     </li>
                 }
             </ul>
         }
     </section>
 </div>
+}
 
 @code {
     [CascadingParameter]
     private HttpContext HttpContext { get; set; } = default!;
 
+    [SupplyParameterFromQuery]
+    public int? Id { get; set; }
+
+    [SupplyParameterFromQuery]
+    public string? Saved { get; set; }
+
     [SupplyParameterFromForm(FormName = "category")]
-    private CategoryInput? PostedInput { get; set; }
+    private CategoryInput? Input { get; set; }
 
-    private CategoryInput Input => PostedInput ??= new();
-    private IReadOnlyList<Lookup> CategoryList = [];
+    private IReadOnlyList<ProductCategoryRow> CategoryList = [];
     private string? Error;
-    private bool Saved;
 
-    protected override async Task OnInitializedAsync()
+    private string? SavedMessage => Error is null ? Saved switch
     {
-        CategoryList = await Inventory.CategoriesAsync(HttpContext.User, HttpContext.RequestAborted);
+        "added" => "Category added.",
+        "updated" => "Category updated.",
+        _ => null
+    } : null;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        CategoryList = await Inventory.CategoryRowsAsync(HttpContext.User, HttpContext.RequestAborted);
+        if (Input is null)
+        {
+            if (Id is { } categoryId)
+            {
+                var existing = CategoryList.FirstOrDefault(c => c.Id == categoryId);
+                if (existing is null)
+                {
+                    Error = "Category not found.";
+                    Input = new();
+                }
+                else
+                {
+                    Input = new()
+                    {
+                        Id = existing.Id,
+                        Name = existing.Name,
+                        Description = existing.Description
+                    };
+                }
+            }
+            else
+            {
+                Input = new();
+            }
+        }
     }
 
     private async Task SaveAsync()
     {
         try
         {
+            var isEdit = Input!.Id is not null;
             await Inventory.SaveCategoryAsync(HttpContext.User, Input, HttpContext.RequestAborted);
-            PostedInput = new();
-            CategoryList = await Inventory.CategoriesAsync(HttpContext.User, HttpContext.RequestAborted);
-            Saved = true;
-            Error = null;
+            Navigation.NavigateTo(isEdit ? "/items/categories?saved=updated" : "/items/categories?saved=added");
         }
         catch (Exception exception) when (exception is ValidationException or UnauthorizedAccessException)
         {
             Error = exception.Message;
-            Saved = false;
         }
     }
 }

@@ -375,4 +375,50 @@ public class InventoryServiceTests : PosIntegrationTestBase
         await dashboard.StockAlerts.Count.Should().BeEqualTo(6);
         await dashboard.StockAlertsCount.Should().BeGreaterThanOrEqualTo(7);
     }
+
+    [Test]
+    public async Task SaveCategoryAsync_WhenIdProvided_UpdatesExistingCategory_AndRejectsDuplicateName()
+    {
+        await using var scope = CreateScope();
+        var inventory = scope.ServiceProvider.GetRequiredService<InventoryService>();
+
+        var firstId = await inventory.SaveCategoryAsync(InventoryUser, new CategoryInput
+        {
+            Name = "Smart Audio",
+            Description = "Speakers and headsets"
+        });
+        var secondId = await inventory.SaveCategoryAsync(InventoryUser, new CategoryInput
+        {
+            Name = "Phone Cases",
+            Description = "Protective covers"
+        });
+
+        var savedId = await inventory.SaveCategoryAsync(InventoryUser, new CategoryInput
+        {
+            Id = firstId,
+            Name = "Smart Audio & Hi-Fi",
+            Description = "Wireless speakers and earbuds"
+        });
+        await savedId.Should().BeEqualTo(firstId);
+
+        await inventory.SaveCategoryAsync(InventoryUser, new CategoryInput
+        {
+            Id = firstId,
+            Name = "Smart Audio & Hi-Fi",
+            Description = "Updated audio description"
+        });
+
+        var rows = await inventory.CategoryRowsAsync(InventoryUser);
+        var updated = rows.Single(c => c.Id == firstId);
+        await updated.Name.Should().BeEqualTo("Smart Audio & Hi-Fi");
+        await updated.Description.Should().BeEqualTo("Updated audio description");
+
+        await Assert.ThrowsAsync<System.ComponentModel.DataAnnotations.ValidationException>(() =>
+            inventory.SaveCategoryAsync(InventoryUser, new CategoryInput
+            {
+                Id = firstId,
+                Name = "Phone Cases"
+            }));
+        await secondId.Should().BeGreaterThan(0);
+    }
 }

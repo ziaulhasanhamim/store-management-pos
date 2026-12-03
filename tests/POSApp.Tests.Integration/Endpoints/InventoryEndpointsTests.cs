@@ -123,4 +123,39 @@ public class InventoryEndpointsTests : PosIntegrationTestBase
         await updated.Stock.Should().BeEqualTo(20);
         await updated.Cost.Should().BeEqualTo(150m);
     }
+
+    [Test]
+    public async Task SaveAndEditCategory_UpdatesNameAndRendersEditUi()
+    {
+        var create = await InventoryClient.PostAsJsonAsync("/api/inventory/items/categories", new CategoryInput
+        {
+            Name = "Chargers",
+            Description = "Wall adapters"
+        });
+        await create.StatusCode.Should().BeEqualTo(HttpStatusCode.OK);
+        var categoryId = await create.Content.ReadFromJsonAsync<int>();
+        await categoryId.Should().BeGreaterThan(0);
+
+        var editPage = await InventoryClient.GetAsync($"/items/categories?id={categoryId}");
+        var html = await editPage.Content.ReadAsStringAsync();
+        if (editPage.StatusCode != HttpStatusCode.OK)
+        {
+            throw new InvalidOperationException($"Status: {editPage.StatusCode}\nContent: {html}");
+        }
+        await html.Contains("Edit category").Should().BeEqualTo(true);
+        await html.Contains("Save changes").Should().BeEqualTo(true);
+
+        var update = await InventoryClient.PostAsJsonAsync("/api/inventory/items/categories", new CategoryInput
+        {
+            Id = categoryId,
+            Name = "Fast Chargers",
+            Description = "PD and GaN adapters"
+        });
+        await update.StatusCode.Should().BeEqualTo(HttpStatusCode.OK);
+        var returnedId = await update.Content.ReadFromJsonAsync<int>();
+        await returnedId.Should().BeEqualTo(categoryId);
+
+        var categories = await (await InventoryClient.GetAsync("/api/inventory/items/categories")).Content.ReadFromJsonAsync<Lookup[]>();
+        await categories!.Any(c => c.Id == categoryId && c.Name == "Fast Chargers").Should().BeEqualTo(true);
+    }
 }

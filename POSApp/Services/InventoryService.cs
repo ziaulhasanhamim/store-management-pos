@@ -418,6 +418,22 @@ public sealed class InventoryService(IServiceScopeFactory scopes, IConfiguration
             .ToListAsync(ct);
     }
 
+    public async Task<IReadOnlyList<ProductCategoryRow>> CategoryRowsAsync(ClaimsPrincipal actor, CancellationToken ct = default)
+    {
+        await using var scope = scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        await RequireActor(db, actor, true, ct);
+        return await db.Categories.AsNoTracking()
+            .Where(category => !category.IsDeleted)
+            .OrderBy(category => category.Name)
+            .Select(category => new ProductCategoryRow(
+                category.Id,
+                category.Name,
+                category.Description,
+                category.Products.Count(product => !product.IsDeleted)))
+            .ToListAsync(ct);
+    }
+
     public async Task<IReadOnlyList<Lookup>> SuppliersAsync(ClaimsPrincipal actor, CancellationToken ct = default)
     {
         await using var scope = scopes.CreateAsyncScope();
@@ -485,16 +501,31 @@ public sealed class InventoryService(IServiceScopeFactory scopes, IConfiguration
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         var actorId = await RequireActor(db, actor, true, ct);
+        var normalized = NameNormalization.Normalize(name);
         if (await db.Categories.AnyAsync(category => !category.IsDeleted
-            && category.NormalizedName == NameNormalization.Normalize(name), ct))
+            && category.NormalizedName == normalized
+            && (input.Id == null || category.Id != input.Id.Value), ct))
         {
             throw new ValidationException("A category with this name already exists.");
+        }
+        var description = string.IsNullOrWhiteSpace(input.Description) ? null : input.Description.Trim();
+        if (input.Id is { } categoryId)
+        {
+            var existing = await db.Categories.SingleOrDefaultAsync(category => category.Id == categoryId && !category.IsDeleted, ct)
+                ?? throw new ValidationException("Category not found.");
+            existing.Name = name;
+            existing.NormalizedName = normalized;
+            existing.Description = description;
+            existing.UpdatedAt = DateTimeOffset.UtcNow;
+            existing.UpdatedByUserId = actorId;
+            await db.SaveChangesAsync(ct);
+            return existing.Id;
         }
         var category = new Category
         {
             Name = name,
-            NormalizedName = NameNormalization.Normalize(name),
-            Description = string.IsNullOrWhiteSpace(input.Description) ? null : input.Description.Trim(),
+            NormalizedName = normalized,
+            Description = description,
             CreatedByUserId = actorId
         };
         db.Categories.Add(category);

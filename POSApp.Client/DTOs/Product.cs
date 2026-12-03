@@ -100,12 +100,16 @@ public sealed class ProductAttributeOptionInput
 
 public sealed class CategoryInput
 {
+    public int? Id { get; set; }
+
     [Required, StringLength(120)]
     public string Name { get; set; } = "";
 
     [StringLength(500)]
     public string? Description { get; set; }
 }
+
+public sealed record ProductCategoryRow(int Id, string Name, string? Description, int ProductCount);
 
 public sealed record ItemLocationOptions(IReadOnlyList<Lookup> Locations, int? SelectedLocationId);
 
