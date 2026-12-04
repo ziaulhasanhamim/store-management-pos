@@ -200,13 +200,13 @@
                     <AuthorizeView Policy="@AppPolicies.ManageUsers" Context="importsAuth">
                         <ImportIndicator @rendermode="InteractiveAuto" />
                     </AuthorizeView>
-                    <span class="flex size-8 shrink-0 items-center justify-center rounded-full bg-linear-to-br from-[#CDB4DB] via-[#FFC8DD] to-[#A2D2FF] text-xs font-bold text-[#1D172B] ring-1 ring-[#CDB4DB]/60">
+                    <span class="flex size-8 shrink-0 items-center justify-center rounded-full bg-[#03045E] text-xs font-bold text-white shadow-xs">
                         @auth.User.Identity?.Name?.FirstOrDefault().ToString().ToUpperInvariant()
                     </span>
                     <span class="hidden md:inline max-w-40 truncate text-sm font-medium text-slate-700" title="@auth.User.Identity?.Name">
                         @auth.User.Identity?.Name
                     </span>
-                    <a href="/account/change-password" class="icon-button shrink-0 text-xs font-medium text-slate-600 hover:text-indigo-700 px-2" aria-label="Change password" title="Change password">
+                    <a href="/account/change-password" class="icon-button shrink-0 text-xs font-medium text-slate-600 hover:text-[#023E8A] px-2" aria-label="Change password" title="Change password">
                         Key
                     </a>
                     <a href="/account/logout" class="icon-button shrink-0" aria-label="Sign out" title="Sign out">
@@ -227,7 +227,7 @@
         <footer class="mt-16 border-t border-slate-200/80 pt-6 pb-8 text-xs text-slate-500 no-print">
             <div class="flex flex-col sm:flex-row items-center justify-between gap-3 text-slate-400">
                 <div>
-                    @(Configuration["StoreName"] ?? "JAS International") · System Version 2.0 · © @UserTime.Today().Year
+                    @(Configuration["StoreName"] ?? "JAS International") · Store &amp; POS · © @UserTime.Today().Year
                 </div>
                 <div class="flex items-center gap-1.5 text-slate-500">
                     <span>Developed by</span>

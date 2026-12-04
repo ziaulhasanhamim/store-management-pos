@@ -6,13 +6,13 @@
 
 .day-kpis > div {
     padding: .875rem 1rem;
-    border: 1px solid #E5DBEE;
-    border-radius: .75rem;
-    background: white;
+    border: 1px solid #E2E8F0;
+    border-radius: .875rem;
+    background: #FFFFFF;
 }
 
 .day-kpis dt {
-    color: #514767;
+    color: #475569;
     font-size: .8125rem;
 }
 
@@ -21,13 +21,14 @@
     font-size: clamp(1rem, 2vw, 1.375rem);
     font-weight: 700;
     font-variant-numeric: tabular-nums;
+    color: #0F172A;
 }
 
 .day-tabs {
     display: flex;
     flex-wrap: wrap;
     gap: .25rem;
-    border-bottom: 1px solid #E5DBEE;
+    border-bottom: 1px solid #E2E8F0;
 }
 
 .day-tabs a {
@@ -36,19 +37,19 @@
     min-height: 2.75rem;
     padding: .5rem .75rem;
     border-bottom: 2px solid transparent;
-    color: #514767;
+    color: #475569;
     font-size: .875rem;
     font-weight: 600;
 }
 
 .day-tabs a:hover {
-    color: #583777;
-    background: #F7F2FA;
+    color: #023E8A;
+    background: #F8FAFC;
 }
 
 .day-tabs a[aria-current="page"] {
-    border-color: #8359A6;
-    color: #42285B;
+    border-color: #0077B6;
+    color: #03045E;
 }
 
 @media screen {

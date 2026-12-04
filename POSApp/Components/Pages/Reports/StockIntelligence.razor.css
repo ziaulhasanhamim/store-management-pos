@@ -6,19 +6,19 @@
     height: 2rem;
     border: 1px solid transparent;
     border-radius: .5rem;
-    color: #514767;
+    color: #475569;
     font-size: 1rem;
     line-height: 1;
     cursor: pointer;
 }
 
 .stock-info-button:hover {
-    background: #F7F2FA;
-    color: #583777;
+    background: #F1F5F9;
+    color: #023E8A;
 }
 
 .stock-info-button:focus-visible {
-    outline: 2px solid #8359A6;
+    outline: 2px solid #0077B6;
     outline-offset: 1px;
 }
 

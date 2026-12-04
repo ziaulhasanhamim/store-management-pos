@@ -2,16 +2,16 @@
 // Full Blazor Enhanced Navigation, StreamRendering, and Static SSR support
 
 const defaultPalette = [
-    '#8B66B8', // Rich Lavender (#CDB4DB family)
-    '#5AA5F5', // Dreamland Azure (#A2D2FF family)
-    '#F078A8', // Dreamland Rose (#FFAFCC family)
-    '#CDB4DB', // Pastel Lavender
-    '#A2D2FF', // Pastel Azure
-    '#FFAFCC', // Pastel Rose Pink
-    '#BDE0FE', // Ice Sky Blue
-    '#FFC8DD', // Soft Blush Pink
+    '#03045E', // Ocean Midnight Navy
+    '#0077B6', // Classic Ocean Blue
+    '#023E8A', // Deep Royal Blue
+    '#0096C7', // Cerulean
     '#10B981', // Emerald Growth
-    '#F59E0B'  // Warm Amber
+    '#F59E0B', // Warm Amber
+    '#475569', // Slate 600
+    '#334155', // Slate 700
+    '#64748B', // Slate 500
+    '#DC2626'  // Crimson Accent
 ];
 
 function formatNumber(num) {

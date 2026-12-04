@@ -31,11 +31,11 @@
 </div>
 <form method="get" action="@Path" class="mb-6 flex flex-wrap items-end gap-3" data-enhance data-submit-indication="true">
     <div>
-        <label class="field-label" for="entry-date">View day</label>
+        <label class="field-label" for="entry-date">Showing date</label>
         <input id="entry-date" name="date" type="date" class="field" value="@((Date ?? Data?.Date)?.ToString("yyyy-MM-dd"))" required />
     </div>
     <button class="btn-secondary">View</button>
-    <a class="btn-secondary" href="@Path">Current working day</a>
+    <a class="btn-secondary" href="@Path">Jump to today</a>
 </form>
 @if (Error is not null)
 {
@@ -43,7 +43,7 @@
 }
 else if (Data is null)
 {
-    <LoadingPanel Message="@($"Loading {Title.ToLowerInvariant()}…")" />
+    <LoadingPanel Message="@($"Getting {Title.ToLowerInvariant()} ready…")" />
 }
 else
 {

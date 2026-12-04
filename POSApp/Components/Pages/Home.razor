@@ -9,34 +9,35 @@
 
 @if (Data is null && !Failed)
 {
-    <LoadingPanel Message="Loading command center…" />
+    <LoadingPanel Message="Getting your store overview ready…" />
 }
 else if (Failed)
 {
     <p role="alert" class="error-panel">
-        Unable to load dashboard.
-        <a href="/" class="underline">Retry</a>
+        We couldn't load the dashboard right now.
+        <a href="/" class="underline">Try again</a>
     </p>
 }
 else if (Data is not null)
 {
-    <!-- Executive Command Center Header -->
+    <!-- Store Overview Header -->
     <div class="mb-7 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
-            <p class="eyebrow">@Greeting, @(DisplayName)</p>
-            <h1 class="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">Executive Command Center</h1>
-            <div class="mt-2 flex flex-wrap items-center gap-2 text-xs">
-                <span class="inline-flex items-center gap-1.5 rounded-full bg-blue-50 px-2.5 py-1 font-semibold text-blue-700">
-                    <Icon Name="receipt" Class="size-3.5" />
+            <p class="mb-1 text-sm font-semibold text-[#0077B6]">@Greeting, @(DisplayName)</p>
+            <h1 class="text-2xl sm:text-3xl font-bold tracking-tight text-[#03045E]">Today at the Store</h1>
+            <p class="mt-1 text-sm text-slate-500">A quick look at today's sales, cash drawer balance, and inventory health.</p>
+            <div class="mt-3 flex flex-wrap items-center gap-2 text-xs">
+                <span class="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-1 font-semibold text-[#03045E]">
+                    <Icon Name="receipt" Class="size-3.5 text-[#0077B6]" />
                     @Data.BusinessDate.ToString("dddd, dd MMM yyyy")
                 </span>
-                <span class="inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-2.5 py-1 font-medium text-slate-700">
+                <span class="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-1 font-medium text-slate-700">
                     <Icon Name="dashboard" Class="size-3.5 text-slate-500" />
                     @(Data.LocationName ?? "All Locations")
                 </span>
-                <span class="inline-flex items-center gap-1.5 rounded-full @(Data.OpenDrawersCount > 0 ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-600") px-2.5 py-1 font-medium">
+                <span class="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-1 font-medium @(Data.OpenDrawersCount > 0 ? "text-emerald-700" : "text-slate-600")">
                     <span class="size-1.5 rounded-full @(Data.OpenDrawersCount > 0 ? "bg-emerald-500 animate-pulse" : "bg-slate-400")"></span>
-                    @(Data.OpenDrawersCount > 0 ? $"{Data.OpenDrawersCount} Active Drawer{(Data.OpenDrawersCount == 1 ? "" : "s")}" : "Drawers Closed")
+                    @(Data.OpenDrawersCount > 0 ? $"{Data.OpenDrawersCount} drawer{(Data.OpenDrawersCount == 1 ? "" : "s")} open" : "Drawers closed")
                 </span>
             </div>
         </div>
@@ -101,7 +102,7 @@ else if (Data is not null)
                         <span>Bank: @Money(Data.BankBalance.Value)</span>
                     }
                 </div>
-                <span class="mt-2.5 flex items-center gap-1.5 text-[11px] text-blue-700/80 font-medium">
+                <span class="mt-2.5 flex items-center gap-1.5 text-[11px] text-[#0077B6] font-medium">
                     <span class="size-1.5 rounded-full @(Data.OpenDrawersCount > 0 ? "bg-emerald-500 animate-pulse" : "bg-slate-400")"></span>
                     @Data.OpenDrawersCount of @Data.TotalDrawersCount drawers open
                 </span>
@@ -116,14 +117,14 @@ else if (Data is not null)
             <p>Units in Stock</p>
             <strong class="tabular-nums">@Data.Stock.ToString("N0")</strong>
             <div class="mt-2.5 flex flex-wrap items-center justify-between gap-1 text-[11px]">
-                <span class="text-slate-500">@Data.Items catalog items</span>
+                <span class="text-slate-500">@Data.Items products in catalog</span>
                 @if (Data.OutOfStock > 0)
                 {
-                    <span class="rounded-full bg-amber-100/90 px-2 py-0.5 font-semibold text-amber-800 ring-1 ring-amber-600/20">@Data.OutOfStock out of stock</span>
+                    <span class="rounded-full bg-amber-50 px-2 py-0.5 font-semibold text-amber-800 border border-amber-200">@Data.OutOfStock out of stock</span>
                 }
                 else
                 {
-                    <span class="rounded-full bg-emerald-100/80 px-2 py-0.5 font-medium text-emerald-800">Healthy stock</span>
+                    <span class="rounded-full bg-emerald-50 px-2 py-0.5 font-medium text-emerald-800 border border-emerald-200">All stocked</span>
                 }
             </div>
         </a>
@@ -138,26 +139,26 @@ else if (Data is not null)
                 <p>Inventory Valuation</p>
                 <strong class="tabular-nums text-2xl!">@Money(Data.StockValue.Value)</strong>
                 <div class="mt-2.5 flex flex-wrap items-center justify-between gap-1 text-[11px]">
-                    <span class="text-slate-500">At weighted cost</span>
+                    <span class="text-slate-500">Total stock cost value</span>
                     <AuthorizeView Policy="@AppPolicies.ManageInventory">
                         @if (Data.SupplierDue is not null && Data.SupplierDue.Value > 0)
                         {
-                            <a href="/suppliers" class="rounded-full bg-red-100/90 px-2 py-0.5 font-semibold text-red-800 ring-1 ring-red-600/20 hover:underline" title="Outstanding supplier balance">
+                            <a href="/suppliers" class="rounded-full bg-red-50 px-2 py-0.5 font-semibold text-red-700 border border-red-200 hover:underline" title="Outstanding supplier balance">
                                 Due: @Money(Data.SupplierDue.Value)
                             </a>
                         }
                         else if (Data.SupplierDue is not null)
                         {
-                            <span class="rounded-full bg-emerald-100/80 px-2 py-0.5 font-medium text-emerald-800">Dues clear</span>
+                            <span class="rounded-full bg-emerald-50 px-2 py-0.5 font-medium text-emerald-800 border border-emerald-200">All paid up</span>
                         }
                     </AuthorizeView>
                 </div>
             }
             else
             {
-                <p>Register Status</p>
-                <strong class="text-2xl!">@(Data.OpenDrawersCount > 0 ? "Active" : "Closed")</strong>
-                <span class="metric-note">@(Data.LocationName ?? "Ready for transactions")</span>
+                <p>Counter Status</p>
+                <strong class="text-2xl!">@(Data.OpenDrawersCount > 0 ? "Open" : "Closed")</strong>
+                <span class="metric-note">@(Data.LocationName ?? "Ready for sales")</span>
             }
         </div>
     </div>
@@ -190,7 +191,7 @@ else if (Data is not null)
                             <span>Stock Alerts</span>
                             @if (Data.StockAlertsCount > 0)
                             {
-                                <span class="ml-1 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-700">@Data.StockAlertsCount</span>
+                                <span class="@(ResolvedTab == "alerts" ? "ml-1 rounded-full bg-amber-400 px-2 py-0.5 text-[11px] font-semibold text-slate-950" : "ml-1 rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-700 border border-amber-200")">@Data.StockAlertsCount</span>
                             }
                             else
                             {
@@ -235,8 +236,8 @@ else if (Data is not null)
                 {
                     <div class="empty-state">
                         <Icon Name="cart" Class="size-10 text-slate-300" />
-                        <p class="font-medium text-slate-700">No sales recorded today yet</p>
-                        <p class="text-xs text-slate-400">Transactions processed at the counter will stream here in real time.</p>
+                        <p class="font-medium text-slate-700">No sales yet today</p>
+                        <p class="text-xs text-slate-500">Sales made at the counter will show up here right away.</p>
                         <AuthorizeView Policy="@AppPolicies.MakeSales">
                             <a href="/sales" class="btn-primary mt-2">
                                 <Icon Name="plus" Class="size-4" />
@@ -298,8 +299,8 @@ else if (Data is not null)
                 {
                     <div class="empty-state">
                         <Icon Name="receive" Class="size-10 text-slate-300" />
-                        <p class="font-medium text-slate-700">No recent receiving records</p>
-                        <p class="text-xs text-slate-400">Incoming stock deliveries logged from suppliers will appear here.</p>
+                        <p class="font-medium text-slate-700">No stock deliveries logged yet</p>
+                        <p class="text-xs text-slate-500">Deliveries received from suppliers will appear here.</p>
                         <AuthorizeView Policy="@AppPolicies.ManageInventory">
                             <a href="/receiving" class="btn-secondary mt-2">
                                 <Icon Name="receive" Class="size-4" />
@@ -362,11 +363,11 @@ else if (Data is not null)
                 @if (Data.StockAlerts.Count == 0)
                 {
                     <div class="empty-state">
-                        <div class="flex size-12 items-center justify-center rounded-full bg-emerald-50 text-emerald-600 mb-1">
+                        <div class="flex size-12 items-center justify-center rounded-full border border-emerald-200 bg-emerald-50 text-emerald-600 mb-1">
                             <Icon Name="check" Class="size-6" />
                         </div>
-                        <p class="font-medium text-slate-700">All inventory items are well-stocked</p>
-                        <p class="text-xs text-slate-400">No items are currently out of stock or below low stock thresholds.</p>
+                        <p class="font-medium text-slate-700">Everything is well-stocked</p>
+                        <p class="text-xs text-slate-500">No items are running low or out of stock right now.</p>
                     </div>
                 }
                 else
@@ -427,13 +428,13 @@ else if (Data is not null)
             }
         </section>
 
-        <!-- Right: Quick Action Launchpad & Store Status -->
+        <!-- Right: Quick Actions & Shop Summary -->
         <div class="space-y-6">
-            <!-- Launchpad Panel -->
+            <!-- Quick Actions Panel -->
             <section class="panel">
                 <div class="panel-heading">
-                    <h2>Quick Launchpad</h2>
-                    <span class="text-xs text-slate-400">Shortcuts</span>
+                    <h2>Quick Actions</h2>
+                    <span class="text-xs text-slate-400">Common tasks</span>
                 </div>
                 <div class="grid grid-cols-2 gap-2.5 p-4">
                     <AuthorizeView Policy="@AppPolicies.MakeSales">
@@ -442,7 +443,7 @@ else if (Data is not null)
                                 <Icon Name="cart" Class="size-4" />
                             </div>
                             <span class="text-xs font-semibold text-slate-900">New Sale</span>
-                            <span class="text-[10px] text-slate-500">POS checkout</span>
+                            <span class="text-[10px] text-slate-500">Open POS counter</span>
                         </a>
                     </AuthorizeView>
 
@@ -452,7 +453,7 @@ else if (Data is not null)
                                 <Icon Name="receive" Class="size-4" />
                             </div>
                             <span class="text-xs font-semibold text-slate-900">Receive Stock</span>
-                            <span class="text-[10px] text-slate-500">Log incoming</span>
+                            <span class="text-[10px] text-slate-500">Record delivery</span>
                         </a>
                     </AuthorizeView>
 
@@ -462,7 +463,7 @@ else if (Data is not null)
                                 <Icon Name="cash" Class="size-4" />
                             </div>
                             <span class="text-xs font-semibold text-slate-900">Cash Drawers</span>
-                            <span class="text-[10px] text-slate-500">Count / operate</span>
+                            <span class="text-[10px] text-slate-500">Open or count</span>
                         </a>
                     </AuthorizeView>
 
@@ -482,7 +483,7 @@ else if (Data is not null)
                                 <Icon Name="receipt" Class="size-4" />
                             </div>
                             <span class="text-xs font-semibold text-slate-900">Day Finance</span>
-                            <span class="text-[10px] text-slate-500">Daily breakdown</span>
+                            <span class="text-[10px] text-slate-500">Daily summary</span>
                         </a>
                     </AuthorizeView>
 
@@ -492,7 +493,7 @@ else if (Data is not null)
                                 <Icon Name="dashboard" Class="size-4" />
                             </div>
                             <span class="text-xs font-semibold text-slate-900">Stock Take</span>
-                            <span class="text-[10px] text-slate-500">Inventory audit</span>
+                            <span class="text-[10px] text-slate-500">Check stock counts</span>
                         </a>
                     </AuthorizeView>
 
@@ -537,10 +538,10 @@ else if (Data is not null)
                 </div>
             </section>
 
-            <!-- Store & Register Status Panel -->
+            <!-- Shop & Register Summary Panel -->
             <section class="panel">
                 <div class="panel-heading">
-                    <h2>Store & Register Status</h2>
+                    <h2>Shop &amp; Register Summary</h2>
                     <span class="inline-flex size-2 rounded-full @(Data.OpenDrawersCount > 0 ? "bg-emerald-500 animate-pulse" : "bg-slate-300")" title="@(Data.OpenDrawersCount > 0 ? "Registers active" : "No open registers")"></span>
                 </div>
                 <div class="p-4 space-y-3">
@@ -650,6 +651,6 @@ else if (Data is not null)
     private string TabChipClass(string tab) => ResolvedTab == tab ? "filter-chip active" : "filter-chip";
 
     private string TabBadgeClass(string tab) => ResolvedTab == tab
-        ? "ml-1 rounded-full bg-blue-100 px-2 py-0.5 text-[11px] font-semibold text-blue-700"
+        ? "ml-1 rounded-full bg-white/20 px-2 py-0.5 text-[11px] font-semibold text-white"
         : "ml-1 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600";
 }

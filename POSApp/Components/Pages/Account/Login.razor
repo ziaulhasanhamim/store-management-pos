@@ -7,11 +7,11 @@
 @inject SignInManager<User> SignInManager
 
 <PageTitle>Sign in · @(Configuration["StoreName"] ?? "RetailPOS")</PageTitle>
-<h1 class="text-2xl font-semibold tracking-tight text-slate-900">Welcome back</h1>
-<p class="mt-2 mb-7 text-sm text-slate-500">Sign in with your store account to continue.</p>
+<h1 class="text-2xl font-bold tracking-tight text-[#03045E]">Welcome back</h1>
+<p class="mt-2 mb-7 text-sm text-slate-600">Sign in to manage today's sales, stock, and cash drawer.</p>
 @if (Error is not null)
 {
-    <div role="alert" class="mb-5 rounded-lg bg-red-50 p-3 text-sm text-red-700">@Error</div>
+    <div role="alert" class="mb-5 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700">@Error</div>
 }
 <EditForm Model="Input" method="post" FormName="login" Enhance data-submit-indication="true" data-spinner-selector="#login-spinner" OnValidSubmit="SignInAsync" OnInvalidSubmit="ClearPassword">
     <DataAnnotationsValidator />
@@ -27,7 +27,7 @@
             <ValidationMessage For="() => Input!.Password" />
         </div>
         <label class="flex items-center gap-2 text-sm text-slate-600">
-            <InputCheckbox @bind-Value="Input!.RememberMe" class="size-4 accent-indigo-600" /> Keep me signed in
+            <InputCheckbox @bind-Value="Input!.RememberMe" class="size-4 accent-[#0077B6]" /> Keep me signed in
         </label>
         <button type="submit" class="btn-primary w-full" data-pending-text="Signing in…">
             <span id="login-spinner" class="form-submit-spinner" hidden aria-hidden="true"></span>

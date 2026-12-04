@@ -1,14 +1,14 @@
 @inherits LayoutComponentBase
 
-<main class="flex min-h-screen items-center justify-center px-4 py-12" style="background: radial-gradient(circle at 12% 18%, rgba(205, 180, 219, 0.42), transparent 46%), radial-gradient(circle at 88% 15%, rgba(255, 200, 221, 0.42), transparent 44%), radial-gradient(circle at 82% 85%, rgba(162, 210, 255, 0.46), transparent 48%), radial-gradient(circle at 18% 82%, rgba(189, 224, 254, 0.4), transparent 44%), #FAF7FC;">
+<main class="flex min-h-screen items-center justify-center bg-[#F8FAFC] px-4 py-12">
     <div class="w-full max-w-md">
-        <a href="/" class="mb-8 flex items-center justify-center gap-3 font-display text-xl font-semibold text-slate-900">
-            <img src="/images/logo.svg" alt="@(Configuration["StoreName"] ?? "RetailPOS") logo" class="size-12 rounded-xl shadow-sm" />
+        <a href="/" class="mb-8 flex items-center justify-center gap-3 font-display text-xl font-bold text-[#03045E]">
+            <img src="/images/logo.svg" alt="@(Configuration["StoreName"] ?? "RetailPOS") logo" class="size-12 rounded-xl border border-slate-200 bg-white shadow-xs" />
             @(Configuration["StoreName"] ?? "RetailPOS")
         </a>
-        <div class="rounded-2xl border border-indigo-200/70 bg-white/95 p-8 shadow-md backdrop-blur-xs">
+        <div class="rounded-2xl border border-slate-200 border-t-4 border-t-[#03045E] bg-white p-8 shadow-sm">
             @Body
         </div>
-        <p class="mt-6 text-center text-xs text-slate-500">@(Configuration["StoreSubtitle"] ?? "Store management")</p>
+        <p class="mt-6 text-center text-xs text-slate-500">@(Configuration["StoreSubtitle"] ?? "Store & Point of Sale")</p>
     </div>
 </main>

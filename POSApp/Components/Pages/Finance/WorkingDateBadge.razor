@@ -8,34 +8,34 @@
     <div class="hidden sm:flex items-center gap-2">
         <AuthorizeView Policy="@AppPolicies.ManageUsers">
             <Authorized>
-                <a href="/finance/summary" class="inline-flex items-center gap-1.5 rounded-lg bg-indigo-50/70 px-2.5 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-100/70 transition">
+                <a href="/finance/summary" class="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-semibold text-slate-800 hover:border-[#0077B6]/50 hover:text-[#023E8A] transition">
                     <span class="size-2 rounded-full bg-emerald-500"></span>
                     Today · @Date?.ToString("dd MMM")
                 </a>
             </Authorized>
             <NotAuthorized>
-                <span class="inline-flex items-center gap-1.5 rounded-lg bg-indigo-50/70 px-2.5 py-1 text-xs font-medium text-indigo-700">
+                <span class="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-semibold text-slate-800">
                     <span class="size-2 rounded-full bg-emerald-500"></span>
                     Today · @Date?.ToString("dd MMM")
                 </span>
             </NotAuthorized>
         </AuthorizeView>
         <AuthorizeView Policy="@AppPolicies.ManageDrawer">
-            <a href="/cash-drawer" class="inline-flex items-center rounded-lg bg-slate-100 px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-200 transition">
-                Cash: @(CashLocation ?? "select location")
+            <a href="/cash-drawer" class="inline-flex items-center rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-medium text-slate-700 hover:border-slate-300 hover:bg-slate-100 transition">
+                Cash: @(CashLocation ?? "choose counter")
             </a>
         </AuthorizeView>
     </div>
     <div class="flex sm:hidden items-center">
         <AuthorizeView Policy="@AppPolicies.ManageUsers">
             <Authorized>
-                <a href="/finance/summary" class="inline-flex items-center gap-1 rounded-md bg-indigo-50 px-2 py-1 text-[11px] font-semibold text-indigo-700" title="Today · @(Date?.ToString("dd MMM yyyy") ?? "…") · Cash: @(CashLocation ?? "select location")">
+                <a href="/finance/summary" class="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-800" title="Today · @(Date?.ToString("dd MMM yyyy") ?? "…") · Cash: @(CashLocation ?? "choose counter")">
                     <span class="size-1.5 rounded-full bg-emerald-500"></span>
                     @(Date?.ToString("dd MMM") ?? "…")
                 </a>
             </Authorized>
             <NotAuthorized>
-                <span class="inline-flex items-center gap-1 rounded-md bg-indigo-50 px-2 py-1 text-[11px] font-semibold text-indigo-700" title="Today · @(Date?.ToString("dd MMM yyyy") ?? "…")">
+                <span class="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-800" title="Today · @(Date?.ToString("dd MMM yyyy") ?? "…")">
                     <span class="size-1.5 rounded-full bg-emerald-500"></span>
                     @(Date?.ToString("dd MMM") ?? "…")
                 </span>
