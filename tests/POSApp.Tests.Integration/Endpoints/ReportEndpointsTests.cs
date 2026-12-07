@@ -1,10 +1,46 @@
 using System.Net;
+using POSApp.Persistence;
+using POSApp.Persistence.Entities;
+using Microsoft.AspNetCore.WebUtilities;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using POSApp.Tests.Integration.Infrastructure;
 
 namespace POSApp.Tests.Integration.Endpoints;
 
 public class ReportEndpointsTests : PosIntegrationTestBase
 {
+    [Test]
+    public async Task Reports_DefaultToSelectedLocation_AndRespectExplicitFilters()
+    {
+        await using var scope = CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var selected = new StockLocation
+        {
+            Code = "REPORTS", Name = "Reports Store", NormalizedName = "REPORTS STORE", CanSell = true
+        };
+        db.StockLocations.Add(selected);
+        (await db.Users.SingleAsync(user => user.Id == 1)).CashLocation = selected;
+        await db.SaveChangesAsync();
+
+        using var client = AdminClient;
+        using var filtered = await client.GetAsync("/reports/sales?period=month");
+        await filtered.StatusCode.Should().BeEqualTo(HttpStatusCode.OK);
+        var query = QueryHelpers.ParseQuery(filtered.RequestMessage!.RequestUri!.Query);
+        await query["locationId"].ToString().Should().BeEqualTo(selected.Id.ToString());
+        await query["period"].ToString().Should().BeEqualTo("month");
+
+        using var all = await client.GetAsync("/reports/sales?locationId=");
+        await all.StatusCode.Should().BeEqualTo(HttpStatusCode.OK);
+        await all.RequestMessage!.RequestUri!.Query.Should().BeEqualTo("?locationId=");
+        var allPage = await all.Content.ReadAsStringAsync();
+        await allPage.Contains("locationId=&amp;", StringComparison.Ordinal).Should().BeTrue();
+
+        using var custom = await client.GetAsync("/finance/month?locationId=1");
+        await custom.StatusCode.Should().BeEqualTo(HttpStatusCode.OK);
+        await custom.RequestMessage!.RequestUri!.Query.Should().BeEqualTo("?locationId=1");
+    }
+
     [Test]
     public async Task ExportReport_WhenAnonymous_ReturnsUnauthorized()
     {
@@ -121,7 +157,7 @@ public class ReportEndpointsTests : PosIntegrationTestBase
     [Test]
     public async Task GetStockIntelligencePage_WhenAdmin_UsesCompactColumnsAndInfoPopover()
     {
-        var response = await AdminClient.GetAsync("/reports/stock-intelligence");
+        var response = await AdminClient.GetAsync("/reports/stock-intelligence?locationId=");
         var content = await response.Content.ReadAsStringAsync();
         if (response.StatusCode != HttpStatusCode.OK)
         {

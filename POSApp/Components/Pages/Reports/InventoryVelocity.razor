@@ -401,7 +401,7 @@ else
         var query = new List<string> { $"daysThreshold={days}" };
         if (!clearFilters)
         {
-            if (LocationId.HasValue) query.Add($"locationId={LocationId.Value}");
+            query.Add($"locationId={LocationId}");
             if (CategoryId.HasValue) query.Add($"categoryId={CategoryId.Value}");
             if (SupplierId.HasValue) query.Add($"supplierId={SupplierId.Value}");
             if (!string.IsNullOrWhiteSpace(Search)) query.Add($"search={Uri.EscapeDataString(Search)}");

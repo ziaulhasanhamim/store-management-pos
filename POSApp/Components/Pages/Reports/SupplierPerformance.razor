@@ -376,7 +376,7 @@ else
         var query = new List<string> { $"period={preset}" };
         if (!clearFilters)
         {
-            if (LocationId.HasValue) query.Add($"locationId={LocationId.Value}");
+            query.Add($"locationId={LocationId}");
             if (CategoryId.HasValue) query.Add($"categoryId={CategoryId.Value}");
             if (!string.IsNullOrWhiteSpace(Search)) query.Add($"search={Uri.EscapeDataString(Search)}");
         }

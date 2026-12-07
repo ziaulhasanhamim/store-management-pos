@@ -573,7 +573,7 @@ else
         var query = new List<string> { $"period={preset}", $"mode={Mode}" };
         if (!clearFilters)
         {
-            if (LocationId.HasValue) query.Add($"locationId={LocationId.Value}");
+            query.Add($"locationId={LocationId}");
             if (CategoryId.HasValue) query.Add($"categoryId={CategoryId.Value}");
             if (SupplierId.HasValue) query.Add($"supplierId={SupplierId.Value}");
             if (!string.IsNullOrEmpty(QuadrantFilter)) query.Add($"quadrant={QuadrantFilter}");
@@ -587,7 +587,7 @@ else
         var query = new List<string> { $"period={Period}", $"mode={Mode}" };
         if (Start.HasValue) query.Add($"start={Start.Value:yyyy-MM-dd}");
         if (End.HasValue) query.Add($"end={End.Value:yyyy-MM-dd}");
-        if (LocationId.HasValue) query.Add($"locationId={LocationId.Value}");
+        query.Add($"locationId={LocationId}");
         if (CategoryId.HasValue) query.Add($"categoryId={CategoryId.Value}");
         if (SupplierId.HasValue) query.Add($"supplierId={SupplierId.Value}");
         if (!string.IsNullOrEmpty(quadrant)) query.Add($"quadrant={quadrant}");
@@ -600,7 +600,7 @@ else
         var query = new List<string> { $"period={Period}", $"mode={mode}" };
         if (Start.HasValue) query.Add($"start={Start.Value:yyyy-MM-dd}");
         if (End.HasValue) query.Add($"end={End.Value:yyyy-MM-dd}");
-        if (LocationId.HasValue) query.Add($"locationId={LocationId.Value}");
+        query.Add($"locationId={LocationId}");
         if (CategoryId.HasValue) query.Add($"categoryId={CategoryId.Value}");
         if (SupplierId.HasValue) query.Add($"supplierId={SupplierId.Value}");
         if (!string.IsNullOrEmpty(QuadrantFilter)) query.Add($"quadrant={QuadrantFilter}");

@@ -211,7 +211,7 @@
     private bool HasActiveSearchOrFilters => !string.IsNullOrWhiteSpace(Search) || LocationId is not null || SupplierId is not null || CategoryId is not null;
 
     private string ResetLink => ReportLinks.Create(Path, Period, Range?.Start, Range?.End,
-        search: null, sort: Sort, pageSize: QueryPagination.Size(PageSize));
+        search: null, sort: Sort, pageSize: QueryPagination.Size(PageSize), includeLocation: false);
 
     private string Link(string period) => ReportLinks.Create(Path, period, Range?.Start, Range?.End,
         Search, Sort, locationId: LocationId, pageSize: QueryPagination.Size(PageSize),

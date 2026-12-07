@@ -394,7 +394,7 @@
 
     private DateOnly MonthDate => Totals.Start;
     private bool IsLocation => Data.SelectedLocationId.HasValue;
-    private string LocationQuery => IsLocation ? $"&locationId={Data.SelectedLocationId}" : "";
+    private string LocationQuery => $"&locationId={Data.SelectedLocationId}";
     private decimal ClosingDrawerCash => IsLocation ? Totals.ClosingCash : Data.ClosingAssets.Cash;
     private decimal ClosingFunds => ClosingDrawerCash + (IsLocation ? 0m : Data.ClosingAssets.Bank);
     private string Currency => Configuration["CurrencyCode"] ?? "BDT";
@@ -403,7 +403,7 @@
     private string MonthLink(string tab, bool allLocations = false)
     {
         var returnQuery = ReturnDate != MonthDate ? $"&date={ReturnDate:yyyy-MM-dd}" : "";
-        return $"/finance/month?month={MonthDate:yyyy-MM}&tab={tab}{(allLocations ? "" : LocationQuery)}{returnQuery}";
+        return $"/finance/month?month={MonthDate:yyyy-MM}&tab={tab}{(allLocations ? "&locationId=" : LocationQuery)}{returnQuery}";
     }
     private string StatementLink(string account) =>
         $"/reports/statements/{account}?period=custom&start={Totals.Start:yyyy-MM-dd}&end={Totals.End:yyyy-MM-dd}";

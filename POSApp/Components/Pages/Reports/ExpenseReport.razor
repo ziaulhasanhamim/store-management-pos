@@ -393,7 +393,7 @@ else
     private string PresetLink(string preset)
     {
         var query = new List<string> { $"period={preset}" };
-        if (LocationId.HasValue) query.Add($"locationId={LocationId.Value}");
+        query.Add($"locationId={LocationId}");
         if (CategoryId.HasValue) query.Add($"categoryId={CategoryId.Value}");
         if (!string.IsNullOrWhiteSpace(SearchTerm)) query.Add($"search={Uri.EscapeDataString(SearchTerm)}");
         return $"/reports/expenses?{string.Join("&", query)}";
@@ -406,7 +406,7 @@ else
             var query = new List<string> { $"period={Period}" };
             if (Start.HasValue) query.Add($"start={Start.Value:yyyy-MM-dd}");
             if (End.HasValue) query.Add($"end={End.Value:yyyy-MM-dd}");
-            if (LocationId.HasValue) query.Add($"locationId={LocationId.Value}");
+            query.Add($"locationId={LocationId}");
             if (CategoryId.HasValue) query.Add($"categoryId={CategoryId.Value}");
             if (!string.IsNullOrWhiteSpace(SearchTerm)) query.Add($"search={Uri.EscapeDataString(SearchTerm)}");
             return $"/api/reports/export/expenses?{string.Join("&", query)}";

@@ -354,7 +354,7 @@
     ];
 
     private string DayLink(string tab) =>
-        $"/finance/day?date={Data.Start:yyyy-MM-dd}&tab={tab}{(Data.SelectedLocationId is { } id ? $"&locationId={id}" : "")}";
+        $"/finance/day?date={Data.Start:yyyy-MM-dd}&tab={tab}&locationId={Data.SelectedLocationId}";
     private string SectionClass(string tab) => ActiveTab == tab ? "mb-6" : "mb-6 day-inactive";
     private decimal TotalClosingFunds => (Data.CountedCash ?? Data.ClosingCash) + Data.ClosingBank;
     private decimal CashVarianceAmount => FinanceProfit.CashVariance(Data);

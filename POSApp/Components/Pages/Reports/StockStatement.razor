@@ -218,14 +218,14 @@
     private string Preset(string period)
     {
         var productPart = ProductId.HasValue ? $"&productId={ProductId}" : "";
-        var locationPart = LocationId.HasValue ? $"&locationId={LocationId}" : "";
+        var locationPart = $"&locationId={LocationId}";
         return $"/reports/statements/stock?period={period}{productPart}{locationPart}";
     }
 
     private string PageUrl(int targetPage)
     {
         var productPart = ProductId.HasValue ? $"&productId={ProductId}" : "";
-        var locationPart = LocationId.HasValue ? $"&locationId={LocationId}" : "";
+        var locationPart = $"&locationId={LocationId}";
         var datePart = Start.HasValue && End.HasValue ? $"&start={Start:yyyy-MM-dd}&end={End:yyyy-MM-dd}" : "";
         return $"/reports/statements/stock?period={Period}&page={targetPage}{productPart}{locationPart}{datePart}";
     }

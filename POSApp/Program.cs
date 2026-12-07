@@ -153,6 +153,8 @@ app.Use(async (context, next) =>
     }
 });
 
+app.UseMiddleware<ReportLocationDefaults>();
+
 app.MapHealthChecks("/health");
 app.MapGroup("/api/inventory").MapInventoryEndpoints();
 app.MapGroup("/api/sales").MapSalesEndpoints();

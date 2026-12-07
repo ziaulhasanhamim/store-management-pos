@@ -113,7 +113,7 @@ else
     private DateOnly ReturnDate => Date is { } day && day.Year == Selected.Year && day.Month == Selected.Month ? day : Selected;
     private string SwitchPeriodLink =>
         (Kind == ClosingKind.Month ? $"/finance/day?date={ReturnDate:yyyy-MM-dd}" : $"/finance/month?month={Selected:yyyy-MM}&date={Selected:yyyy-MM-dd}")
-        + (LocationId.HasValue ? $"&locationId={LocationId}" : "");
+        + $"&locationId={LocationId}";
 
     protected override async Task OnParametersSetAsync()
     {
