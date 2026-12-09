@@ -155,10 +155,22 @@ else
 
             <div class="text-left sm:text-right text-xs leading-snug text-slate-600">
                 <strong class="text-sm font-bold text-slate-900 block">@(Configuration["StoreName"] ?? "RetailPOS")</strong>
-                <p>@(Configuration["Store:Address"] ?? "Khulna Shopping Complex, 41/42, 2nd Floor")</p>
-                <p>Khulna 9100, Bangladesh</p>
-                <p class="font-bold text-slate-800">Phone: @(Configuration["Store:Phone"] ?? "01711465078")</p>
-                <p class="text-sky-600 font-medium">@(Configuration["Store:Email"] ?? "info@jasinternational.com.bd")</p>
+                @if (!string.IsNullOrWhiteSpace(Configuration["Store:Address"] ?? "Khulna Shopping Complex, 41/42, 2nd Floor"))
+                {
+                    <p>@(Configuration["Store:Address"] ?? "Khulna Shopping Complex, 41/42, 2nd Floor")</p>
+                }
+                @if (!string.IsNullOrWhiteSpace(Configuration["Store:City"] ?? "Khulna 9100, Bangladesh"))
+                {
+                    <p>@(Configuration["Store:City"] ?? "Khulna 9100, Bangladesh")</p>
+                }
+                @if (!string.IsNullOrWhiteSpace(Configuration["Store:Phone"] ?? "01711465078"))
+                {
+                    <p class="font-bold text-slate-800">Phone: @(Configuration["Store:Phone"] ?? "01711465078")</p>
+                }
+                @if (!string.IsNullOrWhiteSpace(Configuration["Store:Email"] ?? "info@jasinternational.com.bd"))
+                {
+                    <p class="text-sky-600 font-medium">@(Configuration["Store:Email"] ?? "info@jasinternational.com.bd")</p>
+                }
             </div>
         </div>
 

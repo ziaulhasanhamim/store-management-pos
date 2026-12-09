@@ -20,7 +20,7 @@
             <span>App customization</span>
         </nav>
         <h1 class="mt-1">App Customization</h1>
-        <p class="text-xs text-slate-500 mt-1">Enable or disable optional modules and configure store-wide feature defaults.</p>
+        <p class="text-xs text-slate-500 mt-1">Manage store branding, bills &amp; contact details, currency, timezone, and optional workflows live without restarting.</p>
     </div>
     <a href="/administration" class="btn-secondary">Back to administration</a>
 </div>
@@ -28,8 +28,15 @@
 @if (Saved == "1" && ErrorMessage is null)
 {
     <div class="mb-6 rounded-xl border border-emerald-300 bg-emerald-50 p-4 text-emerald-900 shadow-xs flex items-center justify-between" role="status">
-        <span class="text-xs font-semibold">App customization settings saved. Navigation menus and POS options have been updated.</span>
+        <span class="text-xs font-semibold">App customization settings saved and applied live across the store.</span>
         <a href="/administration/settings" class="text-xs font-semibold text-emerald-700 hover:underline">Dismiss</a>
+    </div>
+}
+else if (Saved == "reset" && ErrorMessage is null)
+{
+    <div class="mb-6 rounded-xl border border-blue-300 bg-blue-50 p-4 text-blue-900 shadow-xs flex items-center justify-between" role="status">
+        <span class="text-xs font-semibold">Custom overrides cleared. Settings reverted to environment variable / appsettings defaults.</span>
+        <a href="/administration/settings" class="text-xs font-semibold text-blue-700 hover:underline">Dismiss</a>
     </div>
 }
 
@@ -40,62 +47,224 @@
 
 @if (Input is not null)
 {
-    <form method="post" action="/administration/settings" @formname="app-customization" @onsubmit="SaveAsync" data-enhance data-submit-indication="true" class="space-y-6 max-w-3xl">
-        <AntiforgeryToken />
-
-        <section class="panel p-6 space-y-5">
-            <div>
-                <p class="eyebrow">Optional Modules</p>
-                <h2 class="text-base font-semibold text-slate-900 mt-0.5">Features &amp; Workflows</h2>
-                <p class="text-xs text-slate-500 mt-1">
-                    Turn modules on only when your store needs them. Turning a feature off hides its screens and report sections without deleting any saved data.
-                </p>
-            </div>
-
-            <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-4 sm:p-5 space-y-4">
-                <div class="flex items-start justify-between gap-4">
-                    <div class="space-y-1">
-                        <label for="toggle-online-delivery" class="text-sm font-semibold text-slate-900 cursor-pointer block">
-                            Online Delivery &amp; COD Clearing
-                        </label>
-                        <p class="text-xs text-slate-600 leading-relaxed">
-                            Enables delivery charges, courier/tracking details, and Cash on Delivery (COD) in Point of Sale, plus the
-                            <span class="font-medium text-slate-800">COD &amp; delivery clearing</span> workflow (pending dispatch tracking, delivered confirmation, RTO returns, courier fee deductions, and delivery margin analytics) and delivery lines in Finance/P&amp;L reports.
-                        </p>
-                    </div>
-                    <div class="pt-0.5 shrink-0">
-                        <input id="toggle-online-delivery"
-                               type="checkbox"
-                               name="Input.OnlineDeliveryEnabled"
-                               value="true"
-                               checked="@Input.OnlineDeliveryEnabled"
-                               class="size-5 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer" />
-                    </div>
-                </div>
-
-                <div class="border-t border-slate-200/80 pt-4">
-                    <label class="field-label" for="default-delivery-charge">Default delivery charge (@(Configuration["CurrencyCode"] ?? "BDT"))</label>
-                    <input id="default-delivery-charge"
-                           type="number"
-                           step="0.01"
-                           min="0"
-                           name="Input.DefaultDeliveryCharge"
-                           value="@Input.DefaultDeliveryCharge.ToString("0.00", CultureInfo.InvariantCulture)"
-                           class="field bg-white max-w-xs tabular-nums" />
-                    <span class="field-hint">Automatically prefilled in Point of Sale when marking a sale as requiring delivery (when Online Delivery is enabled).</span>
-                </div>
-
-                <div class="rounded-lg border border-blue-200/80 bg-blue-50/60 px-3.5 py-2.5 text-xs text-blue-900">
-                    <strong>Non-destructive toggle:</strong> Existing historical delivery orders, COD entries, and charges stay safely preserved in the database and automatically reappear if you re-enable this feature later.
-                </div>
-            </div>
-        </section>
-
-        <div class="flex flex-wrap items-center gap-3">
-            <button type="submit" class="btn-primary" data-pending-text="Saving…">Save customization</button>
-            <a href="/administration" class="btn-secondary">Cancel</a>
+    <div class="max-w-4xl space-y-6">
+        <div class="rounded-xl border border-slate-200 bg-slate-50/80 px-4 py-3 text-xs text-slate-600 flex flex-wrap items-center justify-between gap-2">
+            <span>
+                Changes saved here override environment variables and <code class="font-mono text-slate-800">appsettings.json</code> immediately without restarting the server.
+            </span>
+            @if (HasCustomOverrides)
+            {
+                <span class="inline-flex items-center rounded-full bg-indigo-50 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-700 border border-indigo-200">
+                    Active admin overrides
+                </span>
+            }
         </div>
-    </form>
+
+        <form method="post" action="/administration/settings" @formname="app-customization" @onsubmit="SaveAsync" data-enhance data-submit-indication="true" class="space-y-6">
+            <AntiforgeryToken />
+
+            <!-- 1. Store Identity & Branding -->
+            <section class="panel p-6 space-y-5">
+                <div>
+                    <p class="eyebrow">Store Identity</p>
+                    <h2 class="text-base font-semibold text-slate-900 mt-0.5">Business Details, Bills &amp; Contact Info</h2>
+                    <p class="text-xs text-slate-500 mt-1">
+                        Displayed in page headers, navigation, invoices (A4 &amp; 80mm receipts), and customer/supplier ledger statements.
+                    </p>
+                </div>
+
+                <div class="grid gap-4 sm:grid-cols-2">
+                    <div>
+                        <label class="field-label" for="store-name">Store / Business Name</label>
+                        <input id="store-name"
+                               type="text"
+                               name="Input.StoreName"
+                               maxlength="120"
+                               required
+                               value="@Input.StoreName"
+                               class="field bg-white" />
+                    </div>
+                    <div>
+                        <label class="field-label" for="store-subtitle">Login Subtitle</label>
+                        <input id="store-subtitle"
+                               type="text"
+                               name="Input.StoreSubtitle"
+                               maxlength="120"
+                               value="@Input.StoreSubtitle"
+                               class="field bg-white" />
+                        <span class="field-hint">Shown on the sign-in screen and workspace subtitle.</span>
+                    </div>
+                    <div>
+                        <label class="field-label" for="store-address">Shop / Street Address</label>
+                        <input id="store-address"
+                               type="text"
+                               name="Input.StoreAddress"
+                               maxlength="250"
+                               value="@Input.StoreAddress"
+                               class="field bg-white" />
+                    </div>
+                    <div>
+                        <label class="field-label" for="store-city">City / Postal / Country</label>
+                        <input id="store-city"
+                               type="text"
+                               name="Input.StoreCity"
+                               maxlength="150"
+                               value="@Input.StoreCity"
+                               class="field bg-white" />
+                    </div>
+                    <div>
+                        <label class="field-label" for="store-phone">Phone Number</label>
+                        <input id="store-phone"
+                               type="text"
+                               name="Input.StorePhone"
+                               maxlength="64"
+                               value="@Input.StorePhone"
+                               class="field bg-white" />
+                    </div>
+                    <div>
+                        <label class="field-label" for="store-email">Contact Email</label>
+                        <input id="store-email"
+                               type="text"
+                               name="Input.StoreEmail"
+                               maxlength="150"
+                               value="@Input.StoreEmail"
+                               class="field bg-white" />
+                    </div>
+                    <div class="sm:col-span-2">
+                        <label class="field-label" for="store-website">Website URL</label>
+                        <input id="store-website"
+                               type="text"
+                               name="Input.StoreWebsite"
+                               maxlength="150"
+                               value="@Input.StoreWebsite"
+                               placeholder="e.g. www.yourstore.com"
+                               class="field bg-white" />
+                        <span class="field-hint">Displayed directly under the store name on bills and ledger statements; leave blank to hide.</span>
+                    </div>
+                    <div class="sm:col-span-2">
+                        <label class="field-label" for="invoice-footer">Invoice Footer / Return Policy</label>
+                        <textarea id="invoice-footer"
+                                  name="Input.InvoiceFooter"
+                                  rows="2"
+                                  maxlength="400"
+                                  class="field bg-white">@Input.InvoiceFooter</textarea>
+                        <span class="field-hint">Printed at the bottom of A4 invoices and 80mm thermal receipts; leave blank to hide.</span>
+                    </div>
+                </div>
+            </section>
+
+            <!-- 2. Localization & Currency -->
+            <section class="panel p-6 space-y-5">
+                <div>
+                    <p class="eyebrow">Localization</p>
+                    <h2 class="text-base font-semibold text-slate-900 mt-0.5">Regional &amp; Currency</h2>
+                    <p class="text-xs text-slate-500 mt-1">
+                        Controls currency labels and the business timezone used for daily cutoffs, receipts, and financial summaries.
+                    </p>
+                </div>
+
+                <div class="grid gap-4 sm:grid-cols-2">
+                    <div>
+                        <label class="field-label" for="currency-code">Currency Code</label>
+                        <input id="currency-code"
+                               type="text"
+                               name="Input.CurrencyCode"
+                               maxlength="10"
+                               required
+                               value="@Input.CurrencyCode"
+                               placeholder="BDT"
+                               class="field bg-white uppercase font-mono" />
+                        <span class="field-hint">3–10 letter currency code (e.g. BDT, USD, EUR).</span>
+                    </div>
+                    <div>
+                        <label class="field-label" for="business-timezone">Business Time Zone</label>
+                        <select id="business-timezone" name="Input.BusinessTimeZone" class="field bg-white">
+                            @if (!string.IsNullOrWhiteSpace(Input.BusinessTimeZone)
+                                && !AppSettingsService.CommonTimeZones.Any(z => string.Equals(z.Id, Input.BusinessTimeZone, StringComparison.OrdinalIgnoreCase)))
+                            {
+                                <option value="@Input.BusinessTimeZone" selected>@Input.BusinessTimeZone</option>
+                            }
+                            @foreach (var tz in AppSettingsService.CommonTimeZones)
+                            {
+                                <option value="@tz.Id" selected="@(string.Equals(tz.Id, Input.BusinessTimeZone, StringComparison.OrdinalIgnoreCase))">@tz.Label</option>
+                            }
+                        </select>
+                        <span class="field-hint">Timezone for workday dates and receipt timestamps.</span>
+                    </div>
+                </div>
+            </section>
+
+            <!-- 3. Optional Modules -->
+            <section class="panel p-6 space-y-5">
+                <div>
+                    <p class="eyebrow">Optional Modules</p>
+                    <h2 class="text-base font-semibold text-slate-900 mt-0.5">Features &amp; Workflows</h2>
+                    <p class="text-xs text-slate-500 mt-1">
+                        Turn modules on only when your store needs them. Turning a feature off hides its screens and report sections without deleting any saved data.
+                    </p>
+                </div>
+
+                <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-4 sm:p-5 space-y-4">
+                    <div class="flex items-start justify-between gap-4">
+                        <div class="space-y-1">
+                            <label for="toggle-online-delivery" class="text-sm font-semibold text-slate-900 cursor-pointer block">
+                                Online Delivery &amp; COD Clearing
+                            </label>
+                            <p class="text-xs text-slate-600 leading-relaxed">
+                                Enables delivery charges, courier/tracking details, and Cash on Delivery (COD) in Point of Sale, plus the
+                                <span class="font-medium text-slate-800">COD &amp; delivery clearing</span> workflow (pending dispatch tracking, delivered confirmation, RTO returns, courier fee deductions, and delivery margin analytics) and delivery lines in Finance/P&amp;L reports.
+                            </p>
+                        </div>
+                        <div class="pt-0.5 shrink-0">
+                            <input id="toggle-online-delivery"
+                                   type="checkbox"
+                                   name="Input.OnlineDeliveryEnabled"
+                                   value="true"
+                                   checked="@Input.OnlineDeliveryEnabled"
+                                   class="size-5 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer" />
+                        </div>
+                    </div>
+
+                    <div class="border-t border-slate-200/80 pt-4">
+                        <label class="field-label" for="default-delivery-charge">Default delivery charge (@(string.IsNullOrWhiteSpace(Input.CurrencyCode) ? (Configuration["CurrencyCode"] ?? "BDT") : Input.CurrencyCode))</label>
+                        <input id="default-delivery-charge"
+                               type="number"
+                               step="0.01"
+                               min="0"
+                               name="Input.DefaultDeliveryCharge"
+                               value="@Input.DefaultDeliveryCharge.ToString("0.00", CultureInfo.InvariantCulture)"
+                               class="field bg-white max-w-xs tabular-nums" />
+                        <span class="field-hint">Automatically prefilled in Point of Sale when marking a sale as requiring delivery (when Online Delivery is enabled).</span>
+                    </div>
+
+                    <div class="rounded-lg border border-blue-200/80 bg-blue-50/60 px-3.5 py-2.5 text-xs text-blue-900">
+                        <strong>Non-destructive toggle:</strong> Existing historical delivery orders, COD entries, and charges stay safely preserved in the database and automatically reappear if you re-enable this feature later.
+                    </div>
+                </div>
+            </section>
+
+            <div class="flex flex-wrap items-center gap-3">
+                <button type="submit" class="btn-primary" data-pending-text="Saving…">Save customization</button>
+                <a href="/administration" class="btn-secondary">Cancel</a>
+            </div>
+        </form>
+
+        @if (HasCustomOverrides)
+        {
+            <section class="panel p-5 border-slate-200 bg-slate-50/60 flex flex-wrap items-center justify-between gap-4">
+                <div>
+                    <h3 class="text-sm font-semibold text-slate-900">Reset to environment defaults</h3>
+                    <p class="text-xs text-slate-500 mt-0.5">Clears all saved admin overrides above and reverts to environment variables / appsettings configuration.</p>
+                </div>
+                <form method="post" action="/administration/settings" @formname="reset-customization" @onsubmit="ResetAsync" data-enhance data-submit-indication="true">
+                    <AntiforgeryToken />
+                    <button type="submit" class="btn-secondary text-rose-700 border-rose-200 hover:bg-rose-50" data-pending-text="Resetting…">
+                        Reset to defaults
+                    </button>
+                </form>
+            </section>
+        }
+    </div>
 }
 
 @code {
@@ -108,17 +277,30 @@
     [SupplyParameterFromForm(FormName = "app-customization")]
     public AppCustomizationInput? Input { get; set; }
 
+    private bool HasCustomOverrides;
     private string? ErrorMessage;
 
     protected override async Task OnParametersSetAsync()
     {
+        var current = await AppSettings.GetAsync(HttpContext.RequestAborted);
+        HasCustomOverrides = current.HasCustomOverrides;
+
         if (Input is null)
         {
-            var current = await AppSettings.GetAsync(HttpContext.RequestAborted);
             Input = new AppCustomizationInput
             {
                 OnlineDeliveryEnabled = current.OnlineDeliveryEnabled,
-                DefaultDeliveryCharge = current.DefaultDeliveryCharge
+                DefaultDeliveryCharge = current.DefaultDeliveryCharge,
+                StoreName = current.StoreName,
+                StoreSubtitle = current.StoreSubtitle,
+                StoreAddress = current.StoreAddress,
+                StoreCity = current.StoreCity,
+                StorePhone = current.StorePhone,
+                StoreEmail = current.StoreEmail,
+                StoreWebsite = current.StoreWebsite,
+                InvoiceFooter = current.InvoiceFooter,
+                CurrencyCode = current.CurrencyCode,
+                BusinessTimeZone = current.BusinessTimeZone
             };
         }
     }
@@ -138,6 +320,20 @@
         {
             Logger.LogError(ex, "Failed to update app customization settings.");
             ErrorMessage = "Unable to save settings. Refresh and try again.";
+        }
+    }
+
+    private async Task ResetAsync()
+    {
+        try
+        {
+            await AppSettings.ResetToDefaultsAsync(HttpContext.User, HttpContext.RequestAborted);
+            Navigation.NavigateTo("/administration/settings?saved=reset", forceLoad: true);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Failed to reset app customization settings.");
+            ErrorMessage = "Unable to reset settings. Refresh and try again.";
         }
     }
 }

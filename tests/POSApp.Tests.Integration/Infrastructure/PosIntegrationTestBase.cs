@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using Microsoft.Extensions.DependencyInjection;
 using POSApp.Client.Security;
+using POSApp.Services;
 
 [assembly: NotInParallel]
 
@@ -39,5 +40,6 @@ public abstract class PosIntegrationTestBase
     public async Task SetupDatabaseAsync()
     {
         await PostgreSqlTestDatabase.ResetAsync();
+        Services.GetService<AppSettingsConfigurationProvider>()?.Reset();
     }
 }

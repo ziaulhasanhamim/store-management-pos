@@ -8,7 +8,7 @@ namespace POSApp.Services;
 
 public sealed class FinanceService(IServiceScopeFactory scopes, IConfiguration configuration)
 {
-    public TimeZoneInfo Zone => TimeZoneInfo.FindSystemTimeZoneById(configuration["BusinessTimeZone"] ?? "Asia/Dhaka");
+    public TimeZoneInfo Zone => AccountingCalendar.Zone(configuration);
     public DateOnly Today => DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, Zone).DateTime);
 
     public DateTimeOffset DateToUtc(DateOnly date)

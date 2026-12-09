@@ -2,6 +2,7 @@ using System.ComponentModel.DataAnnotations;
 using System.Net;
 using ClosedXML.Excel;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using POSApp.Client.DTOs;
 using POSApp.Client.Enums;
@@ -258,6 +259,110 @@ public class AppSettingsIntegrationTests : PosIntegrationTestBase
             var loaded = await scope.ServiceProvider.GetRequiredService<AppSettingsService>().GetAsync();
             await loaded.OnlineDeliveryEnabled.Should().BeFalse();
             await loaded.DefaultDeliveryCharge.Should().BeEqualTo(140m);
+        }
+    }
+
+    [Test]
+    public async Task SettingsPage_HttpPostForm_OverridesStoreBrandingCurrencyAndResetsToDefaults()
+    {
+        var postResp = await AdminClient.PostAsync("/administration/settings", new FormUrlEncodedContent(
+        [
+            new KeyValuePair<string, string>("_handler", "app-customization"),
+            new KeyValuePair<string, string>("Input.StoreName", "Nova Tech Hub"),
+            new KeyValuePair<string, string>("Input.StoreSubtitle", "Enterprise POS"),
+            new KeyValuePair<string, string>("Input.StoreAddress", "Level 4, Gulshan Avenue"),
+            new KeyValuePair<string, string>("Input.StoreCity", "Dhaka 1212, Bangladesh"),
+            new KeyValuePair<string, string>("Input.StorePhone", "01800001122"),
+            new KeyValuePair<string, string>("Input.StoreEmail", "sales@novatech.bd"),
+            new KeyValuePair<string, string>("Input.StoreWebsite", "www.novatech.bd"),
+            new KeyValuePair<string, string>("Input.InvoiceFooter", "7 days replacement warranty with original invoice."),
+            new KeyValuePair<string, string>("Input.CurrencyCode", "USD"),
+            new KeyValuePair<string, string>("Input.BusinessTimeZone", "UTC"),
+            new KeyValuePair<string, string>("Input.DefaultDeliveryCharge", "0.00")
+        ]));
+        await Assert.That(postResp.IsSuccessStatusCode || postResp.StatusCode == HttpStatusCode.Found).IsTrue();
+
+        var config = Services.GetRequiredService<IConfiguration>();
+        await config["StoreName"].Should().BeEqualTo("Nova Tech Hub");
+        await config["StoreSubtitle"].Should().BeEqualTo("Enterprise POS");
+        await config["Store:Address"].Should().BeEqualTo("Level 4, Gulshan Avenue");
+        await config["Store:City"].Should().BeEqualTo("Dhaka 1212, Bangladesh");
+        await config["Store:Phone"].Should().BeEqualTo("01800001122");
+        await config["Store:Email"].Should().BeEqualTo("sales@novatech.bd");
+        await config["Store:Website"].Should().BeEqualTo("www.novatech.bd");
+        await config["Store:InvoiceFooter"].Should().BeEqualTo("7 days replacement warranty with original invoice.");
+        await config["CurrencyCode"].Should().BeEqualTo("USD");
+        await config["BusinessTimeZone"].Should().BeEqualTo("UTC");
+
+        int saleId;
+        await using (var scope = CreateScope())
+        {
+            var settings = scope.ServiceProvider.GetRequiredService<AppSettingsService>();
+            var inventory = scope.ServiceProvider.GetRequiredService<InventoryService>();
+            var sales = scope.ServiceProvider.GetRequiredService<SalesService>();
+
+            var loaded = await settings.GetAsync();
+            await loaded.HasCustomOverrides.Should().BeTrue();
+
+            await Assert.ThrowsAsync<ValidationException>(() => settings.SaveAsync(AdminUser,
+                new AppCustomizationInput { StoreName = "   " }));
+            await Assert.ThrowsAsync<ValidationException>(() => settings.SaveAsync(AdminUser,
+                new AppCustomizationInput { BusinessTimeZone = "Invalid/Zone" }));
+
+            var productId = await inventory.SaveProductAsync(InventoryUser, null, new ProductInput
+            {
+                Name = $"Custom Brand Item {Guid.NewGuid():N}",
+                Unit = "piece",
+                CostPrice = 50m,
+                SellingPrice = 100m,
+                SupplierId = 1,
+                CategoryId = 1
+            });
+            await inventory.ReceiveAsync(InventoryUser, new ReceiveCommand(
+                RequestId: Guid.NewGuid(),
+                SupplierId: 1,
+                LocationId: 1,
+                Lines: [new ReceiveLine(productId, Quantity: 2m, UnitCost: 50m)],
+                Payment: 100m,
+                Method: PaymentMethod.Cash,
+                Invoice: "PO-BRAND-1",
+                Notes: "Stock"));
+
+            var result = await sales.SaveAsync(SalesUser, new SalesCommand(
+                RequestId: Guid.NewGuid(),
+                LocationId: 1,
+                CustomerId: null,
+                Lines: [new SalesLine(productId, Quantity: 1m, UnitPrice: 100m)],
+                Discount: 0m,
+                Payment: 100m,
+                Method: PaymentMethod.Cash,
+                Notes: "Brand override bill check"), complete: true);
+            saleId = result.Id;
+        }
+
+        var billHtml = await (await AdminClient.GetAsync($"/sales/{saleId}/bill")).Content.ReadAsStringAsync();
+        await Assert.That(billHtml).Contains("Nova Tech Hub");
+        await Assert.That(billHtml).Contains("Level 4, Gulshan Avenue");
+        await Assert.That(billHtml).Contains("01800001122");
+        await Assert.That(billHtml).Contains("www.novatech.bd");
+        await Assert.That(billHtml).Contains("7 days replacement warranty with original invoice.");
+
+        var resetResp = await AdminClient.PostAsync("/administration/settings", new FormUrlEncodedContent(
+        [
+            new KeyValuePair<string, string>("_handler", "reset-customization")
+        ]));
+        await Assert.That(resetResp.IsSuccessStatusCode || resetResp.StatusCode == HttpStatusCode.Found).IsTrue();
+
+        await config["StoreName"].Should().BeEqualTo("RetailPOS");
+        await config["CurrencyCode"].Should().BeEqualTo("BDT");
+        await config["BusinessTimeZone"].Should().BeEqualTo("Asia/Dhaka");
+
+        await using (var afterResetScope = CreateScope())
+        {
+            var settings = afterResetScope.ServiceProvider.GetRequiredService<AppSettingsService>();
+            var reloaded = await settings.GetAsync();
+            await reloaded.HasCustomOverrides.Should().BeFalse();
+            await reloaded.StoreName.Should().BeEqualTo("RetailPOS");
         }
     }
 }

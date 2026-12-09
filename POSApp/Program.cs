@@ -10,6 +10,10 @@ using POSApp.Services;
 
 var builder = WebApplication.CreateBuilder(args);
 
+var appSettingsProvider = new AppSettingsConfigurationProvider();
+((IConfigurationBuilder)builder.Configuration).Add(new AppSettingsConfigurationSource(appSettingsProvider));
+builder.Services.AddSingleton(appSettingsProvider);
+
 // Resolve the final host configuration when the context is created. Test hosts
 // and deployment providers can supply configuration after CreateBuilder returns.
 builder.Services.AddDbContextPool<AppDbContext>((services, options) =>
@@ -179,6 +183,8 @@ if (app.Configuration.GetValue("AutoMigrate", false) ||
     var dbContext = migrationScope.ServiceProvider.GetRequiredService<AppDbContext>();
     await dbContext.Database.MigrateAsync();
 }
+
+await appSettingsProvider.LoadFromDatabaseAsync(app.Services);
 
 await AdminSeeder.SeedAsync(app.Services, app.Configuration);
 // Historical corrections require an explicit maintenance run and a verified backup.

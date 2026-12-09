@@ -120,7 +120,7 @@ docker run -d \
 
 ## Environment Variables & Configuration
 
-All application behaviors can be customized without rebuilding:
+All application behaviors can be customized without rebuilding. Store identity, contact details, invoice footer, currency, business timezone, and optional delivery module toggles can also be edited live at runtime from **Administration → App Customization** (`/administration/settings`), which overrides environment variable defaults without restarting:
 
 | Environment Variable | Default | Description |
 | :--- | :--- | :--- |
