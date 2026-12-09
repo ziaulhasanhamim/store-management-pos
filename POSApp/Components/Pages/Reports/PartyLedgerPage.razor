@@ -141,10 +141,10 @@ else
                     <h2 class="text-xl sm:text-2xl font-black tracking-tight text-slate-900 uppercase font-sans leading-none">
                         @(Configuration["StoreName"] ?? "RetailPOS")
                     </h2>
-                    @if (!string.IsNullOrWhiteSpace(Configuration["Store:Tagline"]))
+                    @if (!string.IsNullOrWhiteSpace(Configuration["Store:Website"]))
                     {
-                        <p class="text-[10px] sm:text-[11px] font-bold text-sky-600 tracking-wider uppercase mt-1">
-                            @Configuration["Store:Tagline"]
+                        <p class="text-[11px] sm:text-xs font-semibold text-sky-600 tracking-wide mt-1">
+                            @Configuration["Store:Website"]
                         </p>
                     }
                     <span class="inline-block mt-1.5 rounded bg-slate-900 px-2 py-0.5 text-[9px] sm:text-[10px] font-bold tracking-wider text-white uppercase">
