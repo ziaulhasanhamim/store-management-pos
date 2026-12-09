@@ -64,6 +64,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
     public DbSet<SupplierBalanceEntry> SupplierBalanceEntries { get; set; } = null!;
     public DbSet<RolePermission> RolePermissions { get; set; } = null!;
     public DbSet<NonTradingDay> NonTradingDays { get; set; } = null!;
+    public DbSet<AppSetting> AppSettings { get; set; } = null!;
 
     protected override void ConfigureConventions(ModelConfigurationBuilder builder)
     {

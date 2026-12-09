@@ -16,6 +16,7 @@ public sealed record ReportRow(
 {
     public decimal? Cost { get; init; }
     public decimal? Profit => Cost is not null ? Total - Cost.Value : null;
+    public decimal DeliveryCharge { get; init; }
     public IReadOnlyList<SalesReportLine> Items { get; init; } = [];
 }
 
@@ -33,6 +34,7 @@ public sealed record ReportPage(
     public bool CanViewCosts { get; init; }
     public decimal? Cost { get; init; }
     public decimal? Profit => Cost is not null ? Total - Cost.Value : null;
+    public decimal DeliveryTotal { get; init; }
 }
 
 public sealed record PurchaseDetail(

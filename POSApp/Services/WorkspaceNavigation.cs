@@ -32,6 +32,7 @@ public static class WorkspaceNavigation
 
     public static string Tab(string path) => Area(path) switch
     {
+        "finance" when path.StartsWith("/finance/cod-clearing") => "/finance/cod-clearing",
         "finance" when path.StartsWith("/finance/clearing") => "/finance/clearing",
         "finance" when path.StartsWith("/expenses") || path.StartsWith("/suppliers/payments")
             || path.StartsWith("/customers/payments") || path.StartsWith("/finance/debt/payments") => "/finance/payments",
@@ -48,10 +49,13 @@ public static class WorkspaceNavigation
         "inventory" when path.StartsWith("/receiving") || path.StartsWith("/stock/transfers") => "/receiving",
         "inventory" when path.StartsWith("/suppliers") => "/suppliers",
         "inventory" => "/inventory",
+        "administration" when path.StartsWith("/administration/settings") => "/administration/settings",
         "administration" when path.StartsWith("/users") => "/users",
         "administration" when path.StartsWith("/administration/audit") => "/administration/audit",
         "administration" => "/administration",
-                        "reports" => path,
+        "servicing" when path.StartsWith("/servicing/technicians") => "/servicing/technicians",
+        "servicing" => "/servicing",
+        "reports" => path,
         _ => ""
     };
 }

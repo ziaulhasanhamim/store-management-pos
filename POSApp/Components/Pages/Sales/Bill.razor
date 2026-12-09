@@ -4,6 +4,7 @@
 @attribute [StreamRendering]
 @inject SalesService Sales
 @inject RecordAdministration Records
+@inject AppSettingsService AppSettings
 @using System.ComponentModel.DataAnnotations
 
 <PageTitle>Invoice #@Id · @(Configuration["StoreName"] ?? "RetailPOS")</PageTitle>
@@ -142,6 +143,41 @@ else
             <span class="rounded bg-rose-200 px-3 py-1 text-xs font-bold uppercase tracking-wider text-rose-900">Voided</span>
         </div>
     }
+    else if (Data.IsPendingDelivery)
+    {
+        <div class="mb-5 rounded-xl border border-amber-300 bg-amber-50 p-4 text-amber-900 shadow-sm flex flex-wrap items-center justify-between gap-3 no-print">
+            <div class="flex items-center gap-3">
+                <Icon Name="alert" Class="text-amber-600 h-6 w-6 shrink-0" />
+                <div>
+                    <strong class="text-base font-bold uppercase tracking-wide">Pending Delivery (In Transit)</strong>
+                    <p class="text-xs text-amber-800">Inventory is reserved for courier delivery. Sales revenue and customer ledger post once marked delivered.</p>
+                </div>
+            </div>
+            @if (OnlineDeliveryEnabled)
+            {
+                <AuthorizeView Policy="@AppPolicies.ManagePaymentClearing">
+                    <a href="/finance/cod-clearing" class="btn-secondary text-xs">Manage in COD &amp; Delivery Clearing &rarr;</a>
+                </AuthorizeView>
+            }
+        </div>
+    }
+    else if (Data.IsDeliveryReturned)
+    {
+        <div class="mb-5 rounded-xl border border-rose-200 bg-rose-50/70 p-4 text-rose-900 shadow-sm flex flex-wrap items-center justify-between gap-3 no-print">
+            <div class="flex items-center gap-3">
+                <Icon Name="history" Class="text-rose-600 h-6 w-6 shrink-0" />
+                <div>
+                    <strong class="text-base font-bold uppercase tracking-wide">Delivery Returned (RTO)</strong>
+                    <p class="text-xs text-rose-800">
+                        Returned to stock@(Data.DeliveryReturnedAt is not null ? $" on {Data.DeliveryReturnedAt.Value.ToBusinessTime(Configuration):dd MMM yyyy, HH:mm}" : "").
+                        Refunded: @Data.DeliveryReturnRefund.ToString("N2") · Courier charge: @Data.DeliveryReturnCourierCost.ToString("N2") · Cancellation fine: @Data.DeliveryReturnFine.ToString("N2")
+                        @(!string.IsNullOrWhiteSpace(Data.DeliveryReturnNotes) ? $" · {Data.DeliveryReturnNotes}" : "")
+                    </p>
+                </div>
+            </div>
+            <span class="rounded bg-rose-200 px-3 py-1 text-xs font-bold uppercase tracking-wider text-rose-900">Returned</span>
+        </div>
+    }
 
     <!-- ========================================== -->
     <!-- 1. PROFESSIONAL FULL A4 INVOICE FORMAT     -->
@@ -199,6 +235,23 @@ else
                 <h3 class="text-2xl sm:text-3xl font-black text-sky-600 tracking-tight">INVOICE : @Data.Id</h3>
                 <p class="text-xs text-slate-700 mt-1">Date of Invoice: <span class="font-bold text-slate-900">@Data.At.ToBusinessTime(Configuration).ToString("dd/MM/yyyy")</span></p>
                 <p class="text-xs text-slate-500 mt-0.5">Time: @Data.At.ToBusinessTime(Configuration).ToString("hh:mm:ss tt") · Sold by: <span class="font-medium text-slate-800">@Data.Cashier</span></p>
+                @if (!string.IsNullOrWhiteSpace(Data.DeliveryCourier) || !string.IsNullOrWhiteSpace(Data.TrackingNumber))
+                {
+                    <p class="text-xs text-slate-700 mt-1">
+                        @if (!string.IsNullOrWhiteSpace(Data.DeliveryCourier))
+                        {
+                            <span>Courier: <strong class="text-slate-900">@Data.DeliveryCourier</strong></span>
+                        }
+                        @if (!string.IsNullOrWhiteSpace(Data.DeliveryCourier) && !string.IsNullOrWhiteSpace(Data.TrackingNumber))
+                        {
+                            <span> · </span>
+                        }
+                        @if (!string.IsNullOrWhiteSpace(Data.TrackingNumber))
+                        {
+                            <span>Tracking: <strong class="font-mono text-slate-900">@Data.TrackingNumber</strong></span>
+                        }
+                    </p>
+                }
             </div>
         </section>
 
@@ -268,6 +321,13 @@ else
                             <td class="py-1.5 text-right font-mono">0.00</td>
                         </tr>
                     }
+                    @if (Data.DeliveryCharge > 0)
+                    {
+                        <tr class="border-b border-slate-200">
+                            <td class="py-1.5 text-left uppercase text-slate-600 font-semibold">DELIVERY CHARGE</td>
+                            <td class="py-1.5 text-right font-mono font-bold text-slate-900">@Data.DeliveryCharge.ToString("N2")</td>
+                        </tr>
+                    }
                     <tr class="border-b border-slate-200">
                         <td class="py-1.5 text-left uppercase text-slate-600 font-semibold">INVOICE TOTAL</td>
                         <td class="py-1.5 text-right font-mono font-bold text-slate-900">@Data.Total.ToString("N2")</td>
@@ -280,40 +340,71 @@ else
                         <td class="py-1.5 text-left uppercase text-slate-800 font-bold">GRAND TOTAL</td>
                         <td class="py-1.5 text-right font-mono font-bold text-slate-900">@((Data.Total + Data.PreviousDue).ToString("N2"))</td>
                     </tr>
-                    @if (Data.Payments.Length > 1)
+                    @{
+                        var collectedPayments = Data.Payments.Where(p => p.Method != PaymentMethod.CashOnDelivery).ToArray();
+                        var collectedPaid = collectedPayments.Sum(p => p.Amount);
+                        var codAmount = Data.IsPendingDelivery
+                            ? Data.PendingCodAmount
+                            : Data.Payments.Where(p => p.Method == PaymentMethod.CashOnDelivery).Sum(p => p.Amount);
+                    }
+                    @if (collectedPayments.Length > 0 && (collectedPayments.Length > 1 || codAmount > 0))
                     {
-                        @foreach (var p in Data.Payments)
+                        @foreach (var p in collectedPayments)
                         {
                             <tr class="border-b border-slate-100 text-slate-500 text-[11px]">
-                                <td class="py-1 text-left pl-2">↳ Paid via @p.Method</td>
+                                <td class="py-1 text-left pl-2">↳ Paid via @PaymentMethods.DisplayName(p.Method)</td>
                                 <td class="py-1 text-right font-mono">@p.Amount.ToString("N2")</td>
                             </tr>
                         }
                     }
                     <tr class="border-b border-slate-200">
                         <td class="py-1.5 text-left uppercase text-slate-600 font-semibold">PAYMENT</td>
-                        <td class="py-1.5 text-right font-mono font-bold text-slate-900">@Data.Paid.ToString("N2")</td>
+                        <td class="py-1.5 text-right font-mono font-bold text-slate-900">@collectedPaid.ToString("N2")</td>
                     </tr>
                 </table>
 
                 @{
-                    var presentDue = Data.Total + Data.PreviousDue - Data.Paid;
+                    var presentDue = Data.IsPendingDelivery
+                        ? Math.Max(0m, Data.Total + Data.PreviousDue - collectedPaid - codAmount)
+                        : (Data.IsDeliveryReturned || Data.IsVoided)
+                            ? Data.PreviousDue
+                            : Data.Total + Data.PreviousDue - Data.Paid;
                 }
-                <div class="mt-2.5 pt-2 border-t-2 border-black flex justify-between items-center">
-                    @if (presentDue > 0)
+                <div class="mt-2.5 pt-2 border-t-2 border-black space-y-1">
+                    @if (codAmount > 0)
                     {
-                        <span class="text-base font-black text-emerald-700 tracking-tight uppercase">PRESENT DUES</span>
-                        <span class="text-base font-black text-emerald-700 font-mono">@presentDue.ToString("N2")</span>
+                        <div class="flex justify-between items-center">
+                            <span class="text-base font-black text-amber-700 tracking-tight uppercase">CASH ON DELIVERY, COLLECT</span>
+                            <span class="text-base font-black text-amber-700 font-mono">@codAmount.ToString("N2")</span>
+                        </div>
+                        @if (presentDue > 0)
+                        {
+                            <div class="flex justify-between items-center text-xs font-bold text-emerald-700">
+                                <span class="uppercase">PRESENT DUES</span>
+                                <span class="font-mono">@presentDue.ToString("N2")</span>
+                            </div>
+                        }
+                    }
+                    else if (presentDue > 0)
+                    {
+                        <div class="flex justify-between items-center">
+                            <span class="text-base font-black text-emerald-700 tracking-tight uppercase">PRESENT DUES</span>
+                            <span class="text-base font-black text-emerald-700 font-mono">@presentDue.ToString("N2")</span>
+                        </div>
                     }
                     else if (Data.Tendered > Data.Paid)
                     {
-                        <span class="text-base font-black text-emerald-700 tracking-tight uppercase">CHANGE DUE</span>
-                        <span class="text-base font-black text-emerald-700 font-mono">@((Data.Tendered - Data.Paid).ToString("N2"))</span>
+                        <div class="flex justify-between items-center">
+                            <span class="text-base font-black text-emerald-700 tracking-tight uppercase">CHANGE DUE</span>
+                            <span class="text-base font-black text-emerald-700 font-mono">@((Data.Tendered - Data.Paid).ToString("N2"))</span>
+                        </div>
                     }
                     else
                     {
-                        <span class="text-base font-black text-emerald-700 tracking-tight uppercase">PAID IN FULL</span>
-                        <span class="text-base font-black text-emerald-700 font-mono">0.00</span>
+                        <div class="flex justify-between items-center">
+                            <span class="text-base font-black text-emerald-700 tracking-tight uppercase">PAID IN FULL</span>
+                            <span class="text-base font-black text-emerald-700 font-mono">0.00</span>
+                        </div>
                     }
                 </div>
             </div>
@@ -371,6 +462,14 @@ else
             <div class="text-[11px] space-y-0.5">
                 <p>Sold by: @(Data.Cashier)</p>
                 <p>@Data.At.ToBusinessTime(Configuration).ToString("dd.MM.yyyy hh:mm:ss tt")</p>
+                @if (!string.IsNullOrWhiteSpace(Data.DeliveryCourier))
+                {
+                    <p>Courier: @Data.DeliveryCourier</p>
+                }
+                @if (!string.IsNullOrWhiteSpace(Data.TrackingNumber))
+                {
+                    <p>Tracking: @Data.TrackingNumber</p>
+                }
             </div>
         </div>
 
@@ -411,6 +510,13 @@ else
                 <span>Discount</span>
                 <span>@(Data.Discount > 0 ? $"-{Data.Discount:N2}" : "0.00")</span>
             </div>
+            @if (Data.DeliveryCharge > 0)
+            {
+                <div class="flex justify-between items-center text-xs">
+                    <span>Delivery Charge</span>
+                    <span>@Data.DeliveryCharge.ToString("N2")</span>
+                </div>
+            }
             <div class="flex justify-between items-center text-sm font-black border-t border-dotted border-neutral-300 pt-1">
                 <span>Invoice Total</span>
                 <span>@Data.Total.ToString("N2")</span>
@@ -422,15 +528,31 @@ else
                     <span>@Data.PreviousDue.ToString("N2")</span>
                 </div>
             }
-            @if (Data.Paid != 0)
+            @{
+                var thermalCollectedPayments = Data.Payments.Where(p => p.Method != PaymentMethod.CashOnDelivery).ToArray();
+                var thermalCollected = thermalCollectedPayments.Sum(p => p.Amount);
+                var thermalCod = Data.IsPendingDelivery
+                    ? Data.PendingCodAmount
+                    : Data.Payments.Where(p => p.Method == PaymentMethod.CashOnDelivery).Sum(p => p.Amount);
+                var thermalDue = Data.IsPendingDelivery
+                    ? Math.Max(0m, Data.Total + Data.PreviousDue - thermalCollected - thermalCod)
+                    : (Data.IsDeliveryReturned || Data.IsVoided)
+                        ? Data.PreviousDue
+                        : Data.Total + Data.PreviousDue - Data.Paid;
+            }
+            @if (thermalCollected != 0)
             {
                 <div class="flex justify-between items-center text-xs">
                     <span>Paid</span>
-                    <span>@Data.Paid.ToString("N2")</span>
+                    <span>@thermalCollected.ToString("N2")</span>
                 </div>
             }
-            @{
-                var thermalDue = Data.Total + Data.PreviousDue - Data.Paid;
+            @if (thermalCod > 0)
+            {
+                <div class="flex justify-between items-center text-xs font-bold text-amber-700 border-t border-dotted border-neutral-300 pt-1">
+                    <span>Cash on Delivery, Collect</span>
+                    <span>@thermalCod.ToString("N2")</span>
+                </div>
             }
             @if (thermalDue > 0)
             {
@@ -470,6 +592,7 @@ else
 
     private SaleBill? Data;
     private bool Loading = true;
+    private bool OnlineDeliveryEnabled;
 
     [SupplyParameterFromForm(FormName = "void-sale")]
     private string? VoidReason { get; set; }
@@ -482,6 +605,7 @@ else
 
     protected override async Task OnParametersSetAsync()
     {
+        OnlineDeliveryEnabled = (await AppSettings.GetAsync(HttpContext.RequestAborted)).OnlineDeliveryEnabled;
         Data = await Sales.BillAsync(HttpContext.User, Id, HttpContext.RequestAborted);
         Loading = false;
     }

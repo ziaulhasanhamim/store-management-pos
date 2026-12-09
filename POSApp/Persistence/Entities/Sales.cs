@@ -4,7 +4,9 @@ public enum SaleStatus
 {
     Draft = 1,
     Completed = 2,
-    Voided = 3
+    Voided = 3,
+    PendingDelivery = 4,
+    DeliveryReturned = 5
 }
 
 public sealed class Sale : SoftDeletableEntity
@@ -24,6 +26,17 @@ public sealed class Sale : SoftDeletableEntity
     public DateTimeOffset? DueAt { get; set; }
     public decimal Subtotal { get; set; }
     public decimal DiscountAmount { get; set; }
+    public decimal DeliveryCharge { get; set; }
+    public bool RequiresDelivery { get; set; }
+    public string? DeliveryCourier { get; set; }
+    public string? TrackingNumber { get; set; }
+    public decimal PendingCodAmount { get; set; }
+    public decimal DeliveryReturnFine { get; set; }
+    public decimal DeliveryReturnCourierCost { get; set; }
+    public decimal DeliveryReturnRefund { get; set; }
+    public DateTimeOffset? DeliveredAt { get; set; }
+    public DateTimeOffset? DeliveryReturnedAt { get; set; }
+    public string? DeliveryReturnNotes { get; set; }
     public decimal TotalAmount { get; set; }
     public decimal TenderedAmount { get; set; }
     public decimal DraftPaymentAmount { get; set; }

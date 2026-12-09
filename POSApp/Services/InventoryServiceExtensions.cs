@@ -47,6 +47,8 @@ public static class InventoryServiceExtensions
         services.AddScoped<PartyAccountService>();
         services.AddScoped<CashDrawerService>();
         services.AddScoped<PaymentClearingService>();
+        services.AddScoped<DeliveryClearingService>();
+        services.AddScoped<AppSettingsService>();
         services.AddScoped<ExpenseReportService>();
         services.AddScoped<FinanceService>();
         services.AddScoped<MoneyEntryService>();
@@ -69,6 +71,7 @@ public static class InventoryServiceExtensions
         services.AddScoped<IAttributeDefinitionClient, ServerAttributeDefinitionClient>();
         services.AddScoped<IMoneyEntryClient, ServerMoneyEntryClient>();
         services.AddScoped<IPaymentClearingClient, ServerPaymentClearingClient>();
+        services.AddScoped<IDeliveryClearingClient, ServerDeliveryClearingClient>();
         services.AddAntiforgery(options => options.HeaderName = "X-CSRF-TOKEN");
 
         return services;

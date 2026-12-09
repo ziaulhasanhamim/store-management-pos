@@ -98,4 +98,59 @@ internal static class FinancePositionReader
         return products.Sum(product =>
             (product.Quantity - laterQuantities.GetValueOrDefault(product.Id)) * costs[product.Id]);
     }
+
+    public static async Task<decimal> InTransitStockAtAsync(
+        AppDbContext db, DateTimeOffset before, CancellationToken ct, int? locationId = null)
+    {
+        var rows = await db.InventoryMovements.AsNoTracking()
+            .Where(m => m.SaleItem != null
+                && m.Type == InventoryMovementType.Sale
+                && m.Quantity < 0
+                && m.OccurredAt < before
+                && (locationId == null || m.StockLocationId == locationId.Value)
+                && m.SaleItem.Sale != null
+                && !m.SaleItem.Sale.IsDeleted
+                && m.SaleItem.Sale.RequiresDelivery
+                && (m.SaleItem.Sale.Status == SaleStatus.PendingDelivery
+                    || (m.SaleItem.Sale.Status == SaleStatus.Completed && m.SaleItem.Sale.DeliveredAt != null && m.SaleItem.Sale.SoldAt >= before)
+                    || (m.SaleItem.Sale.Status == SaleStatus.DeliveryReturned && (m.SaleItem.Sale.DeliveryReturnedAt ?? m.SaleItem.Sale.SoldAt) >= before)))
+            .Select(m => new { m.Quantity, m.UnitCost })
+            .ToArrayAsync(ct);
+
+        return rows.Sum(r => decimal.Round((-r.Quantity) * r.UnitCost, 2, MidpointRounding.AwayFromZero));
+    }
+
+    public static async Task<decimal> PendingAdvancesAtAsync(
+        AppDbContext db, DateTimeOffset before, CancellationToken ct, int? locationId = null)
+    {
+        return await db.Payments.AsNoTracking()
+            .Where(p => !p.IsVoided
+                && p.Method != PaymentMethod.CashOnDelivery
+                && p.PaidAt < before
+                && p.Sale != null
+                && !p.Sale.IsDeleted
+                && p.Sale.RequiresDelivery
+                && (locationId == null || p.Sale.StockLocationId == locationId.Value)
+                && (p.Sale.Status == SaleStatus.PendingDelivery
+                    || (p.Sale.Status == SaleStatus.Completed && p.Sale.DeliveredAt != null && p.Sale.SoldAt >= before)
+                    || (p.Sale.Status == SaleStatus.DeliveryReturned && (p.Sale.DeliveryReturnedAt ?? p.Sale.SoldAt) >= before)))
+            .Select(p => (decimal?)p.Amount)
+            .SumAsync(ct) ?? 0m;
+    }
+
+    public static async Task<decimal> AwaitingClearingAtAsync(
+        AppDbContext db, DateTimeOffset before, CancellationToken ct, int? locationId = null, bool includeCod = true)
+    {
+        return await db.PaymentClearingEntries.AsNoTracking()
+            .Where(e => e.CreatedAt < before
+                && (includeCod || e.Method != PaymentMethod.CashOnDelivery)
+                && (locationId == null || e.StockLocationId == locationId.Value)
+                && (e.Payment == null || (!e.Payment.IsVoided && (e.Payment.SaleId == null || (!e.Payment.Sale!.IsDeleted && e.Payment.Sale.Status != SaleStatus.Voided))))
+                && (e.Status == PaymentClearingStatus.Unsettled
+                    || (e.Status == PaymentClearingStatus.Settled
+                        && e.Payout != null
+                        && (e.Payout.BankMovement != null ? e.Payout.BankMovement.OccurredAt >= before : e.SettledAt >= before))))
+            .Select(e => (decimal?)e.GrossAmount)
+            .SumAsync(ct) ?? 0m;
+    }
 }

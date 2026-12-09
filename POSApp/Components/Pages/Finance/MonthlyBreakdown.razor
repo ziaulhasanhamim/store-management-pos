@@ -32,7 +32,14 @@
                 <tr><th scope="row">Net sales</th><td class="text-right">@Money(Data.TotalSales)</td></tr>
                 <tr><th scope="row">Cost of goods sold</th><td class="text-right">@Money(-(Data.TotalSales - Data.SalesProfit))</td></tr>
                 <tr><th scope="row">Sales profit</th><td class="text-right font-semibold">@Money(Data.SalesProfit)</td></tr>
-
+                @if (ShowDelivery && Data.DeliveryIncome != 0)
+                {
+                    <tr><th scope="row">Delivery income</th><td class="text-right">@Money(Data.DeliveryIncome)</td></tr>
+                }
+                @if (ShowDelivery && Data.DeliveryFines != 0)
+                {
+                    <tr><th scope="row">Delivery return fines</th><td class="text-right">@Money(Data.DeliveryFines)</td></tr>
+                }
                 <tr><th scope="row">Expenses</th><td class="text-right">@Money(-Data.Expenses)</td></tr>
                 <tr><th scope="row">Payroll paid@(IsLocation ? " (all locations)" : "")</th><td class="text-right">@Money(-Data.Payroll)</td></tr>
                 <tr><th scope="row">Stock adjustments</th><td class="text-right">@Money(Data.StockVariance)</td></tr>
@@ -137,12 +144,24 @@
                     <tr><th scope="row">Bank / digital</th><td>@Money(Data.OpeningAssets.Bank)</td><td>@Money(Data.ClosingAssets.Bank)</td></tr>
                 }
                 <tr><th scope="row">Stock at cost</th><td>@Money(Data.OpeningAssets.Stock)</td><td>@Money(Data.ClosingAssets.Stock)</td></tr>
+                @if (ShowDelivery && (Data.OpeningAssets.InTransitStock != 0 || Data.ClosingAssets.InTransitStock != 0))
+                {
+                    <tr><th scope="row">Goods in transit (pending delivery)</th><td>@Money(Data.OpeningAssets.InTransitStock)</td><td>@Money(Data.ClosingAssets.InTransitStock)</td></tr>
+                }
+                @if (!IsLocation && (Data.OpeningAssets.AwaitingClearing != 0 || Data.ClosingAssets.AwaitingClearing != 0))
+                {
+                    <tr><th scope="row">@(ShowDelivery ? "Awaiting clearing (card / wallet / COD)" : "Awaiting clearing (card / wallet)")</th><td>@Money(Data.OpeningAssets.AwaitingClearing)</td><td>@Money(Data.ClosingAssets.AwaitingClearing)</td></tr>
+                }
             </tbody>
             <tbody>
                 <tr><th colspan="3" scope="rowgroup">Business-wide receivables &amp; liabilities</th></tr>
                 <tr><th scope="row">Customer receivables</th><td>@Money(Data.OpeningAssets.CustomerDue)</td><td>@Money(Data.ClosingAssets.CustomerDue)</td></tr>
                 <tr><th scope="row">Supplier payables</th><td>@Money(Data.OpeningAssets.SupplierDue)</td><td>@Money(Data.ClosingAssets.SupplierDue)</td></tr>
                 <tr><th scope="row">Loans outstanding</th><td>@Money(Data.OpeningAssets.Debt)</td><td>@Money(Data.ClosingAssets.Debt)</td></tr>
+                @if (ShowDelivery && (Data.OpeningAssets.PendingDeliveryAdvances != 0 || Data.ClosingAssets.PendingDeliveryAdvances != 0))
+                {
+                    <tr><th scope="row">Pending delivery advances</th><td>@Money(Data.OpeningAssets.PendingDeliveryAdvances)</td><td>@Money(Data.ClosingAssets.PendingDeliveryAdvances)</td></tr>
+                }
             </tbody>
             @if (!IsLocation)
             {
@@ -381,6 +400,7 @@
     [Parameter, EditorRequired] public MonthlyFinanceDetails Data { get; set; } = default!;
     [Parameter] public string ActiveTab { get; set; } = "profit";
     [Parameter, EditorRequired] public DateOnly ReturnDate { get; set; }
+    [Parameter] public bool ShowDelivery { get; set; } = true;
 
     private static readonly (string Slug, string Label)[] Tabs =
     [

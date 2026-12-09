@@ -178,7 +178,7 @@ public sealed class BalanceIntegrityService(IServiceScopeFactory scopes)
                 .Where(e => e.Status == PaymentClearingStatus.Unsettled && (e.Payment == null || (!e.Payment.IsVoided && (e.Payment.SaleId == null || (!e.Payment.Sale!.IsDeleted && e.Payment.Sale.Status != SaleStatus.Voided)))))
                 .Select(e => (decimal?)e.GrossAmount).SumAsync(ct) ?? 0;
             var unsettledPaymentsTotal = await db.Payments.AsNoTracking()
-                .Where(p => !p.IsVoided && (p.Method == PaymentMethod.Card || p.Method == PaymentMethod.MobileWallet)
+                .Where(p => !p.IsVoided && (p.Method == PaymentMethod.Card || p.Method == PaymentMethod.MobileWallet || p.Method == PaymentMethod.CashOnDelivery)
                     && (p.SaleId == null || (!p.Sale!.IsDeleted && p.Sale.Status != SaleStatus.Voided))
                     && !db.PaymentClearingEntries.Any(e => e.PaymentId == p.Id && e.Status == PaymentClearingStatus.Settled))
                 .Select(p => (decimal?)p.Amount).SumAsync(ct) ?? 0;

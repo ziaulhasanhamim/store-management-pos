@@ -116,7 +116,7 @@ public sealed partial class ReportService
         var lines = await sales.SelectMany(sale => sale.Items).Select(item => new
         {
             item.SaleId,
-            SaleTotal = item.Sale!.TotalAmount,
+            SaleTotal = item.Sale!.TotalAmount - item.Sale.DeliveryCharge,
             item.Id,
             item.ProductId,
             item.ProductName,

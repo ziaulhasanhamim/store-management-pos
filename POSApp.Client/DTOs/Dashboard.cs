@@ -23,6 +23,9 @@ public sealed record DashboardData(
     public int TotalReceiptsCount { get; init; }
     public IReadOnlyList<StockAlertItem> StockAlerts { get; init; } = [];
     public int StockAlertsCount { get; init; }
+    public decimal CodAwaitingClearing { get; init; }
+    public int PendingDeliveryCount { get; init; }
+    public decimal TotalAwaitingClearing { get; init; }
 }
 
 public sealed record RecentSaleRow(

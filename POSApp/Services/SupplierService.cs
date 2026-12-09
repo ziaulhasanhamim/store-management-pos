@@ -82,7 +82,7 @@ public sealed class SupplierService(IServiceScopeFactory scopes, IConfiguration?
         {
             Validator.ValidateObject(input, new ValidationContext(input), true);
             StoreAccess.Money(input.Amount, "Payment");
-            if (input.RequestId == Guid.Empty || input.Amount <= 0 || !Enum.IsDefined(input.Method))
+            if (input.RequestId == Guid.Empty || input.Amount <= 0 || !PaymentMethods.IsStandard(input.Method))
             {
                 throw new ValidationException("Enter a positive payment and a valid payment method.");
             }

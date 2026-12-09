@@ -2,6 +2,7 @@
 @inherits LayoutComponentBase
 @inject NavigationManager Navigation
 @inject IAuthorizationService Authorization
+@inject AppSettingsService AppSettings
 
 <div class="min-h-screen bg-slate-50 print:bg-white print:min-h-0 print:p-0 lg:pl-64 w-full max-w-full overflow-x-hidden">
     <!-- Mobile Drawer Peer Toggle -->
@@ -136,7 +137,11 @@
                             <NavLink href="/finance/bank">Bank & digital accounts</NavLink>
                         </AuthorizeView>
                         <AuthorizeView Policy="@AppPolicies.ManagePaymentClearing" Context="clearingAuth">
-                            <NavLink href="/finance/clearing">Card & wallet clearing</NavLink>
+                            <NavLink href="/finance/clearing">Card &amp; wallet clearing</NavLink>
+                            @if (OnlineDeliveryEnabled)
+                            {
+                                <NavLink href="/finance/cod-clearing">COD &amp; delivery clearing</NavLink>
+                            }
                         </AuthorizeView>
                         <AuthorizeView Policy="@AppPolicies.ManageDebtAndBanking" Context="debtAuth">
                             <NavLink href="/finance/debt">Loans & borrowings</NavLink>
@@ -159,6 +164,7 @@
                     <div class="sidebar-section-header">System</div>
                     <SidebarGroup Title="Administration" IconName="settings" Href="/administration" Prefix="/administration" AlternatePrefix="/users,/admin">
                         <NavLink href="/administration" Match="NavLinkMatch.All">Store setup & settings</NavLink>
+                        <NavLink href="/administration/settings">App customization</NavLink>
                         <NavLink href="/users">Users & permissions</NavLink>
                         <NavLink href="/admin/date-corrections">Transaction date corrections</NavLink>
                         <NavLink href="/administration/audit">Record change audit</NavLink>
@@ -255,12 +261,14 @@
     private Task<AuthenticationState>? AuthState { get; set; }
 
     private bool ShowFinanceMenu;
+    private bool OnlineDeliveryEnabled;
 
     protected override async Task OnParametersSetAsync()
     {
         if (AuthState is null)
         {
             ShowFinanceMenu = false;
+            OnlineDeliveryEnabled = false;
             return;
         }
 
@@ -268,6 +276,7 @@
         if (user.Identity?.IsAuthenticated != true)
         {
             ShowFinanceMenu = false;
+            OnlineDeliveryEnabled = false;
             return;
         }
 
@@ -275,6 +284,7 @@
             || (await Authorization.AuthorizeAsync(user, AppPolicies.ViewFinancialReports)).Succeeded
             || (await Authorization.AuthorizeAsync(user, AppPolicies.ManageDebtAndBanking)).Succeeded
             || (await Authorization.AuthorizeAsync(user, AppPolicies.ManagePaymentClearing)).Succeeded;
+        OnlineDeliveryEnabled = (await AppSettings.GetAsync()).OnlineDeliveryEnabled;
     }
 
     private string AreaClass(string area) => WorkspaceNavigation.Area(new Uri(Navigation.Uri).AbsolutePath) == area

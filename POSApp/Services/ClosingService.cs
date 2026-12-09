@@ -107,10 +107,13 @@ public class ClosingService(IServiceScopeFactory scopes, IConfiguration configur
                 opening += await CashDrawerService.CalculateLiveBalanceAsync(db, drawer, from, ct, configuration);
             }
 
-            var totals = await BuildAsync(db, normalized, kind, opening, null, ct, locationId);
+            var appSettings = await AppSettingsService.ReadAsync(db, configuration, ct);
+            var includeDelivery = appSettings.OnlineDeliveryEnabled;
+
+            var totals = await BuildAsync(db, normalized, kind, opening, null, ct, locationId, includeDelivery);
 
             var dayBreakdown = (kind == ClosingKind.Day && locationId == null)
-                ? await MonthlyFinanceBuilder.BuildLocationBreakdownAsync(db, from, through, ct, normalized, normalized)
+                ? await MonthlyFinanceBuilder.BuildLocationBreakdownAsync(db, from, through, ct, normalized, normalized, includeDelivery)
                 : totals.Monthly?.LocationBreakdown ?? [];
 
             return totals with
@@ -120,8 +123,8 @@ public class ClosingService(IServiceScopeFactory scopes, IConfiguration configur
                 AvailableLocations = availableLocations,
                 LocationBreakdown = dayBreakdown,
                 Locations = kind == ClosingKind.Day ? await LocationClosingsAsync(db, normalized, ct, locationId) : [],
-                Daily = kind == ClosingKind.Day ? await DailyFinanceBuilder.BuildAsync(db, configuration, normalized, ct, locationId) : null,
-                Monthly = kind == ClosingKind.Month ? await MonthlyFinanceBuilder.BuildAsync(db, configuration, totals, ct, locationId) : null,
+                Daily = kind == ClosingKind.Day ? await DailyFinanceBuilder.BuildAsync(db, configuration, normalized, ct, locationId, includeDelivery) : null,
+                Monthly = kind == ClosingKind.Month ? await MonthlyFinanceBuilder.BuildAsync(db, configuration, totals, ct, locationId, includeDelivery) : null,
                 DayOpened = true,
                 OpeningLocked = false,
                 IsWorkingDay = true
@@ -136,7 +139,7 @@ public class ClosingService(IServiceScopeFactory scopes, IConfiguration configur
     }
 
     private async Task<ClosingTotals> BuildAsync(
-        AppDbContext db, DateOnly start, ClosingKind kind, decimal openingCash, string? notes, CancellationToken ct, int? locationId = null)
+        AppDbContext db, DateOnly start, ClosingKind kind, decimal openingCash, string? notes, CancellationToken ct, int? locationId = null, bool includeDelivery = true)
     {
         var end = End(start, kind);
         var from = Utc(start);
@@ -162,7 +165,16 @@ public class ClosingService(IServiceScopeFactory scopes, IConfiguration configur
 
         var sales = db.Sales.Where(sale => !sale.IsDeleted && sale.Status == SaleStatus.Completed && sale.SoldAt >= from && sale.SoldAt < through
             && (locationId == null || sale.StockLocationId == locationId.Value));
-        var revenue = await sales.Select(sale => (decimal?)sale.TotalAmount).SumAsync(ct) ?? 0;
+        var saleTotals = await sales.Select(sale => new { sale.TotalAmount, sale.DeliveryCharge }).ToListAsync(ct);
+        var revenue = saleTotals.Sum(sale => Calculations.SaleRevenue.ProductAmount(sale.TotalAmount, sale.DeliveryCharge));
+        var deliveryIncome = includeDelivery ? saleTotals.Sum(sale => Calculations.SaleRevenue.DeliveryAmount(sale.DeliveryCharge)) : 0m;
+        var deliveryFines = includeDelivery
+            ? (await db.Sales.Where(sale => !sale.IsDeleted && sale.Status == SaleStatus.DeliveryReturned
+                    && sale.DeliveryReturnFine > 0
+                    && (sale.DeliveryReturnedAt ?? sale.SoldAt) >= from && (sale.DeliveryReturnedAt ?? sale.SoldAt) < through
+                    && (locationId == null || sale.StockLocationId == locationId.Value))
+                .Select(sale => (decimal?)sale.DeliveryReturnFine).SumAsync(ct) ?? 0m)
+            : 0m;
 
         var costs = await db.SaleItems.Where(item => !item.Sale!.IsDeleted && item.Sale.Status == SaleStatus.Completed
                 && item.Sale.SoldAt >= from && item.Sale.SoldAt < through
@@ -237,6 +249,8 @@ public class ClosingService(IServiceScopeFactory scopes, IConfiguration configur
             PurchaseTotal = purchaseTotal,
             AdvancesPaid = advances,
             CashVariance = variance,
+            DeliveryIncome = deliveryIncome,
+            DeliveryFines = deliveryFines,
             StockVariance = (await db.InventoryMovements.Where(move => (move.StockTakeItemId != null || move.StockAdjustmentItemId != null || move.Type == InventoryMovementType.Adjustment)
                     && (move.StockAdjustmentItem == null || !move.StockAdjustmentItem.StockAdjustment!.IsVoided)
                     && (move.StockTakeItem == null || !move.StockTakeItem.StockTake!.IsVoided)

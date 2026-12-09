@@ -1,7 +1,8 @@
 @page "/reports"
 @attribute [Authorize(Policy = AppPolicies.MakeSales)]
+@inject AppSettingsService AppSettings
 
-<PageTitle>Reports · @(Configuration["StoreName"] ?? "JAS International")</PageTitle>
+<PageTitle>Reports · @(Configuration["StoreName"] ?? "RetailPOS")</PageTitle>
 <div class="page-heading">
     <div>
         <p class="eyebrow">Business intelligence</p>
@@ -53,7 +54,11 @@
             <HubCard Href="/reports/statements/bank" Title="Bank & digital statements" Hint="Receipts, payouts and balances for any date range or year" IconName="history" Theme="purple" />
             <HubCard Href="/reports/expenses" Title="Expense analysis & comparison" Hint="Monitor spending across store locations, category distribution and card processing fees" IconName="wallet" Theme="rose" />
             <AuthorizeView Policy="@AppPolicies.ManagePaymentClearing" Context="clearingReportAuth">
-                <HubCard Href="/finance/clearing" Title="Card & wallet clearing" Hint="Awaiting card/wallet settlements, provider payouts, and fee reconciliations" IconName="wallet" Theme="indigo" />
+                <HubCard Href="/finance/clearing" Title="Card &amp; wallet clearing" Hint="Awaiting card/wallet settlements, payouts &amp; processing fee analytics" IconName="wallet" Theme="indigo" />
+                @if (OnlineDeliveryEnabled)
+                {
+                    <HubCard Href="/finance/cod-clearing" Title="COD &amp; delivery clearing" Hint="Pending deliveries, COD payouts, return fines &amp; delivery margin" IconName="wallet" Theme="amber" />
+                }
             </AuthorizeView>
             <HubCard Href="/reports/sales-timing" Title="Sales timing" Hint="Compare sales and returns by weekday and hour" IconName="history" Theme="blue" />
             <HubCard Href="/reports/outstanding-accounts" Title="Outstanding accounts" Hint="Prioritize customer collections and supplier payments" IconName="users" Theme="amber" />
@@ -67,3 +72,15 @@
         </div>
     </section>
 </AuthorizeView>
+
+@code {
+    [CascadingParameter]
+    private HttpContext HttpContext { get; set; } = default!;
+
+    private bool OnlineDeliveryEnabled;
+
+    protected override async Task OnInitializedAsync()
+    {
+        OnlineDeliveryEnabled = (await AppSettings.GetAsync(HttpContext.RequestAborted)).OnlineDeliveryEnabled;
+    }
+}

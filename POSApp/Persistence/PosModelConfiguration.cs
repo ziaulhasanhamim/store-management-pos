@@ -152,6 +152,9 @@ internal static class PosModelConfiguration
         builder.Entity<Sale>(entity =>
         {
             entity.Property(x => x.ReceiptNumber).HasMaxLength(64);
+            entity.Property(x => x.DeliveryCourier).HasMaxLength(100);
+            entity.Property(x => x.TrackingNumber).HasMaxLength(100);
+            entity.Property(x => x.DeliveryReturnNotes).HasMaxLength(500);
             entity.HasIndex(x => x.ReceiptNumber).IsUnique();
             entity.HasIndex(x => x.SoldAt);
             entity.HasIndex(x => new { x.StockLocationId, x.SoldAt });
@@ -235,6 +238,17 @@ internal static class PosModelConfiguration
             entity.HasOne(d => d.MarkedBy)
                 .WithMany()
                 .HasForeignKey(d => d.MarkedById)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        builder.Entity<AppSetting>(entity =>
+        {
+            entity.Property(e => e.Key).HasMaxLength(100).IsRequired();
+            entity.Property(e => e.Value).HasMaxLength(2000).IsRequired();
+            entity.HasIndex(e => e.Key).IsUnique();
+            entity.HasOne(e => e.UpdatedByUser)
+                .WithMany()
+                .HasForeignKey(e => e.UpdatedByUserId)
                 .OnDelete(DeleteBehavior.Restrict);
         });
 

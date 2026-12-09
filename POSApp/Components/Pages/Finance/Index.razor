@@ -1,7 +1,8 @@
 @page "/finance"
 @attribute [Authorize(Policy = AppPolicies.MakeSales)]
+@inject AppSettingsService AppSettings
 
-<PageTitle>Finance · @(Configuration["StoreName"] ?? "RetailPOS")</PageTitle>
+<PageTitle>Finance · @(Configuration["StoreName"] ?? "JAS International")</PageTitle>
 <div class="page-heading">
     <div>
         <p class="eyebrow">Business operations</p>
@@ -19,7 +20,26 @@
         <HubCard Href="/cash-drawer" Title="Location cash drawers" Hint="Open, count, reconcile and move cash" IconName="wallet" />
     </AuthorizeView>
     <HubCard Href="/finance/people" Title="People & payroll" Hint="Customers, employees and salary payments" IconName="users" />
+    <AuthorizeView Policy="@AppPolicies.ManagePaymentClearing">
+        <HubCard Href="/finance/clearing" Title="Card &amp; wallet clearing" Hint="Reconcile card terminals and mobile wallet payouts" IconName="wallet" />
+        @if (OnlineDeliveryEnabled)
+        {
+            <HubCard Href="/finance/cod-clearing" Title="COD &amp; delivery clearing" Hint="Track pending deliveries, confirm delivery, returns (RTO) and COD payouts" IconName="wallet" />
+        }
+    </AuthorizeView>
     <AuthorizeView Policy="@AppPolicies.ManageDebtAndBanking">
         <HubCard Href="/finance/accounts" Title="Balances & accounts" Hint="Bank funds, loans and opening balances" IconName="wallet" />
     </AuthorizeView>
 </div>
+
+@code {
+    [CascadingParameter]
+    private HttpContext HttpContext { get; set; } = default!;
+
+    private bool OnlineDeliveryEnabled;
+
+    protected override async Task OnInitializedAsync()
+    {
+        OnlineDeliveryEnabled = (await AppSettings.GetAsync(HttpContext.RequestAborted)).OnlineDeliveryEnabled;
+    }
+}

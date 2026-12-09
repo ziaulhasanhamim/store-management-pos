@@ -12,7 +12,13 @@ public sealed record ReceivingEditorState(Guid RequestId, int SupplierId, int Lo
 public sealed record ReceivingEditorLine(ItemRow Product, decimal Quantity, decimal Cost, bool QuantityValid, bool CostValid);
 public sealed record SalesEditorState(Guid RequestId, long Revision, int LocationId, int? CustomerId,
     DateOnly? WorkingDate, decimal Discount, bool DiscountValid, string? Notes,
-    PaymentInput[] Payments, SalesEditorLine[] Lines);
+    PaymentInput[] Payments, SalesEditorLine[] Lines)
+{
+    public bool RequiresDelivery { get; init; }
+    public decimal DeliveryCharge { get; init; }
+    public string? DeliveryCourier { get; init; }
+    public string? TrackingNumber { get; init; }
+}
 public sealed record SalesEditorLine(SalesProduct Product, decimal Quantity, decimal Price, bool QuantityValid, bool PriceValid);
 public sealed record TransferEditorState(Guid RequestId, int SourceId, int DestinationId,
     DateOnly? WorkingDate, string Notes, TransferEditorLine[] Lines);

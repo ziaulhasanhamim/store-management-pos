@@ -18,7 +18,11 @@ public sealed class SalesService(IServiceScopeFactory scopes, IConfiguration? co
             .OrderBy(location => location.Name).Select(location => new Lookup(location.Id, location.Name)).ToArrayAsync(ct);
         var customers = await db.Customers.AsNoTracking().Where(customer => !customer.IsDeleted)
             .OrderBy(customer => customer.Name).Select(customer => new CustomerOption(customer.Id, customer.Name,
-                customer.Balance == null ? 0 : customer.Balance.CurrentBalance)).ToArrayAsync(ct);
+                customer.Balance == null ? 0 : customer.Balance.CurrentBalance)
+            {
+                Phone = customer.Phone,
+                Address = customer.Address
+            }).ToArrayAsync(ct);
         var drafts = await db.Sales.AsNoTracking().Where(sale => !sale.IsDeleted && sale.CashierId == actorId && sale.Status == SaleStatus.Draft)
             .OrderByDescending(sale => sale.Id).Take(30)
             .Select(sale => new { sale.ReceiptNumber, Customer = sale.Customer == null ? null : sale.Customer.Name, sale.TotalAmount })
@@ -31,6 +35,7 @@ public sealed class SalesService(IServiceScopeFactory scopes, IConfiguration? co
             .ToArrayAsync(ct);
 
         var isAdmin = await CashDrawerService.IsAdminAsync(db, actorId, ct);
+        var appSettings = await AppSettingsService.ReadAsync(db, configuration, ct);
         return new(locations, customers, drafts.Select(draft => new SalesDraftRow(
             Guid.ParseExact(draft.ReceiptNumber[4..], "N"), draft.ReceiptNumber, draft.Customer, draft.TotalAmount)).ToArray())
         {
@@ -39,7 +44,9 @@ public sealed class SalesService(IServiceScopeFactory scopes, IConfiguration? co
                 && db.Roles.Any(role => role.Id == membership.RoleId && (role.Name == AppRoles.Admin || role.Name == AppRoles.InventoryManager)), ct),
             CanBackdate = isAdmin,
             DefaultLocationId = userLocationId,
-            OpenLocationIds = openLocationIds
+            OpenLocationIds = openLocationIds,
+            OnlineDeliveryEnabled = appSettings.OnlineDeliveryEnabled,
+            DefaultDeliveryCharge = appSettings.OnlineDeliveryEnabled ? appSettings.DefaultDeliveryCharge : 0m
         };
     }
 
@@ -89,9 +96,9 @@ public sealed class SalesService(IServiceScopeFactory scopes, IConfiguration? co
     {
         return await StoreOperation.RunAsync<int>(async () =>
         {
-            if (string.IsNullOrWhiteSpace(input.Name) || input.Name.Trim().Length > 200 || input.Phone?.Length > 64)
+            if (string.IsNullOrWhiteSpace(input.Name) || input.Name.Trim().Length > 200 || input.Phone?.Trim().Length > 64 || input.Address?.Trim().Length > 500)
             {
-                throw new ValidationException("Enter a customer name (up to 200 characters) and a valid phone number.");
+                throw new ValidationException("Enter a customer name (up to 200 characters), a valid phone number, and an address up to 500 characters.");
             }
             StoreAccess.Money(input.OpeningBalance, "Opening balance", negative: true);
             await using var scope = scopes.CreateAsyncScope();
@@ -113,7 +120,8 @@ public sealed class SalesService(IServiceScopeFactory scopes, IConfiguration? co
                 {
                     Name = input.Name.Trim(),
                     NormalizedName = NameNormalization.Normalize(input.Name),
-                    Phone = input.Phone?.Trim(),
+                    Phone = string.IsNullOrWhiteSpace(input.Phone) ? null : input.Phone.Trim(),
+                    Address = string.IsNullOrWhiteSpace(input.Address) ? null : input.Address.Trim(),
                     CreatedByUserId = actorId
                 },
                 OpeningBalance = input.OpeningBalance,
@@ -158,9 +166,40 @@ public sealed class SalesService(IServiceScopeFactory scopes, IConfiguration? co
                     throw new ValidationException("The line total exceeds the supported amount.");
                 }
             }
+            var deliveryCourier = string.IsNullOrWhiteSpace(command.DeliveryCourier) ? null : command.DeliveryCourier.Trim();
+            var trackingNumber = string.IsNullOrWhiteSpace(command.TrackingNumber) ? null : command.TrackingNumber.Trim();
+            var hasCodInput = command.Method == PaymentMethod.CashOnDelivery
+                || (command.Payments?.Any(p => p.Method == PaymentMethod.CashOnDelivery) ?? false);
+            if (!command.RequiresDelivery)
+            {
+                if (command.DeliveryCharge != 0 || deliveryCourier is not null || trackingNumber is not null || hasCodInput)
+                {
+                    throw new ValidationException("Mark the sale as requiring delivery before setting delivery charge, courier, tracking, or Cash on Delivery.");
+                }
+            }
+            else
+            {
+                StoreAccess.Money(command.DeliveryCharge, "Delivery charge");
+                if (deliveryCourier?.Length > 100 || trackingNumber?.Length > 100)
+                {
+                    throw new ValidationException("Courier name and tracking number must each be up to 100 characters.");
+                }
+                if ((command.OriginalSaleId.HasValue || command.Lines.Any(line => line.Quantity < 0))
+                    && (command.RequiresDelivery || command.DeliveryCharge > 0 || hasCodInput))
+                {
+                    throw new ValidationException("Return sales cannot require delivery, include a delivery charge, or use Cash on Delivery.");
+                }
+            }
             await using var scope = scopes.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
             var actorId = await StoreAccess.RequireAsync(db, actor, AppRoles.SalesAssociate, ct);
+
+            var appSettings = await AppSettingsService.ReadAsync(db, configuration, ct);
+            if (!appSettings.OnlineDeliveryEnabled
+                && (command.RequiresDelivery || command.DeliveryCharge != 0 || deliveryCourier is not null || trackingNumber is not null || hasCodInput))
+            {
+                throw new ValidationException("Online delivery and COD is currently disabled in app settings.");
+            }
 
             await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
             var businessDate = await AccountingCalendar.SelectedAsync(db, actorId, configuration, ct);
@@ -170,7 +209,17 @@ public sealed class SalesService(IServiceScopeFactory scopes, IConfiguration? co
                 command.Discount, command.Payment, command.Method, command.Notes, command.Payments,
                 Complete = complete
             });
-            var hash = StoreOperation.Fingerprint(new { Payload = legacyHash, command.TransactionTime, command.OriginalSaleId });
+            var hasDeliveryDetails = command.RequiresDelivery || command.DeliveryCharge != 0 || deliveryCourier is not null || trackingNumber is not null;
+            var hash = StoreOperation.Fingerprint(new
+            {
+                Payload = legacyHash,
+                command.TransactionTime,
+                command.OriginalSaleId,
+                command.RequiresDelivery,
+                command.DeliveryCharge,
+                DeliveryCourier = deliveryCourier,
+                TrackingNumber = trackingNumber
+            });
             var number = $"SAL-{command.RequestId:N}";
             var sale = await db.Sales.Include(item => item.Items).Include(item => item.Payments).Include(item => item.DraftPayments)
                 .SingleOrDefaultAsync(item => item.ReceiptNumber == number, ct);
@@ -182,29 +231,39 @@ public sealed class SalesService(IServiceScopeFactory scopes, IConfiguration? co
             {
                 throw new UnauthorizedAccessException("This draft belongs to another user.");
             }
-            var matchesLegacy = sale?.RequestHash == legacyHash
+            var matchesLegacy = !hasDeliveryDetails
+                && sale?.RequestHash == legacyHash
                 && (!command.TransactionTime.HasValue || sale.SoldAt == command.TransactionTime.Value.ToUniversalTime())
                 && sale.OriginalSaleId == command.OriginalSaleId;
             if (sale is not null && (sale.RequestHash == hash || matchesLegacy))
             {
-                var previousPaid = sale.Payments.Sum(payment => payment.Amount);
+                var previousPaid = sale.Payments.Where(payment => !payment.IsVoided).Sum(payment => payment.Amount);
                 var invoice = await db.CustomerBalanceEntries.AsNoTracking()
                     .Where(entry => entry.SaleId == sale.Id && entry.Type == BalanceEntryType.Invoice)
                     .OrderBy(entry => entry.Id)
                     .Select(entry => (decimal?)(entry.BalanceAfter - entry.Amount)).FirstOrDefaultAsync(ct) ?? 0m;
+                var pendingCod = sale.Status == SaleStatus.PendingDelivery ? sale.PendingCodAmount : 0m;
                 var replayDue = sale.TotalAmount < 0 ? sale.TotalAmount - previousPaid
-                    : Math.Max(0m, sale.TotalAmount + Math.Max(0m, invoice) - previousPaid);
-                return new(sale.Id, sale.ReceiptNumber, sale.Status == SaleStatus.Completed,
-                    sale.TotalAmount, previousPaid, replayDue) { Revision = sale.Revision };
+                    : Math.Max(0m, sale.TotalAmount + Math.Max(0m, invoice) - previousPaid - pendingCod);
+                return new(sale.Id, sale.ReceiptNumber, sale.Status is SaleStatus.Completed or SaleStatus.PendingDelivery,
+                    sale.TotalAmount, previousPaid, replayDue)
+                {
+                    Revision = sale.Revision,
+                    PendingDelivery = sale.Status == SaleStatus.PendingDelivery
+                };
             }
-            if (sale?.Status == SaleStatus.Completed)
+            if (sale?.Status is SaleStatus.Completed or SaleStatus.PendingDelivery or SaleStatus.DeliveryReturned)
             {
                 if (sale.RequestHash is not null)
                 {
                     throw new ValidationException("This sale was already completed with different values. Start a new sale.");
                 }
-                var paid = sale.Payments.Sum(payment => payment.Amount);
-                return new(sale.Id, sale.ReceiptNumber, true, sale.TotalAmount, paid, sale.TotalAmount - paid);
+                var paid = sale.Payments.Where(payment => !payment.IsVoided).Sum(payment => payment.Amount);
+                var pendingCod = sale.Status == SaleStatus.PendingDelivery ? sale.PendingCodAmount : 0m;
+                return new(sale.Id, sale.ReceiptNumber, true, sale.TotalAmount, paid, Math.Max(0m, sale.TotalAmount - paid - pendingCod))
+                {
+                    PendingDelivery = sale.Status == SaleStatus.PendingDelivery
+                };
             }
             if (sale is not null && sale.Revision != command.Revision)
             {
@@ -220,9 +279,10 @@ public sealed class SalesService(IServiceScopeFactory scopes, IConfiguration? co
                     .FirstOrDefaultAsync(ct);
             }
 
+            var deliveryCharge = command.RequiresDelivery ? command.DeliveryCharge : 0m;
             var pricing = POSApp.Services.Calculations.SalePricingCalculator.Calculate(
                 command.Lines, command.Discount, command.Payments, command.Payment, command.Method,
-                allowChange: true, allowRefund: true, customerDue: customerDue);
+                allowChange: true, allowRefund: true, customerDue: customerDue, deliveryCharge: deliveryCharge);
             var subtotal = pricing.Subtotal;
             var unitDiscounts = pricing.UnitDiscounts;
             var discount = pricing.DiscountAmount;
@@ -233,9 +293,30 @@ public sealed class SalesService(IServiceScopeFactory scopes, IConfiguration? co
             var total = pricing.TotalAmount;
             var paymentPlan = pricing.PaymentPlan;
             var paidAmount = pricing.PaidAmount;
+            var codAmount = paymentPlan.Where(p => p.Method == PaymentMethod.CashOnDelivery).Sum(p => p.Amount);
+            if (codAmount > 0 || paymentPlan.Any(p => p.Method == PaymentMethod.CashOnDelivery))
+            {
+                if (!command.RequiresDelivery)
+                {
+                    throw new ValidationException("Cash on Delivery requires delivery to be enabled on the sale.");
+                }
+                if (total < 0)
+                {
+                    throw new ValidationException("Return sales cannot use Cash on Delivery.");
+                }
+                var payableTotal = Math.Max(0m, total + Math.Max(0m, customerDue));
+                if (codAmount > payableTotal)
+                {
+                    throw new ValidationException("Cash on Delivery amount cannot exceed the payable grand total.");
+                }
+            }
             if (complete && command.CustomerId is null && paidAmount != total)
             {
                 throw new ValidationException("Select a customer for due or partial payment.");
+            }
+            if (complete && codAmount > 0 && command.CustomerId is null)
+            {
+                throw new ValidationException("Select a customer with name, phone, and address for Cash on Delivery.");
             }
             AccountingCalendar.ValidateExpected(businessDate, command.WorkingDate);
             var effectiveAt = (command.TransactionTime?.ToUniversalTime()) ?? AccountingCalendar.At(businessDate, configuration);
@@ -249,10 +330,26 @@ public sealed class SalesService(IServiceScopeFactory scopes, IConfiguration? co
                 businessDate = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(effectiveAt, AccountingCalendar.Zone(configuration)).DateTime);
             }
             await AccountingCalendar.EnsureOpenAsync(db, businessDate, ct, locationId: command.LocationId);
-            if (!await db.StockLocations.AnyAsync(location => location.Id == command.LocationId && !location.IsDeleted && location.CanSell, ct)
-                || (command.CustomerId is not null && !await db.Customers.AnyAsync(customer => customer.Id == command.CustomerId.Value && !customer.IsDeleted, ct)))
+            if (!await db.StockLocations.AnyAsync(location => location.Id == command.LocationId && !location.IsDeleted && location.CanSell, ct))
             {
                 throw new ValidationException("Choose an active stock location and customer.");
+            }
+            if (command.CustomerId is not null)
+            {
+                var customerInfo = await db.Customers.AsNoTracking()
+                    .Where(customer => customer.Id == command.CustomerId.Value && !customer.IsDeleted)
+                    .Select(customer => new { customer.Name, customer.Phone, customer.Address })
+                    .SingleOrDefaultAsync(ct);
+                if (customerInfo is null)
+                {
+                    throw new ValidationException("Choose an active stock location and customer.");
+                }
+                if (complete && codAmount > 0 && (string.IsNullOrWhiteSpace(customerInfo.Name)
+                    || string.IsNullOrWhiteSpace(customerInfo.Phone)
+                    || string.IsNullOrWhiteSpace(customerInfo.Address)))
+                {
+                    throw new ValidationException("Cash on Delivery requires a customer with a name, phone number, and address.");
+                }
             }
             var ids = command.Lines.Select(line => line.ProductId).Distinct().ToArray();
             var products = await db.Products.Where(product => ids.Contains(product.Id) && !product.IsDeleted).ToDictionaryAsync(product => product.Id, ct);
@@ -279,6 +376,12 @@ public sealed class SalesService(IServiceScopeFactory scopes, IConfiguration? co
             sale.CustomerId = command.CustomerId;
             sale.OriginalSaleId = command.OriginalSaleId;
             sale.Subtotal = subtotal;
+            var isPendingDelivery = complete && command.RequiresDelivery;
+            sale.RequiresDelivery = command.RequiresDelivery;
+            sale.DeliveryCharge = deliveryCharge;
+            sale.DeliveryCourier = command.RequiresDelivery ? deliveryCourier : null;
+            sale.TrackingNumber = command.RequiresDelivery ? trackingNumber : null;
+            sale.PendingCodAmount = isPendingDelivery ? codAmount : 0m;
             sale.TotalAmount = total;
             sale.Notes = command.Notes?.Trim();
             sale.TenderedAmount = complete ? paymentPlan.Sum(payment => payment.Tendered) : 0;
@@ -302,7 +405,9 @@ public sealed class SalesService(IServiceScopeFactory scopes, IConfiguration? co
             sale.UpdatedAt = now;
             sale.UpdatedByUserId = actorId;
             sale.SoldAt = effectiveAt;
-            sale.Status = complete ? SaleStatus.Completed : SaleStatus.Draft;
+            sale.Status = !complete
+                ? SaleStatus.Draft
+                : (command.RequiresDelivery ? SaleStatus.PendingDelivery : SaleStatus.Completed);
             foreach (var lineIndex in Enumerable.Range(0, command.Lines.Length).OrderBy(index => command.Lines[index].Quantity > 0))
             {
                 var line = command.Lines[lineIndex];
@@ -365,7 +470,7 @@ public sealed class SalesService(IServiceScopeFactory scopes, IConfiguration? co
             if (complete)
             {
                 CustomerBalance? balance = null;
-                if (command.CustomerId is not null)
+                if (!isPendingDelivery && command.CustomerId is not null)
                 {
                     var customerId = command.CustomerId.Value;
                     balance = await db.CustomerBalances.SingleOrDefaultAsync(item => item.CustomerId == customerId, ct);
@@ -400,6 +505,11 @@ public sealed class SalesService(IServiceScopeFactory scopes, IConfiguration? co
                 for (var paymentIndex = 0; paymentIndex < paymentPlan.Length; paymentIndex++)
                 {
                     var allocation = paymentPlan[paymentIndex];
+                    // Pending delivery keeps CashOnDelivery in PendingCodAmount until courier delivery succeeds.
+                    if (isPendingDelivery && allocation.Method == PaymentMethod.CashOnDelivery)
+                    {
+                        continue;
+                    }
                     var payment = new Payment
                     {
                         Sale = sale,
@@ -434,8 +544,13 @@ public sealed class SalesService(IServiceScopeFactory scopes, IConfiguration? co
             }
             await db.SaveChangesAsync(ct);
             await transaction.CommitAsync(ct);
+            var collectedPaid = complete ? (isPendingDelivery ? paidAmount - codAmount : paidAmount) : 0m;
             var due = complete ? (total < 0 ? total - paidAmount : Math.Max(0m, (total + Math.Max(0m, customerDue)) - paidAmount)) : (total + Math.Max(0m, customerDue));
-            return new(sale.Id, number, complete, total, complete ? paidAmount : 0, due) { Revision = sale.Revision };
+            return new(sale.Id, number, complete, total, collectedPaid, due)
+            {
+                Revision = sale.Revision,
+                PendingDelivery = isPendingDelivery
+            };
         }, ct);
     }
 
@@ -461,6 +576,10 @@ public sealed class SalesService(IServiceScopeFactory scopes, IConfiguration? co
         {
             Revision = sale.Revision,
             OriginalSaleId = sale.OriginalSaleId,
+            RequiresDelivery = sale.RequiresDelivery,
+            DeliveryCharge = sale.DeliveryCharge,
+            DeliveryCourier = sale.DeliveryCourier,
+            TrackingNumber = sale.TrackingNumber,
             Payments = sale.DraftPayments.Count > 0
                 ? sale.DraftPayments.OrderBy(payment => payment.Id).Select(payment => new PaymentInput(payment.Method, payment.Amount)).ToArray()
                 : sale.DraftPaymentAmount > 0 ? [new(sale.DraftPaymentMethod, sale.DraftPaymentAmount)] : []
@@ -536,7 +655,7 @@ public sealed class SalesService(IServiceScopeFactory scopes, IConfiguration? co
             .Include(item => item.Customer).ThenInclude(customer => customer!.Balance)
             .Include(item => item.StockLocation)
             .Include(item => item.Cashier)
-            .SingleOrDefaultAsync(item => item.Id == id && (item.Status == SaleStatus.Completed || item.Status == SaleStatus.Voided || item.IsDeleted) && (canViewOthers || item.CashierId == actorId), ct);
+            .SingleOrDefaultAsync(item => item.Id == id && (item.Status == SaleStatus.Completed || item.Status == SaleStatus.PendingDelivery || item.Status == SaleStatus.DeliveryReturned || item.Status == SaleStatus.Voided || item.IsDeleted) && (canViewOthers || item.CashierId == actorId), ct);
 
         if (sale is null)
         {
@@ -560,9 +679,11 @@ public sealed class SalesService(IServiceScopeFactory scopes, IConfiguration? co
                 .Select(entry => new { entry.BalanceAfter, entry.Amount })
                 .FirstOrDefaultAsync(ct);
 
-        var paidTotal = sale.Payments.Sum(payment => payment.Amount);
+        var paidTotal = sale.Payments.Where(payment => !payment.IsVoided).Sum(payment => payment.Amount);
         var currentCustomerBalance = sale.Customer?.Balance?.CurrentBalance ?? 0m;
-        var unpaidThisSale = Math.Max(0m, sale.TotalAmount - paidTotal);
+        var unpaidThisSale = (sale.Status is SaleStatus.PendingDelivery or SaleStatus.DeliveryReturned or SaleStatus.Voided)
+            ? 0m
+            : Math.Max(0m, sale.TotalAmount - paidTotal);
         var previousDue = invoiceEntry is not null
             ? Math.Max(0m, invoiceEntry.BalanceAfter - invoiceEntry.Amount)
             : Math.Max(0m, currentCustomerBalance - unpaidThisSale);
@@ -570,7 +691,7 @@ public sealed class SalesService(IServiceScopeFactory scopes, IConfiguration? co
         var isAdmin = await CashDrawerService.IsAdminAsync(db, actorId, ct);
         var activeDate = await AccountingCalendar.SelectedAsync(db, actorId, configuration, ct);
         var saleDate = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(sale.SoldAt, AccountingCalendar.Zone(configuration)).DateTime);
-        var canVoid = !sale.IsDeleted && sale.Status != SaleStatus.Voided && isAdmin;
+        var canVoid = !sale.IsDeleted && sale.Status != SaleStatus.Voided && sale.Status != SaleStatus.DeliveryReturned && isAdmin;
 
         return new(sale.Id, sale.ReceiptNumber, sale.SoldAt, sale.Customer?.Name,
             sale.StockLocation!.Name, sale.Cashier!.UserName!,
@@ -585,7 +706,7 @@ public sealed class SalesService(IServiceScopeFactory scopes, IConfiguration? co
             sale.Subtotal, sale.DiscountAmount,
             sale.TotalAmount, paidTotal, sale.TenderedAmount, sale.Notes)
         {
-            Payments = sale.Payments.OrderBy(payment => payment.Id).Select(payment =>
+            Payments = sale.Payments.Where(payment => !payment.IsVoided).OrderBy(payment => payment.Id).Select(payment =>
                 new PaymentDetail(payment.Method, payment.Amount, payment.TenderedAmount == 0 ? payment.Amount : payment.TenderedAmount)).ToArray(),
             IsVoided = sale.Status == SaleStatus.Voided || sale.IsDeleted,
             VoidedAt = sale.DeletedAt,
@@ -594,7 +715,20 @@ public sealed class SalesService(IServiceScopeFactory scopes, IConfiguration? co
             PreviousDue = previousDue,
             CanVoid = canVoid,
             CashierId = sale.CashierId,
-            Revision = (sale.UpdatedAt ?? sale.CreatedAt).ToString("O", System.Globalization.CultureInfo.InvariantCulture)
+            Revision = (sale.UpdatedAt ?? sale.CreatedAt).ToString("O", System.Globalization.CultureInfo.InvariantCulture),
+            RequiresDelivery = sale.RequiresDelivery,
+            DeliveryCharge = sale.DeliveryCharge,
+            DeliveryCourier = sale.DeliveryCourier,
+            TrackingNumber = sale.TrackingNumber,
+            IsPendingDelivery = sale.Status == SaleStatus.PendingDelivery,
+            IsDeliveryReturned = sale.Status == SaleStatus.DeliveryReturned,
+            PendingCodAmount = sale.PendingCodAmount,
+            DeliveryReturnFine = sale.DeliveryReturnFine,
+            DeliveryReturnCourierCost = sale.DeliveryReturnCourierCost,
+            DeliveryReturnRefund = sale.DeliveryReturnRefund,
+            DeliveredAt = sale.DeliveredAt,
+            DeliveryReturnedAt = sale.DeliveryReturnedAt,
+            DeliveryReturnNotes = sale.DeliveryReturnNotes
         };
     }
 }

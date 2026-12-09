@@ -89,7 +89,7 @@ public sealed partial class MoneyEntryService
             foreach (var row in input.Rows)
             {
                 StoreAccess.Money(row.Amount, "Amount");
-                if (row.Amount <= 0 || !Enum.IsDefined(row.Method) || row.Notes?.Length > 2000 || row.Receipt?.Length > 200)
+                if (row.Amount <= 0 || !PaymentMethods.IsStandard(row.Method) || row.Notes?.Length > 2000 || row.Receipt?.Length > 200)
                 {
                     throw new ValidationException("Enter a positive amount, valid payment method and notes up to 2,000 characters.");
                 }

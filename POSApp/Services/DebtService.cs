@@ -160,7 +160,7 @@ public sealed class DebtService(IServiceScopeFactory scopes, IConfiguration conf
         {
             StoreAccess.Money(input.Amount, "Amount");
             var notes = input.Notes?.Trim() ?? "";
-            if (input.RequestId == Guid.Empty || input.Amount <= 0 || !Enum.IsDefined(input.Method)
+            if (input.RequestId == Guid.Empty || input.Amount <= 0 || !PaymentMethods.IsStandard(input.Method)
                 || input.Kind is not (DebtEntryKind.Borrowing or DebtEntryKind.Repayment) || notes.Length > 2000
                 || input.Method == PaymentMethod.Cash && input.CashLocationId is null)
             {

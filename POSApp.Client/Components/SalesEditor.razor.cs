@@ -12,7 +12,13 @@ public partial class SalesEditor
     private LocalDraft<SalesEditorState>? Recovery;
     private SalesEditorState DraftState => new(RequestId, SaleRevision, LocationId, CustomerId, Options.WorkingDate,
         Discount, DiscountValid, Notes, Payments.ToArray(), Lines.Select(line => new SalesEditorLine(
-            line.Product, line.Quantity, line.Price, line.QuantityValid, line.PriceValid)).ToArray());
+            line.Product, line.Quantity, line.Price, line.QuantityValid, line.PriceValid)).ToArray())
+    {
+        RequiresDelivery = RequiresDelivery,
+        DeliveryCharge = DeliveryCharge,
+        DeliveryCourier = DeliveryCourier,
+        TrackingNumber = TrackingNumber
+    };
 
     private void RestoreDraft(SalesEditorState draft)
     {
@@ -39,8 +45,16 @@ public partial class SalesEditor
         Discount = draft.Discount;
         DiscountValid = draft.DiscountValid;
         DiscountRevision++;
+        RequiresDelivery = Options.OnlineDeliveryEnabled && draft.RequiresDelivery;
+        DeliveryCharge = RequiresDelivery ? draft.DeliveryCharge : 0m;
+        DeliveryCourier = RequiresDelivery ? draft.DeliveryCourier : null;
+        TrackingNumber = RequiresDelivery ? draft.TrackingNumber : null;
+        DeliveryValid = true;
+        DeliveryRevision++;
         Notes = draft.Notes;
-        Payments = draft.Payments;
+        Payments = Options.OnlineDeliveryEnabled
+            ? draft.Payments
+            : draft.Payments.Where(p => p.Method != PaymentMethod.CashOnDelivery).ToArray();
         Lines.Clear();
         Lines.AddRange(draft.Lines.Select(line => new CartLine
         {
@@ -70,6 +84,12 @@ public partial class SalesEditor
     private string? Notes;
     private decimal Discount;
     private int DiscountRevision;
+    private bool RequiresDelivery;
+    private decimal DeliveryCharge;
+    private bool DeliveryValid = true;
+    private int DeliveryRevision;
+    private string? DeliveryCourier;
+    private string? TrackingNumber;
     private IReadOnlyList<PaymentInput> Payments = [];
     private bool ReturnMode;
     private int? OriginalSaleId;
@@ -89,6 +109,7 @@ public partial class SalesEditor
     private bool DiscountValid = true;
     private string CustomerName = "";
     private string? CustomerPhone;
+    private string? CustomerAddress;
     private decimal CustomerOpening;
     private bool IsBackdating;
     private DateTime? CustomTransactionTime;
@@ -107,15 +128,26 @@ public partial class SalesEditor
     private decimal GrandTotal => Total + CustomerPreviousDue;
     private decimal PayableTotal => Total < 0 ? Math.Abs(Total) : Math.Max(0m, Total + Math.Max(0m, CustomerPreviousDue));
     private decimal Subtotal => Lines.Sum(line => line.Total);
-    private decimal Total => decimal.Round(Subtotal - Discount, 2, MidpointRounding.AwayFromZero);
+    private decimal EffectiveDeliveryCharge => RequiresDelivery && !ReturnMode && (Subtotal - Discount) >= 0 ? DeliveryCharge : 0m;
+    private decimal Total => decimal.Round(Subtotal - Discount + EffectiveDeliveryCharge, 2, MidpointRounding.AwayFromZero);
     private decimal DiscountLimit => Lines.Where(line => line.Quantity > 0).Sum(line => line.Total);
     private decimal Confirmed => Payments.Sum(payment => payment.Amount);
+    private decimal CodConfirmed => Payments.Where(payment => payment.Method == PaymentMethod.CashOnDelivery).Sum(payment => payment.Amount);
+    private bool HasCodPayment => Payments.Any(payment => payment.Method == PaymentMethod.CashOnDelivery);
+    private bool CodAmountExceedsTotal => CodConfirmed > PayableTotal;
+    private bool CodCustomerMissingDetails => HasCodPayment && (SelectedCustomer is null
+        || string.IsNullOrWhiteSpace(SelectedCustomer.Name)
+        || string.IsNullOrWhiteSpace(SelectedCustomer.Phone)
+        || string.IsNullOrWhiteSpace(SelectedCustomer.Address));
+    private bool DeliveryReturnInvalid => RequiresDelivery && (ReturnMode || Lines.Any(line => line.Quantity < 0) || (Subtotal - Discount) < 0)
+        && (DeliveryCharge > 0 || HasCodPayment);
     private bool PaymentsValid => Payments.Count == 0 || (Total != 0
         && Payments.All(payment => Math.Sign(payment.Amount) == Math.Sign(Total))
         && Payments.Take(Payments.Count - 1).Sum(payment => Math.Abs(payment.Amount)) < PayableTotal
-        && (Math.Abs(Confirmed) <= PayableTotal || (Total > 0 && Payments[^1].Method == PaymentMethod.Cash)));
+        && (Math.Abs(Confirmed) <= PayableTotal || (Total > 0 && Payments[^1].Method == PaymentMethod.Cash))
+        && (!HasCodPayment || (RequiresDelivery && Total > 0 && !CodAmountExceedsTotal)));
     private bool WalkInUnsettled => CustomerId is null && (Total >= 0 ? Confirmed < Total : Confirmed != Total);
-    private bool Invalid => Searching || LocationId == 0 || Lines.Count == 0 || !DiscountValid || !PaymentsValid
+    private bool Invalid => Searching || LocationId == 0 || Lines.Count == 0 || !DiscountValid || !DeliveryValid || !PaymentsValid
         || Math.Abs(Subtotal) > 9999999999999999.99m || Discount > DiscountLimit
         || Lines.Any(line => !line.QuantityValid || !line.PriceValid || !line.AmountValid);
 
@@ -190,7 +222,8 @@ public partial class SalesEditor
         {
             await SaveAsync(false);
         }
-        else if ((args.Key == "F9" || ((args.CtrlKey || args.MetaKey) && args.Key == "Enter")) && !Invalid && !WalkInUnsettled)
+        else if ((args.Key == "F9" || ((args.CtrlKey || args.MetaKey) && args.Key == "Enter"))
+            && !Invalid && !WalkInUnsettled && !CodCustomerMissingDetails && !CodAmountExceedsTotal && !DeliveryReturnInvalid)
         {
             await SaveAsync(true);
         }
@@ -457,7 +490,11 @@ public partial class SalesEditor
                 WorkingDate = Options.WorkingDate,
                 Payments = Payments.ToArray(),
                 OriginalSaleId = OriginalSaleId,
-                TransactionTime = transactionTime
+                TransactionTime = transactionTime,
+                RequiresDelivery = Options.OnlineDeliveryEnabled && RequiresDelivery && !ReturnMode && (Subtotal - Discount) >= 0,
+                DeliveryCharge = Options.OnlineDeliveryEnabled ? EffectiveDeliveryCharge : 0m,
+                DeliveryCourier = Options.OnlineDeliveryEnabled && RequiresDelivery ? DeliveryCourier?.Trim() : null,
+                TrackingNumber = Options.OnlineDeliveryEnabled && RequiresDelivery ? TrackingNumber?.Trim() : null
             };
             var result = await Sales.SaveAsync(command, complete);
             SaleRevision = result.Revision;
@@ -519,7 +556,16 @@ public partial class SalesEditor
                 Price = line.UnitPrice
             }));
             Discount = draft.Discount;
-            Payments = draft.Payments ?? (draft.Payment > 0 ? [new PaymentInput(draft.Method, draft.Payment)] : []);
+            RequiresDelivery = Options.OnlineDeliveryEnabled && draft.RequiresDelivery;
+            DeliveryCharge = RequiresDelivery ? draft.DeliveryCharge : 0m;
+            DeliveryCourier = RequiresDelivery ? draft.DeliveryCourier : null;
+            TrackingNumber = RequiresDelivery ? draft.TrackingNumber : null;
+            DeliveryValid = true;
+            DeliveryRevision++;
+            var resumedPayments = draft.Payments ?? (draft.Payment > 0 ? [new PaymentInput(draft.Method, draft.Payment)] : []);
+            Payments = Options.OnlineDeliveryEnabled
+                ? resumedPayments
+                : resumedPayments.Where(p => p.Method != PaymentMethod.CashOnDelivery).ToArray();
             Notes = draft.Notes;
             Notice = "Draft resumed.";
             Error = null;
@@ -567,6 +613,12 @@ public partial class SalesEditor
         ReturnReceiptError = null;
         CustomerId = null;
         Discount = 0;
+        RequiresDelivery = false;
+        DeliveryCharge = 0;
+        DeliveryValid = true;
+        DeliveryRevision++;
+        DeliveryCourier = null;
+        TrackingNumber = null;
         Payments = [];
         DiscountValid = true;
         Notes = null;
@@ -686,6 +738,33 @@ public partial class SalesEditor
         }
     }
 
+    private void OnRequiresDeliveryChanged(ChangeEventArgs args)
+    {
+        var enabled = args.Value is bool b && b;
+        RequiresDelivery = enabled;
+        if (enabled)
+        {
+            if (DeliveryCharge == 0 && Options.DefaultDeliveryCharge > 0)
+            {
+                DeliveryCharge = Options.DefaultDeliveryCharge;
+            }
+            DeliveryValid = true;
+            DeliveryRevision++;
+        }
+        else
+        {
+            DeliveryCharge = 0;
+            DeliveryCourier = null;
+            TrackingNumber = null;
+            DeliveryValid = true;
+            DeliveryRevision++;
+            if (Payments.Any(p => p.Method == PaymentMethod.CashOnDelivery))
+            {
+                Payments = Payments.Where(p => p.Method != PaymentMethod.CashOnDelivery).ToArray();
+            }
+        }
+    }
+
     private void OpenCustomer()
     {
         CustomerError = null;
@@ -697,11 +776,15 @@ public partial class SalesEditor
         Busy = true;
         try
         {
-            CustomerId = await Sales.AddCustomerAsync(new CustomerInput(CustomerName, CustomerPhone, CustomerOpening));
+            CustomerId = await Sales.AddCustomerAsync(new CustomerInput(CustomerName, CustomerPhone, CustomerOpening)
+            {
+                Address = CustomerAddress
+            });
             Options = await Sales.OptionsAsync();
             CustomerDialog = false;
             CustomerName = "";
             CustomerPhone = null;
+            CustomerAddress = null;
             CustomerOpening = 0;
         }
         catch (Exception exception)

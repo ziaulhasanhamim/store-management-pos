@@ -96,6 +96,8 @@ public sealed partial class ReportService(IServiceScopeFactory scopes, IConfigur
                             || (sale.Cashier != null && sale.Cashier.UserName != null && sale.Cashier.UserName.ToLower().Contains(termLower))
                             || (sale.StockLocation != null && sale.StockLocation.NormalizedName.Contains(termUpper))
                             || (sale.Notes != null && sale.Notes.ToLower().Contains(termLower))
+                            || (sale.DeliveryCourier != null && sale.DeliveryCourier.ToLower().Contains(termLower))
+                            || (sale.TrackingNumber != null && sale.TrackingNumber.ToLower().Contains(termLower))
                             || sale.Payments.Any(p => !p.IsVoided && (methods.Contains(p.Method)
                                 || (p.Reference != null && p.Reference.ToLower().Contains(termLower))))
                             || sale.Items.Any(i => i.ProductId == numericId
@@ -113,7 +115,8 @@ public sealed partial class ReportService(IServiceScopeFactory scopes, IConfigur
                     Number = sale.ReceiptNumber,
                     Party = sale.Customer == null ? "Walk-in" : sale.Customer.Name,
                     At = sale.SoldAt,
-                    Total = sale.TotalAmount,
+                    Total = sale.TotalAmount - sale.DeliveryCharge,
+                    DeliveryCharge = sale.DeliveryCharge,
                     Paid = sale.Payments.Select(payment => (decimal?)payment.Amount).Sum() ?? 0,
                     Cost = canViewCosts ? sale.Items.Select(item => (decimal?)Math.Round(item.UnitCost * item.Quantity, 2)).Sum() ?? 0 : 0
                 });
@@ -172,12 +175,14 @@ public sealed partial class ReportService(IServiceScopeFactory scopes, IConfigur
                 {
                     Count = g.Count(),
                     Total = g.Sum(row => (decimal?)row.Total) ?? 0m,
+                    Delivery = g.Sum(row => (decimal?)row.DeliveryCharge) ?? 0m,
                     Paid = g.Sum(row => (decimal?)row.Paid) ?? 0m
                 })
                 .FirstOrDefaultAsync(ct);
 
             var count = summary?.Count ?? 0;
             var total = summary?.Total ?? 0m;
+            var deliveryTotal = summary?.Delivery ?? 0m;
             var paid = summary?.Paid ?? 0m;
             var current = Math.Clamp(page, 1, Math.Max(1, (count + limit - 1) / limit));
             var ordered = order switch
@@ -189,8 +194,8 @@ public sealed partial class ReportService(IServiceScopeFactory scopes, IConfigur
                 "party-desc" => rows.OrderByDescending(row => row.Party),
                 "total" => rows.OrderBy(row => row.Total),
                 "total-desc" => rows.OrderByDescending(row => row.Total),
-                "due" => rows.OrderBy(row => row.Total - row.Paid),
-                "due-desc" => rows.OrderByDescending(row => row.Total - row.Paid),
+                "due" => rows.OrderBy(row => row.Total + row.DeliveryCharge - row.Paid),
+                "due-desc" => rows.OrderByDescending(row => row.Total + row.DeliveryCharge - row.Paid),
                 "paid" => rows.OrderBy(row => row.Paid),
                 "paid-desc" => rows.OrderByDescending(row => row.Paid),
                 "cost" => rows.OrderBy(row => row.Cost),
@@ -222,11 +227,13 @@ public sealed partial class ReportService(IServiceScopeFactory scopes, IConfigur
             return new(result.Select(row => new ReportRow(row.Id, row.Number, row.Party, row.At, row.Total, row.Paid)
             {
                 Cost = sales && canViewCosts ? details.GetValueOrDefault(row.Id, []).Sum(item => item.Cost ?? 0) : null,
+                DeliveryCharge = row.DeliveryCharge,
                 Items = details.GetValueOrDefault(row.Id, [])
             }).ToArray(), count, total, paid, range, current)
             {
                 CanViewCosts = canViewCosts,
                 Cost = cost,
+                DeliveryTotal = deliveryTotal,
                 Locations = locations,
                 Suppliers = suppliers,
                 Categories = categories
@@ -414,6 +421,7 @@ public sealed partial class ReportService(IServiceScopeFactory scopes, IConfigur
         public string Party { get; set; } = "";
         public DateTimeOffset At { get; set; }
         public decimal Total { get; set; }
+        public decimal DeliveryCharge { get; set; }
         public decimal Paid { get; set; }
         public decimal Cost { get; set; }
     }

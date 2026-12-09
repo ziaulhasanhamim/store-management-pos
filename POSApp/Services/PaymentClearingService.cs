@@ -11,7 +11,7 @@ namespace POSApp.Services;
 
 public sealed class PaymentClearingService(IServiceScopeFactory scopes, IConfiguration configuration)
 {
-    private static async Task<int> RequireClearingAccessAsync(AppDbContext db, ClaimsPrincipal actor, CancellationToken ct)
+    internal static async Task<int> RequireClearingAccessAsync(AppDbContext db, ClaimsPrincipal actor, CancellationToken ct)
     {
         if (await StoreAccess.HasPolicyAsync(db, actor, AppPolicies.ManagePaymentClearing, ct))
         {
@@ -78,6 +78,7 @@ public sealed class PaymentClearingService(IServiceScopeFactory scopes, IConfigu
 
         var query = db.PaymentClearingEntries.AsNoTracking()
             .Where(e => e.Status == PaymentClearingStatus.Unsettled
+                && (e.Method == PaymentMethod.Card || e.Method == PaymentMethod.MobileWallet)
                 && (locationId == null || e.StockLocationId == locationId.Value)
                 && (e.Payment == null || (!e.Payment.IsVoided && (e.Payment.SaleId == null || (!e.Payment.Sale!.IsDeleted && e.Payment.Sale.Status != SaleStatus.Voided)))));
 
@@ -110,10 +111,17 @@ public sealed class PaymentClearingService(IServiceScopeFactory scopes, IConfigu
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         await RequireClearingAccessAsync(db, actor, ct);
 
+        if (method is not (PaymentMethod.Card or PaymentMethod.MobileWallet))
+        {
+            return [];
+        }
+
         var today = AccountingCalendar.Today(configuration);
 
         return await db.PaymentClearingEntries.AsNoTracking()
             .Include(e => e.Payment)
+                .ThenInclude(p => p!.Sale)
+                    .ThenInclude(s => s!.Customer)
             .Include(e => e.StockLocation)
             .Where(e => e.Status == PaymentClearingStatus.Unsettled
                 && e.StockLocationId == locationId
@@ -131,7 +139,14 @@ public sealed class PaymentClearingService(IServiceScopeFactory scopes, IConfigu
                 e.StockLocation != null ? e.StockLocation.Name : "Store",
                 e.Method,
                 e.GrossAmount,
-                today.DayNumber - e.BusinessDate.DayNumber))
+                today.DayNumber - e.BusinessDate.DayNumber)
+            {
+                SaleNumber = e.Payment != null && e.Payment.Sale != null ? e.Payment.Sale.ReceiptNumber : null,
+                CustomerName = e.Payment != null && e.Payment.Sale != null && e.Payment.Sale.Customer != null ? e.Payment.Sale.Customer.Name : null,
+                RequiresDelivery = e.Payment != null && e.Payment.Sale != null && e.Payment.Sale.RequiresDelivery,
+                DeliveryCourier = e.Payment != null && e.Payment.Sale != null ? e.Payment.Sale.DeliveryCourier : null,
+                TrackingNumber = e.Payment != null && e.Payment.Sale != null ? e.Payment.Sale.TrackingNumber : null
+            })
             .ToListAsync(ct);
     }
 
@@ -139,169 +154,227 @@ public sealed class PaymentClearingService(IServiceScopeFactory scopes, IConfigu
     {
         return await StoreOperation.RunAsync<int>(async () =>
         {
-            if (input.StockLocationId <= 0)
+            if (input.Method is not (PaymentMethod.Card or PaymentMethod.MobileWallet))
             {
-                throw new ValidationException("Select a store location for the payout.");
+                throw new ValidationException("Card & wallet clearing only settles Card and Mobile Wallet payments. Use COD & Delivery Clearing for Cash on Delivery.");
             }
-            if (input.ClearingEntryIds.Count == 0)
-            {
-                throw new ValidationException("Select at least one transaction to clear.");
-            }
-            StoreAccess.Money(input.GrossAmount, "Gross amount");
-            StoreAccess.Money(input.NetAmount, "Net amount");
-            if (input.NetAmount <= 0 || input.GrossAmount <= 0)
-            {
-                throw new ValidationException("Gross and net amounts must be greater than zero.");
-            }
-            if (input.NetAmount > input.GrossAmount)
-            {
-                throw new ValidationException("Net amount received in bank cannot exceed gross cleared amount.");
-            }
-            var fee = input.GrossAmount - input.NetAmount;
-
             await using var scope = scopes.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
             var actorId = await StoreAccess.RequireAsync(db, actor, AppPolicies.ManagePaymentClearing, ct);
 
             await using var transaction = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, ct);
+            var payoutId = await SettleEntriesInTransactionAsync(db, configuration, actorId, input, isCod: false, ct);
+            await db.SaveChangesAsync(ct);
+            await transaction.CommitAsync(ct);
+            return payoutId;
+        }, ct);
+    }
 
-            var location = await db.StockLocations.FindAsync([input.StockLocationId], ct)
-                ?? throw new ValidationException("Store location not found.");
-
-            var workingDate = await AccountingCalendar.SelectedAsync(db, actorId, configuration, ct);
-            await AccountingCalendar.EnsureOpenAsync(db, workingDate, ct);
-
-            var entries = await db.PaymentClearingEntries
-                .Include(e => e.Payment)
-                    .ThenInclude(p => p!.Sale)
-                .Where(e => input.ClearingEntryIds.Contains(e.Id))
-                .ToListAsync(ct);
-
-            if (entries.Count != input.ClearingEntryIds.Count)
+    internal static async Task<ExpenseCategoryDefinition> EnsureExpenseCategoryAsync(
+        AppDbContext db, string categoryName, CancellationToken ct)
+    {
+        var category = await db.ExpenseCategories.FirstOrDefaultAsync(c => c.Name == categoryName, ct);
+        if (category is null)
+        {
+            category = new ExpenseCategoryDefinition
             {
-                throw new ValidationException("One or more selected transactions could not be found.");
-            }
+                Name = categoryName,
+                NormalizedName = NameNormalization.Normalize(categoryName),
+                IsArchived = false
+            };
+            db.ExpenseCategories.Add(category);
+            await db.SaveChangesAsync(ct);
+        }
+        return category;
+    }
 
-            foreach (var entry in entries)
+    internal static async Task<int> SettleEntriesInTransactionAsync(
+        AppDbContext db, IConfiguration configuration, int actorId, RecordPayoutInput input, bool isCod, CancellationToken ct)
+    {
+        if (input.StockLocationId <= 0)
+        {
+            throw new ValidationException("Select a store location for the payout.");
+        }
+        if (input.ClearingEntryIds.Count == 0)
+        {
+            throw new ValidationException("Select at least one transaction to clear.");
+        }
+        StoreAccess.Money(input.GrossAmount, "Gross amount");
+        StoreAccess.Money(input.NetAmount, "Net amount");
+        if (input.GrossAmount <= 0 || (!isCod && input.NetAmount <= 0) || (isCod && input.NetAmount < 0))
+        {
+            throw new ValidationException(isCod
+                ? "Gross amount must be greater than zero and net amount cannot be negative."
+                : "Gross and net amounts must be greater than zero.");
+        }
+        if (input.NetAmount > input.GrossAmount)
+        {
+            throw new ValidationException("Net amount received in bank cannot exceed gross cleared amount.");
+        }
+        var fee = input.GrossAmount - input.NetAmount;
+
+        var location = await db.StockLocations.FindAsync([input.StockLocationId], ct)
+            ?? throw new ValidationException("Store location not found.");
+
+        var workingDate = input.BusinessDate != default
+            ? input.BusinessDate
+            : await AccountingCalendar.SelectedAsync(db, actorId, configuration, ct);
+        await AccountingCalendar.EnsureOpenAsync(db, workingDate, ct, locationId: input.StockLocationId);
+
+        var entries = await db.PaymentClearingEntries
+            .Include(e => e.Payment)
+                .ThenInclude(p => p!.Sale)
+            .Where(e => input.ClearingEntryIds.Contains(e.Id))
+            .ToListAsync(ct);
+
+        if (entries.Count != input.ClearingEntryIds.Count)
+        {
+            throw new ValidationException("One or more selected transactions could not be found.");
+        }
+
+        foreach (var entry in entries)
+        {
+            if (entry.Status != PaymentClearingStatus.Unsettled)
             {
-                if (entry.Status != PaymentClearingStatus.Unsettled)
-                {
-                    throw new ValidationException($"Transaction #{entry.Id} is already settled or reversed.");
-                }
-                if (entry.Payment is not null && (entry.Payment.IsVoided || (entry.Payment.Sale is not null && (entry.Payment.Sale.IsDeleted || entry.Payment.Sale.Status == SaleStatus.Voided))))
-                {
-                    throw new ValidationException($"Transaction #{entry.Id} belongs to a voided payment or sale and cannot be cleared.");
-                }
-                if (entry.StockLocationId != input.StockLocationId)
-                {
-                    throw new ValidationException($"Transaction #{entry.Id} does not belong to {location.Name}.");
-                }
-                if (entry.Method != input.Method)
-                {
-                    throw new ValidationException($"Transaction #{entry.Id} payment method ({entry.Method}) does not match payout method ({input.Method}).");
-                }
+                throw new ValidationException($"Transaction #{entry.Id} is already settled or reversed.");
             }
-
-            var selectedGross = entries.Sum(e => e.GrossAmount);
-            if (Math.Abs(selectedGross - input.GrossAmount) > 0.01m)
+            if (entry.Payment is not null && (entry.Payment.IsVoided || (entry.Payment.Sale is not null && (entry.Payment.Sale.IsDeleted || entry.Payment.Sale.Status == SaleStatus.Voided))))
             {
-                throw new ValidationException($"Selected transactions total ({selectedGross:N2}) does not match specified gross cleared amount ({input.GrossAmount:N2}).");
+                throw new ValidationException($"Transaction #{entry.Id} belongs to a voided payment or sale and cannot be cleared.");
             }
-
-            // Ensure "Payment Processing Fees" category exists
-            var feeCategory = await db.ExpenseCategories.FirstOrDefaultAsync(c => c.Name == "Payment Processing Fees", ct);
-            if (feeCategory is null)
+            if (entry.StockLocationId != input.StockLocationId)
             {
-                feeCategory = new ExpenseCategoryDefinition
-                {
-                    Name = "Payment Processing Fees",
-                    NormalizedName = NameNormalization.Normalize("Payment Processing Fees"),
-                    IsArchived = false
-                };
-                db.ExpenseCategories.Add(feeCategory);
-                await db.SaveChangesAsync(ct);
+                throw new ValidationException($"Transaction #{entry.Id} does not belong to {location.Name}.");
             }
+            if (entry.Method != input.Method)
+            {
+                throw new ValidationException($"Transaction #{entry.Id} payment method ({entry.Method}) does not match payout method ({input.Method}).");
+            }
+        }
 
-            // 1. Deposit gross cleared amount into bank (+GrossAmount)
-            var grossBankMovement = new BankMovement
+        var selectedGross = entries.Sum(e => e.GrossAmount);
+        if (Math.Abs(selectedGross - input.GrossAmount) > 0.01m)
+        {
+            throw new ValidationException($"Selected transactions total ({selectedGross:N2}) does not match specified gross cleared amount ({input.GrossAmount:N2}).");
+        }
+
+        if (input.EntryDeductions is { Count: > 0 })
+        {
+            if (!isCod)
+            {
+                throw new ValidationException("Per-order deductions are only supported for Cash on Delivery payouts.");
+            }
+            var entryById = entries.ToDictionary(e => e.Id);
+            decimal deductionSum = 0m;
+            foreach (var pair in input.EntryDeductions)
+            {
+                if (!entryById.TryGetValue(pair.Key, out var targetEntry))
+                {
+                    throw new ValidationException($"Per-order deduction references unselected entry #{pair.Key}.");
+                }
+                StoreAccess.Money(pair.Value, "Order delivery deduction");
+                if (pair.Value > targetEntry.GrossAmount)
+                {
+                    throw new ValidationException($"Deduction for entry #{pair.Key} cannot exceed its COD amount ({targetEntry.GrossAmount:N2}).");
+                }
+                deductionSum += pair.Value;
+            }
+            if (Math.Abs(deductionSum - fee) > 0.01m)
+            {
+                throw new ValidationException($"Per-order deductions total ({deductionSum:N2}) must equal total delivery charges deducted ({fee:N2}).");
+            }
+        }
+
+        var feeCategoryName = isCod ? "Courier / Delivery Charges" : "Payment Processing Fees";
+        var feeCategory = await EnsureExpenseCategoryAsync(db, feeCategoryName, ct);
+        var occurredAt = AccountingCalendar.At(workingDate, configuration);
+
+        var grossBankMovement = new BankMovement
+        {
+            RequestId = Guid.NewGuid(),
+            BusinessDate = workingDate,
+            OccurredAt = occurredAt,
+            Method = PaymentMethod.BankTransfer,
+            Kind = CashMovementKind.Payout,
+            Amount = input.GrossAmount,
+            Notes = isCod
+                ? $"COD settlement gross · {location.Name} ref #{input.Reference?.Trim()}".Trim()
+                : $"Card/wallet settlement gross · {input.Method} at {location.Name} ref #{input.Reference?.Trim()}".Trim(),
+            CreatedByUserId = actorId
+        };
+        await FinancialPosting.BankAsync(db, grossBankMovement, ct);
+
+        Expense? feeExpense = null;
+        if (fee > 0)
+        {
+            feeExpense = new Expense
+            {
+                RequestId = Guid.NewGuid(),
+                StockLocationId = input.StockLocationId,
+                CategoryDefinitionId = feeCategory.Id,
+                Amount = fee,
+                Method = PaymentMethod.BankTransfer,
+                OccurredAt = occurredAt,
+                ReceiptReference = input.Reference?.Trim(),
+                Notes = isCod
+                    ? $"Courier / delivery charge · COD settlement ref #{input.Reference?.Trim()} (Gross: {input.GrossAmount:N2}, Deducted: {fee:N2}, Received: {input.NetAmount:N2})".Trim()
+                    : $"Payment processing fee · {input.Method} settlement ref #{input.Reference?.Trim()} (Gross: {input.GrossAmount:N2}, Fee: {fee:N2}, Net: {input.NetAmount:N2})".Trim(),
+                CreatedByUserId = actorId
+            };
+            db.Expenses.Add(feeExpense);
+
+            var feeBankMovement = new BankMovement
             {
                 RequestId = Guid.NewGuid(),
                 BusinessDate = workingDate,
+                OccurredAt = occurredAt,
                 Method = PaymentMethod.BankTransfer,
-                Kind = CashMovementKind.Payout,
-                Amount = input.GrossAmount,
-                Notes = $"Card/wallet settlement gross · {input.Method} at {location.Name} ref #{input.Reference?.Trim()}".Trim(),
-                CreatedByUserId = actorId
-            };
-            await FinancialPosting.BankAsync(db, grossBankMovement, ct);
-
-            // 2. If fee > 0, record fee Expense AND corresponding Bank deduction (-fee)
-            Expense? feeExpense = null;
-            if (fee > 0)
-            {
-                feeExpense = new Expense
-                {
-                    RequestId = Guid.NewGuid(),
-                    StockLocationId = input.StockLocationId,
-                    CategoryDefinitionId = feeCategory.Id,
-                    Amount = fee,
-                    Method = PaymentMethod.BankTransfer,
-                    OccurredAt = AccountingCalendar.At(workingDate, configuration),
-                    ReceiptReference = input.Reference?.Trim(),
-                    Notes = $"Payment processing fee · {input.Method} settlement ref #{input.Reference?.Trim()} (Gross: {input.GrossAmount:N2}, Fee: {fee:N2}, Net: {input.NetAmount:N2})".Trim(),
-                    CreatedByUserId = actorId
-                };
-                db.Expenses.Add(feeExpense);
-
-                var feeBankMovement = new BankMovement
-                {
-                    RequestId = Guid.NewGuid(),
-                    BusinessDate = workingDate,
-                    Method = PaymentMethod.BankTransfer,
-                    Kind = CashMovementKind.Expense,
-                    Amount = -fee,
-                    Expense = feeExpense,
-                    Notes = $"Payment processing fee · {input.Method} payout ref #{input.Reference?.Trim()}".Trim(),
-                    CreatedByUserId = actorId
-                };
-                await FinancialPosting.BankAsync(db, feeBankMovement, ct);
-            }
-
-            // 3. Record PaymentPayout
-            var payout = new PaymentPayout
-            {
-                RequestId = input.RequestId,
-                BusinessDate = workingDate,
-                SettledAt = DateTimeOffset.UtcNow,
-                Method = input.Method,
-                StockLocationId = input.StockLocationId,
-                GrossAmount = input.GrossAmount,
-                NetAmount = input.NetAmount,
-                FeeAmount = fee,
-                BankAccountId = grossBankMovement.BankAccountId,
-                BankMovement = grossBankMovement,
+                Kind = CashMovementKind.Expense,
+                Amount = -fee,
                 Expense = feeExpense,
-                Reference = input.Reference?.Trim(),
-                Notes = input.Notes.Trim(),
+                Notes = isCod
+                    ? $"Courier / delivery charge · COD payout ref #{input.Reference?.Trim()}".Trim()
+                    : $"Payment processing fee · {input.Method} payout ref #{input.Reference?.Trim()}".Trim(),
                 CreatedByUserId = actorId
             };
-            db.PaymentPayouts.Add(payout);
+            await FinancialPosting.BankAsync(db, feeBankMovement, ct);
+        }
 
-            // Mark entries as settled
-            foreach (var entry in entries)
+        var payout = new PaymentPayout
+        {
+            RequestId = input.RequestId,
+            BusinessDate = workingDate,
+            SettledAt = DateTimeOffset.UtcNow,
+            Method = input.Method,
+            StockLocationId = input.StockLocationId,
+            GrossAmount = input.GrossAmount,
+            NetAmount = input.NetAmount,
+            FeeAmount = fee,
+            BankAccountId = grossBankMovement.BankAccountId,
+            BankMovement = grossBankMovement,
+            Expense = feeExpense,
+            Reference = input.Reference?.Trim(),
+            Notes = input.Notes.Trim(),
+            CreatedByUserId = actorId
+        };
+        db.PaymentPayouts.Add(payout);
+
+        foreach (var entry in entries)
+        {
+            entry.Status = PaymentClearingStatus.Settled;
+            entry.SettledAmount = entry.GrossAmount;
+            if (isCod && input.EntryDeductions is { Count: > 0 })
             {
-                entry.Status = PaymentClearingStatus.Settled;
-                entry.SettledAmount = entry.GrossAmount;
-                entry.Payout = payout;
-                entry.SettledAt = payout.SettledAt;
-                entry.UpdatedAt = DateTimeOffset.UtcNow;
-                entry.UpdatedByUserId = actorId;
+                entry.DeductedAmount = input.EntryDeductions.GetValueOrDefault(entry.Id, 0m);
             }
+            entry.Payout = payout;
+            entry.SettledAt = payout.SettledAt;
+            entry.UpdatedAt = DateTimeOffset.UtcNow;
+            entry.UpdatedByUserId = actorId;
+        }
 
-            await db.SaveChangesAsync(ct);
-            await transaction.CommitAsync(ct);
-            return payout.Id;
-        }, ct);
+        await db.SaveChangesAsync(ct);
+        return payout.Id;
     }
 
     public async Task<IReadOnlyList<PayoutHistoryRowDto>> GetPayoutHistoryAsync(
@@ -314,7 +387,8 @@ public sealed class PaymentClearingService(IServiceScopeFactory scopes, IConfigu
         var query = db.PaymentPayouts.AsNoTracking()
             .Include(p => p.StockLocation)
             .Include(p => p.BankAccount)
-            .Where(p => locationId == null || p.StockLocationId == locationId.Value)
+            .Where(p => (p.Method == PaymentMethod.Card || p.Method == PaymentMethod.MobileWallet)
+                && (locationId == null || p.StockLocationId == locationId.Value))
             .OrderByDescending(p => p.BusinessDate)
             .ThenByDescending(p => p.Id)
             .Take(limit);
@@ -354,6 +428,7 @@ public sealed class PaymentClearingService(IServiceScopeFactory scopes, IConfigu
             .Include(e => e.StockLocation)
             .Include(e => e.Payment).ThenInclude(p => p!.Sale)
             .Where(e => e.Status == PaymentClearingStatus.Unsettled
+                && (e.Method == PaymentMethod.Card || e.Method == PaymentMethod.MobileWallet)
                 && (e.Payment == null || (!e.Payment.IsVoided && (e.Payment.SaleId == null || (!e.Payment.Sale!.IsDeleted && e.Payment.Sale.Status != SaleStatus.Voided)))))
             .ToListAsync(ct);
 
@@ -388,7 +463,8 @@ public sealed class PaymentClearingService(IServiceScopeFactory scopes, IConfigu
         var startMonth = new DateOnly(today.Year, today.Month, 1).AddMonths(-(months - 1));
 
         var payouts = await db.PaymentPayouts.AsNoTracking()
-            .Where(p => p.BusinessDate >= startMonth)
+            .Where(p => p.BusinessDate >= startMonth
+                && (p.Method == PaymentMethod.Card || p.Method == PaymentMethod.MobileWallet))
             .ToListAsync(ct);
 
         return payouts.GroupBy(p => new { Month = new DateOnly(p.BusinessDate.Year, p.BusinessDate.Month, 1), p.Method })

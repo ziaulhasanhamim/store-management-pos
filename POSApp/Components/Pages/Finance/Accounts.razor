@@ -77,9 +77,9 @@ else
                     <div>
                         <label class="field-label" for="collection-method">Method</label>
                         <select id="collection-method" name="Collection.Method" class="field">
-                            @foreach (var method in Enum.GetValues<PaymentMethod>())
+                            @foreach (var method in PaymentMethods.Standard)
                             {
-                                <option value="@method">@SplitPayments.MethodName(method)</option>
+                                <option value="@method">@PaymentMethods.DisplayName(method)</option>
                             }
                         </select>
                     </div>

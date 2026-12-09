@@ -5,12 +5,19 @@ namespace POSApp.Client.DTOs;
 public sealed record CustomerOption(
     int Id,
     string Name,
-    decimal Balance);
+    decimal Balance)
+{
+    public string? Phone { get; init; }
+    public string? Address { get; init; }
+}
 
 public sealed record CustomerInput(
     string Name,
     string? Phone,
-    decimal OpeningBalance);
+    decimal OpeningBalance)
+{
+    public string? Address { get; init; }
+}
 
 public sealed record SalesProduct(
     int Id,
@@ -41,6 +48,8 @@ public sealed record SalesOptions(
     public int? DefaultLocationId { get; init; }
     public int[] OpenLocationIds { get; init; } = [];
     public bool CanBackdate { get; init; }
+    public bool OnlineDeliveryEnabled { get; init; } = true;
+    public decimal DefaultDeliveryCharge { get; init; }
 }
 
 public sealed record SalesLine(
@@ -63,6 +72,10 @@ public sealed record SalesCommand(
     public long Revision { get; init; }
     public PaymentInput[]? Payments { get; init; }
     public int? OriginalSaleId { get; init; }
+    public bool RequiresDelivery { get; init; }
+    public decimal DeliveryCharge { get; init; }
+    public string? DeliveryCourier { get; init; }
+    public string? TrackingNumber { get; init; }
 }
 
 public sealed record SalesResult(
@@ -74,6 +87,7 @@ public sealed record SalesResult(
     decimal Due)
 {
     public long Revision { get; init; }
+    public bool PendingDelivery { get; init; }
 }
 
 public sealed record DraftLine(
@@ -94,6 +108,10 @@ public sealed record SalesDraft(
     public long Revision { get; init; }
     public PaymentInput[]? Payments { get; init; }
     public int? OriginalSaleId { get; init; }
+    public bool RequiresDelivery { get; init; }
+    public decimal DeliveryCharge { get; init; }
+    public string? DeliveryCourier { get; init; }
+    public string? TrackingNumber { get; init; }
 }
 
 public sealed record BillLine(
@@ -151,4 +169,17 @@ public sealed record SaleBill(
     public bool CanVoid { get; init; }
     public int CashierId { get; init; }
     public string Revision { get; init; } = "";
+    public bool RequiresDelivery { get; init; }
+    public decimal DeliveryCharge { get; init; }
+    public string? DeliveryCourier { get; init; }
+    public string? TrackingNumber { get; init; }
+    public bool IsPendingDelivery { get; init; }
+    public bool IsDeliveryReturned { get; init; }
+    public decimal PendingCodAmount { get; init; }
+    public decimal DeliveryReturnFine { get; init; }
+    public decimal DeliveryReturnCourierCost { get; init; }
+    public decimal DeliveryReturnRefund { get; init; }
+    public DateTimeOffset? DeliveredAt { get; init; }
+    public DateTimeOffset? DeliveryReturnedAt { get; init; }
+    public string? DeliveryReturnNotes { get; init; }
 }

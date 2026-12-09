@@ -16,5 +16,6 @@ builder.Services.AddScoped<IStockTakeClient, HttpStockTakeClient>();
 builder.Services.AddScoped<IStockAdjustmentClient, HttpStockAdjustmentClient>();
 builder.Services.AddScoped<IAttributeDefinitionClient, HttpAttributeDefinitionClient>();
 builder.Services.AddScoped<IPaymentClearingClient, HttpPaymentClearingClient>();
+builder.Services.AddScoped<IDeliveryClearingClient, HttpDeliveryClearingClient>();
 
 await builder.Build().RunAsync();

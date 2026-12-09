@@ -405,4 +405,244 @@ public class SalesServiceTests : PosIntegrationTestBase
         await bill.PreviousDue.Should().BeEqualTo(500m);
         await bill.Paid.Should().BeEqualTo(700m);
     }
+
+    [Test]
+    public async Task SaveAsync_DeliveryChargeAndCodAdvanceFlow_SeparatesRevenueAndReversesClearingOnVoid()
+    {
+        var productId = await SetupProductWithStockAsync(cost: 600m, price: 1000m, quantity: 5m);
+
+        await using var scope = CreateScope();
+        await scope.ServiceProvider.GetRequiredService<AppSettingsService>()
+            .SaveAsync(AdminUser, new AppCustomizationInput { OnlineDeliveryEnabled = true });
+        var sales = scope.ServiceProvider.GetRequiredService<SalesService>();
+        var finance = scope.ServiceProvider.GetRequiredService<FinanceService>();
+        var closing = scope.ServiceProvider.GetRequiredService<ClosingService>();
+        var records = scope.ServiceProvider.GetRequiredService<RecordAdministration>();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+
+        // Reject delivery charge when RequiresDelivery is false
+        var invalidCommand = new SalesCommand(
+            RequestId: Guid.NewGuid(),
+            LocationId: 1,
+            CustomerId: 1,
+            Lines: [new SalesLine(productId, Quantity: 1m, UnitPrice: 1000m)],
+            Discount: 0m,
+            Payment: 1150m,
+            Method: PaymentMethod.Cash,
+            Notes: "Invalid delivery")
+        {
+            RequiresDelivery = false,
+            DeliveryCharge = 150m
+        };
+        await Assert.ThrowsAsync<ValidationException>(() => sales.SaveAsync(SalesUser, invalidCommand, complete: true));
+
+        // Create delivery customer with phone and address
+        var customerId = await sales.AddCustomerAsync(SalesUser, new CustomerInput("Delivery Customer", "01700000001", 0m)
+        {
+            Address = "House 12, Road 3, Dhaka"
+        });
+
+        // Customer without address cannot complete a COD order
+        var noAddressCustomerId = await sales.AddCustomerAsync(SalesUser, new CustomerInput("No Address Customer", "01700000002", 0m));
+        var missingAddressCod = new SalesCommand(
+            RequestId: Guid.NewGuid(),
+            LocationId: 1,
+            CustomerId: noAddressCustomerId,
+            Lines: [new SalesLine(productId, Quantity: 1m, UnitPrice: 1000m)],
+            Discount: 0m,
+            Payment: 0m,
+            Method: PaymentMethod.Cash,
+            Notes: "Missing address COD")
+        {
+            RequiresDelivery = true,
+            DeliveryCharge = 150m,
+            Payments = [new PaymentInput(PaymentMethod.CashOnDelivery, 1150m)]
+        };
+        await Assert.ThrowsAsync<ValidationException>(() => sales.SaveAsync(SalesUser, missingAddressCod, complete: true));
+
+        // Complete order: products 1000 + delivery 150 = 1150; 150 MobileWallet advance + 1000 COD
+        var draftId = Guid.NewGuid();
+        var codCommand = new SalesCommand(
+            RequestId: draftId,
+            LocationId: 1,
+            CustomerId: customerId,
+            Lines: [new SalesLine(productId, Quantity: 1m, UnitPrice: 1000m)],
+            Discount: 0m,
+            Payment: 0m,
+            Method: PaymentMethod.Cash,
+            Notes: "COD order")
+        {
+            RequiresDelivery = true,
+            DeliveryCharge = 150m,
+            DeliveryCourier = "Steadfast",
+            TrackingNumber = "SF-12345",
+            Payments =
+            [
+                new PaymentInput(PaymentMethod.MobileWallet, 150m),
+                new PaymentInput(PaymentMethod.CashOnDelivery, 1000m)
+            ]
+        };
+
+        var delivery = scope.ServiceProvider.GetRequiredService<DeliveryClearingService>();
+        var reports = scope.ServiceProvider.GetRequiredService<ReportService>();
+
+        var result = await sales.SaveAsync(SalesUser, codCommand, complete: true);
+        await result.PendingDelivery.Should().BeTrue();
+        await result.Total.Should().BeEqualTo(1150m);
+        await result.Paid.Should().BeEqualTo(150m);
+        await result.Due.Should().BeEqualTo(0m);
+
+        // Stock decremented to 4; no CustomerBalance Invoice entry created while pending
+        var stock = await db.InventoryBalances.AsNoTracking().SingleAsync(b => b.ProductId == productId && b.StockLocationId == 1);
+        await stock.QuantityOnHand.Should().BeEqualTo(4m);
+        var pendingCustomerBalance = await db.CustomerBalances.AsNoTracking().SingleAsync(cb => cb.CustomerId == customerId);
+        await pendingCustomerBalance.CurrentBalance.Should().BeEqualTo(0m);
+        await (await db.CustomerBalanceEntries.AsNoTracking().AnyAsync(e => e.SaleId == result.Id)).Should().BeFalse();
+
+        // While PendingDelivery: ONLY MobileWallet advance clearing entry exists; order is NOT in sales/profit reports
+        var pendingEntries = await db.PaymentClearingEntries.AsNoTracking()
+            .Where(e => e.Payment!.SaleId == result.Id)
+            .ToListAsync();
+        await pendingEntries.Count.Should().BeEqualTo(1);
+        await pendingEntries[0].Method.Should().BeEqualTo(PaymentMethod.MobileWallet);
+
+        var today = AccountingCalendar.Today(null);
+        var pendingProfit = await finance.ProfitAsync(AdminUser, "custom", today, today, "day");
+        await pendingProfit.Revenue.Should().BeEqualTo(0m);
+        await pendingProfit.DeliveryIncome.Should().BeEqualTo(0m);
+
+        var pendingBill = await sales.BillAsync(AdminUser, result.Id);
+        await pendingBill!.IsPendingDelivery.Should().BeTrue();
+        await pendingBill.PendingCodAmount.Should().BeEqualTo(1000m);
+        await pendingBill.Payments.Length.Should().BeEqualTo(1);
+
+        // Mark Delivered -> transitions to Completed, posts CustomerBalance & creates COD clearing entry (1000)
+        await delivery.MarkDeliveredAsync(AdminUser, new MarkDeliveredInput
+        {
+            SaleId = result.Id,
+            DeliveryDate = today
+        });
+
+        var custBalance = await db.CustomerBalances.AsNoTracking().SingleAsync(cb => cb.CustomerId == customerId);
+        await custBalance.CurrentBalance.Should().BeEqualTo(0m);
+
+        var clearingEntries = await db.PaymentClearingEntries.AsNoTracking()
+            .Where(e => e.Payment!.SaleId == result.Id)
+            .OrderBy(e => e.Id)
+            .ToListAsync();
+        await clearingEntries.Count.Should().BeEqualTo(2);
+        await clearingEntries.Single(e => e.Method == PaymentMethod.MobileWallet).GrossAmount.Should().BeEqualTo(150m);
+        await clearingEntries.Single(e => e.Method == PaymentMethod.CashOnDelivery).GrossAmount.Should().BeEqualTo(1000m);
+
+        // Bill exposes delivery metadata and both payments
+        var bill = await sales.BillAsync(AdminUser, result.Id);
+        await bill.Should().NotBeNull();
+        await bill!.IsPendingDelivery.Should().BeFalse();
+        await bill.RequiresDelivery.Should().BeTrue();
+        await bill.DeliveryCharge.Should().BeEqualTo(150m);
+        await bill.DeliveryCourier.Should().BeEqualTo("Steadfast");
+        await bill.TrackingNumber.Should().BeEqualTo("SF-12345");
+        await bill.Payments.Length.Should().BeEqualTo(2);
+
+        // Sales report (/reports/sales) excludes delivery charge (shows 1000, not 1150)
+        var salesReport = await reports.ReadAsync(AdminUser, sales: true, period: "custom", start: today, end: today);
+        var reportRow = salesReport.Rows.Single(r => r.Id == result.Id);
+        await reportRow.Total.Should().BeEqualTo(1000m);
+        await reportRow.DeliveryCharge.Should().BeEqualTo(150m);
+        await reportRow.Profit.Should().BeEqualTo(400m);
+        await salesReport.DeliveryTotal.Should().BeEqualTo(150m);
+
+        // Profit report separates product revenue (1000) from delivery income (150)
+        var profit = await finance.ProfitAsync(AdminUser, "custom", today, today, "day");
+        await profit.Revenue.Should().BeEqualTo(1000m);
+        await profit.DeliveryIncome.Should().BeEqualTo(150m);
+        await profit.Cogs.Should().BeEqualTo(600m);
+
+        var dayClosing = await closing.ReadAsync(AdminUser, today, ClosingKind.Day);
+        await dayClosing.Revenue.Should().BeEqualTo(1000m);
+        await dayClosing.DeliveryIncome.Should().BeEqualTo(150m);
+        await dayClosing.Daily!.AwaitingPayout!.CodAmount.Should().BeEqualTo(1000m);
+
+        // Non-sale expense cannot use CashOnDelivery
+        await Assert.ThrowsAsync<ValidationException>(() => finance.AddExpenseAsync(SalesUser, new ExpenseInput
+        {
+            Amount = 50m,
+            Category = ExpenseCategory.Other,
+            Method = PaymentMethod.CashOnDelivery,
+            Notes = "Should fail"
+        }));
+
+        // Voiding reverses both clearing entries
+        await records.ChangeAsync(AdminUser, "sale", result.Id, new RecordCorrectionInput
+        {
+            Reason = "Customer cancelled",
+            ExpectedRevision = bill.Revision
+        }, delete: true);
+
+        var reversedEntries = await db.PaymentClearingEntries.AsNoTracking()
+            .Where(e => e.Payment!.SaleId == result.Id)
+            .ToListAsync();
+        await reversedEntries.All(e => e.Status == PaymentClearingStatus.Reversed).Should().BeTrue();
+    }
+
+    [Test]
+    public async Task SaveAsync_CodIncludingCustomerPreviousDue_AllowsCollectingGrandTotalAndClearsBalanceOnDelivery()
+    {
+        var productId = await SetupProductWithStockAsync(cost: 2000m, price: 3000m, quantity: 3m);
+
+        await using var scope = CreateScope();
+        await scope.ServiceProvider.GetRequiredService<AppSettingsService>()
+            .SaveAsync(AdminUser, new AppCustomizationInput { OnlineDeliveryEnabled = true });
+        var sales = scope.ServiceProvider.GetRequiredService<SalesService>();
+        var delivery = scope.ServiceProvider.GetRequiredService<DeliveryClearingService>();
+        var integrity = scope.ServiceProvider.GetRequiredService<BalanceIntegrityService>();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+
+        var customerId = await sales.AddCustomerAsync(AdminUser, new CustomerInput("Due + COD Buyer", "01733334444", 1000m)
+        {
+            Address = "Dhanmondi 27, Dhaka"
+        });
+
+        var result = await sales.SaveAsync(SalesUser, new SalesCommand(
+            RequestId: Guid.NewGuid(),
+            LocationId: 1,
+            CustomerId: customerId,
+            Lines: [new SalesLine(productId, Quantity: 1m, UnitPrice: 3000m)],
+            Discount: 0m,
+            Payment: 0m,
+            Method: PaymentMethod.Cash,
+            Notes: "Collect invoice + previous due on COD")
+        {
+            RequiresDelivery = true,
+            DeliveryCharge = 150m,
+            DeliveryCourier = "Steadfast",
+            Payments = [new PaymentInput(PaymentMethod.CashOnDelivery, 4150m)]
+        }, complete: true);
+
+        await result.PendingDelivery.Should().BeTrue();
+        await result.Total.Should().BeEqualTo(3150m);
+        await result.Due.Should().BeEqualTo(0m);
+
+        var pendingBill = await sales.BillAsync(AdminUser, result.Id);
+        await pendingBill!.IsPendingDelivery.Should().BeTrue();
+        await pendingBill.PreviousDue.Should().BeEqualTo(1000m);
+        await pendingBill.PendingCodAmount.Should().BeEqualTo(4150m);
+
+        var today = AccountingCalendar.Today(null);
+        await delivery.MarkDeliveredAsync(AdminUser, new MarkDeliveredInput
+        {
+            SaleId = result.Id,
+            DeliveryDate = today
+        });
+
+        var balanceAfterDelivery = await db.CustomerBalances.AsNoTracking().SingleAsync(cb => cb.CustomerId == customerId);
+        await balanceAfterDelivery.CurrentBalance.Should().BeEqualTo(0m);
+
+        var codEntry = await db.PaymentClearingEntries.AsNoTracking()
+            .SingleAsync(e => e.Payment!.SaleId == result.Id && e.Method == PaymentMethod.CashOnDelivery);
+        await codEntry.GrossAmount.Should().BeEqualTo(4150m);
+
+        var issues = await integrity.ReadAsync(AdminUser);
+        await issues.Count.Should().BeEqualTo(0);
+    }
 }

@@ -39,7 +39,7 @@ public sealed class PartyAccountService(IServiceScopeFactory scopes, IConfigurat
         {
             StoreAccess.Money(input.Amount, "Payment");
             CashDrawerService.ValidateNotes(input.Notes);
-            if (input.Amount <= 0 || input.RequestId == Guid.Empty || !Enum.IsDefined(input.Method))
+            if (input.Amount <= 0 || input.RequestId == Guid.Empty || !PaymentMethods.IsStandard(input.Method))
             {
                 throw new ValidationException("Enter a positive customer payment and a valid method.");
             }

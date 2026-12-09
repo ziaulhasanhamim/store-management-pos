@@ -1,0 +1,90 @@
+@page "/finance/cod-clearing"
+@attribute [Authorize(Policy = AppPolicies.ManagePaymentClearing)]
+@attribute [StreamRendering]
+@using POSApp.Client.Components
+@using POSApp.Client.DTOs
+@using POSApp.Services
+@inject DeliveryClearingService DeliveryService
+@inject AppSettingsService AppSettings
+@inject IConfiguration Configuration
+@inject ILogger<CodClearing> Logger
+
+<PageTitle>COD &amp; Delivery Clearing · @(Configuration["StoreName"] ?? "RetailPOS")</PageTitle>
+
+<div class="page-heading">
+    <div>
+        <nav class="breadcrumb">
+            <a href="/">Dashboard</a>
+            <span>/</span>
+            <a href="/finance">Finance</a>
+            <span>/</span>
+            <span>COD &amp; delivery clearing</span>
+        </nav>
+        <h1 class="mt-1">COD &amp; Delivery Clearing</h1>
+        <p class="text-sm text-slate-500">Manage pending courier deliveries, mark delivered orders, process delivery returns (RTO), and settle COD payouts.</p>
+    </div>
+</div>
+
+@if (!Loaded)
+{
+    <LoadingPanel Message="Loading delivery orders and COD clearing accounts…" />
+}
+else if (!OnlineDeliveryEnabled)
+{
+    <section class="panel p-6 max-w-2xl space-y-4">
+        <div class="space-y-1">
+            <h2 class="text-base font-semibold text-slate-900">Feature Disabled</h2>
+            <p class="text-sm text-slate-600">
+                Online Delivery &amp; COD Clearing is currently turned off in App Customization. Any historical delivery records remain preserved in the database and will reappear if you re-enable it.
+            </p>
+        </div>
+        <div class="flex flex-wrap gap-2">
+            <AuthorizeView Policy="@AppPolicies.ManageUsers">
+                <a href="/administration/settings" class="btn-primary">Open App Customization</a>
+            </AuthorizeView>
+            <a href="/finance" class="btn-secondary">Back to Finance</a>
+        </div>
+    </section>
+}
+else if (Error is not null)
+{
+    <p class="error-panel" role="alert">@Error</p>
+}
+else if (Data is null)
+{
+    <LoadingPanel Message="Loading delivery orders and COD clearing accounts…" />
+}
+else
+{
+    <DeliveryClearingManager InitialData="Data" Currency="@(Configuration["CurrencyCode"] ?? "BDT")" @rendermode="InteractiveAuto" />
+}
+
+@code {
+    [CascadingParameter]
+    private HttpContext HttpContext { get; set; } = default!;
+
+    private DeliveryClearingPageData? Data;
+    private string? Error;
+    private bool Loaded;
+    private bool OnlineDeliveryEnabled;
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            OnlineDeliveryEnabled = (await AppSettings.GetAsync(HttpContext.RequestAborted)).OnlineDeliveryEnabled;
+            Loaded = true;
+            if (!OnlineDeliveryEnabled)
+            {
+                return;
+            }
+            Data = await DeliveryService.GetPageDataAsync(HttpContext.User, null, HttpContext.RequestAborted);
+        }
+        catch (Exception ex)
+        {
+            Loaded = true;
+            Logger.LogError(ex, "Failed to load COD & Delivery Clearing page data.");
+            Error = ex.Message;
+        }
+    }
+}

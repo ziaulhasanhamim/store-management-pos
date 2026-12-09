@@ -5,10 +5,11 @@
 @using POSApp.Client.DTOs
 @using POSApp.Services
 @inject PaymentClearingService ClearingService
+@inject AppSettingsService AppSettings
 @inject IConfiguration Configuration
 @inject ILogger<Clearing> Logger
 
-<PageTitle>Card & Wallet Clearing · @(Configuration["StoreName"] ?? "RetailPOS")</PageTitle>
+<PageTitle>Card & Wallet Clearing · @(Configuration["StoreName"] ?? "JAS International")</PageTitle>
 
 <div class="page-heading">
     <div>
@@ -34,7 +35,7 @@ else if (Data is null)
 }
 else
 {
-    <PaymentClearingManager InitialData="Data" Currency="@(Configuration["CurrencyCode"] ?? "BDT")" @rendermode="InteractiveAuto" />
+    <PaymentClearingManager InitialData="Data" Currency="@(Configuration["CurrencyCode"] ?? "BDT")" ShowDeliveryBadges="OnlineDeliveryEnabled" @rendermode="InteractiveAuto" />
 }
 
 @code {
@@ -43,11 +44,13 @@ else
 
     private PaymentClearingPageData? Data;
     private string? Error;
+    private bool OnlineDeliveryEnabled;
 
     protected override async Task OnInitializedAsync()
     {
         try
         {
+            OnlineDeliveryEnabled = (await AppSettings.GetAsync(HttpContext.RequestAborted)).OnlineDeliveryEnabled;
             Data = await ClearingService.GetPageDataAsync(HttpContext.User, null, null, HttpContext.RequestAborted);
         }
         catch (Exception ex)

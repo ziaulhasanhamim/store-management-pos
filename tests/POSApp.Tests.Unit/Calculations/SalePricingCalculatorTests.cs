@@ -301,4 +301,48 @@ public class SalePricingCalculatorTests
         await result.PaidAmount.Should().BeEqualTo(-550m);
         await result.DueAmount.Should().BeEqualTo(0m);
     }
+
+    [Test]
+    public async Task Calculate_WithDeliveryCharge_AddsToTotalWithoutDiscountingDelivery()
+    {
+        var lines = new List<SalesLine>
+        {
+            new(ProductId: 1, Quantity: 2, UnitPrice: 500m)
+        };
+
+        var result = SalePricingCalculator.Calculate(
+            lines: lines,
+            orderDiscount: 100m,
+            payments: [new PaymentInput(PaymentMethod.MobileWallet, 150m), new PaymentInput(PaymentMethod.CashOnDelivery, 900m)],
+            legacyPayment: 0m,
+            legacyMethod: PaymentMethod.Cash,
+            deliveryCharge: 150m);
+
+        await result.Subtotal.Should().BeEqualTo(1000m);
+        await result.DiscountAmount.Should().BeEqualTo(100m);
+        await result.TotalAmount.Should().BeEqualTo(1050m);
+        await result.PaidAmount.Should().BeEqualTo(1050m);
+        await result.DueAmount.Should().BeEqualTo(0m);
+    }
+
+    [Test]
+    public async Task Calculate_WhenReturnSaleHasDeliveryCharge_ThrowsValidationException()
+    {
+        var lines = new List<SalesLine>
+        {
+            new(ProductId: 1, Quantity: -1, UnitPrice: 500m)
+        };
+
+        Assert.Throws<ValidationException>(() =>
+        {
+            SalePricingCalculator.Calculate(
+                lines: lines,
+                orderDiscount: 0m,
+                payments: [new PaymentInput(PaymentMethod.Cash, -500m)],
+                legacyPayment: 0m,
+                legacyMethod: PaymentMethod.Cash,
+                allowRefund: true,
+                deliveryCharge: 150m);
+        });
+    }
 }

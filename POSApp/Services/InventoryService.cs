@@ -1178,7 +1178,7 @@ public sealed class InventoryService(IServiceScopeFactory scopes, IConfiguration
             .Where(s => !s.IsDeleted && s.Status == SaleStatus.Completed && s.SoldAt >= from && s.SoldAt < through);
 
         var todaySalesCount = canMakeSales ? await salesQuery.CountAsync(ct) : 0;
-        var todaySalesAmount = canMakeSales ? (await salesQuery.SumAsync(s => (decimal?)s.TotalAmount, ct) ?? 0m) : 0m;
+        var todaySalesAmount = canMakeSales ? (await salesQuery.SumAsync(s => (decimal?)(s.TotalAmount - s.DeliveryCharge), ct) ?? 0m) : 0m;
 
         decimal? todayProfit = null;
         if (isAdmin)
@@ -1200,7 +1200,7 @@ public sealed class InventoryService(IServiceScopeFactory scopes, IConfiguration
                     s.SoldAt,
                     s.Cashier != null ? (s.Cashier.UserName ?? "Cashier") : "Cashier",
                     s.Customer != null ? s.Customer.Name : "Walk-in",
-                    s.TotalAmount,
+                    s.TotalAmount - s.DeliveryCharge,
                     s.DraftPaymentMethod,
                     s.Items.Count))
                 .ToListAsync(ct)
@@ -1248,6 +1248,24 @@ public sealed class InventoryService(IServiceScopeFactory scopes, IConfiguration
                 p.ReorderLevel))
             .ToListAsync(ct);
 
+        var unsettledClearing = await db.PaymentClearingEntries.AsNoTracking()
+            .Where(e => e.Status == PaymentClearingStatus.Unsettled
+                && (e.Payment == null || (!e.Payment.IsVoided && (e.Payment.SaleId == null || (!e.Payment.Sale!.IsDeleted && e.Payment.Sale.Status != SaleStatus.Voided)))))
+            .Select(e => new { e.Method, e.GrossAmount })
+            .ToListAsync(ct);
+        var appSettings = await AppSettingsService.ReadAsync(db, configuration, ct);
+        var pendingDeliveryRows = appSettings.OnlineDeliveryEnabled
+            ? await db.Sales.AsNoTracking()
+                .Where(s => !s.IsDeleted && s.Status == SaleStatus.PendingDelivery)
+                .Select(s => new { s.PendingCodAmount })
+                .ToListAsync(ct)
+            : [];
+        var codAwaitingClearing = appSettings.OnlineDeliveryEnabled
+            ? unsettledClearing.Where(e => e.Method == PaymentMethod.CashOnDelivery).Sum(e => e.GrossAmount)
+                + pendingDeliveryRows.Sum(s => s.PendingCodAmount)
+            : 0m;
+        var cardWalletAwaitingClearing = unsettledClearing.Where(e => e.Method != PaymentMethod.CashOnDelivery).Sum(e => e.GrossAmount);
+
         return new(
             productCount,
             totalQuantity,
@@ -1268,7 +1286,10 @@ public sealed class InventoryService(IServiceScopeFactory scopes, IConfiguration
             RecentSales = recentSales,
             TotalReceiptsCount = totalReceiptsCount,
             StockAlerts = stockAlerts,
-            StockAlertsCount = stockAlertsCount
+            StockAlertsCount = stockAlertsCount,
+            CodAwaitingClearing = codAwaitingClearing,
+            PendingDeliveryCount = pendingDeliveryRows.Count,
+            TotalAwaitingClearing = cardWalletAwaitingClearing
         };
     }
 
@@ -1309,7 +1330,7 @@ public sealed class InventoryService(IServiceScopeFactory scopes, IConfiguration
             {
                 throw new ValidationException("Use one purchase line and one return line per item.");
             }
-            if (!Enum.IsDefined(command.Method))
+            if (!PaymentMethods.IsStandard(command.Method) || (command.Payments?.Any(p => !PaymentMethods.IsStandard(p.Method)) ?? false))
             {
                 throw new ValidationException("Choose a payment method.");
             }

@@ -4,6 +4,7 @@
 @page "/finance/month"
 @attribute [Authorize(Policy = AppPolicies.ViewFinancialReports)]
 @inject ClosingService Closings
+@inject AppSettingsService AppSettings
 @inject NavigationManager Navigation
 @inject IConfiguration Configuration
 
@@ -68,11 +69,11 @@ else
         <ChildContent Context="loaded">
             @if (Kind == ClosingKind.Month && loaded.Monthly is { } monthly)
             {
-                <MonthlyBreakdown Data="monthly" Totals="loaded" ActiveTab="@ActiveTab" ReturnDate="ReturnDate" />
+                <MonthlyBreakdown Data="monthly" Totals="loaded" ActiveTab="@ActiveTab" ReturnDate="ReturnDate" ShowDelivery="OnlineDeliveryEnabled" />
             }
             else
             {
-                <FinancialSummaryView Data="loaded" ActiveTab="@ActiveTab" />
+                <FinancialSummaryView Data="loaded" ActiveTab="@ActiveTab" ShowDelivery="OnlineDeliveryEnabled" />
             }
         </ChildContent>
     </FinanceLoad>
@@ -102,6 +103,7 @@ else
     private string? Error;
     private bool Initialized;
     private ClosingKind Kind;
+    private bool OnlineDeliveryEnabled;
     private string PeriodValue => Kind == ClosingKind.Month ? "month" : "day";
 
     private string ActiveTab => (Kind, Tab) switch
@@ -119,6 +121,7 @@ else
     {
         try
         {
+            OnlineDeliveryEnabled = (await AppSettings.GetAsync(HttpContext.RequestAborted)).OnlineDeliveryEnabled;
             var path = new Uri(Navigation.Uri).AbsolutePath;
             Kind = path == "/finance/month" || ((path is "/finance/closing" or "/finance/summary") && Period == "month")
                 ? ClosingKind.Month

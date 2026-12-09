@@ -283,4 +283,109 @@ public class PaymentClearingTests
         await item.DaysWaiting.Should().BeEqualTo(5);
         await item.StockLocationName.Should().BeEqualTo("Main Store");
     }
+
+    [Test]
+    public async Task PaymentMethods_ExcludesCodFromStandardAndAllowsOnlyWhenDeliveryEnabled()
+    {
+        await PaymentMethods.Standard.Contains(PaymentMethod.CashOnDelivery).Should().BeFalse();
+        await PaymentMethods.ForSale(requiresDelivery: false).Contains(PaymentMethod.CashOnDelivery).Should().BeFalse();
+        await PaymentMethods.ForSale(requiresDelivery: true).Contains(PaymentMethod.CashOnDelivery).Should().BeTrue();
+        await PaymentMethods.IsStandard(PaymentMethod.CashOnDelivery).Should().BeFalse();
+        await PaymentMethods.IsClearing(PaymentMethod.CashOnDelivery).Should().BeTrue();
+    }
+
+    [Test]
+    public async Task AwaitingPayoutSummary_IncludesCodInTotal()
+    {
+        var summary = new AwaitingPayoutSummary(
+            CardAmount: 5000m,
+            MobileWalletAmount: 2000m,
+            UnsettledCount: 5,
+            OldestDate: new DateOnly(2026, 11, 1))
+        {
+            CodAmount = 3450m
+        };
+
+        await summary.TotalAmount.Should().BeEqualTo(10450m);
+    }
+
+    [Test]
+    public async Task ReverseClearingAsync_WhenSettledCodWithPerOrderDeduction_ReversesExactDeductionAndCourierCategory()
+    {
+        using var db = CreateInMemoryDb(Guid.NewGuid().ToString());
+        var today = new DateOnly(2026, 11, 7);
+        var bankAccount = new BankAccount { Id = 1, Code = "MAIN", CurrentBalance = 10000m };
+        db.BankAccounts.Add(bankAccount);
+
+        var courierCategory = new ExpenseCategoryDefinition
+        {
+            Id = 50,
+            Name = "Courier / Delivery Charges",
+            NormalizedName = "COURIER / DELIVERY CHARGES"
+        };
+        db.ExpenseCategories.Add(courierCategory);
+
+        var sale = new Sale { Id = 41, Status = SaleStatus.Completed, RequiresDelivery = true, DeliveryCharge = 150m, TotalAmount = 1150m, StockLocationId = 1, CashierId = 1 };
+        var payment = new Payment { Id = 41, Sale = sale, SaleId = 41, Amount = 1150m, Method = PaymentMethod.CashOnDelivery };
+        var expense = new Expense
+        {
+            Id = 51,
+            CategoryDefinitionId = 50,
+            CategoryDefinition = courierCategory,
+            Amount = 300m,
+            Method = PaymentMethod.BankTransfer,
+            OccurredAt = new DateTimeOffset(2026, 11, 7, 10, 0, 0, TimeSpan.Zero),
+            Notes = "Courier deduction"
+        };
+        var bankMoveGross = new BankMovement { Id = 61, BankAccount = bankAccount, BankAccountId = 1, Kind = CashMovementKind.Payout, Amount = 2300m, Notes = "Gross" };
+        var bankMoveFee = new BankMovement { Id = 62, BankAccount = bankAccount, BankAccountId = 1, Kind = CashMovementKind.Expense, Amount = -300m, Expense = expense, ExpenseId = 51, Notes = "Fee" };
+        var payout = new PaymentPayout
+        {
+            Id = 11,
+            BusinessDate = today,
+            Method = PaymentMethod.CashOnDelivery,
+            StockLocationId = 1,
+            GrossAmount = 2300m,
+            FeeAmount = 300m,
+            NetAmount = 2000m,
+            BankAccountId = 1,
+            BankMovement = bankMoveGross,
+            BankMovementId = 61,
+            Expense = expense,
+            ExpenseId = 51,
+            Notes = "COD batch"
+        };
+        var clearing = new PaymentClearingEntry
+        {
+            Id = 71,
+            Payment = payment,
+            PaymentId = 41,
+            Method = PaymentMethod.CashOnDelivery,
+            GrossAmount = 1150m,
+            DeductedAmount = 120m,
+            Status = PaymentClearingStatus.Settled,
+            Payout = payout,
+            PayoutId = 11,
+            Notes = "COD order 1"
+        };
+
+        db.Sales.Add(sale);
+        db.Payments.Add(payment);
+        db.Expenses.Add(expense);
+        db.BankMovements.AddRange(bankMoveGross, bankMoveFee);
+        db.PaymentPayouts.Add(payout);
+        db.PaymentClearingEntries.Add(clearing);
+        await db.SaveChangesAsync();
+
+        await FinancialPosting.ReverseClearingAsync(db, saleId: 41, actorId: 99, reason: "Void COD", activeDate: today, CancellationToken.None);
+        await db.SaveChangesAsync();
+
+        var feeCreditExpense = await db.Expenses.FirstOrDefaultAsync(e => e.Amount == -120m);
+        await feeCreditExpense.Should().NotBeNull();
+        await feeCreditExpense!.CategoryDefinitionId.Should().BeEqualTo(50);
+
+        var updatedBank = await db.BankAccounts.FindAsync(1);
+        // 10000 - 1150 gross reversal + 120 deduction credit = 8970
+        await updatedBank!.CurrentBalance.Should().BeEqualTo(8970m);
+    }
 }

@@ -36,7 +36,11 @@ public sealed record LocationFinanceSummary(
     decimal Cogs,
     decimal SalesProfit,
     decimal StockReceived,
-    decimal StockValue);
+    decimal StockValue)
+{
+    public decimal DeliveryIncome { get; init; }
+    public decimal DeliveryFines { get; init; }
+}
 
 public sealed record ClosingTotals(DateOnly Start, DateOnly End, decimal OpeningCash, decimal OpeningBank,
     decimal CashIn, decimal CashOut, decimal BankIn, decimal BankOut, decimal ClosingCash, decimal ClosingBank,
@@ -70,6 +74,8 @@ public sealed record ClosingTotals(DateOnly Start, DateOnly End, decimal Opening
     public decimal PurchaseTotal { get; init; }
     public decimal AdvancesPaid { get; init; }
     public decimal CashVariance { get; init; }
+    public decimal DeliveryIncome { get; init; }
+    public decimal DeliveryFines { get; init; }
     public AwaitingPayoutSummary? AwaitingPayout { get; init; }
 }
 
@@ -79,7 +85,8 @@ public sealed record AwaitingPayoutSummary(
     int UnsettledCount,
     DateOnly? OldestDate)
 {
-    public decimal TotalAmount => CardAmount + MobileWalletAmount;
+    public decimal CodAmount { get; init; }
+    public decimal TotalAmount => CardAmount + MobileWalletAmount + CodAmount;
 }
 
 public sealed record DailyStockActivity(
@@ -179,11 +186,13 @@ public sealed record DailyBusinessResult(DateOnly Date, decimal Sales, decimal C
     public decimal CashOverage => CashVariance > 0 ? CashVariance : 0m;
     public decimal SupplierPaid { get; init; }
     public decimal StockReceived { get; init; }
+    public decimal DeliveryIncome { get; init; }
+    public decimal DeliveryFines { get; init; }
     public IReadOnlyList<ExpenseCategoryTotal> ExpenseCategories { get; init; } = [];
     public bool IsWorkingDay { get; init; } = true;
     public decimal SalesProfit => Sales - Cogs;
     public decimal TotalSpend => Expenses + Payroll;
-    public decimal NetProfit => SalesProfit - TotalSpend + StockVariance + CashVariance;
+    public decimal NetProfit => SalesProfit + DeliveryIncome + DeliveryFines - TotalSpend + StockVariance + CashVariance;
 }
 
 public sealed record ExpenseCategoryTotal(int CategoryId, string Name, decimal Amount, ExpenseCategory Category = ExpenseCategory.Other)
@@ -206,7 +215,10 @@ public sealed record EmployeeMonthlyPaid(int EmployeeId, string Employee, decima
 public sealed record AssetPosition(decimal Stock, decimal Cash, decimal Bank, decimal SupplierDue, decimal CustomerDue)
 {
     public decimal Debt { get; init; }
-    public decimal NetAssets => Stock + Cash + Bank - SupplierDue + CustomerDue - Debt;
+    public decimal InTransitStock { get; init; }
+    public decimal AwaitingClearing { get; init; }
+    public decimal PendingDeliveryAdvances { get; init; }
+    public decimal NetAssets => Stock + InTransitStock + Cash + Bank + AwaitingClearing - SupplierDue + CustomerDue - Debt - PendingDeliveryAdvances;
 }
 
 public sealed record SupplierMonthlySummary(
@@ -232,12 +244,14 @@ public sealed record MonthlyFinanceDetails(IReadOnlyList<DailyBusinessResult> Da
     public decimal CashOverage => Days.Where(day => day.CashVariance > 0).Sum(day => day.CashVariance);
     public decimal TotalSales => Days.Sum(day => day.Sales);
     public decimal SalesProfit => Days.Sum(day => day.SalesProfit);
+    public decimal DeliveryIncome => Days.Sum(day => day.DeliveryIncome);
+    public decimal DeliveryFines => Days.Sum(day => day.DeliveryFines);
     public decimal TotalSupplierPaid => Days.Sum(day => day.SupplierPaid);
     public decimal TotalStockReceived => Days.Sum(day => day.StockReceived);
     public decimal Expenses => Categories.Sum(category => category.Amount);
     public decimal Payroll => Employees.Sum(employee => employee.TotalPaid);
     public decimal TotalSpend => Expenses + Payroll;
-    public decimal NetProfit => SalesProfit - TotalSpend + StockVariance + CashVariance;
+    public decimal NetProfit => SalesProfit + DeliveryIncome + DeliveryFines - TotalSpend + StockVariance + CashVariance;
     public decimal AssetGrowth => ClosingAssets.NetAssets - OpeningAssets.NetAssets;
 }
 

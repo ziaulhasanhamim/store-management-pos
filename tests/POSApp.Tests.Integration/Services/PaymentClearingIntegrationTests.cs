@@ -138,4 +138,180 @@ public class PaymentClearingIntegrationTests : PosIntegrationTestBase
         var response = await AdminClient.GetAsync("/api/finance/clearing");
         await Assert.That(response.StatusCode).IsEqualTo(System.Net.HttpStatusCode.OK);
     }
+
+    [Test]
+    public async Task GetCodClearingPage_AndApi_WorkSuccessfully()
+    {
+        await using (var scope = CreateScope())
+        {
+            await scope.ServiceProvider.GetRequiredService<AppSettingsService>()
+                .SaveAsync(AdminUser, new AppCustomizationInput { OnlineDeliveryEnabled = true });
+        }
+
+        var pageResponse = await AdminClient.GetAsync("/finance/cod-clearing");
+        var content = await pageResponse.Content.ReadAsStringAsync();
+
+        await Assert.That(pageResponse.StatusCode).IsEqualTo(System.Net.HttpStatusCode.OK);
+        await Assert.That(content).Contains("COD &amp; Delivery Clearing");
+
+        var apiResponse = await AdminClient.GetAsync("/api/delivery/clearing");
+        await Assert.That(apiResponse.StatusCode).IsEqualTo(System.Net.HttpStatusCode.OK);
+    }
+
+    [Test]
+    public async Task CodClearing_BatchDeductionAndBulkDeal_ComputesCourierExpensesAndDeliveryMarginReport()
+    {
+        await using var scope = CreateScope();
+        await scope.ServiceProvider.GetRequiredService<AppSettingsService>()
+            .SaveAsync(AdminUser, new AppCustomizationInput { OnlineDeliveryEnabled = true });
+        var sales = scope.ServiceProvider.GetRequiredService<SalesService>();
+        var inventory = scope.ServiceProvider.GetRequiredService<InventoryService>();
+        var clearing = scope.ServiceProvider.GetRequiredService<PaymentClearingService>();
+        var delivery = scope.ServiceProvider.GetRequiredService<DeliveryClearingService>();
+        var finance = scope.ServiceProvider.GetRequiredService<FinanceService>();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+
+        var productId = await inventory.SaveProductAsync(InventoryUser, null, new ProductInput
+        {
+            Name = $"COD Clearing Product {Guid.NewGuid():N}",
+            Unit = "piece",
+            CostPrice = 500m,
+            SellingPrice = 1000m,
+            SupplierId = 1,
+            CategoryId = 1
+        });
+        await inventory.ReceiveAsync(InventoryUser, new ReceiveCommand(
+            RequestId: Guid.NewGuid(),
+            SupplierId: 1,
+            LocationId: 1,
+            Lines: [new ReceiveLine(productId, Quantity: 10m, UnitCost: 500m)],
+            Payment: 5000m,
+            Method: PaymentMethod.BankTransfer,
+            Invoice: "PO-COD-001",
+            Notes: "Stock for COD clearing test"));
+
+        var customerId = await sales.AddCustomerAsync(SalesUser, new CustomerInput("COD Buyer", "01711111111", 0m)
+        {
+            Address = "Dhaka 1205"
+        });
+
+        var bankBefore = (await db.BankAccounts.AsNoTracking().SingleAsync(b => b.Code == "MAIN")).CurrentBalance;
+
+        var today = AccountingCalendar.Today(null);
+
+        // Create 3 COD orders of 1,000 + 150 delivery = 1,150 each (dispatched as PendingDelivery)
+        var codSaleIds = new List<int>();
+        for (var i = 1; i <= 3; i++)
+        {
+            var sale = await sales.SaveAsync(SalesUser, new SalesCommand(
+                RequestId: Guid.NewGuid(),
+                LocationId: 1,
+                CustomerId: customerId,
+                Lines: [new SalesLine(productId, Quantity: 1m, UnitPrice: 1000m)],
+                Discount: 0m,
+                Payment: 0m,
+                Method: PaymentMethod.Cash,
+                Notes: $"COD order {i}")
+            {
+                RequiresDelivery = true,
+                DeliveryCharge = 150m,
+                DeliveryCourier = "Steadfast",
+                TrackingNumber = $"TRK-{i}",
+                Payments = [new PaymentInput(PaymentMethod.CashOnDelivery, 1150m)]
+            }, complete: true);
+            codSaleIds.Add(sale.Id);
+        }
+
+        // Create 1 bulk-deal COD order of 1,150
+        var bulkSale = await sales.SaveAsync(SalesUser, new SalesCommand(
+            RequestId: Guid.NewGuid(),
+            LocationId: 1,
+            CustomerId: customerId,
+            Lines: [new SalesLine(productId, Quantity: 1m, UnitPrice: 1000m)],
+            Discount: 0m,
+            Payment: 0m,
+            Method: PaymentMethod.Cash,
+            Notes: "Bulk deal COD order")
+        {
+            RequiresDelivery = true,
+            DeliveryCharge = 150m,
+            DeliveryCourier = "BulkCourier",
+            TrackingNumber = "BLK-1",
+            Payments = [new PaymentInput(PaymentMethod.CashOnDelivery, 1150m)]
+        }, complete: true);
+
+        // Before delivery, COD orders are in PendingDelivery and NOT in Card & Wallet clearing
+        var cardSummaryBefore = await clearing.GetSummaryAsync(AdminUser);
+        await cardSummaryBefore.TotalAwaiting.Should().BeEqualTo(0m);
+        var deliveryPageBefore = await delivery.GetPageDataAsync(AdminUser, locationId: 1);
+        await deliveryPageBefore.Summary.PendingDeliveryCodTotal.Should().BeEqualTo(4600m);
+
+        // Mark all 4 delivered -> creates unsettled COD clearing entries
+        var codEntryIds = new List<int>();
+        foreach (var sid in codSaleIds)
+        {
+            await delivery.MarkDeliveredAsync(AdminUser, new MarkDeliveredInput { SaleId = sid, DeliveryDate = today });
+            var entry = await db.PaymentClearingEntries.AsNoTracking()
+                .SingleAsync(e => e.Payment!.SaleId == sid && e.Method == PaymentMethod.CashOnDelivery);
+            codEntryIds.Add(entry.Id);
+        }
+        await delivery.MarkDeliveredAsync(AdminUser, new MarkDeliveredInput { SaleId = bulkSale.Id, DeliveryDate = today });
+        var bulkEntry = await db.PaymentClearingEntries.AsNoTracking()
+            .SingleAsync(e => e.Payment!.SaleId == bulkSale.Id && e.Method == PaymentMethod.CashOnDelivery);
+
+        // 1. Clear the 3 Steadfast orders: Gross 3450, Net 3105 (345 deducted = 10.0%)
+        var payoutId = await delivery.RecordCodPayoutAsync(AdminUser, new RecordPayoutInput
+        {
+            StockLocationId = 1,
+            Method = PaymentMethod.CashOnDelivery,
+            ClearingEntryIds = codEntryIds,
+            GrossAmount = 3450m,
+            NetAmount = 3105m,
+            BusinessDate = today,
+            Reference = "COD-BATCH-1",
+            Notes = "Steadfast settlement"
+        });
+        await payoutId.Should().BeGreaterThan(0);
+
+        // 2. Bulk-deal clear with Net == Gross (0 deduction), then record manual expense in Courier / Delivery Charges
+        await delivery.RecordCodPayoutAsync(AdminUser, new RecordPayoutInput
+        {
+            StockLocationId = 1,
+            Method = PaymentMethod.CashOnDelivery,
+            ClearingEntryIds = [bulkEntry.Id],
+            GrossAmount = 1150m,
+            NetAmount = 1150m,
+            BusinessDate = today,
+            Reference = "BULK-BATCH-1",
+            Notes = "Bulk courier full remittance"
+        });
+
+        var courierCat = await db.ExpenseCategories.AsNoTracking().SingleAsync(c => c.Name == DeliveryClearingService.CourierExpenseCategoryName);
+        await finance.AddExpenseAsync(AdminUser, new ExpenseInput
+        {
+            Amount = 100m,
+            CategoryId = courierCat.Id,
+            StockLocationId = 1,
+            Method = PaymentMethod.BankTransfer,
+            Notes = "Monthly BulkCourier bill"
+        });
+
+        var bankAfter = (await db.BankAccounts.AsNoTracking().SingleAsync(b => b.Code == "MAIN")).CurrentBalance;
+        // +3105 from batch 1 + 1150 from batch 2 - 100 manual courier expense = +4155
+        await bankAfter.Should().BeEqualTo(bankBefore + 4155m);
+
+        var pageData = await delivery.GetPageDataAsync(AdminUser);
+        var batch1Row = pageData.CodPayoutHistory.Single(p => p.Id == payoutId);
+        await batch1Row.FeeAmount.Should().BeEqualTo(345m);
+        await batch1Row.FeePercentage.Should().BeEqualTo(10.00m);
+
+        // Delivery margin report
+        var report = await delivery.GetDeliveryMarginReportAsync(AdminUser, today, today, locationId: 1);
+        await report.Orders.Count.Should().BeEqualTo(4);
+        await report.TotalDeliveryChargedOnDeductedOrders.Should().BeEqualTo(450m);
+        await report.TotalActualDeliveryCostOnOrders.Should().BeEqualTo(345m);
+        await report.TotalOrderMargin.Should().BeEqualTo(105m);
+        await report.Orders.Single(o => o.ClearingEntryId == bulkEntry.Id).PaidViaCourierExpense.Should().BeTrue();
+        await report.TotalCourierCategoryExpense.Should().BeEqualTo(445m);
+    }
 }

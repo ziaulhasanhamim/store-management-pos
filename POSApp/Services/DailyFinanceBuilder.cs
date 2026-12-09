@@ -9,7 +9,7 @@ namespace POSApp.Services;
 internal static class DailyFinanceBuilder
 {
     public static async Task<DailyFinanceDetails> BuildAsync(
-        AppDbContext db, IConfiguration configuration, DateOnly date, CancellationToken ct, int? locationId = null)
+        AppDbContext db, IConfiguration configuration, DateOnly date, CancellationToken ct, int? locationId = null, bool includeDelivery = true)
     {
         var zone = AccountingCalendar.Zone(configuration);
         DateTimeOffset Utc(DateOnly day) => new(TimeZoneInfo.ConvertTimeToUtc(
@@ -152,6 +152,74 @@ internal static class DailyFinanceBuilder
                 $"Sale total: {s.TotalAmount:N2}"));
         }
 
+        // Pending delivery dispatches on this day (physical stock left shelf)
+        var pendingDispatches = includeDelivery
+            ? await db.Sales.AsNoTracking()
+                .Where(s => !s.IsDeleted && s.Status == SaleStatus.PendingDelivery && s.SoldAt >= from && s.SoldAt < through
+                    && (locationId == null || s.StockLocationId == locationId.Value))
+                .Select(s => new
+                {
+                    s.ReceiptNumber,
+                    s.SoldAt,
+                    CustomerName = s.Customer != null ? s.Customer.Name : "Walk-in",
+                    LocationName = s.StockLocation != null ? s.StockLocation.Name : "Store",
+                    ItemCount = s.Items.Count,
+                    TotalUnits = s.Items.Sum(i => i.Quantity),
+                    TotalCost = s.Items.Sum(i => i.UnitCost * i.Quantity),
+                    s.TotalAmount
+                })
+                .OrderBy(s => s.SoldAt)
+                .ToListAsync(ct)
+            : [];
+
+        foreach (var s in pendingDispatches)
+        {
+            stockOutList.Add(new DailyStockOutItem(
+                s.SoldAt,
+                "Delivery Dispatch (Pending)",
+                $"Bill #{s.ReceiptNumber} · {s.CustomerName} ({s.ItemCount} items)",
+                s.LocationName,
+                s.TotalUnits,
+                decimal.Round(s.TotalCost, 2, MidpointRounding.AwayFromZero),
+                $"Order total: {s.TotalAmount:N2}"));
+        }
+
+        // Delivery returns (RTO) on this day (stock returned to shelf)
+        var deliveryReturnsIn = includeDelivery
+            ? await db.Sales.AsNoTracking()
+                .Where(s => !s.IsDeleted && s.Status == SaleStatus.DeliveryReturned
+                    && (s.DeliveryReturnedAt ?? s.SoldAt) >= from && (s.DeliveryReturnedAt ?? s.SoldAt) < through
+                    && (locationId == null || s.StockLocationId == locationId.Value))
+                .Select(s => new
+                {
+                    s.ReceiptNumber,
+                    ReturnedAt = s.DeliveryReturnedAt ?? s.SoldAt,
+                    CustomerName = s.Customer != null ? s.Customer.Name : "Walk-in",
+                    LocationName = s.StockLocation != null ? s.StockLocation.Name : "Store",
+                    ItemCount = s.Items.Count,
+                    TotalUnits = s.Items.Sum(i => i.Quantity),
+                    TotalCost = s.Items.Sum(i => i.UnitCost * i.Quantity),
+                    s.DeliveryReturnNotes
+                })
+                .OrderBy(s => s.ReturnedAt)
+                .ToListAsync(ct)
+            : [];
+
+        foreach (var s in deliveryReturnsIn)
+        {
+            stockInList.Add(new DailyStockInItem(
+                s.ReturnedAt,
+                0,
+                s.ReceiptNumber,
+                "Delivery Return (RTO)",
+                s.CustomerName,
+                s.LocationName,
+                s.ItemCount,
+                s.TotalUnits,
+                decimal.Round(s.TotalCost, 2, MidpointRounding.AwayFromZero),
+                s.DeliveryReturnNotes));
+        }
+
         // Adjustments & Damage movements on this day
         var adjustmentMovements = await db.InventoryMovements.AsNoTracking()
             .Where(m => m.OccurredAt >= from && m.OccurredAt < through
@@ -286,11 +354,23 @@ internal static class DailyFinanceBuilder
                 && (e.Payment == null || (!e.Payment.IsVoided && (e.Payment.SaleId == null || (!e.Payment.Sale!.IsDeleted && e.Payment.Sale.Status != SaleStatus.Voided)))))
             .Select(e => new { e.Method, e.GrossAmount, e.BusinessDate })
             .ToListAsync(ct);
+        var cardWalletEntries = clearingEntries.Where(e => e.Method == PaymentMethod.Card || e.Method == PaymentMethod.MobileWallet).ToList();
+        var pendingCodTotal = includeDelivery
+            ? (await db.Sales.AsNoTracking()
+                .Where(s => !s.IsDeleted && s.Status == SaleStatus.PendingDelivery && (locationId == null || s.StockLocationId == locationId.Value))
+                .Select(s => (decimal?)s.PendingCodAmount)
+                .SumAsync(ct) ?? 0m)
+            : 0m;
         var awaitingSummary = new AwaitingPayoutSummary(
-            clearingEntries.Where(e => e.Method == PaymentMethod.Card).Sum(e => e.GrossAmount),
-            clearingEntries.Where(e => e.Method == PaymentMethod.MobileWallet).Sum(e => e.GrossAmount),
-            clearingEntries.Count,
-            clearingEntries.Count > 0 ? clearingEntries.Min(e => e.BusinessDate) : null);
+            cardWalletEntries.Where(e => e.Method == PaymentMethod.Card).Sum(e => e.GrossAmount),
+            cardWalletEntries.Where(e => e.Method == PaymentMethod.MobileWallet).Sum(e => e.GrossAmount),
+            cardWalletEntries.Count,
+            cardWalletEntries.Count > 0 ? cardWalletEntries.Min(e => e.BusinessDate) : null)
+        {
+            CodAmount = includeDelivery
+                ? clearingEntries.Where(e => e.Method == PaymentMethod.CashOnDelivery).Sum(e => e.GrossAmount) + pendingCodTotal
+                : 0m
+        };
 
         var allPayments = cash.Concat(bank).Concat(directSupplierPayments).Concat(purchaseSnapshots)
             .OrderBy(row => row.At)

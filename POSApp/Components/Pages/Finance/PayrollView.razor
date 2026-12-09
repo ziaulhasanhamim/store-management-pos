@@ -93,9 +93,9 @@
                         <div>
                             <label class="field-label" for="payroll-method">Paid with</label>
                             <select id="payroll-method" name="PayrollForm.Method" class="field">
-                                @foreach (var method in Enum.GetValues<PaymentMethod>())
+                                @foreach (var method in PaymentMethods.Standard)
                                 {
-                                    <option value="@method" selected="@(PayrollForm.Method == method)">@SplitPayments.MethodName(method)</option>
+                                    <option value="@method" selected="@(PayrollForm.Method == method)">@PaymentMethods.DisplayName(method)</option>
                                 }
                             </select>
                         </div>

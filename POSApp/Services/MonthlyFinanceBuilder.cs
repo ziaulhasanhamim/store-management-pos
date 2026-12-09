@@ -8,7 +8,7 @@ internal static class MonthlyFinanceBuilder
     public const int AssetCalculationVersion = 2;
 
     public static async Task<MonthlyFinanceDetails> BuildAsync(
-        AppDbContext db, IConfiguration configuration, ClosingTotals totals, CancellationToken ct, int? locationId = null)
+        AppDbContext db, IConfiguration configuration, ClosingTotals totals, CancellationToken ct, int? locationId = null, bool includeDelivery = true)
     {
         var zone = AccountingCalendar.Zone(configuration);
         DateTimeOffset Utc(DateOnly date) => new(TimeZoneInfo.ConvertTimeToUtc(
@@ -19,7 +19,18 @@ internal static class MonthlyFinanceBuilder
         var sales = await db.Sales.AsNoTracking().Where(sale => !sale.IsDeleted && sale.Status == SaleStatus.Completed
                 && sale.SoldAt >= from && sale.SoldAt < through
                 && (locationId == null || sale.StockLocationId == locationId.Value))
-            .Select(sale => new { sale.Id, sale.SoldAt, sale.TotalAmount }).ToArrayAsync(ct);
+            .Select(sale => new { sale.Id, sale.SoldAt, sale.TotalAmount, sale.DeliveryCharge }).ToArrayAsync(ct);
+        var returnedFines = includeDelivery
+            ? await db.Sales.AsNoTracking()
+                .Where(sale => !sale.IsDeleted && sale.Status == SaleStatus.DeliveryReturned
+                    && sale.DeliveryReturnFine > 0
+                    && (sale.DeliveryReturnedAt ?? sale.SoldAt) >= from && (sale.DeliveryReturnedAt ?? sale.SoldAt) < through
+                    && (locationId == null || sale.StockLocationId == locationId.Value))
+                .Select(sale => new { At = sale.DeliveryReturnedAt ?? sale.SoldAt, sale.DeliveryReturnFine })
+                .ToArrayAsync(ct)
+            : [];
+        var dailyFines = returnedFines.GroupBy(sale => Date(sale.At))
+            .ToDictionary(group => group.Key, group => group.Sum(sale => sale.DeliveryReturnFine));
         var lines = await db.SaleItems.AsNoTracking().Where(item => !item.Sale!.IsDeleted && item.Sale.Status == SaleStatus.Completed
                 && item.Sale.SoldAt >= from && item.Sale.SoldAt < through
                 && (locationId == null || item.Sale.StockLocationId == locationId.Value))
@@ -50,7 +61,10 @@ internal static class MonthlyFinanceBuilder
         var costs = lines.GroupBy(line => line.SaleId).ToDictionary(group => group.Key,
             group => group.Sum(line => decimal.Round(line.UnitCost * line.Quantity, 2, MidpointRounding.AwayFromZero)));
         var byDay = sales.GroupBy(sale => Date(sale.SoldAt)).ToDictionary(group => group.Key,
-            group => (Sales: group.Sum(sale => sale.TotalAmount), Cogs: group.Sum(sale => costs.GetValueOrDefault(sale.Id))));
+            group => (
+                Sales: group.Sum(sale => Calculations.SaleRevenue.ProductAmount(sale.TotalAmount, sale.DeliveryCharge)),
+                Delivery: group.Sum(sale => Calculations.SaleRevenue.DeliveryAmount(sale.DeliveryCharge)),
+                Cogs: group.Sum(sale => costs.GetValueOrDefault(sale.Id))));
         var adjustments = await db.InventoryMovements.AsNoTracking()
             .Where(move => (move.StockTakeItemId != null || move.StockAdjustmentItemId != null || move.Type == InventoryMovementType.Adjustment)
                 && (move.StockAdjustmentItem == null || !move.StockAdjustmentItem.StockAdjustment!.IsVoided)
@@ -128,6 +142,7 @@ internal static class MonthlyFinanceBuilder
 
         var workingDates = candidateDays.Where(date =>
             byDay.ContainsKey(date)
+            || dailyFines.ContainsKey(date)
             || dailyExpense.ContainsKey(date)
             || dailyPayroll.ContainsKey(date)
             || dailySupplierPaid.ContainsKey(date)
@@ -153,7 +168,9 @@ internal static class MonthlyFinanceBuilder
                 SupplierPaid = dailySupplierPaid.GetValueOrDefault(date),
                 StockReceived = dailyStockReceived.GetValueOrDefault(date),
                 ExpenseCategories = dayCategoriesByDate.GetValueOrDefault(date) ?? [],
-                IsWorkingDay = hasActivity
+                IsWorkingDay = hasActivity,
+                DeliveryIncome = includeDelivery ? business.Delivery : 0m,
+                DeliveryFines = includeDelivery ? dailyFines.GetValueOrDefault(date) : 0m
             };
         }).ToArray();
         var categories = expenses.GroupBy(expense => new
@@ -210,6 +227,9 @@ internal static class MonthlyFinanceBuilder
         decimal openingSupplierDue = calcSupplierDue;
         decimal openingCustomerDue = calcCustomerDue;
         decimal openingDebt = await DebtService.OutstandingBeforeAsync(db, totals.Start, ct);
+        decimal openingInTransit = includeDelivery ? await FinancePositionReader.InTransitStockAtAsync(db, from, ct, locationId) : 0m;
+        decimal openingAwaitingClearing = await FinancePositionReader.AwaitingClearingAtAsync(db, from, ct, locationId, includeCod: includeDelivery);
+        decimal openingPendingAdvances = includeDelivery ? await FinancePositionReader.PendingAdvancesAtAsync(db, from, ct, locationId) : 0m;
 
         string? selectedLocationName = null;
         if (locationId != null)
@@ -221,26 +241,35 @@ internal static class MonthlyFinanceBuilder
         }
 
         var closingCash = await CashAtAsync(db, totals.End.AddDays(1), ct, configuration);
+        var closingInTransit = includeDelivery ? await FinancePositionReader.InTransitStockAtAsync(db, through, ct, locationId) : 0m;
+        var closingAwaitingClearing = await FinancePositionReader.AwaitingClearingAtAsync(db, through, ct, locationId, includeCod: includeDelivery);
+        var closingPendingAdvances = includeDelivery ? await FinancePositionReader.PendingAdvancesAtAsync(db, through, ct, locationId) : 0m;
         return new(days, categories, employees,
             new(openingStock, openingCash, openingBank, openingSupplierDue, openingCustomerDue)
             {
-                Debt = openingDebt
+                Debt = openingDebt,
+                InTransitStock = openingInTransit,
+                AwaitingClearing = openingAwaitingClearing,
+                PendingDeliveryAdvances = openingPendingAdvances
             },
             new(totals.StockValue, closingCash, totals.ClosingBank, totals.SupplierDue, totals.CustomerDue)
             {
-                Debt = totals.OutstandingDebt
+                Debt = totals.OutstandingDebt,
+                InTransitStock = closingInTransit,
+                AwaitingClearing = closingAwaitingClearing,
+                PendingDeliveryAdvances = closingPendingAdvances
             })
         {
             AssetCalculationVersion = AssetCalculationVersion,
             Suppliers = supplierSummaries,
             SelectedLocationId = locationId,
             SelectedLocationName = selectedLocationName,
-            LocationBreakdown = locationId == null ? await BuildLocationBreakdownAsync(db, from, through, ct, totals.Start, totals.End) : []
+            LocationBreakdown = locationId == null ? await BuildLocationBreakdownAsync(db, from, through, ct, totals.Start, totals.End, includeDelivery) : []
         };
     }
 
     public static async Task<IReadOnlyList<LocationFinanceSummary>> BuildLocationBreakdownAsync(
-        AppDbContext db, DateTimeOffset from, DateTimeOffset through, CancellationToken ct, DateOnly? startDate = null, DateOnly? endDate = null)
+        AppDbContext db, DateTimeOffset from, DateTimeOffset through, CancellationToken ct, DateOnly? startDate = null, DateOnly? endDate = null, bool includeDelivery = true)
     {
         var locations = await db.StockLocations.AsNoTracking()
             .Where(l => !l.IsDeleted)
@@ -256,8 +285,16 @@ internal static class MonthlyFinanceBuilder
         var salesByLoc = await db.Sales.AsNoTracking()
             .Where(s => !s.IsDeleted && s.Status == SaleStatus.Completed && s.SoldAt >= from && s.SoldAt < through)
             .GroupBy(s => s.StockLocationId)
-            .Select(g => new { LocationId = g.Key, Total = g.Sum(s => s.TotalAmount) })
-            .ToDictionaryAsync(x => x.LocationId, x => x.Total, ct);
+            .Select(g => new { LocationId = g.Key, Total = g.Sum(s => s.TotalAmount - s.DeliveryCharge), Delivery = g.Sum(s => s.DeliveryCharge) })
+            .ToDictionaryAsync(x => x.LocationId, ct);
+
+        var finesByLoc = await db.Sales.AsNoTracking()
+            .Where(s => !s.IsDeleted && s.Status == SaleStatus.DeliveryReturned
+                && s.DeliveryReturnFine > 0
+                && (s.DeliveryReturnedAt ?? s.SoldAt) >= from && (s.DeliveryReturnedAt ?? s.SoldAt) < through)
+            .GroupBy(s => s.StockLocationId)
+            .Select(g => new { LocationId = g.Key, Fines = g.Sum(s => s.DeliveryReturnFine) })
+            .ToDictionaryAsync(x => x.LocationId, x => x.Fines, ct);
 
         var lines = await db.SaleItems.AsNoTracking()
             .Where(i => !i.Sale!.IsDeleted && i.Sale.Status == SaleStatus.Completed && i.Sale.SoldAt >= from && i.Sale.SoldAt < through)
@@ -284,12 +321,18 @@ internal static class MonthlyFinanceBuilder
 
         return locations.Select(l =>
         {
-            var sales = salesByLoc.GetValueOrDefault(l.Id);
+            var locSales = salesByLoc.GetValueOrDefault(l.Id);
+            var sales = locSales?.Total ?? 0m;
+            var delivery = locSales?.Delivery ?? 0m;
             var cogs = cogsByLoc.GetValueOrDefault(l.Id);
             var profit = sales - cogs;
             var received = purchasesByLoc.GetValueOrDefault(l.Id);
             var stockVal = stockValuesByLoc.GetValueOrDefault(l.Id);
-            return new LocationFinanceSummary(l.Id, l.Name, sales, cogs, profit, received, stockVal);
+            return new LocationFinanceSummary(l.Id, l.Name, sales, cogs, profit, received, stockVal)
+            {
+                DeliveryIncome = includeDelivery ? delivery : 0m,
+                DeliveryFines = includeDelivery ? finesByLoc.GetValueOrDefault(l.Id) : 0m
+            };
         }).ToArray();
     }
 
@@ -306,8 +349,19 @@ internal static class MonthlyFinanceBuilder
             var cutoff = Utc(before);
             var (supplierDue, customerDue) = await FinancePositionReader.DuesAtAsync(db, cutoff, ct);
             var stock = await FinancePositionReader.StockValueAtAsync(db, cutoff, ct);
+            var inTransit = await FinancePositionReader.InTransitStockAtAsync(db, cutoff, ct);
+            var awaitingClearing = await FinancePositionReader.AwaitingClearingAtAsync(db, cutoff, ct);
+            var pendingAdvances = await FinancePositionReader.PendingAdvancesAtAsync(db, cutoff, ct);
 
-            return saved with { Stock = stock, SupplierDue = supplierDue, CustomerDue = customerDue };
+            return saved with
+            {
+                Stock = stock,
+                SupplierDue = supplierDue,
+                CustomerDue = customerDue,
+                InTransitStock = inTransit,
+                AwaitingClearing = awaitingClearing,
+                PendingDeliveryAdvances = pendingAdvances
+            };
         }
 
         // Older JSON snapshots used ledger-only totals. Correct only the asset

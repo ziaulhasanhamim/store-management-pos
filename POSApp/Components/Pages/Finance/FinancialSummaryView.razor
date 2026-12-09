@@ -53,6 +53,20 @@
                 <span>Payroll paid</span>
                 <span class="font-semibold text-slate-900 tabular-nums">@Money(-Data.Salaries)</span>
             </div>
+            @if (ShowDelivery && Data.DeliveryIncome != 0)
+            {
+                <div class="flex justify-between items-center text-slate-600">
+                    <span>Delivery income</span>
+                    <span class="font-semibold text-emerald-700 tabular-nums">+@Money(Data.DeliveryIncome)</span>
+                </div>
+            }
+            @if (ShowDelivery && Data.DeliveryFines != 0)
+            {
+                <div class="flex justify-between items-center text-slate-600">
+                    <span>Delivery return fines</span>
+                    <span class="font-semibold text-emerald-700 tabular-nums">+@Money(Data.DeliveryFines)</span>
+                </div>
+            }
             @if (Data.StockVariance != 0)
             {
                 <div class="flex justify-between items-center text-slate-600">
@@ -216,7 +230,7 @@
     </div>
     @if (Data.Daily is { } daily)
     {
-        <DailyBreakdown Data="daily" />
+        <DailyBreakdown Data="daily" ShowDelivery="ShowDelivery" />
     }
 </section>
 
@@ -347,6 +361,8 @@
     [Parameter, EditorRequired] public ClosingTotals Data { get; set; } = default!;
 
     [Parameter] public string ActiveTab { get; set; } = "profit";
+
+    [Parameter] public bool ShowDelivery { get; set; } = true;
 
     private static readonly (string Slug, string Label)[] Tabs =
     [

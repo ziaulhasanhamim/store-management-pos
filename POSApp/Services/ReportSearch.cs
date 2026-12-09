@@ -175,6 +175,10 @@ public static class ReportSearch
         {
             matched.Add(PaymentMethod.BankTransfer);
         }
+        if ("cashondelivery".Contains(term) || "cash on delivery".Contains(term) || term.Contains("cod") || "delivery".Contains(term))
+        {
+            matched.Add(PaymentMethod.CashOnDelivery);
+        }
 
         return [.. matched];
     }

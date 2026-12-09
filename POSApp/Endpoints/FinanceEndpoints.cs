@@ -54,15 +54,16 @@ public static class FinanceEndpoints
     }
 
     public static async Task<IResult> ExportClosingExcelAsync(
-        DateOnly date, string? period, int? locationId, HttpContext context, ClosingService closings, IConfiguration configuration)
+        DateOnly date, string? period, int? locationId, HttpContext context, ClosingService closings, AppSettingsService appSettings, IConfiguration configuration)
     {
         var kind = period == "month" ? ClosingKind.Month : ClosingKind.Day;
+        var settings = await appSettings.GetAsync(context.RequestAborted);
         var data = await closings.ReadAsync(context.User, date, kind, context.RequestAborted, locationId);
         var currency = configuration["CurrencyCode"] ?? "BDT";
-        var storeName = configuration["StoreName"] ?? "RetailPOS";
+        var storeName = configuration["StoreName"] ?? "JAS International";
         var bytes = kind == ClosingKind.Month
-            ? FinanceExportService.GenerateMonthExcel(data, currency, storeName)
-            : FinanceExportService.GenerateDayExcel(data, currency, storeName);
+            ? FinanceExportService.GenerateMonthExcel(data, currency, storeName, settings.OnlineDeliveryEnabled)
+            : FinanceExportService.GenerateDayExcel(data, currency, storeName, settings.OnlineDeliveryEnabled);
         var locationSuffix = data.SelectedLocationName != null
             ? $"_{NameNormalization.Normalize(data.SelectedLocationName).Replace(' ', '_')}"
             : "";

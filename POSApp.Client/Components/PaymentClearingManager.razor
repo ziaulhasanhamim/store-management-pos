@@ -50,23 +50,23 @@ else
         <div class="metric rounded-2xl border border-indigo-100 bg-white p-5 shadow-xs">
             <p class="text-xs font-semibold text-slate-500 uppercase tracking-wider">Total Awaiting Payout</p>
             <strong class="text-2xl! font-bold text-indigo-700 tabular-nums">@Money(Summary.TotalAwaiting)</strong>
-            <p class="mt-1 text-xs text-slate-500">@Summary.UnsettledCount pending sales waiting</p>
+            <p class="mt-1 text-xs text-slate-500">@Summary.UnsettledCount pending entries waiting</p>
         </div>
         <div class="metric rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
             <p class="text-xs font-semibold text-slate-500 uppercase tracking-wider">Card Clearing Balance</p>
             <strong class="text-2xl! font-bold text-slate-900 tabular-nums">@Money(Summary.CardAwaiting)</strong>
-            <p class="mt-1 text-xs text-slate-500">POS terminals & swipe machines</p>
+            <p class="mt-1 text-xs text-slate-500">POS terminals &amp; swipe machines</p>
         </div>
         <div class="metric rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
             <p class="text-xs font-semibold text-slate-500 uppercase tracking-wider">Mobile Wallet Balance</p>
             <strong class="text-2xl! font-bold text-slate-900 tabular-nums">@Money(Summary.MobileWalletAwaiting)</strong>
-            <p class="mt-1 text-xs text-slate-500">bKash, Nagad & Rocket</p>
+            <p class="mt-1 text-xs text-slate-500">bKash, Nagad &amp; Rocket</p>
         </div>
         <div class="metric rounded-2xl border @(Summary.OverdueCount > 0 ? "border-rose-300 bg-rose-50/40" : "border-slate-200 bg-white") p-5 shadow-xs">
-            <p class="text-xs font-semibold @(Summary.OverdueCount > 0 ? "text-rose-700" : "text-slate-500") uppercase tracking-wider">Overdue (> 7 days)</p>
+            <p class="text-xs font-semibold @(Summary.OverdueCount > 0 ? "text-rose-700" : "text-slate-500") uppercase tracking-wider">Overdue (&gt; 7 days)</p>
             <strong class="text-2xl! font-bold @(Summary.OverdueCount > 0 ? "text-rose-700" : "text-slate-900") tabular-nums">@Money(Summary.OverdueAmount)</strong>
             <p class="mt-1 text-xs @(Summary.OverdueCount > 0 ? "text-rose-600 font-semibold" : "text-slate-500")">
-                @(Summary.OverdueCount > 0 ? $"{Summary.OverdueCount} sales require provider follow-up" : "No stuck balances")
+                @(Summary.OverdueCount > 0 ? $"{Summary.OverdueCount} entries require follow-up" : "No stuck balances")
             </p>
         </div>
     </div>
@@ -83,7 +83,7 @@ else
         </button>
         <button type="button" class="@(ActiveTab == "ageing" ? "border-b-2 border-indigo-600 pb-3 font-bold text-indigo-700" : "pb-3 text-slate-500 hover:text-slate-800") cursor-pointer transition-colors whitespace-nowrap text-sm"
                 @onclick="@(() => ActiveTab = "ageing")">
-            Ageing & Fee Analytics
+            Ageing &amp; Fee Analytics
         </button>
     </div>
 
@@ -106,7 +106,7 @@ else
                         <option value="@PaymentMethod.MobileWallet">Mobile Wallet</option>
                     </select>
                     <div class="relative min-w-[220px]">
-                        <input type="text" class="field text-sm pl-8 pr-7" placeholder="Search sale #, store, amount..."
+                        <input type="text" class="field text-sm pl-8 pr-7" placeholder="Search sale #, payment # or date..."
                                value="@PendingSearchTerm" @oninput="OnPendingSearchInput" />
                         <span class="absolute left-2.5 top-2.5 text-slate-400">
                             <Icon Name="search" Class="size-4" />
@@ -131,6 +131,7 @@ else
                     <thead>
                         <tr>
                             <th>Sale #</th>
+                            <th>Customer</th>
                             <th>Business Date</th>
                             <th>Store Location</th>
                             <th>Payment Tender</th>
@@ -143,7 +144,7 @@ else
                         @if (!FilteredPendingSales.Any())
                         {
                             <tr>
-                                <td colspan="7" class="p-8 text-center text-slate-400">
+                                <td colspan="8" class="p-8 text-center text-slate-400">
                                     No unsettled sales matching your filter criteria.
                                 </td>
                             </tr>
@@ -156,13 +157,35 @@ else
                                     <td>
                                         @if (sale.SaleId.HasValue)
                                         {
-                                            <a href="@($"/sales?receipt={sale.SaleId.Value}")" class="font-semibold text-indigo-700 hover:underline">
-                                                #@sale.SaleId.Value
+                                            <a href="@($"/sales/{sale.SaleId.Value}/bill")" class="font-semibold text-indigo-700 hover:underline">
+                                                @(sale.SaleNumber ?? $"#{sale.SaleId.Value}")
                                             </a>
+                                            @if (ShowDeliveryBadges && sale.RequiresDelivery)
+                                            {
+                                                <span class="ml-1.5 inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-100 text-amber-800">
+                                                    Delivery sale
+                                                </span>
+                                            }
                                         }
                                         else
                                         {
                                             <span class="text-slate-500 font-mono text-xs">Payment #@sale.PaymentId</span>
+                                        }
+                                    </td>
+                                    <td class="text-xs">
+                                        @if (!string.IsNullOrWhiteSpace(sale.CustomerName))
+                                        {
+                                            <span class="block font-medium text-slate-800">@sale.CustomerName</span>
+                                        }
+                                        @if (ShowDeliveryBadges && (!string.IsNullOrWhiteSpace(sale.DeliveryCourier) || !string.IsNullOrWhiteSpace(sale.TrackingNumber)))
+                                        {
+                                            <span class="block text-slate-500">
+                                                @(sale.DeliveryCourier ?? "Courier")@(!string.IsNullOrWhiteSpace(sale.TrackingNumber) ? $" · {sale.TrackingNumber}" : "")
+                                            </span>
+                                        }
+                                        @if (string.IsNullOrWhiteSpace(sale.CustomerName) && string.IsNullOrWhiteSpace(sale.DeliveryCourier) && string.IsNullOrWhiteSpace(sale.TrackingNumber))
+                                        {
+                                            <span class="text-slate-400">—</span>
                                         }
                                     </td>
                                     <td>@sale.BusinessDate.ToString("dd MMM yyyy")</td>
@@ -172,9 +195,9 @@ else
                                         </span>
                                     </td>
                                     <td>
-                                        <span class="inline-flex items-center gap-1.5 text-xs font-semibold @(sale.Method == PaymentMethod.Card ? "text-blue-700" : "text-emerald-700")">
-                                            <span class="size-1.5 rounded-full @(sale.Method == PaymentMethod.Card ? "bg-blue-600" : "bg-emerald-600")"></span>
-                                            @sale.Method
+                                        <span class="inline-flex items-center gap-1.5 text-xs font-semibold @(sale.Method == PaymentMethod.Card ? "text-blue-700" : (sale.Method == PaymentMethod.CashOnDelivery ? "text-amber-700" : "text-emerald-700"))">
+                                            <span class="size-1.5 rounded-full @(sale.Method == PaymentMethod.Card ? "bg-blue-600" : (sale.Method == PaymentMethod.CashOnDelivery ? "bg-amber-600" : "bg-emerald-600"))"></span>
+                                            @PaymentMethods.DisplayName(sale.Method)
                                         </span>
                                     </td>
                                     <td class="text-right font-bold tabular-nums">@Money(sale.GrossAmount)</td>
@@ -506,11 +529,17 @@ else
                                             <td class="p-2 sm:p-2.5 whitespace-nowrap">
                                                 @if (sale.SaleId.HasValue)
                                                 {
-                                                    <span class="font-semibold text-indigo-700">Sale #@sale.SaleId.Value</span>
+                                                    <span class="font-semibold text-indigo-700">@(sale.SaleNumber ?? $"Sale #{sale.SaleId.Value}")</span>
                                                 }
                                                 else
                                                 {
                                                     <span class="text-slate-600 font-mono text-[11px]">Payment #@sale.PaymentId</span>
+                                                }
+                                                @if (!string.IsNullOrWhiteSpace(sale.CustomerName) || !string.IsNullOrWhiteSpace(sale.DeliveryCourier) || !string.IsNullOrWhiteSpace(sale.TrackingNumber))
+                                                {
+                                                    <span class="block text-[10px] text-slate-500 font-normal">
+                                                        @(sale.CustomerName ?? "")@(!string.IsNullOrWhiteSpace(sale.DeliveryCourier) ? $" · {sale.DeliveryCourier}" : "")@(!string.IsNullOrWhiteSpace(sale.TrackingNumber) ? $" · {sale.TrackingNumber}" : "")
+                                                    </span>
                                                 }
                                             </td>
                                             <td class="p-2 sm:p-2.5 text-center whitespace-nowrap">
@@ -547,7 +576,7 @@ else
                         }
                         else
                         {
-                            <span class="text-[10px] sm:text-xs text-slate-400 mt-0.5">0.0% fee</span>
+                            <span class="text-[10px] sm:text-xs text-slate-400 mt-0.5">0.0%</span>
                         }
                     </div>
                     <div class="flex flex-col justify-center">
@@ -681,6 +710,9 @@ else
     [Parameter]
     public string Currency { get; set; } = "BDT";
 
+    [Parameter]
+    public bool ShowDeliveryBadges { get; set; } = true;
+
     private string ActiveTab = "pending";
     private string? Error;
     private string? SuccessNotice;
@@ -752,6 +784,8 @@ else
                 var term = PendingSearchTerm.Trim();
                 list = list.Where(s =>
                     (s.SaleId.HasValue && s.SaleId.Value.ToString().Contains(term, StringComparison.OrdinalIgnoreCase))
+                    || (!string.IsNullOrWhiteSpace(s.SaleNumber) && s.SaleNumber.Contains(term, StringComparison.OrdinalIgnoreCase))
+                    || (!string.IsNullOrWhiteSpace(s.CustomerName) && s.CustomerName.Contains(term, StringComparison.OrdinalIgnoreCase))
                     || s.PaymentId.ToString().Contains(term, StringComparison.OrdinalIgnoreCase)
                     || s.StockLocationName.Contains(term, StringComparison.OrdinalIgnoreCase)
                     || s.Method.ToString().Contains(term, StringComparison.OrdinalIgnoreCase)
@@ -793,6 +827,10 @@ else
                 var term = ModalSearchTerm.Trim();
                 list = list.Where(s =>
                     (s.SaleId.HasValue && s.SaleId.Value.ToString().Contains(term, StringComparison.OrdinalIgnoreCase))
+                    || (!string.IsNullOrWhiteSpace(s.SaleNumber) && s.SaleNumber.Contains(term, StringComparison.OrdinalIgnoreCase))
+                    || (!string.IsNullOrWhiteSpace(s.CustomerName) && s.CustomerName.Contains(term, StringComparison.OrdinalIgnoreCase))
+                    || (!string.IsNullOrWhiteSpace(s.DeliveryCourier) && s.DeliveryCourier.Contains(term, StringComparison.OrdinalIgnoreCase))
+                    || (!string.IsNullOrWhiteSpace(s.TrackingNumber) && s.TrackingNumber.Contains(term, StringComparison.OrdinalIgnoreCase))
                     || s.PaymentId.ToString().Contains(term, StringComparison.OrdinalIgnoreCase)
                     || s.GrossAmount.ToString().Contains(term, StringComparison.OrdinalIgnoreCase)
                     || s.BusinessDate.ToString("dd MMM yyyy").Contains(term, StringComparison.OrdinalIgnoreCase));

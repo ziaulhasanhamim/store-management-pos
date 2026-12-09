@@ -1,0 +1,1359 @@
+@using POSApp.Client.DTOs
+@using POSApp.Client.Enums
+@inject IDeliveryClearingClient DeliveryClient
+
+<div class="flex flex-wrap items-center justify-between gap-3 mb-6 no-print">
+    <div class="flex items-center gap-2">
+        <span class="text-xs font-semibold text-slate-500 uppercase tracking-wider">COD &amp; Courier Delivery Hub</span>
+    </div>
+    <div class="flex flex-wrap items-center gap-2">
+        @if (CanManagePayouts)
+        {
+            <button type="button" class="btn-primary" @onclick="OpenCodPayoutModal">
+                <Icon Name="wallet" Class="size-4 mr-1.5" />
+                Record COD Payout
+            </button>
+        }
+        <button type="button" class="btn-secondary" @onclick="LoadDataAsync" title="Refresh delivery &amp; COD data" disabled="@IsLoading">
+            <Icon Name="history" Class="size-4 mr-1.5" />
+            @(IsLoading ? "Refreshing…" : "Refresh")
+        </button>
+        <a href="/finance/clearing" class="btn-secondary">Card &amp; wallet clearing</a>
+        <a href="/finance/day" class="btn-secondary">Day finance</a>
+    </div>
+</div>
+
+@if (Error is not null)
+{
+    <div class="error-panel mb-4 flex items-center justify-between" role="alert">
+        <span>@Error</span>
+        <button type="button" class="text-xs underline ml-2 cursor-pointer" @onclick="@(() => Error = null)">Dismiss</button>
+    </div>
+}
+@if (SuccessNotice is not null)
+{
+    <div class="success-panel mb-4 flex items-center justify-between" role="status">
+        <span>@SuccessNotice</span>
+        <button type="button" class="text-xs underline ml-2 cursor-pointer" @onclick="@(() => SuccessNotice = null)">Dismiss</button>
+    </div>
+}
+
+@if (Summary is null)
+{
+    <LoadingPanel Message="Loading delivery orders and COD clearing balances…" />
+}
+else
+{
+    <div class="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <div class="metric rounded-2xl border border-amber-200 bg-amber-50/30 p-5 shadow-xs">
+            <p class="text-xs font-semibold text-amber-800 uppercase tracking-wider">Pending Delivery Orders</p>
+            <strong class="text-2xl! font-bold text-amber-900 tabular-nums">@Summary.PendingDeliveryCount</strong>
+            <p class="mt-1 text-xs text-amber-800/80">
+                Total @Money(Summary.PendingDeliveryOrderTotal) · COD @Money(Summary.PendingDeliveryCodTotal)
+            </p>
+        </div>
+        <div class="metric rounded-2xl border border-indigo-100 bg-white p-5 shadow-xs">
+            <p class="text-xs font-semibold text-slate-500 uppercase tracking-wider">Delivered COD Awaiting Payout</p>
+            <strong class="text-2xl! font-bold text-indigo-700 tabular-nums">@Money(Summary.UnsettledCodAmount)</strong>
+            <p class="mt-1 text-xs text-slate-500">@Summary.UnsettledCodCount delivered orders awaiting courier remittance</p>
+        </div>
+        <div class="metric rounded-2xl border @(Summary.OverdueCount > 0 ? "border-rose-300 bg-rose-50/40" : "border-slate-200 bg-white") p-5 shadow-xs">
+            <p class="text-xs font-semibold @(Summary.OverdueCount > 0 ? "text-rose-700" : "text-slate-500") uppercase tracking-wider">Overdue (&gt; 7 days)</p>
+            <strong class="text-2xl! font-bold @(Summary.OverdueCount > 0 ? "text-rose-700" : "text-slate-900") tabular-nums">@Money(Summary.OverdueAmount)</strong>
+            <p class="mt-1 text-xs @(Summary.OverdueCount > 0 ? "text-rose-600 font-semibold" : "text-slate-500")">
+                @(Summary.OverdueCount > 0 ? $"{Summary.OverdueCount} orders require courier follow-up" : "No stuck deliveries or COD")
+            </p>
+        </div>
+        <div class="metric rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+            <p class="text-xs font-semibold text-slate-500 uppercase tracking-wider">Returned &amp; Cancellation Fines</p>
+            <strong class="text-2xl! font-bold text-emerald-700 tabular-nums">@Money(Summary.TotalFinesCollected)</strong>
+            <p class="mt-1 text-xs text-slate-500">@Summary.ReturnedCount returned deliveries (RTO)</p>
+        </div>
+    </div>
+
+    <!-- Tabs -->
+    <div class="mb-6 flex border-b border-slate-200 gap-4 sm:gap-6 overflow-x-auto pb-px">
+        <button type="button" class="@(ActiveTab == "pending" ? "border-b-2 border-indigo-600 pb-3 font-bold text-indigo-700" : "pb-3 text-slate-500 hover:text-slate-800") cursor-pointer transition-colors whitespace-nowrap text-sm"
+                @onclick="@(() => ActiveTab = "pending")">
+            Pending Delivery (@PendingDeliveries.Count)
+        </button>
+        <button type="button" class="@(ActiveTab == "unsettled" ? "border-b-2 border-indigo-600 pb-3 font-bold text-indigo-700" : "pb-3 text-slate-500 hover:text-slate-800") cursor-pointer transition-colors whitespace-nowrap text-sm"
+                @onclick="@(() => ActiveTab = "unsettled")">
+            COD Awaiting Payout (@UnsettledCodEntries.Count)
+        </button>
+        <button type="button" class="@(ActiveTab == "history" ? "border-b-2 border-indigo-600 pb-3 font-bold text-indigo-700" : "pb-3 text-slate-500 hover:text-slate-800") cursor-pointer transition-colors whitespace-nowrap text-sm"
+                @onclick="@(() => ActiveTab = "history")">
+            COD Payout History
+        </button>
+        <button type="button" class="@(ActiveTab == "returns" ? "border-b-2 border-indigo-600 pb-3 font-bold text-indigo-700" : "pb-3 text-slate-500 hover:text-slate-800") cursor-pointer transition-colors whitespace-nowrap text-sm"
+                @onclick="@(() => ActiveTab = "returns")">
+            Returned Deliveries (@ReturnedDeliveries.Count)
+        </button>
+        <button type="button" class="@(ActiveTab == "margin" ? "border-b-2 border-indigo-600 pb-3 font-bold text-indigo-700" : "pb-3 text-slate-500 hover:text-slate-800") cursor-pointer transition-colors whitespace-nowrap text-sm"
+                @onclick="OpenMarginTabAsync">
+            Delivery Margin
+        </button>
+    </div>
+
+    @if (ActiveTab == "pending")
+    {
+        <section class="panel mb-6">
+            <div class="panel-heading flex flex-wrap items-center justify-between gap-3">
+                <div class="flex flex-wrap items-center gap-3">
+                    <select class="field text-sm" value="@FilterLocationId" @onchange="OnFilterLocationChanged">
+                        <option value="0">All store locations</option>
+                        @foreach (var loc in Locations)
+                        {
+                            <option value="@loc.Id">@loc.Name</option>
+                        }
+                    </select>
+                    @if (PendingCouriers.Any())
+                    {
+                        <select class="field text-sm" value="@FilterCourier" @onchange="OnFilterCourierChanged">
+                            <option value="">All couriers</option>
+                            @foreach (var courier in PendingCouriers)
+                            {
+                                <option value="@courier">@courier</option>
+                            }
+                        </select>
+                    }
+                    <div class="relative min-w-[220px]">
+                        <input type="text" class="field text-sm pl-8 pr-7" placeholder="Search sale #, customer, courier, tracking..."
+                               value="@PendingSearchTerm" @oninput="@(e => PendingSearchTerm = e.Value?.ToString() ?? "")" />
+                        <span class="absolute left-2.5 top-2.5 text-slate-400">
+                            <Icon Name="search" Class="size-4" />
+                        </span>
+                    </div>
+                </div>
+                <span class="text-xs text-slate-500">
+                    Pending COD: <strong class="text-amber-800 tabular-nums">@Money(FilteredPendingDeliveries.Sum(p => p.PendingCodAmount))</strong>
+                    (@FilteredPendingDeliveries.Count() orders)
+                </span>
+            </div>
+
+            <div class="table-scroll">
+                <table class="data-table text-xs">
+                    <thead>
+                        <tr>
+                            <th>Order #</th>
+                            <th>Dispatched</th>
+                            <th>Customer &amp; Address</th>
+                            <th>Courier / Tracking</th>
+                            <th>Items</th>
+                            <th class="text-right">Advance</th>
+                            <th class="text-right">Pending COD</th>
+                            <th class="text-right">Total</th>
+                            <th class="text-right">Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @if (!FilteredPendingDeliveries.Any())
+                        {
+                            <tr>
+                                <td colspan="9" class="p-8 text-center text-slate-400">No pending delivery orders right now.</td>
+                            </tr>
+                        }
+                        else
+                        {
+                            @foreach (var order in FilteredPendingDeliveries)
+                            {
+                                <tr>
+                                    <td>
+                                        <a href="@($"/sales/{order.SaleId}/bill")" class="font-semibold text-indigo-700 hover:underline">@order.SaleNumber</a>
+                                        <span class="block text-[10px] text-slate-400">@order.StockLocationName</span>
+                                    </td>
+                                    <td class="whitespace-nowrap">
+                                        <span>@order.BusinessDate.ToString("dd MMM yyyy")</span>
+                                        <span class="block text-[10px] font-semibold @(order.DaysPending > 7 ? "text-rose-700" : "text-slate-500")">@order.DaysPending d ago</span>
+                                    </td>
+                                    <td>
+                                        <span class="font-semibold text-slate-900 block">@(order.CustomerName ?? "Walk-in")</span>
+                                        @if (!string.IsNullOrWhiteSpace(order.CustomerPhone))
+                                        {
+                                            <span class="block text-[11px] text-slate-600 font-mono">@order.CustomerPhone</span>
+                                        }
+                                        @if (!string.IsNullOrWhiteSpace(order.CustomerAddress))
+                                        {
+                                            <span class="block text-[11px] text-slate-500 max-w-xs line-clamp-1">@order.CustomerAddress</span>
+                                        }
+                                    </td>
+                                    <td>
+                                        <span class="font-medium">@(order.DeliveryCourier ?? "—")</span>
+                                        @if (!string.IsNullOrWhiteSpace(order.TrackingNumber))
+                                        {
+                                            <span class="block font-mono text-[11px] text-slate-500">@order.TrackingNumber</span>
+                                        }
+                                    </td>
+                                    <td class="max-w-xs">
+                                        <span class="text-slate-700 line-clamp-2">@order.ItemsSummary</span>
+                                    </td>
+                                    <td class="text-right tabular-nums">@Money(order.AdvancePaid)</td>
+                                    <td class="text-right tabular-nums font-bold text-amber-800">@Money(order.PendingCodAmount)</td>
+                                    <td class="text-right tabular-nums font-semibold">@Money(order.OrderTotal)</td>
+                                    <td class="text-right whitespace-nowrap">
+                                        @if (CanManagePayouts)
+                                        {
+                                            <div class="inline-flex gap-1.5">
+                                                <button type="button" class="px-2.5 py-1.5 rounded-lg bg-emerald-600 text-white font-semibold hover:bg-emerald-700 cursor-pointer"
+                                                        @onclick="@(() => OpenDeliverModal(order))">
+                                                    Mark Delivered
+                                                </button>
+                                                <button type="button" class="px-2.5 py-1.5 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 font-semibold hover:bg-rose-100 cursor-pointer"
+                                                        @onclick="@(() => OpenReturnModal(order))">
+                                                    Delivery Return
+                                                </button>
+                                            </div>
+                                        }
+                                        else
+                                        {
+                                            <span class="text-slate-400">—</span>
+                                        }
+                                    </td>
+                                </tr>
+                            }
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </section>
+    }
+    else if (ActiveTab == "unsettled")
+    {
+        <section class="panel mb-6">
+            <div class="panel-heading flex flex-wrap items-center justify-between gap-3">
+                <div class="flex flex-wrap items-center gap-3">
+                    <select class="field text-sm" value="@FilterLocationId" @onchange="OnFilterLocationChanged">
+                        <option value="0">All store locations</option>
+                        @foreach (var loc in Locations)
+                        {
+                            <option value="@loc.Id">@loc.Name</option>
+                        }
+                    </select>
+                    @if (UnsettledCouriers.Any())
+                    {
+                        <select class="field text-sm" value="@FilterCourier" @onchange="OnFilterCourierChanged">
+                            <option value="">All couriers</option>
+                            @foreach (var courier in UnsettledCouriers)
+                            {
+                                <option value="@courier">@courier</option>
+                            }
+                        </select>
+                    }
+                    <div class="relative min-w-[220px]">
+                        <input type="text" class="field text-sm pl-8 pr-7" placeholder="Search delivered order, courier..."
+                               value="@UnsettledSearchTerm" @oninput="@(e => UnsettledSearchTerm = e.Value?.ToString() ?? "")" />
+                        <span class="absolute left-2.5 top-2.5 text-slate-400">
+                            <Icon Name="search" Class="size-4" />
+                        </span>
+                    </div>
+                </div>
+                <span class="text-xs text-slate-500">
+                    Delivered COD awaiting payout: <strong class="text-indigo-700 tabular-nums">@Money(FilteredUnsettledCod.Sum(s => s.GrossAmount))</strong>
+                </span>
+            </div>
+
+            <div class="table-scroll">
+                <table class="data-table text-xs">
+                    <thead>
+                        <tr>
+                            <th>Sale #</th>
+                            <th>Customer / Courier</th>
+                            <th>Delivered Date</th>
+                            <th>Store Location</th>
+                            <th class="text-right">COD Amount</th>
+                            <th class="text-center">Age (Days)</th>
+                            <th>Status</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @if (!FilteredUnsettledCod.Any())
+                        {
+                            <tr>
+                                <td colspan="7" class="p-8 text-center text-slate-400">No delivered COD entries waiting for courier settlement.</td>
+                            </tr>
+                        }
+                        else
+                        {
+                            @foreach (var sale in FilteredUnsettledCod)
+                            {
+                                <tr>
+                                    <td>
+                                        @if (sale.SaleId.HasValue)
+                                        {
+                                            <a href="@($"/sales/{sale.SaleId.Value}/bill")" class="font-semibold text-indigo-700 hover:underline">@(sale.SaleNumber ?? $"#{sale.SaleId.Value}")</a>
+                                        }
+                                        else
+                                        {
+                                            <span class="text-slate-500 font-mono">Payment #@sale.PaymentId</span>
+                                        }
+                                    </td>
+                                    <td>
+                                        @if (!string.IsNullOrWhiteSpace(sale.CustomerName))
+                                        {
+                                            <span class="block font-medium text-slate-800">@sale.CustomerName</span>
+                                        }
+                                        @if (!string.IsNullOrWhiteSpace(sale.DeliveryCourier) || !string.IsNullOrWhiteSpace(sale.TrackingNumber))
+                                        {
+                                            <span class="block text-slate-500">@(sale.DeliveryCourier ?? "Courier")@(!string.IsNullOrWhiteSpace(sale.TrackingNumber) ? $" · {sale.TrackingNumber}" : "")</span>
+                                        }
+                                    </td>
+                                    <td>@sale.BusinessDate.ToString("dd MMM yyyy")</td>
+                                    <td><span class="inline-flex items-center px-2 py-0.5 rounded bg-slate-100 text-slate-800">@sale.StockLocationName</span></td>
+                                    <td class="text-right font-bold tabular-nums">@Money(sale.GrossAmount)</td>
+                                    <td class="text-center">
+                                        <span class="inline-flex items-center px-2 py-0.5 rounded-full font-semibold @(sale.DaysWaiting > 7 ? "bg-rose-100 text-rose-800" : (sale.DaysWaiting >= 3 ? "bg-amber-100 text-amber-800" : "bg-slate-100 text-slate-600"))">
+                                            @sale.DaysWaiting d
+                                        </span>
+                                    </td>
+                                    <td><span class="inline-flex items-center px-2 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200">Awaiting courier payout</span></td>
+                                </tr>
+                            }
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        @if (AgeingRows.Any())
+        {
+            <section class="panel p-5 mb-6">
+                <h2 class="mb-3 font-semibold text-slate-900">COD Ageing by Store Location</h2>
+                <div class="table-scroll">
+                    <table class="data-table text-xs">
+                        <thead>
+                            <tr>
+                                <th>Location</th>
+                                <th class="text-right">&lt; 3 Days</th>
+                                <th class="text-right">3 - 7 Days</th>
+                                <th class="text-right text-rose-700">&gt; 7 Days</th>
+                                <th class="text-right font-bold">Total</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var row in AgeingRows)
+                            {
+                                <tr>
+                                    <td class="font-medium">@row.LocationName</td>
+                                    <td class="text-right tabular-nums">@Money(row.Under3Days)</td>
+                                    <td class="text-right tabular-nums">@Money(row.From3To7Days)</td>
+                                    <td class="text-right tabular-nums @(row.Over7Days > 0 ? "text-rose-700 font-bold" : "")">@Money(row.Over7Days)</td>
+                                    <td class="text-right tabular-nums font-bold">@Money(row.Total)</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+        }
+    }
+    else if (ActiveTab == "history")
+    {
+        <section class="panel mb-6">
+            <div class="panel-heading flex flex-wrap items-center justify-between gap-3">
+                <div class="flex flex-wrap items-center gap-3">
+                    <select class="field text-sm" value="@FilterLocationId" @onchange="OnFilterLocationChanged">
+                        <option value="0">All store locations</option>
+                        @foreach (var loc in Locations)
+                        {
+                            <option value="@loc.Id">@loc.Name</option>
+                        }
+                    </select>
+                    <input type="text" class="field text-sm" placeholder="Search reference, notes..." value="@HistorySearchTerm" @oninput="@(e => HistorySearchTerm = e.Value?.ToString() ?? "")" />
+                </div>
+                <span class="text-xs text-slate-500">
+                    Net COD Banked: <strong class="text-slate-900 tabular-nums">@Money(FilteredHistory.Sum(p => p.NetAmount))</strong>
+                </span>
+            </div>
+            <div class="table-scroll">
+                <table class="data-table text-xs">
+                    <thead>
+                        <tr>
+                            <th>Payout #</th>
+                            <th>Settled At</th>
+                            <th>Store</th>
+                            <th class="text-right">Gross COD</th>
+                            <th class="text-right">Courier Deducted</th>
+                            <th class="text-right">Amount Received</th>
+                            <th>Reference / Notes</th>
+                            <th>Recorded By</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @if (!FilteredHistory.Any())
+                        {
+                            <tr><td colspan="8" class="p-8 text-center text-slate-400">No COD payout settlements recorded yet.</td></tr>
+                        }
+                        else
+                        {
+                            @foreach (var payout in FilteredHistory)
+                            {
+                                <tr>
+                                    <td class="font-semibold">#@payout.Id</td>
+                                    <td>@UserTime.Format(payout.SettledAt, "dd MMM yyyy HH:mm")</td>
+                                    <td>@payout.StockLocationName</td>
+                                    <td class="text-right tabular-nums">@Money(payout.GrossAmount)</td>
+                                    <td class="text-right tabular-nums text-amber-700 font-semibold">@Money(payout.FeeAmount)</td>
+                                    <td class="text-right tabular-nums text-emerald-700 font-bold">@Money(payout.NetAmount)</td>
+                                    <td>
+                                        @if (!string.IsNullOrWhiteSpace(payout.Reference))
+                                        {
+                                            <span class="font-semibold block">@payout.Reference</span>
+                                        }
+                                        <span class="text-slate-500">@payout.Notes</span>
+                                    </td>
+                                    <td>@payout.CreatedByName</td>
+                                </tr>
+                            }
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </section>
+    }
+    else if (ActiveTab == "returns")
+    {
+        <section class="panel mb-6">
+            <div class="panel-heading flex flex-wrap items-center justify-between gap-3">
+                <span class="text-sm font-semibold text-slate-800">Returned Delivery Orders (RTO)</span>
+                <span class="text-xs text-slate-500">
+                    Total Fines: <strong class="text-emerald-700 tabular-nums">@Money(ReturnedDeliveries.Sum(r => r.CustomerFineAmount))</strong> ·
+                    Courier Expense: <strong class="text-rose-700 tabular-nums">@Money(ReturnedDeliveries.Sum(r => r.CourierChargeExpense))</strong>
+                </span>
+            </div>
+            <div class="table-scroll">
+                <table class="data-table text-xs">
+                    <thead>
+                        <tr>
+                            <th>Order #</th>
+                            <th>Returned At</th>
+                            <th>Customer &amp; Courier</th>
+                            <th class="text-right">Order Total</th>
+                            <th class="text-right">Advance</th>
+                            <th class="text-right">Refunded</th>
+                            <th class="text-right">Courier Charge</th>
+                            <th class="text-right">Fine Collected</th>
+                            <th>Notes</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @if (ReturnedDeliveries.Count == 0)
+                        {
+                            <tr><td colspan="9" class="p-8 text-center text-slate-400">No returned deliveries recorded.</td></tr>
+                        }
+                        else
+                        {
+                            @foreach (var ret in ReturnedDeliveries)
+                            {
+                                <tr>
+                                    <td>
+                                        <a href="@($"/sales/{ret.SaleId}/bill")" class="font-semibold text-indigo-700 hover:underline">@ret.SaleNumber</a>
+                                        <span class="block text-[10px] text-slate-400">@ret.StockLocationName</span>
+                                    </td>
+                                    <td>@UserTime.Format(ret.ReturnedAt, "dd MMM yyyy HH:mm")</td>
+                                    <td>
+                                        <span class="font-medium block">@(ret.CustomerName ?? "Walk-in")</span>
+                                        <span class="text-[11px] text-slate-500">@(ret.DeliveryCourier ?? "—") @(!string.IsNullOrWhiteSpace(ret.TrackingNumber) ? $"· {ret.TrackingNumber}" : "")</span>
+                                    </td>
+                                    <td class="text-right tabular-nums">@Money(ret.OrderTotal)</td>
+                                    <td class="text-right tabular-nums">@Money(ret.AdvancePaid)</td>
+                                    <td class="text-right tabular-nums text-rose-700">@Money(ret.RefundedAmount)</td>
+                                    <td class="text-right tabular-nums text-amber-700 font-semibold">@Money(ret.CourierChargeExpense)</td>
+                                    <td class="text-right tabular-nums text-emerald-700 font-bold">@Money(ret.CustomerFineAmount)</td>
+                                    <td class="text-slate-600 max-w-xs">@ret.ReturnNotes</td>
+                                </tr>
+                            }
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </section>
+    }
+    else if (ActiveTab == "margin")
+    {
+        <section class="panel mb-6">
+            <div class="panel-heading flex flex-wrap items-center justify-between gap-3">
+                <div class="flex flex-wrap items-center gap-2.5">
+                    <label class="text-xs font-medium text-slate-600">
+                        From
+                        <input type="date" class="field text-xs ml-1 w-auto!" value="@MarginStartDate.ToString("yyyy-MM-dd")"
+                               @onchange="@(async e => { if (DateOnly.TryParse(e.Value?.ToString(), out var d)) { MarginStartDate = d; await LoadMarginAsync(); } })" />
+                    </label>
+                    <label class="text-xs font-medium text-slate-600">
+                        To
+                        <input type="date" class="field text-xs ml-1 w-auto!" value="@MarginEndDate.ToString("yyyy-MM-dd")"
+                               @onchange="@(async e => { if (DateOnly.TryParse(e.Value?.ToString(), out var d)) { MarginEndDate = d; await LoadMarginAsync(); } })" />
+                    </label>
+                    <select class="field text-xs w-auto!" value="@FilterLocationId" @onchange="OnMarginLocationChanged">
+                        <option value="0">All store locations</option>
+                        @foreach (var loc in Locations)
+                        {
+                            <option value="@loc.Id">@loc.Name</option>
+                        }
+                    </select>
+                    <input type="text" class="field text-xs w-40!" placeholder="Filter courier…" value="@MarginCourierFilter"
+                           @onchange="@(async e => { MarginCourierFilter = e.Value?.ToString() ?? ""; await LoadMarginAsync(); })" />
+                    <button type="button" class="btn-secondary text-xs" @onclick="LoadMarginAsync" disabled="@LoadingMargin">
+                        @(LoadingMargin ? "Loading…" : "Apply")
+                    </button>
+                </div>
+            </div>
+
+            @if (LoadingMargin)
+            {
+                <div class="p-6 text-center text-sm text-slate-500">Calculating delivery margins…</div>
+            }
+            else if (DeliveryMargin is not null)
+            {
+                <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-5 p-4 border-b border-slate-100">
+                    <div class="rounded-xl bg-slate-50 p-3.5 border border-slate-200/80">
+                        <p class="text-[11px] font-semibold text-slate-500 uppercase">Delivery Charged (Deducted Orders)</p>
+                        <strong class="text-lg font-bold text-slate-900 tabular-nums">@Money(DeliveryMargin.TotalDeliveryChargedOnDeductedOrders)</strong>
+                        @if (DeliveryMargin.TotalDeliveryChargedAllOrders > DeliveryMargin.TotalDeliveryChargedOnDeductedOrders)
+                        {
+                            <p class="text-[10px] text-slate-500 mt-0.5">All delivery orders: @Money(DeliveryMargin.TotalDeliveryChargedAllOrders)</p>
+                        }
+                    </div>
+                    <div class="rounded-xl bg-amber-50/50 p-3.5 border border-amber-200/80">
+                        <p class="text-[11px] font-semibold text-amber-800 uppercase">Actual Cost (Order Deductions)</p>
+                        <strong class="text-lg font-bold text-amber-800 tabular-nums">@Money(DeliveryMargin.TotalActualDeliveryCostOnOrders)</strong>
+                    </div>
+                    <div class="rounded-xl @(DeliveryMargin.TotalOrderMargin >= 0 ? "bg-emerald-50/50 border-emerald-200/80" : "bg-rose-50/50 border-rose-200/80") p-3.5 border">
+                        <p class="text-[11px] font-semibold @(DeliveryMargin.TotalOrderMargin >= 0 ? "text-emerald-800" : "text-rose-800") uppercase">COD Delivery Margin</p>
+                        <strong class="text-lg font-bold @(DeliveryMargin.TotalOrderMargin >= 0 ? "text-emerald-700" : "text-rose-700") tabular-nums">@Money(DeliveryMargin.TotalOrderMargin)</strong>
+                    </div>
+                    <div class="rounded-xl bg-indigo-50/50 p-3.5 border border-indigo-200/80">
+                        <p class="text-[11px] font-semibold text-indigo-800 uppercase">Total Courier Expense</p>
+                        <strong class="text-lg font-bold text-indigo-700 tabular-nums">@Money(DeliveryMargin.TotalCourierCategoryExpense)</strong>
+                        <p class="text-[10px] text-indigo-700/80 mt-0.5">Includes deductions, bulk deals &amp; returns (@Money(DeliveryMargin.TotalCourierReturnExpense))</p>
+                    </div>
+                    <div class="rounded-xl bg-emerald-50/50 p-3.5 border border-emerald-200/80">
+                        <p class="text-[11px] font-semibold text-emerald-800 uppercase">Return Fines Collected</p>
+                        <strong class="text-lg font-bold text-emerald-700 tabular-nums">@Money(DeliveryMargin.TotalDeliveryFines)</strong>
+                        <p class="text-[10px] text-emerald-700/80 mt-0.5">@DeliveryMargin.ReturnedOrderCount returned orders</p>
+                    </div>
+                </div>
+
+                @if (DeliveryMargin.ByCourier.Count > 0 || DeliveryMargin.ByMonth.Count > 0)
+                {
+                    <div class="grid gap-6 lg:grid-cols-2 p-4 border-b border-slate-100">
+                        <div>
+                            <h3 class="text-xs font-bold uppercase tracking-wider text-slate-600 mb-2">Totals by Courier</h3>
+                            <div class="table-scroll">
+                                <table class="data-table text-xs">
+                                    <thead>
+                                        <tr><th>Courier</th><th class="text-right">Orders</th><th class="text-right">Charged</th><th class="text-right">Actual</th><th class="text-right">Margin</th></tr>
+                                    </thead>
+                                    <tbody>
+                                        @foreach (var c in DeliveryMargin.ByCourier)
+                                        {
+                                            <tr>
+                                                <td class="font-medium">@c.Courier</td>
+                                                <td class="text-right tabular-nums">@c.OrderCount</td>
+                                                <td class="text-right tabular-nums">@Money(c.TotalDeliveryCharged)</td>
+                                                <td class="text-right tabular-nums">@Money(c.TotalActualCost)</td>
+                                                <td class="text-right tabular-nums font-bold @(c.TotalMargin >= 0 ? "text-emerald-700" : "text-rose-700")">@Money(c.TotalMargin)</td>
+                                            </tr>
+                                        }
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                        <div>
+                            <h3 class="text-xs font-bold uppercase tracking-wider text-slate-600 mb-2">Totals by Month</h3>
+                            <div class="table-scroll">
+                                <table class="data-table text-xs">
+                                    <thead>
+                                        <tr><th>Month</th><th class="text-right">Orders</th><th class="text-right">Charged</th><th class="text-right">Actual</th><th class="text-right">Margin</th></tr>
+                                    </thead>
+                                    <tbody>
+                                        @foreach (var m in DeliveryMargin.ByMonth)
+                                        {
+                                            <tr>
+                                                <td class="font-medium">@m.Month.ToString("MMM yyyy")</td>
+                                                <td class="text-right tabular-nums">@m.OrderCount</td>
+                                                <td class="text-right tabular-nums">@Money(m.TotalDeliveryCharged)</td>
+                                                <td class="text-right tabular-nums">@Money(m.TotalActualCost)</td>
+                                                <td class="text-right tabular-nums font-bold @(m.TotalMargin >= 0 ? "text-emerald-700" : "text-rose-700")">@Money(m.TotalMargin)</td>
+                                            </tr>
+                                        }
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    </div>
+                }
+
+                <div class="table-scroll">
+                    <table class="data-table text-xs">
+                        <thead>
+                            <tr>
+                                <th>Sale #</th>
+                                <th>Settled</th>
+                                <th>Customer</th>
+                                <th>Courier / Tracking</th>
+                                <th class="text-right">COD Amount</th>
+                                <th class="text-right">Charged</th>
+                                <th class="text-right">Actual Cost</th>
+                                <th class="text-right">Margin</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @if (DeliveryMargin.Orders.Count == 0)
+                            {
+                                <tr><td colspan="8" class="p-8 text-center text-slate-400">No settled COD or prepaid delivery orders found in this period.</td></tr>
+                            }
+                            else
+                            {
+                                @foreach (var order in DeliveryMargin.Orders)
+                                {
+                                    <tr>
+                                        <td><a href="@($"/sales/{order.SaleId}/bill")" class="font-semibold text-indigo-700 hover:underline">@order.SaleNumber</a></td>
+                                        <td>@order.SettledDate.ToString("dd MMM yyyy")</td>
+                                        <td>@(order.CustomerName ?? "—")</td>
+                                        <td>
+                                            <span>@(order.DeliveryCourier ?? "—")</span>
+                                            @if (!string.IsNullOrWhiteSpace(order.TrackingNumber))
+                                            {
+                                                <span class="block font-mono text-[11px] text-slate-500">@order.TrackingNumber</span>
+                                            }
+                                        </td>
+                                        <td class="text-right tabular-nums">@Money(order.CodAmount)</td>
+                                        <td class="text-right tabular-nums">@Money(order.DeliveryCharged)</td>
+                                        <td class="text-right tabular-nums">
+                                            @if (order.PaidViaCourierExpense)
+                                            {
+                                                <span class="inline-flex items-center px-2 py-0.5 rounded bg-slate-100 text-slate-600 font-medium">Paid via courier expense</span>
+                                            }
+                                            else
+                                            {
+                                                <span>@Money(order.ActualDeliveryCost ?? 0m)</span>
+                                                @if (order.IsProportionalAllocation)
+                                                {
+                                                    <span class="block text-[10px] text-slate-400">proportional</span>
+                                                }
+                                            }
+                                        </td>
+                                        <td class="text-right tabular-nums font-bold">
+                                            @if (order.PaidViaCourierExpense)
+                                            {
+                                                <span class="text-slate-400">—</span>
+                                            }
+                                            else
+                                            {
+                                                <span class="@((order.Margin ?? 0m) >= 0 ? "text-emerald-700" : "text-rose-700")">@Money(order.Margin ?? 0m)</span>
+                                            }
+                                        </td>
+                                    </tr>
+                                }
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+        </section>
+    }
+}
+
+<!-- Mark Delivered Modal -->
+@if (ShowDeliverModal && DeliverTarget is not null)
+{
+    <div class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs no-print" @onclick="@(() => ShowDeliverModal = false)">
+        <div class="relative w-full max-w-lg rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-hidden" @onclick:stopPropagation="true">
+            <div class="flex items-center justify-between border-b border-slate-100 px-5 py-4 bg-emerald-50/50">
+                <div>
+                    <h2 class="text-base font-bold text-slate-900">Confirm Delivery · @DeliverTarget.SaleNumber</h2>
+                    <p class="text-xs text-slate-500">Recognize sale revenue &amp; customer ledger on delivery date</p>
+                </div>
+                <button type="button" class="text-slate-400 hover:text-slate-700 cursor-pointer" @onclick="@(() => ShowDeliverModal = false)">
+                    <Icon Name="x" Class="size-4.5" />
+                </button>
+            </div>
+            <div class="p-5 space-y-4 text-xs sm:text-sm">
+                <div class="rounded-xl bg-slate-50 p-3.5 border border-slate-200 space-y-1 text-xs">
+                    <div class="flex justify-between"><span class="text-slate-500">Customer:</span><strong class="text-slate-900">@(DeliverTarget.CustomerName ?? "Walk-in")</strong></div>
+                    <div class="flex justify-between"><span class="text-slate-500">Order Total:</span><strong class="font-mono">@Money(DeliverTarget.OrderTotal)</strong></div>
+                    <div class="flex justify-between"><span class="text-slate-500">Advance Collected:</span><strong class="font-mono">@Money(DeliverTarget.AdvancePaid)</strong></div>
+                    <div class="flex justify-between"><span class="text-slate-500">Pending COD:</span><strong class="font-mono text-amber-800">@Money(DeliverTarget.PendingCodAmount)</strong></div>
+                </div>
+                <div>
+                    <label class="field-label text-xs mb-1 font-semibold">Delivery Date</label>
+                    <input type="date" class="field text-sm" value="@DeliverDate.ToString("yyyy-MM-dd")"
+                           @onchange="@(e => { if (DateOnly.TryParse(e.Value?.ToString(), out var d)) DeliverDate = d; })" />
+                </div>
+                @if (DeliverTarget.PendingCodAmount > 0 && CanManagePayouts)
+                {
+                    <label class="flex items-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50/50 p-3 cursor-pointer text-xs font-medium text-indigo-900">
+                        <input type="checkbox" class="size-4 rounded border-slate-300 text-indigo-600" @bind="DeliverSettleCodNow" />
+                        <span>Courier already settled this COD payout now</span>
+                    </label>
+                    @if (DeliverSettleCodNow)
+                    {
+                        <div class="grid gap-3 sm:grid-cols-2">
+                            <div>
+                                <label class="field-label text-xs mb-1 font-semibold">Amount Received in Bank (@Currency)</label>
+                                <input type="text" inputmode="decimal" class="field text-sm font-bold tabular-nums"
+                                       value="@DeliverNetInput" @oninput="@(e => DeliverNetInput = e.Value?.ToString() ?? "")" />
+                                @if (DeliverTarget.PendingCodAmount - DeliverNetAmount >= 0)
+                                {
+                                    <span class="text-[11px] text-amber-700 mt-1 block">Courier charge deducted: @Money(DeliverTarget.PendingCodAmount - DeliverNetAmount)</span>
+                                }
+                            </div>
+                            <div>
+                                <label class="field-label text-xs mb-1 font-semibold">Batch / Bank Reference</label>
+                                <input class="field text-sm" @bind="DeliverReference" placeholder="e.g. COURIER-REF" />
+                            </div>
+                        </div>
+                    }
+                }
+                <div>
+                    <label class="field-label text-xs mb-1 font-semibold">Notes (optional)</label>
+                    <input class="field text-sm" @bind="DeliverNotes" placeholder="Delivery notes..." />
+                </div>
+            </div>
+            <div class="flex justify-end gap-2 border-t border-slate-100 px-5 py-3 bg-slate-50">
+                <button type="button" class="btn-secondary text-xs py-2 px-4" @onclick="@(() => ShowDeliverModal = false)">Cancel</button>
+                <button type="button" class="btn-primary text-xs py-2 px-5" @onclick="SubmitDeliverAsync" disabled="@IsSubmitting">
+                    @(IsSubmitting ? "Saving…" : "Confirm Delivered")
+                </button>
+            </div>
+        </div>
+    </div>
+}
+
+<!-- Delivery Return (RTO) Modal -->
+@if (ShowReturnModal && ReturnTarget is not null)
+{
+    <div class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs no-print" @onclick="@(() => ShowReturnModal = false)">
+        <div class="relative w-full max-w-xl max-h-[92vh] rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-hidden flex flex-col" @onclick:stopPropagation="true">
+            <div class="flex items-center justify-between border-b border-slate-100 px-5 py-4 bg-rose-50/50 shrink-0">
+                <div>
+                    <h2 class="text-base font-bold text-slate-900">Delivery Return (RTO) · @ReturnTarget.SaleNumber</h2>
+                    <p class="text-xs text-slate-500">Restore inventory to @ReturnTarget.StockLocationName and record refund, courier charge &amp; fine</p>
+                </div>
+                <button type="button" class="text-slate-400 hover:text-slate-700 cursor-pointer" @onclick="@(() => ShowReturnModal = false)">
+                    <Icon Name="x" Class="size-4.5" />
+                </button>
+            </div>
+            <div class="p-5 space-y-4 overflow-y-auto text-xs sm:text-sm">
+                <div class="rounded-xl bg-slate-50 p-3.5 border border-slate-200 grid grid-cols-2 gap-2 text-xs">
+                    <div><span class="text-slate-500">Customer:</span> <strong class="block text-slate-900">@(ReturnTarget.CustomerName ?? "Walk-in")</strong></div>
+                    <div><span class="text-slate-500">Items Returned to Stock:</span> <strong class="block text-emerald-700">@ReturnTarget.ItemCount items restored</strong></div>
+                    <div><span class="text-slate-500">Advance Collected:</span> <strong class="block font-mono">@Money(ReturnTarget.AdvancePaid)</strong></div>
+                    <div><span class="text-slate-500">Billed Delivery Charge:</span> <strong class="block font-mono">@Money(ReturnTarget.DeliveryCharge)</strong></div>
+                </div>
+
+                <div>
+                    <label class="field-label text-xs mb-1 font-semibold">Return Date</label>
+                    <input type="date" class="field text-sm" value="@ReturnDate.ToString("yyyy-MM-dd")"
+                           @onchange="@(e => { if (DateOnly.TryParse(e.Value?.ToString(), out var d)) ReturnDate = d; })" />
+                </div>
+
+                @if (ReturnTarget.AdvancePaid > 0)
+                {
+                    <!-- Advance Refund -->
+                    <div class="p-3 rounded-xl border border-slate-200 bg-white">
+                        <div class="flex items-center justify-between mb-1">
+                            <label class="field-label text-xs font-semibold mb-0">Refund Advance to Customer (@Currency · via Bank)</label>
+                            <div class="flex gap-2 text-[11px]">
+                                <button type="button" class="text-indigo-700 hover:underline cursor-pointer"
+                                        @onclick="@(() => ReturnRefundAmount = ReturnTarget.AdvancePaid)">
+                                    Full (@Money(ReturnTarget.AdvancePaid))
+                                </button>
+                                <button type="button" class="text-slate-600 hover:underline cursor-pointer"
+                                        @onclick="@(() => ReturnRefundAmount = 0m)">
+                                    Zero
+                                </button>
+                            </div>
+                        </div>
+                        <input type="number" step="0.01" min="0" max="@ReturnTarget.AdvancePaid"
+                               class="field text-sm font-bold tabular-nums"
+                               @bind="ReturnRefundAmount" @bind:event="oninput" />
+                        @if (ReturnRefundAmount < ReturnTarget.AdvancePaid)
+                        {
+                            var retained = Math.Max(0m, ReturnTarget.AdvancePaid - ReturnRefundAmount);
+                            <p class="mt-1.5 text-[11px] text-emerald-700 bg-emerald-50 border border-emerald-200/70 rounded-lg px-2.5 py-1.5">
+                                Retained advance of <strong>@Money(retained)</strong> will be recorded as cancellation fine income automatically.
+                            </p>
+                        }
+                    </div>
+                }
+
+                <!-- Courier Charge Expense & Cancellation Fine (all settled through Bank) -->
+                <div class="grid gap-3 sm:grid-cols-2">
+                    <div class="p-3 rounded-xl border border-amber-200 bg-amber-50/30">
+                        <div class="flex items-center justify-between mb-1">
+                            <label class="field-label text-xs font-semibold mb-0 text-amber-900">Courier Charge Expense (@Currency)</label>
+                            <div class="flex gap-2 text-[11px]">
+                                @if (ReturnTarget.DeliveryCharge > 0)
+                                {
+                                    <button type="button" class="text-amber-800 hover:underline cursor-pointer"
+                                            @onclick="@(() => ReturnCourierExpense = ReturnTarget.DeliveryCharge)">
+                                        Same (@ReturnTarget.DeliveryCharge.ToString("N0"))
+                                    </button>
+                                }
+                                <button type="button" class="text-slate-600 hover:underline cursor-pointer"
+                                        @onclick="@(() => ReturnCourierExpense = 0m)">
+                                    Zero
+                                </button>
+                            </div>
+                        </div>
+                        <input type="number" step="0.01" min="0"
+                               class="field text-sm font-bold tabular-nums bg-white"
+                               @bind="ReturnCourierExpense" @bind:event="oninput" />
+                    </div>
+
+                    <div class="p-3 rounded-xl border border-emerald-200 bg-emerald-50/30">
+                        <div class="flex items-center justify-between mb-1">
+                            <label class="field-label text-xs font-semibold mb-0 text-emerald-900">Customer Cancellation Fine (@Currency)</label>
+                            <button type="button" class="text-[11px] text-slate-600 hover:underline cursor-pointer"
+                                    @onclick="@(() => ReturnFineAmount = 0m)">
+                                Zero
+                            </button>
+                        </div>
+                        <input type="number" step="0.01" min="0"
+                               class="field text-sm font-bold tabular-nums bg-white"
+                               @bind="ReturnFineAmount" @bind:event="oninput" />
+                    </div>
+                </div>
+
+                <p class="text-[11px] text-slate-500">
+                    All return refunds, courier expenses, and cancellation fines settle through your Bank account (matching COD clearing).
+                </p>
+
+                <div class="grid gap-3 sm:grid-cols-2">
+                    <div>
+                        <label class="field-label text-xs mb-1 font-semibold">Reference (optional)</label>
+                        <input class="field text-sm" @bind="ReturnReference" placeholder="Courier memo / ref" />
+                    </div>
+                    <div>
+                        <label class="field-label text-xs mb-1 font-semibold">Return Reason / Notes</label>
+                        <input class="field text-sm" @bind="ReturnNotes" placeholder="Customer cancelled / unreachable..." />
+                    </div>
+                </div>
+            </div>
+            <div class="flex justify-end gap-2 border-t border-slate-100 px-5 py-3 bg-slate-50 shrink-0">
+                <button type="button" class="btn-secondary text-xs py-2 px-4" @onclick="@(() => ShowReturnModal = false)">Cancel</button>
+                <button type="button" class="btn-danger bg-rose-600 hover:bg-rose-700 text-white font-semibold rounded-xl text-xs py-2 px-5 cursor-pointer"
+                        @onclick="SubmitReturnAsync" disabled="@IsSubmitting">
+                    @(IsSubmitting ? "Processing…" : "Confirm Delivery Return")
+                </button>
+            </div>
+        </div>
+    </div>
+}
+
+<!-- Record COD Payout Modal -->
+@if (ShowCodPayoutModal)
+{
+    <div class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs no-print" @onclick="@(() => ShowCodPayoutModal = false)">
+        <div class="relative w-full max-w-2xl max-h-[92vh] rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-hidden flex flex-col" @onclick:stopPropagation="true">
+            <div class="flex items-center justify-between border-b border-slate-100 px-5 py-4 bg-slate-50/70 shrink-0">
+                <div>
+                    <h2 class="text-base font-bold text-slate-900">Record Courier COD Payout</h2>
+                    <p class="text-xs text-slate-500">Settle delivered COD entries; deduct courier delivery charges or clear 0 fee for bulk deals</p>
+                </div>
+                <button type="button" class="text-slate-400 hover:text-slate-700 cursor-pointer" @onclick="@(() => ShowCodPayoutModal = false)">
+                    <Icon Name="x" Class="size-4.5" />
+                </button>
+            </div>
+            <div class="p-5 space-y-4 overflow-y-auto text-xs sm:text-sm">
+                <div class="grid gap-3 sm:grid-cols-2">
+                    <div>
+                        <label class="field-label text-xs mb-1 font-semibold">Store Location</label>
+                        <select class="field text-sm" value="@ModalLocationId" @onchange="OnModalLocationChanged">
+                            @foreach (var loc in Locations)
+                            {
+                                <option value="@loc.Id">@loc.Name</option>
+                            }
+                        </select>
+                    </div>
+                    <div class="flex items-end justify-end gap-2">
+                        <button type="button" class="px-2.5 py-1.5 text-xs rounded-lg bg-indigo-50 text-indigo-700 font-semibold cursor-pointer" @onclick="SelectAllCodModal">Select All</button>
+                        <button type="button" class="px-2.5 py-1.5 text-xs rounded-lg bg-slate-100 text-slate-600 font-semibold cursor-pointer" @onclick="DeselectAllCodModal">Clear</button>
+                    </div>
+                </div>
+
+                <div class="max-h-56 overflow-y-auto border border-slate-200 rounded-xl">
+                    <table class="data-table text-xs">
+                        <thead class="sticky top-0 bg-slate-100 z-10">
+                            <tr>
+                                <th class="w-8"></th>
+                                <th>Date</th>
+                                <th>Order / Courier</th>
+                                <th class="text-right">COD Gross</th>
+                                <th class="text-right">Order Deduction (opt.)</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @if (!ModalCodSales.Any())
+                            {
+                                <tr><td colspan="5" class="p-6 text-center text-slate-400">No delivered COD entries waiting for payout at this store.</td></tr>
+                            }
+                            else
+                            {
+                                @foreach (var sale in ModalCodSales)
+                                {
+                                    var isSelected = SelectedCodIds.Contains(sale.Id);
+                                    <tr class="@(isSelected ? "bg-indigo-50/70" : "") cursor-pointer" @onclick="@(() => ToggleCodSelection(sale.Id))">
+                                        <td class="text-center" @onclick:stopPropagation="true">
+                                            <input type="checkbox" checked="@isSelected" @onchange="@(() => ToggleCodSelection(sale.Id))" />
+                                        </td>
+                                        <td>@sale.BusinessDate.ToString("dd MMM")</td>
+                                        <td>
+                                            <span class="font-semibold text-indigo-700">@(sale.SaleNumber ?? $"#{sale.SaleId}")</span>
+                                            <span class="block text-[10px] text-slate-500">@(sale.CustomerName ?? "") @(!string.IsNullOrWhiteSpace(sale.DeliveryCourier) ? $"· {sale.DeliveryCourier}" : "")</span>
+                                        </td>
+                                        <td class="text-right font-bold tabular-nums">@Money(sale.GrossAmount)</td>
+                                        <td class="text-right" @onclick:stopPropagation="true">
+                                            <input type="text" inputmode="decimal" disabled="@(!isSelected)"
+                                                   class="field text-xs py-1 px-2 w-24 text-right tabular-nums bg-white disabled:bg-slate-100"
+                                                   placeholder="auto"
+                                                   value="@(ModalEntryDeductionInputs.GetValueOrDefault(sale.Id, ""))"
+                                                   @oninput="@(e => OnCodDeductionInput(sale.Id, e))" />
+                                        </td>
+                                    </tr>
+                                }
+                            }
+                        </tbody>
+                    </table>
+                </div>
+
+                <div class="grid grid-cols-3 gap-3 p-3 bg-slate-50 rounded-xl border border-slate-200 text-center">
+                    <div>
+                        <span class="text-[10px] font-semibold text-slate-500 uppercase block">Gross COD</span>
+                        <strong class="text-sm font-bold tabular-nums">@Money(SelectedCodGross)</strong>
+                    </div>
+                    <div class="border-x border-slate-200">
+                        <span class="text-[10px] font-semibold text-amber-700 uppercase block">Courier Deducted</span>
+                        <strong class="text-sm font-bold text-amber-700 tabular-nums">@Money(CodFeeAmount)</strong>
+                    </div>
+                    <div>
+                        <span class="text-[10px] font-semibold text-emerald-700 uppercase block">Amount Received</span>
+                        <strong class="text-sm font-bold text-emerald-700 tabular-nums">@Money(ModalCodNetAmount)</strong>
+                    </div>
+                </div>
+
+                <div>
+                    <div class="flex items-center justify-between mb-1">
+                        <label class="field-label text-xs font-semibold mb-0">Amount Received in Bank (@Currency)</label>
+                        <button type="button" class="text-xs text-indigo-700 font-semibold hover:underline cursor-pointer" @onclick="@(() => ModalCodNetInput = SelectedCodGross.ToString("F2"))">
+                            Full (0 deduction / bulk deal)
+                        </button>
+                    </div>
+                    <input type="text" inputmode="decimal" class="field text-base font-bold tabular-nums"
+                           value="@ModalCodNetInput" @oninput="@(e => ModalCodNetInput = e.Value?.ToString() ?? "")" />
+                </div>
+
+                <div class="grid gap-3 sm:grid-cols-2">
+                    <div>
+                        <label class="field-label text-xs mb-1 font-semibold">Bank Reference / Batch ID</label>
+                        <input class="field text-sm" @bind="ModalCodReference" placeholder="e.g. COURIER-BATCH-1" />
+                    </div>
+                    <div>
+                        <label class="field-label text-xs mb-1 font-semibold">Notes (optional)</label>
+                        <input class="field text-sm" @bind="ModalCodNotes" placeholder="Optional settlement notes" />
+                    </div>
+                </div>
+            </div>
+            <div class="flex justify-end gap-2 border-t border-slate-100 px-5 py-3 bg-slate-50 shrink-0">
+                <button type="button" class="btn-secondary text-xs py-2 px-4" @onclick="@(() => ShowCodPayoutModal = false)">Cancel</button>
+                <button type="button" class="btn-primary text-xs py-2 px-5" @onclick="SubmitCodPayoutAsync"
+                        disabled="@(SelectedCodIds.Count == 0 || ModalCodNetAmount < 0 || ModalCodNetAmount > SelectedCodGross || IsSubmitting)">
+                    @(IsSubmitting ? "Recording…" : "Confirm COD Payout")
+                </button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public DeliveryClearingPageData InitialData { get; set; } = default!;
+
+    [Parameter]
+    public string Currency { get; set; } = "BDT";
+
+    private string ActiveTab = "pending";
+    private string? Error;
+    private string? SuccessNotice;
+    private bool IsLoading;
+    private bool IsSubmitting;
+
+    private DeliveryClearingSummaryDto? Summary;
+    private IReadOnlyList<StockLocationOption> Locations = [];
+    private IReadOnlyList<PendingDeliveryOrderDto> PendingDeliveries = [];
+    private IReadOnlyList<ClearingSaleItemDto> UnsettledCodEntries = [];
+    private IReadOnlyList<PayoutHistoryRowDto> CodPayoutHistory = [];
+    private IReadOnlyList<ReturnedDeliveryRowDto> ReturnedDeliveries = [];
+    private IReadOnlyList<CodAgeingDto> AgeingRows = [];
+    private bool CanManagePayouts;
+    private DateOnly WorkingDate;
+
+    private int FilterLocationId;
+    private string FilterCourier = "";
+    private string PendingSearchTerm = "";
+    private string UnsettledSearchTerm = "";
+    private string HistorySearchTerm = "";
+
+    // Margin state
+    private DeliveryMarginReportDto? DeliveryMargin;
+    private bool LoadingMargin;
+    private DateOnly MarginStartDate;
+    private DateOnly MarginEndDate;
+    private string MarginCourierFilter = "";
+
+    // Deliver modal
+    private bool ShowDeliverModal;
+    private PendingDeliveryOrderDto? DeliverTarget;
+    private DateOnly DeliverDate;
+    private bool DeliverSettleCodNow;
+    private string DeliverNetInput = "";
+    private decimal DeliverNetAmount => ParseDecimal(DeliverNetInput);
+    private string DeliverReference = "";
+    private string DeliverNotes = "";
+
+    // Return modal
+    private bool ShowReturnModal;
+    private PendingDeliveryOrderDto? ReturnTarget;
+    private DateOnly ReturnDate;
+    private decimal ReturnRefundAmount;
+    private decimal ReturnCourierExpense;
+    private decimal ReturnFineAmount;
+    private string ReturnReference = "";
+    private string ReturnNotes = "";
+
+    // COD Payout modal
+    private bool ShowCodPayoutModal;
+    private int ModalLocationId;
+    private HashSet<int> SelectedCodIds = [];
+    private Dictionary<int, string> ModalEntryDeductionInputs = [];
+    private string ModalCodNetInput = "";
+    private decimal ModalCodNetAmount => ParseDecimal(ModalCodNetInput);
+    private string ModalCodReference = "";
+    private string ModalCodNotes = "";
+
+    private IEnumerable<ClearingSaleItemDto> ModalCodSales => UnsettledCodEntries.Where(e => e.StockLocationId == ModalLocationId);
+    private decimal SelectedCodGross => ModalCodSales.Where(e => SelectedCodIds.Contains(e.Id)).Sum(e => e.GrossAmount);
+    private decimal CodFeeAmount => SelectedCodGross - ModalCodNetAmount;
+
+    protected override void OnInitialized() => ApplyPageData(InitialData);
+
+    private void ApplyPageData(DeliveryClearingPageData data)
+    {
+        Summary = data.Summary;
+        Locations = data.Locations;
+        PendingDeliveries = data.PendingDeliveries;
+        UnsettledCodEntries = data.UnsettledCodEntries;
+        CodPayoutHistory = data.CodPayoutHistory;
+        ReturnedDeliveries = data.ReturnedDeliveries;
+        AgeingRows = data.AgeingRows;
+        CanManagePayouts = data.CanManagePayouts;
+        WorkingDate = data.WorkingDate;
+        if (MarginStartDate == default)
+        {
+            MarginStartDate = new DateOnly(data.WorkingDate.Year, data.WorkingDate.Month, 1);
+            MarginEndDate = data.WorkingDate;
+        }
+        if (Locations.Count > 0 && ModalLocationId == 0)
+        {
+            ModalLocationId = Locations[0].Id;
+        }
+    }
+
+    private IEnumerable<string> PendingCouriers => PendingDeliveries
+        .Where(s => !string.IsNullOrWhiteSpace(s.DeliveryCourier))
+        .Select(s => s.DeliveryCourier!.Trim())
+        .Distinct(StringComparer.OrdinalIgnoreCase)
+        .OrderBy(c => c);
+
+    private IEnumerable<string> UnsettledCouriers => UnsettledCodEntries
+        .Where(s => !string.IsNullOrWhiteSpace(s.DeliveryCourier))
+        .Select(s => s.DeliveryCourier!.Trim())
+        .Distinct(StringComparer.OrdinalIgnoreCase)
+        .OrderBy(c => c);
+
+    private IEnumerable<PendingDeliveryOrderDto> FilteredPendingDeliveries => PendingDeliveries
+        .Where(p => string.IsNullOrWhiteSpace(FilterCourier) || string.Equals(p.DeliveryCourier?.Trim(), FilterCourier, StringComparison.OrdinalIgnoreCase))
+        .Where(p => string.IsNullOrWhiteSpace(PendingSearchTerm)
+            || p.SaleNumber.Contains(PendingSearchTerm, StringComparison.OrdinalIgnoreCase)
+            || (!string.IsNullOrWhiteSpace(p.CustomerName) && p.CustomerName.Contains(PendingSearchTerm, StringComparison.OrdinalIgnoreCase))
+            || (!string.IsNullOrWhiteSpace(p.CustomerPhone) && p.CustomerPhone.Contains(PendingSearchTerm, StringComparison.OrdinalIgnoreCase))
+            || (!string.IsNullOrWhiteSpace(p.DeliveryCourier) && p.DeliveryCourier.Contains(PendingSearchTerm, StringComparison.OrdinalIgnoreCase))
+            || (!string.IsNullOrWhiteSpace(p.TrackingNumber) && p.TrackingNumber.Contains(PendingSearchTerm, StringComparison.OrdinalIgnoreCase)));
+
+    private IEnumerable<ClearingSaleItemDto> FilteredUnsettledCod => UnsettledCodEntries
+        .Where(p => string.IsNullOrWhiteSpace(FilterCourier) || string.Equals(p.DeliveryCourier?.Trim(), FilterCourier, StringComparison.OrdinalIgnoreCase))
+        .Where(p => string.IsNullOrWhiteSpace(UnsettledSearchTerm)
+            || (!string.IsNullOrWhiteSpace(p.SaleNumber) && p.SaleNumber.Contains(UnsettledSearchTerm, StringComparison.OrdinalIgnoreCase))
+            || (!string.IsNullOrWhiteSpace(p.CustomerName) && p.CustomerName.Contains(UnsettledSearchTerm, StringComparison.OrdinalIgnoreCase))
+            || (!string.IsNullOrWhiteSpace(p.DeliveryCourier) && p.DeliveryCourier.Contains(UnsettledSearchTerm, StringComparison.OrdinalIgnoreCase))
+            || (!string.IsNullOrWhiteSpace(p.TrackingNumber) && p.TrackingNumber.Contains(UnsettledSearchTerm, StringComparison.OrdinalIgnoreCase)));
+
+    private IEnumerable<PayoutHistoryRowDto> FilteredHistory => CodPayoutHistory
+        .Where(p => string.IsNullOrWhiteSpace(HistorySearchTerm)
+            || (!string.IsNullOrWhiteSpace(p.Reference) && p.Reference.Contains(HistorySearchTerm, StringComparison.OrdinalIgnoreCase))
+            || (!string.IsNullOrWhiteSpace(p.Notes) && p.Notes.Contains(HistorySearchTerm, StringComparison.OrdinalIgnoreCase)));
+
+    private async Task LoadDataAsync()
+    {
+        Error = null;
+        IsLoading = true;
+        try
+        {
+            var data = await DeliveryClient.ReadAsync(FilterLocationId > 0 ? FilterLocationId : null);
+            ApplyPageData(data);
+        }
+        catch (Exception ex)
+        {
+            Error = ex.Message;
+        }
+        finally
+        {
+            IsLoading = false;
+        }
+    }
+
+    private async Task OnFilterLocationChanged(ChangeEventArgs e)
+    {
+        FilterLocationId = int.TryParse(e.Value?.ToString(), out var id) ? id : 0;
+        await LoadDataAsync();
+    }
+
+    private void OnFilterCourierChanged(ChangeEventArgs e) => FilterCourier = e.Value?.ToString() ?? "";
+
+    private async Task OpenMarginTabAsync()
+    {
+        ActiveTab = "margin";
+        if (DeliveryMargin is null) await LoadMarginAsync();
+    }
+
+    private async Task OnMarginLocationChanged(ChangeEventArgs e)
+    {
+        FilterLocationId = int.TryParse(e.Value?.ToString(), out var id) ? id : 0;
+        await LoadMarginAsync();
+    }
+
+    private async Task LoadMarginAsync()
+    {
+        LoadingMargin = true;
+        Error = null;
+        try
+        {
+            DeliveryMargin = await DeliveryClient.GetDeliveryMarginReportAsync(
+                MarginStartDate, MarginEndDate, FilterLocationId > 0 ? FilterLocationId : null, MarginCourierFilter);
+        }
+        catch (Exception ex)
+        {
+            Error = ex.Message;
+        }
+        finally
+        {
+            LoadingMargin = false;
+        }
+    }
+
+    private void OpenDeliverModal(PendingDeliveryOrderDto order)
+    {
+        DeliverTarget = order;
+        DeliverDate = WorkingDate;
+        DeliverSettleCodNow = false;
+        DeliverNetInput = order.PendingCodAmount.ToString("F2");
+        DeliverReference = "";
+        DeliverNotes = "";
+        ShowDeliverModal = true;
+    }
+
+    private async Task SubmitDeliverAsync()
+    {
+        if (DeliverTarget is null || IsSubmitting) return;
+        Error = null;
+        SuccessNotice = null;
+        IsSubmitting = true;
+        try
+        {
+            await DeliveryClient.MarkDeliveredAsync(new MarkDeliveredInput
+            {
+                SaleId = DeliverTarget.SaleId,
+                DeliveryDate = DeliverDate,
+                SettleCodNow = DeliverSettleCodNow && DeliverTarget.PendingCodAmount > 0,
+                CodNetAmount = DeliverSettleCodNow ? DeliverNetAmount : null,
+                Reference = DeliverReference,
+                Notes = DeliverNotes
+            });
+            ShowDeliverModal = false;
+            SuccessNotice = $"Order {DeliverTarget.SaleNumber} marked as delivered{(DeliverSettleCodNow ? " and COD payout settled" : "")}.";
+            DeliveryMargin = null;
+            await LoadDataAsync();
+        }
+        catch (Exception ex)
+        {
+            Error = ex.Message;
+        }
+        finally
+        {
+            IsSubmitting = false;
+        }
+    }
+
+    private void OpenReturnModal(PendingDeliveryOrderDto order)
+    {
+        ReturnTarget = order;
+        ReturnDate = WorkingDate;
+        ReturnRefundAmount = order.AdvancePaid;
+        ReturnCourierExpense = 0m;
+        ReturnFineAmount = 0m;
+        ReturnReference = "";
+        ReturnNotes = "";
+        ShowReturnModal = true;
+    }
+
+    private async Task SubmitReturnAsync()
+    {
+        if (ReturnTarget is null || IsSubmitting) return;
+        Error = null;
+        SuccessNotice = null;
+        IsSubmitting = true;
+        try
+        {
+            await DeliveryClient.ReturnDeliveryAsync(new ReturnDeliveryInput
+            {
+                SaleId = ReturnTarget.SaleId,
+                ReturnDate = ReturnDate,
+                RefundAmount = ReturnRefundAmount,
+                RefundMethod = PaymentMethod.BankTransfer,
+                CourierChargeExpense = ReturnCourierExpense,
+                CourierChargeMethod = PaymentMethod.BankTransfer,
+                CustomerFineAmount = ReturnFineAmount,
+                FineMethod = PaymentMethod.BankTransfer,
+                Reference = ReturnReference,
+                Notes = ReturnNotes
+            });
+            ShowReturnModal = false;
+            var effectiveFine = ReturnFineAmount + Math.Max(0m, ReturnTarget.AdvancePaid - ReturnRefundAmount);
+            SuccessNotice = $"Order {ReturnTarget.SaleNumber} returned to stock (Refund: {Money(ReturnRefundAmount)}, Courier Charge: {Money(ReturnCourierExpense)}, Fine: {Money(effectiveFine)}).";
+            DeliveryMargin = null;
+            await LoadDataAsync();
+        }
+        catch (Exception ex)
+        {
+            Error = ex.Message;
+        }
+        finally
+        {
+            IsSubmitting = false;
+        }
+    }
+
+    private void OpenCodPayoutModal()
+    {
+        if (FilterLocationId > 0) ModalLocationId = FilterLocationId;
+        else if (Locations.Count > 0 && ModalLocationId == 0) ModalLocationId = Locations[0].Id;
+        SelectedCodIds = ModalCodSales.Select(s => s.Id).ToHashSet();
+        ModalEntryDeductionInputs.Clear();
+        ModalCodNetInput = SelectedCodGross > 0 ? SelectedCodGross.ToString("F2") : "";
+        ModalCodReference = "";
+        ModalCodNotes = "";
+        ShowCodPayoutModal = true;
+    }
+
+    private void OnModalLocationChanged(ChangeEventArgs e)
+    {
+        ModalLocationId = int.TryParse(e.Value?.ToString(), out var id) ? id : 0;
+        SelectedCodIds = ModalCodSales.Select(s => s.Id).ToHashSet();
+        ModalEntryDeductionInputs.Clear();
+        ModalCodNetInput = SelectedCodGross > 0 ? SelectedCodGross.ToString("F2") : "";
+    }
+
+    private void ToggleCodSelection(int id)
+    {
+        if (!SelectedCodIds.Remove(id)) SelectedCodIds.Add(id);
+        else ModalEntryDeductionInputs.Remove(id);
+        ModalCodNetInput = SelectedCodGross > 0 ? SelectedCodGross.ToString("F2") : "";
+    }
+
+    private void SelectAllCodModal()
+    {
+        SelectedCodIds = ModalCodSales.Select(s => s.Id).ToHashSet();
+        ModalCodNetInput = SelectedCodGross > 0 ? SelectedCodGross.ToString("F2") : "";
+    }
+
+    private void DeselectAllCodModal()
+    {
+        SelectedCodIds.Clear();
+        ModalEntryDeductionInputs.Clear();
+        ModalCodNetInput = "";
+    }
+
+    private void OnCodDeductionInput(int entryId, ChangeEventArgs e)
+    {
+        var raw = e.Value?.ToString() ?? "";
+        if (string.IsNullOrWhiteSpace(raw)) ModalEntryDeductionInputs.Remove(entryId);
+        else ModalEntryDeductionInputs[entryId] = raw;
+        if (ModalEntryDeductionInputs.Count > 0)
+        {
+            decimal sum = 0m;
+            foreach (var id in SelectedCodIds)
+            {
+                if (ModalEntryDeductionInputs.TryGetValue(id, out var text))
+                {
+                    sum += ParseDecimal(text);
+                }
+            }
+            var net = SelectedCodGross - sum;
+            ModalCodNetInput = net >= 0 ? net.ToString("F2") : "0.00";
+        }
+    }
+
+    private async Task SubmitCodPayoutAsync()
+    {
+        if (IsSubmitting || SelectedCodIds.Count == 0) return;
+        Error = null;
+        SuccessNotice = null;
+        IsSubmitting = true;
+        try
+        {
+            Dictionary<int, decimal>? entryDeductions = null;
+            if (ModalEntryDeductionInputs.Count > 0)
+            {
+                entryDeductions = new Dictionary<int, decimal>();
+                foreach (var id in SelectedCodIds)
+                {
+                    entryDeductions[id] = ModalEntryDeductionInputs.TryGetValue(id, out var t) ? ParseDecimal(t) : 0m;
+                }
+            }
+            var payoutId = await DeliveryClient.RecordCodPayoutAsync(new RecordPayoutInput
+            {
+                StockLocationId = ModalLocationId,
+                Method = PaymentMethod.CashOnDelivery,
+                ClearingEntryIds = SelectedCodIds.ToList(),
+                GrossAmount = SelectedCodGross,
+                NetAmount = ModalCodNetAmount,
+                BusinessDate = WorkingDate,
+                Reference = ModalCodReference,
+                Notes = ModalCodNotes,
+                EntryDeductions = entryDeductions
+            });
+            ShowCodPayoutModal = false;
+            SuccessNotice = $"COD payout #{payoutId} settled. Gross: {Money(SelectedCodGross)}, Deducted: {Money(CodFeeAmount)}, Received: {Money(ModalCodNetAmount)}.";
+            DeliveryMargin = null;
+            await LoadDataAsync();
+        }
+        catch (Exception ex)
+        {
+            Error = ex.Message;
+        }
+        finally
+        {
+            IsSubmitting = false;
+        }
+    }
+
+    private static decimal ParseDecimal(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return 0m;
+        if (decimal.TryParse(raw, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out var d)) return d;
+        return decimal.TryParse(raw, out var dLocal) ? dLocal : 0m;
+    }
+
+    private string Money(decimal amount) => $"{amount:N2} {Currency}";
+}

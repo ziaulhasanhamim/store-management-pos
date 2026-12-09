@@ -72,7 +72,7 @@ public sealed class ExpenseReportService(IServiceScopeFactory scopes, IConfigura
         var salesByLocation = await db.Sales.AsNoTracking()
             .Where(s => !s.IsDeleted && s.Status == SaleStatus.Completed && s.SoldAt >= range.FromUtc && s.SoldAt < range.ToUtc)
             .GroupBy(s => s.StockLocationId)
-            .Select(g => new { LocationId = g.Key, Total = g.Sum(s => s.TotalAmount) })
+            .Select(g => new { LocationId = g.Key, Total = g.Sum(s => s.TotalAmount - s.DeliveryCharge) })
             .ToDictionaryAsync(g => g.LocationId, g => g.Total, ct);
 
         var totalExpenses = expenses.Sum(e => e.Amount);

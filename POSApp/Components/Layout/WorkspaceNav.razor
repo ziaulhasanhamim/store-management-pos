@@ -1,4 +1,5 @@
 @inject NavigationManager Navigation
+@inject AppSettingsService AppSettings
 
 @if (Links.Count > 0)
 {
@@ -13,6 +14,13 @@
 }
 
 @code {
+    private bool OnlineDeliveryEnabled;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        OnlineDeliveryEnabled = (await AppSettings.GetAsync()).OnlineDeliveryEnabled;
+    }
+
     private string Path => new Uri(Navigation.Uri).AbsolutePath;
     private IReadOnlyList<(string Href, string Label, string? Policy)> Links => WorkspaceNavigation.Area(Path) switch
     {
@@ -35,20 +43,12 @@
         "administration" =>
         [
             ("/administration", "Setup", AppPolicies.ManageUsers),
+            ("/administration/settings", "App customization", AppPolicies.ManageUsers),
             ("/users", "Users & roles", AppPolicies.ManageUsers),
             ("/admin/date-corrections", "Date corrections", AppPolicies.ManageUsers),
             ("/administration/audit", "Audit history", AppPolicies.ManageUsers)
         ],
-        "finance" =>
-        [
-            ("/finance", "Finance hub", AppPolicies.MakeSales),
-            ("/finance/day", "Daily summary", AppPolicies.ViewFinancialReports),
-            ("/finance/month", "Monthly summary", AppPolicies.ViewFinancialReports),
-            ("/finance/clearing", "Card & wallet clearing", AppPolicies.ManagePaymentClearing),
-            ("/finance/payments", "Payments", AppPolicies.MakeSales),
-            ("/finance/people", "People & payroll", AppPolicies.MakeSales),
-            ("/finance/accounts", "Balances & accounts", AppPolicies.ManageDebtAndBanking)
-        ],
+        "finance" => BuildFinanceLinks(),
         "inventory" =>
         [
             ("/inventory", "Overview", null),
@@ -61,4 +61,26 @@
         ],
         _ => []
     };
+
+    private IReadOnlyList<(string Href, string Label, string? Policy)> BuildFinanceLinks()
+    {
+        var list = new List<(string Href, string Label, string? Policy)>
+        {
+            ("/finance", "Finance hub", AppPolicies.MakeSales),
+            ("/finance/day", "Daily summary", AppPolicies.ViewFinancialReports),
+            ("/finance/month", "Monthly summary", AppPolicies.ViewFinancialReports),
+            ("/finance/clearing", "Card & wallet clearing", AppPolicies.ManagePaymentClearing)
+        };
+        if (OnlineDeliveryEnabled)
+        {
+            list.Add(("/finance/cod-clearing", "COD & delivery clearing", AppPolicies.ManagePaymentClearing));
+        }
+        list.AddRange(
+        [
+            ("/finance/payments", "Payments", AppPolicies.MakeSales),
+            ("/finance/people", "People & payroll", AppPolicies.MakeSales),
+            ("/finance/accounts", "Balances & accounts", AppPolicies.ManageDebtAndBanking)
+        ]);
+        return list;
+    }
 }

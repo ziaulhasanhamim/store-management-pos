@@ -229,10 +229,14 @@ public sealed record FinancePage(ReportRange Range, IReadOnlyList<ExpenseRow> Ex
 public sealed record ProfitPeriod(string Label, decimal Revenue, decimal Cogs, decimal Expenses, decimal Salaries)
 {
     public decimal StockVariance { get; init; }
+    public decimal DeliveryIncome { get; init; }
+    public decimal DeliveryFines { get; init; }
 }
 public sealed record ProfitReport(ReportRange Range, decimal GrossSales, decimal Returns, decimal Discount,
     decimal Revenue, decimal Cogs, decimal Expenses, decimal Salaries, decimal AdvancesPaid,
     IReadOnlyList<ProfitPeriod> Periods)
 {
     public decimal StockVariance { get; init; }
+    public decimal DeliveryIncome { get; init; }
+    public decimal DeliveryFines { get; init; }
 }

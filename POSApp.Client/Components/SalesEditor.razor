@@ -11,7 +11,7 @@
     </button>
 </div>
 
-<LocalDraft TState="SalesEditorState" Kind="sales" State="DraftState" Empty="@(Completed || (Lines.Count == 0 && string.IsNullOrWhiteSpace(Notes) && Discount == 0))" Paused="@(Busy || Completed)" Restore="RestoreDraft" Clear="NewSale" ReadyChanged="@(ready => DraftReady = ready)" @ref="Recovery" />
+<LocalDraft TState="SalesEditorState" Kind="sales" State="DraftState" Empty="@(Completed || (Lines.Count == 0 && string.IsNullOrWhiteSpace(Notes) && Discount == 0 && !RequiresDelivery && DeliveryCharge == 0 && string.IsNullOrWhiteSpace(DeliveryCourier) && string.IsNullOrWhiteSpace(TrackingNumber)))" Paused="@(Busy || Completed)" Restore="RestoreDraft" Clear="NewSale" ReadyChanged="@(ready => DraftReady = ready)" @ref="Recovery" />
 
 @if (Error is not null)
 {
@@ -225,6 +225,34 @@
                     <DecimalField @key="(RequestId, DiscountRevision)" class="field" @bind-Value="Discount"
                                   Maximum="DiscountLimit" ValidityChanged="valid => DiscountValid = valid" />
                 </label>
+                @if (Options.OnlineDeliveryEnabled && !ReturnMode && Subtotal - Discount >= 0)
+                {
+                    <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-3">
+                        <label class="inline-flex items-center gap-2 cursor-pointer text-sm font-semibold text-slate-800 select-none">
+                            <input type="checkbox" class="rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                                   checked="@RequiresDelivery" @onchange="OnRequiresDeliveryChanged" />
+                            <span>This sale requires delivery</span>
+                        </label>
+                        @if (RequiresDelivery)
+                        {
+                            <label class="block">
+                                <span class="field-label">Delivery charge (@Currency)</span>
+                                <DecimalField @key="(RequestId, DeliveryRevision)" class="field bg-white" @bind-Value="DeliveryCharge"
+                                              ValidityChanged="valid => DeliveryValid = valid" />
+                            </label>
+                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                <label class="block">
+                                    <span class="field-label">Courier (optional)</span>
+                                    <input class="field bg-white" maxlength="100" placeholder="e.g. Steadfast, Pathao" @bind="DeliveryCourier" />
+                                </label>
+                                <label class="block">
+                                    <span class="field-label">Tracking # (optional)</span>
+                                    <input class="field bg-white" maxlength="100" placeholder="Consignment / tracking" @bind="TrackingNumber" />
+                                </label>
+                            </div>
+                        }
+                    </div>
+                }
                 @if (CustomerId.HasValue && CustomerPreviousDue != 0)
                 {
                     <div class="border-t border-slate-100 pt-3 space-y-2 text-sm">
@@ -255,10 +283,23 @@
                                Currency="@Currency"
                                Refund="@(Total < 0)"
                                AllowCashChange="@(Total > 0)"
+                               AllowCod="@(Options.OnlineDeliveryEnabled && RequiresDelivery && !ReturnMode && Total > 0)"
                                @bind-Payments="Payments" />
                 @if (!PaymentsValid)
                 {
                     <p class="text-sm text-red-600" role="alert">Review confirmed payments after changing the order total.</p>
+                }
+                @if (CodAmountExceedsTotal)
+                {
+                    <p class="text-sm text-red-600" role="alert">Cash on Delivery cannot exceed the payable total (@Money(PayableTotal)).</p>
+                }
+                @if (CodCustomerMissingDetails)
+                {
+                    <p class="text-sm text-amber-700" role="alert">Cash on Delivery requires selecting a customer with name, phone, and address.</p>
+                }
+                @if (DeliveryReturnInvalid)
+                {
+                    <p class="text-sm text-red-600" role="alert">Return sales cannot include a delivery charge or Cash on Delivery payment.</p>
                 }
                 @if (WalkInUnsettled)
                 {
@@ -281,7 +322,7 @@
                         }
                     </div>
                 }
-                <button type="button" id="pos-submit-btn" class="btn-primary w-full" disabled="@(Invalid || WalkInUnsettled)" @onclick="() => SaveAsync(true)">
+                <button type="button" id="pos-submit-btn" class="btn-primary w-full" disabled="@(Invalid || WalkInUnsettled || CodCustomerMissingDetails || CodAmountExceedsTotal || DeliveryReturnInvalid)" @onclick="() => SaveAsync(true)">
                     @if (Busy)
                     {
                         <span class="form-submit-spinner"></span>
@@ -336,7 +377,11 @@
         </label>
         <label class="mt-3 block">
             Phone
-            <input class="field mt-1 w-full" @bind="CustomerPhone" />
+            <input class="field mt-1 w-full" maxlength="64" @bind="CustomerPhone" />
+        </label>
+        <label class="mt-3 block">
+            Address
+            <input class="field mt-1 w-full" maxlength="500" @bind="CustomerAddress" />
         </label>
         @if (Options.CanSetOpeningBalance)
         {

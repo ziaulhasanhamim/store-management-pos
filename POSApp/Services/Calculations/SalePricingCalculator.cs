@@ -24,7 +24,8 @@ public static class SalePricingCalculator
         PaymentMethod legacyMethod,
         bool allowChange = true,
         bool allowRefund = true,
-        decimal customerDue = 0m)
+        decimal customerDue = 0m,
+        decimal deliveryCharge = 0m)
     {
         foreach (var line in lines)
         {
@@ -35,6 +36,7 @@ public static class SalePricingCalculator
         }
 
         StoreAccess.Money(orderDiscount, "Discount");
+        StoreAccess.Money(deliveryCharge, "Delivery charge");
         StoreAccess.Money(legacyPayment, "Payment", negative: true);
 
         var subtotal = lines.Sum(line => decimal.Round(line.Quantity * line.UnitPrice, 2, MidpointRounding.AwayFromZero));
@@ -42,7 +44,13 @@ public static class SalePricingCalculator
         var discountAmount = decimal.Round(lines.Select((line, index) =>
             unitDiscounts[index] * line.Quantity).Sum(), 2, MidpointRounding.AwayFromZero);
 
-        var total = subtotal - discountAmount;
+        var netItemsTotal = subtotal - discountAmount;
+        if (deliveryCharge > 0 && netItemsTotal < 0)
+        {
+            throw new ValidationException("Return sales cannot include a delivery charge.");
+        }
+
+        var total = netItemsTotal + deliveryCharge;
         StoreAccess.Money(total, "Total", negative: true);
 
         var paymentPlan = PaymentAllocation.Allocate(total, payments, legacyPayment, legacyMethod,

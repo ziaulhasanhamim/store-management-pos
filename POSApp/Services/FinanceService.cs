@@ -294,6 +294,8 @@ public sealed class FinanceService(IServiceScopeFactory scopes, IConfiguration c
             await using var scope = scopes.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
             await StoreAccess.RequireAsync(db, actor, AppPolicies.ViewFinancialReports, ct);
+            var appSettings = await AppSettingsService.ReadAsync(db, configuration, ct);
+            var includeDelivery = appSettings.OnlineDeliveryEnabled;
             await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
             var sales = await db.Sales.AsNoTracking().Where(sale => !sale.IsDeleted && sale.Status == SaleStatus.Completed
                     && sale.SoldAt >= range.FromUtc && sale.SoldAt < range.ToUtc)
@@ -303,7 +305,8 @@ public sealed class FinanceService(IServiceScopeFactory scopes, IConfiguration c
                     At = sale.SoldAt,
                     Subtotal = sale.Subtotal,
                     Discount = sale.DiscountAmount,
-                    Revenue = sale.TotalAmount
+                    DeliveryIncome = includeDelivery ? sale.DeliveryCharge : 0m,
+                    Revenue = POSApp.Services.Calculations.SaleRevenue.ProductAmount(sale.TotalAmount, sale.DeliveryCharge)
                 }).ToListAsync(ct);
             var adjustments = await db.InventoryMovements.AsNoTracking()
                 .Where(move => (move.StockTakeItemId != null || move.StockAdjustmentItemId != null || move.Type == InventoryMovementType.Adjustment)
@@ -333,6 +336,13 @@ public sealed class FinanceService(IServiceScopeFactory scopes, IConfiguration c
             var payroll = await db.PayrollEntries.AsNoTracking().Where(entry => !entry.IsVoided && entry.OccurredAt >= range.FromUtc && entry.OccurredAt < range.ToUtc)
                 .Select(entry => new { entry.OccurredAt, entry.Kind, entry.Amount, entry.PaidAmount, entry.AdvanceCreated }).ToListAsync(ct);
             var accrued = payroll.Select(entry => new DatedAmount(entry.OccurredAt, entry.PaidAmount)).ToList();
+            var returnedFines = includeDelivery
+                ? await db.Sales.AsNoTracking()
+                    .Where(s => !s.IsDeleted && s.Status == SaleStatus.DeliveryReturned && s.DeliveryReturnFine > 0
+                        && (s.DeliveryReturnedAt ?? s.SoldAt) >= range.FromUtc && (s.DeliveryReturnedAt ?? s.SoldAt) < range.ToUtc)
+                    .Select(s => new DatedAmount(s.DeliveryReturnedAt ?? s.SoldAt, s.DeliveryReturnFine))
+                    .ToListAsync(ct)
+                : [];
             DateOnly Bucket(DateTimeOffset at)
             {
                 var date = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(at, Zone).DateTime);
@@ -349,7 +359,7 @@ public sealed class FinanceService(IServiceScopeFactory scopes, IConfiguration c
                 var key = Bucket(at);
                 if (!periods.TryGetValue(key, out var values))
                 {
-                    values = new decimal[5];
+                    values = new decimal[7];
                     periods.Add(key, values);
                 }
                 return values;
@@ -359,6 +369,7 @@ public sealed class FinanceService(IServiceScopeFactory scopes, IConfiguration c
                 var values = Values(sale.At);
                 values[0] += sale.Revenue;
                 values[1] += sale.Cogs;
+                values[5] += sale.DeliveryIncome;
             }
             foreach (var expense in expenses)
             {
@@ -372,6 +383,10 @@ public sealed class FinanceService(IServiceScopeFactory scopes, IConfiguration c
             {
                 Values(adjustment.At)[4] += adjustment.Amount;
             }
+            foreach (var fine in returnedFines)
+            {
+                Values(fine.At)[6] += fine.Amount;
+            }
             var report = new ProfitReport(range, sales.Sum(sale => sale.Subtotal + sale.Returns), sales.Sum(sale => sale.Returns), sales.Sum(sale => sale.Discount),
                 sales.Sum(sale => sale.Revenue), sales.Sum(sale => sale.Cogs), expenses.Sum(expense => expense.Amount),
                 accrued.Sum(entry => entry.Amount),
@@ -379,10 +394,14 @@ public sealed class FinanceService(IServiceScopeFactory scopes, IConfiguration c
                 periods.Select(pair => new ProfitPeriod(pair.Key.ToString(group == "month" ? "MMM yyyy" : "dd MMM yyyy"),
                     pair.Value[0], pair.Value[1], pair.Value[2], pair.Value[3])
                 {
-                    StockVariance = pair.Value[4]
+                    StockVariance = pair.Value[4],
+                    DeliveryIncome = pair.Value[5],
+                    DeliveryFines = pair.Value[6]
                 }).ToArray())
             {
-                StockVariance = variance.Sum(adjustment => adjustment.Amount)
+                StockVariance = variance.Sum(adjustment => adjustment.Amount),
+                DeliveryIncome = sales.Sum(sale => sale.DeliveryIncome),
+                DeliveryFines = returnedFines.Sum(f => f.Amount)
             };
             await transaction.CommitAsync(ct);
             return report;
@@ -398,6 +417,7 @@ public sealed class FinanceService(IServiceScopeFactory scopes, IConfiguration c
         public decimal Subtotal { get; set; }
         public decimal Returns { get; set; }
         public decimal Discount { get; set; }
+        public decimal DeliveryIncome { get; set; }
         public decimal Revenue { get; set; }
         public decimal Cogs { get; set; }
     }

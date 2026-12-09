@@ -14,6 +14,7 @@ public sealed class PaymentClearingEntry : AuditableEntity
     public PaymentMethod Method { get; set; }
     public decimal GrossAmount { get; set; }
     public decimal SettledAmount { get; set; }
+    public decimal? DeductedAmount { get; set; }
     public PaymentClearingStatus Status { get; set; } = PaymentClearingStatus.Unsettled;
     public int? PayoutId { get; set; }
     public PaymentPayout? Payout { get; set; }

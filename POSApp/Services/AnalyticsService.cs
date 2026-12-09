@@ -646,7 +646,8 @@ public sealed class AnalyticsService(IServiceScopeFactory scopes, IConfiguration
             {
                 s.Id,
                 s.SoldAt,
-                s.TotalAmount
+                s.TotalAmount,
+                s.DeliveryCharge
             })
             .ToListAsync(ct);
 
@@ -669,8 +670,8 @@ public sealed class AnalyticsService(IServiceScopeFactory scopes, IConfiguration
             .GroupBy(s => DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(s.SoldAt, zone).DateTime))
             .ToDictionary(g => g.Key, g => new
             {
-                Revenue = g.Sum(x => x.TotalAmount),
-                Profit = canSeeCost ? g.Sum(x => x.TotalAmount - costBySale.GetValueOrDefault(x.Id)) : 0m,
+                Revenue = g.Sum(x => Calculations.SaleRevenue.ProductAmount(x.TotalAmount, x.DeliveryCharge)),
+                Profit = canSeeCost ? g.Sum(x => Calculations.SaleRevenue.ProductAmount(x.TotalAmount, x.DeliveryCharge) - costBySale.GetValueOrDefault(x.Id)) : 0m,
                 Orders = g.Count()
             });
 

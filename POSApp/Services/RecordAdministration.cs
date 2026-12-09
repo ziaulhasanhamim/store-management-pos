@@ -295,18 +295,27 @@ public sealed class RecordAdministration(IServiceScopeFactory scopes, IConfigura
                     }
                     var activeSalePayments = sale.Payments.Where(p => !p.IsVoided).ToArray();
                     var paid = activeSalePayments.Sum(payment => payment.Amount);
-                    if (!delete && targetCustomer is null && sale.Status == SaleStatus.Completed && paid != sale.TotalAmount)
+                    if (delete && sale.Status == SaleStatus.DeliveryReturned)
+                    {
+                        throw new ValidationException("Returned delivery orders cannot be voided; stock and return adjustments were already recorded.");
+                    }
+                    if (!delete && targetCustomer is null && (sale.Status == SaleStatus.Completed || sale.Status == SaleStatus.PendingDelivery)
+                        && paid != sale.TotalAmount && !(sale.Status == SaleStatus.PendingDelivery && sale.PendingCodAmount > 0 && paid + sale.PendingCodAmount == sale.TotalAmount))
                     {
                         throw new ValidationException("An unpaid sale or customer credit must belong to a customer.");
                     }
+                    if (!delete && targetCustomer is null && sale.PendingCodAmount > 0)
+                    {
+                        throw new ValidationException("Cash on Delivery orders must belong to a customer.");
+                    }
                     var note = $"Sale {(delete ? "void" : "customer change")} #{id}: {reasonText}";
-                    if (sale.Status == SaleStatus.Completed && delete)
+                    if ((sale.Status == SaleStatus.Completed || sale.Status == SaleStatus.PendingDelivery) && delete)
                     {
                         // Voiding a transaction takes the original entry's date and time (+1ms), so all effects fall in the same interval
                         var saleEffectiveAt = sale.SoldAt.AddMilliseconds(1);
 
                         // Symmetric party ledger reversals: credit the invoice total (-Total), then debit back any payment (+Paid)
-                        if (sale.CustomerId is not null)
+                        if (sale.Status == SaleStatus.Completed && sale.CustomerId is not null)
                         {
                             if (sale.TotalAmount != 0)
                             {

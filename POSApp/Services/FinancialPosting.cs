@@ -40,7 +40,7 @@ public static class FinancialPosting
                 CreatedByUserId = actorId
             });
         }
-        else if (kind == CashMovementKind.Sale && (method == PaymentMethod.Card || method == PaymentMethod.MobileWallet))
+        else if (kind == CashMovementKind.Sale && PaymentMethods.IsClearing(method))
         {
             var locationId = cashLocationId
                 ?? payment?.Sale?.StockLocationId
@@ -166,9 +166,9 @@ public static class FinancialPosting
             if (entry.Status == PaymentClearingStatus.Settled && entry.Payout is not null)
             {
                 var payout = entry.Payout;
-                var entryFee = payout.GrossAmount > 0
+                var entryFee = entry.DeductedAmount ?? (payout.GrossAmount > 0
                     ? Math.Round(payout.FeeAmount * (entry.GrossAmount / payout.GrossAmount), 2)
-                    : 0m;
+                    : 0m);
                 var entryNet = entry.GrossAmount - entryFee;
 
                 // 1. Standalone gross reversal in bank (-entry.GrossAmount).
@@ -195,13 +195,16 @@ public static class FinancialPosting
                     var feeCategoryId = payout.Expense?.CategoryDefinitionId;
                     if (feeCategoryId is null)
                     {
-                        var feeCategory = await db.ExpenseCategories.FirstOrDefaultAsync(c => c.Name == "Payment Processing Fees", ct);
+                        var categoryName = entry.Method == PaymentMethod.CashOnDelivery
+                            ? "Courier / Delivery Charges"
+                            : "Payment Processing Fees";
+                        var feeCategory = await db.ExpenseCategories.FirstOrDefaultAsync(c => c.Name == categoryName, ct);
                         if (feeCategory is null)
                         {
                             feeCategory = new ExpenseCategoryDefinition
                             {
-                                Name = "Payment Processing Fees",
-                                NormalizedName = NameNormalization.Normalize("Payment Processing Fees"),
+                                Name = categoryName,
+                                NormalizedName = NameNormalization.Normalize(categoryName),
                                 IsArchived = false
                             };
                             db.ExpenseCategories.Add(feeCategory);

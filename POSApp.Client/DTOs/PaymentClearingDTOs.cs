@@ -21,7 +21,14 @@ public sealed record ClearingSaleItemDto(
     string StockLocationName,
     PaymentMethod Method,
     decimal GrossAmount,
-    int DaysWaiting);
+    int DaysWaiting)
+{
+    public string? SaleNumber { get; init; }
+    public string? CustomerName { get; init; }
+    public bool RequiresDelivery { get; init; }
+    public string? DeliveryCourier { get; init; }
+    public string? TrackingNumber { get; init; }
+}
 
 public sealed class RecordPayoutInput
 {
@@ -35,6 +42,7 @@ public sealed class RecordPayoutInput
     public DateOnly BusinessDate { get; set; }
     public string? Reference { get; set; }
     public string Notes { get; set; } = "";
+    public Dictionary<int, decimal>? EntryDeductions { get; set; }
 }
 
 public sealed record PayoutHistoryRowDto(

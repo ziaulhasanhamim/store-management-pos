@@ -5,14 +5,20 @@
             <p class="mt-1 text-xs text-slate-500">Payments show money in and out. Stock receipts and costs are listed separately.</p>
         </div>
     </div>
-    @if (Data.AwaitingPayout is not null && Data.AwaitingPayout.TotalAmount > 0)
+    @if (Data.AwaitingPayout is not null && (ShowDelivery ? Data.AwaitingPayout.TotalAmount > 0 : (Data.AwaitingPayout.CardAmount + Data.AwaitingPayout.MobileWalletAmount) > 0))
     {
         <div class="my-3 mx-5 p-3 rounded-lg border border-indigo-200 bg-indigo-50/60 text-xs text-indigo-900 flex flex-wrap items-center justify-between gap-3">
             <div class="flex items-center gap-2">
                 <span class="size-2 rounded-full bg-indigo-500 animate-pulse"></span>
-                <span><strong>Awaiting payout:</strong> Card @Money(Data.AwaitingPayout.CardAmount) · Mobile Wallet @Money(Data.AwaitingPayout.MobileWalletAmount) (@Data.AwaitingPayout.UnsettledCount pending)</span>
+                <span><strong>Awaiting payout:</strong> Card @Money(Data.AwaitingPayout.CardAmount) · Mobile Wallet @Money(Data.AwaitingPayout.MobileWalletAmount)@(ShowDelivery ? $" · COD {Money(Data.AwaitingPayout.CodAmount)}" : "") (@Data.AwaitingPayout.UnsettledCount card/wallet pending)</span>
             </div>
-            <a href="/finance/clearing" class="font-semibold text-indigo-700 underline hover:text-indigo-900">View clearing & record payout &rarr;</a>
+            <div class="flex items-center gap-3">
+                <a href="/finance/clearing" class="font-semibold text-indigo-700 underline hover:text-indigo-900">Card &amp; wallet clearing &rarr;</a>
+                @if (ShowDelivery)
+                {
+                    <a href="/finance/cod-clearing" class="font-semibold text-amber-800 underline hover:text-amber-950">COD &amp; delivery clearing &rarr;</a>
+                }
+            </div>
         </div>
     }
     @if (Groups.Count > 0)
@@ -248,6 +254,9 @@
 @code {
     [Parameter, EditorRequired]
     public DailyFinanceDetails Data { get; set; } = default!;
+
+    [Parameter]
+    public bool ShowDelivery { get; set; } = true;
 
     private IReadOnlyList<IGrouping<string, DayPayment>> Groups = [];
 

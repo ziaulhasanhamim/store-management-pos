@@ -5,6 +5,7 @@
 @using POSApp.Client.DTOs
 @inject ReportService Reports
 @inject AnalyticsService Analytics
+@inject AppSettingsService AppSettings
 @inject IAuthorizationService Authorization
 @inject NavigationManager Navigation
 @inject IJSRuntime JS
@@ -47,7 +48,11 @@
                     <div class="mt-2">
                         <span class="text-xl sm:text-2xl font-bold font-mono text-slate-900">@Money(Data.Total)</span>
                     </div>
-                    @if (Sales && Timeline is not null && Timeline.Points.Count > 0)
+                    @if (OnlineDeliveryEnabled && Sales && Data.DeliveryTotal > 0)
+                    {
+                        <span class="mt-1 text-[11px] text-amber-700 font-medium">Excludes @Money(Data.DeliveryTotal) delivery</span>
+                    }
+                    else if (Sales && Timeline is not null && Timeline.Points.Count > 0)
                     {
                         <span class="mt-1 text-[11px] text-slate-400 truncate" title="Avg: @Money(Data.Total / Timeline.Points.Count) / day (@Timeline.Points.Count trading @(Timeline.Points.Count == 1 ? "day" : "days"))">
                             Avg @Money(Data.Total / Timeline.Points.Count)/day
@@ -84,7 +89,7 @@
                         <span class="text-xl sm:text-2xl font-bold font-mono text-slate-900">@Money(Data.Paid)</span>
                     </div>
                     @{
-                        var unpaid = Data.Total - Data.Paid;
+                        var unpaid = Data.Total + Data.DeliveryTotal - Data.Paid;
                     }
                     <span class="mt-1 text-[11px] font-mono font-semibold @(unpaid > 0 ? "text-amber-700" : "text-slate-400")">
                         @(unpaid > 0 ? "Due: " : "Paid in full: ")@Money(unpaid)
@@ -204,7 +209,7 @@
                             </td>
                             <td class="text-right whitespace-nowrap">
                                 @{
-                                    var unpaid = row.Total - row.Paid;
+                                    var unpaid = row.Total + row.DeliveryCharge - row.Paid;
                                 }
                                 <span class="font-mono text-xs font-semibold @(unpaid > 0 ? "text-amber-700" : "text-slate-500")">@Money(unpaid)</span>
                             </td>
@@ -253,7 +258,7 @@
                                     @Money(Data.Rows.Sum(row => row.Paid))
                                 </td>
                                 @{
-                                    var pageDue = Data.Rows.Sum(row => row.Total - row.Paid);
+                                    var pageDue = Data.Rows.Sum(row => row.Total + row.DeliveryCharge - row.Paid);
                                 }
                                 <td class="text-right whitespace-nowrap font-mono py-2.5 px-3 @(pageDue > 0 ? "text-amber-700" : "text-slate-500")">
                                     @Money(pageDue)
@@ -280,7 +285,7 @@
                                 @Money(Data.Paid)
                             </td>
                             @{
-                                var totalDue = Data.Total - Data.Paid;
+                                var totalDue = Data.Total + Data.DeliveryTotal - Data.Paid;
                             }
                             <td class="text-right whitespace-nowrap font-mono py-2.5 px-3 @(totalDue > 0 ? "text-amber-700" : "text-slate-500")">
                                 @Money(totalDue)
@@ -344,6 +349,7 @@
     private int ColumnCount => CanViewCosts && Sales ? 8 : 6;
     private ReportPage? Data;
     private SalesTimelineReportData? Timeline;
+    private bool OnlineDeliveryEnabled;
     private string? Error;
     private string Title => Sales ? "Sales" : "Receiving";
     private string Path => Sales ? "/reports/sales" : "/reports/receiving";
@@ -408,6 +414,7 @@
     protected override async Task OnParametersSetAsync()
     {
         CanViewCostPolicy = (await Authorization.AuthorizeAsync(HttpContext.User, AppPolicies.ViewCostPrice)).Succeeded;
+        OnlineDeliveryEnabled = (await AppSettings.GetAsync(HttpContext.RequestAborted)).OnlineDeliveryEnabled;
         Sort = string.IsNullOrWhiteSpace(Sort) ? "id" : Sort;
         Period = string.IsNullOrWhiteSpace(Period) ? "today" : Period;
         Data = null;

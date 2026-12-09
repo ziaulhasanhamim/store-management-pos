@@ -16,12 +16,12 @@ public static class FinanceExportService
     private static readonly XLColor SuccessGreen = XLColor.FromHtml("#047857");
     private static readonly XLColor DangerRed = XLColor.FromHtml("#B91C1C");
 
-    public static byte[] GenerateMonthExcel(ClosingTotals totals, string currencyCode = "BDT", string storeName = "RetailPOS")
+    public static byte[] GenerateMonthExcel(ClosingTotals totals, string currencyCode = "BDT", string storeName = "RetailPOS", bool includeDelivery = true)
     {
         using var workbook = new XLWorkbook();
         var monthName = totals.Start.ToString("MMMM yyyy", CultureInfo.InvariantCulture);
 
-        BuildSummarySheet(workbook, totals, monthName, currencyCode, storeName);
+        BuildSummarySheet(workbook, totals, monthName, currencyCode, storeName, includeDelivery);
         if (totals.SelectedLocationId == null && (totals.LocationBreakdown.Count > 0 || (totals.Monthly?.LocationBreakdown.Count ?? 0) > 0))
         {
             BuildLocationsSheet(workbook, totals, currencyCode);
@@ -29,19 +29,19 @@ public static class FinanceExportService
         BuildDailyBreakdownSheet(workbook, totals, currencyCode);
         BuildSuppliersSheet(workbook, totals, currencyCode);
         BuildExpensesPayrollSheet(workbook, totals, currencyCode);
-        BuildAssetsSheet(workbook, totals, currencyCode);
+        BuildAssetsSheet(workbook, totals, currencyCode, includeDelivery);
 
         using var stream = new MemoryStream();
         workbook.SaveAs(stream);
         return stream.ToArray();
     }
 
-    public static byte[] GenerateDayExcel(ClosingTotals totals, string currencyCode = "BDT", string storeName = "RetailPOS")
+    public static byte[] GenerateDayExcel(ClosingTotals totals, string currencyCode = "BDT", string storeName = "RetailPOS", bool includeDelivery = true)
     {
         using var workbook = new XLWorkbook();
         var dateStr = totals.Start.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
 
-        BuildDaySummarySheet(workbook, totals, dateStr, currencyCode, storeName);
+        BuildDaySummarySheet(workbook, totals, dateStr, currencyCode, storeName, includeDelivery);
         if (totals.SelectedLocationId == null && totals.LocationBreakdown.Count > 0)
         {
             BuildLocationsSheet(workbook, totals, currencyCode);
@@ -68,7 +68,7 @@ public static class FinanceExportService
         return stream.ToArray();
     }
 
-    private static void BuildDaySummarySheet(XLWorkbook workbook, ClosingTotals totals, string dateStr, string currency, string storeName)
+    private static void BuildDaySummarySheet(XLWorkbook workbook, ClosingTotals totals, string dateStr, string currency, string storeName, bool includeDelivery)
     {
         var ws = workbook.Worksheets.Add("Day Overview");
         ws.ShowGridLines = true;
@@ -134,17 +134,26 @@ public static class FinanceExportService
 
         var grossProfit = totals.Revenue - totals.Cogs;
 
-        DrawKpiTable("Trading & Profitability",
-        [
+        var tradingRows = new List<(string Label, decimal Value, bool Highlight, bool IsNegativeGood)>
+        {
             ("Gross Sales Revenue", totals.Revenue, false, false),
             ("Cost of Goods Sold (COGS)", -totals.Cogs, false, true),
-            ("Gross Profit on Sales", grossProfit, true, false),
+            ("Gross Profit on Sales", grossProfit, true, false)
+        };
+        if (includeDelivery)
+        {
+            tradingRows.Add(("Delivery Income", totals.DeliveryIncome, false, false));
+            tradingRows.Add(("Delivery Return Fines", totals.DeliveryFines, false, false));
+        }
+        tradingRows.AddRange(
+        [
             ("Operating Expenses", -totals.Expenses, false, true),
             ("Staff Salaries / Payroll", -totals.Salaries, false, true),
             ("Stock Adjustment / Variance", totals.StockVariance, false, false),
             ("Cash count difference", FinanceProfit.CashVariance(totals), false, false),
             ("Net Operating Profit", FinanceProfit.Net(totals), true, false)
         ]);
+        DrawKpiTable("Trading & Profitability", tradingRows.ToArray());
 
         var totalInflows = totals.CashIn + totals.BankIn;
         var totalOutflows = totals.CashOut + totals.BankOut;
@@ -446,7 +455,7 @@ public static class FinanceExportService
         ws.Columns(1, 8).AdjustToContents();
     }
 
-    private static void BuildSummarySheet(XLWorkbook workbook, ClosingTotals totals, string monthName, string currency, string storeName)
+    private static void BuildSummarySheet(XLWorkbook workbook, ClosingTotals totals, string monthName, string currency, string storeName, bool includeDelivery)
     {
         var ws = workbook.Worksheets.Add("Overview");
         ws.ShowGridLines = true;
@@ -527,16 +536,25 @@ public static class FinanceExportService
             ("Customer balance due (Receivable)", monthly?.ClosingAssets.CustomerDue ?? totals.CustomerDue, false, false)
         ]);
 
-        DrawKpiTable("3. SALES STATUS & TRADING RESULTS",
-        [
+        var salesStatusRows = new List<(string Label, decimal Value, bool Highlight, bool IsNegativeGood)>
+        {
             ("Total net sales", monthly?.TotalSales ?? totals.Revenue, true, false),
             ("Cost of goods sold (COGS)", totals.Cogs, false, false),
-            ("Sales profit (Gross profit)", monthly?.SalesProfit ?? (totals.Revenue - totals.Cogs), true, false),
+            ("Sales profit (Gross profit)", monthly?.SalesProfit ?? (totals.Revenue - totals.Cogs), true, false)
+        };
+        if (includeDelivery)
+        {
+            salesStatusRows.Add(("Delivery income", monthly?.DeliveryIncome ?? totals.DeliveryIncome, false, false));
+            salesStatusRows.Add(("Delivery return fines", monthly?.DeliveryFines ?? totals.DeliveryFines, false, false));
+        }
+        salesStatusRows.AddRange(
+        [
             ("Operational expenses", monthly?.Expenses ?? totals.Expenses, false, true),
             ("Payroll payouts (Salaries & advances)", monthly?.Payroll ?? totals.PayrollPaid, false, true),
             ("Total spend (Expenses + Payroll)", (monthly?.Expenses ?? totals.Expenses) + (monthly?.Payroll ?? totals.PayrollPaid), false, true),
             ("Net trading profit", monthly?.NetProfit ?? FinanceProfit.Net(totals), true, false)
         ]);
+        DrawKpiTable("3. SALES STATUS & TRADING RESULTS", salesStatusRows.ToArray());
 
         if (monthly is not null)
         {
@@ -857,7 +875,7 @@ public static class FinanceExportService
         ws.Columns(1, 6).AdjustToContents();
     }
 
-    private static void BuildAssetsSheet(XLWorkbook workbook, ClosingTotals totals, string currency)
+    private static void BuildAssetsSheet(XLWorkbook workbook, ClosingTotals totals, string currency, bool includeDelivery)
     {
         var ws = workbook.Worksheets.Add("Balance Sheet");
         ws.ShowGridLines = true;
@@ -881,15 +899,30 @@ public static class FinanceExportService
             return;
         }
 
-        (string Label, decimal Opening, decimal Closing)[] rows =
-        [
+        var rows = new List<(string Label, decimal Opening, decimal Closing)>
+        {
             ("Inventory / Stock Value", monthly.OpeningAssets.Stock, monthly.ClosingAssets.Stock),
             ("Physical Cash in Drawers", monthly.OpeningAssets.Cash, monthly.ClosingAssets.Cash),
             ("Bank / Digital Funds (MAIN)", monthly.OpeningAssets.Bank, monthly.ClosingAssets.Bank),
             ("Customer Due / Credit (Receivable)", monthly.OpeningAssets.CustomerDue, monthly.ClosingAssets.CustomerDue),
             ("Supplier Due (Payable - Subtract)", -monthly.OpeningAssets.SupplierDue, -monthly.ClosingAssets.SupplierDue),
             ("Lender Debt (Subtract)", -monthly.OpeningAssets.Debt, -monthly.ClosingAssets.Debt)
-        ];
+        };
+
+        if (includeDelivery && (monthly.OpeningAssets.InTransitStock != 0 || monthly.ClosingAssets.InTransitStock != 0))
+        {
+            rows.Add(("Goods in Transit (Pending Delivery)", monthly.OpeningAssets.InTransitStock, monthly.ClosingAssets.InTransitStock));
+        }
+
+        if (monthly.OpeningAssets.AwaitingClearing != 0 || monthly.ClosingAssets.AwaitingClearing != 0)
+        {
+            rows.Add((includeDelivery ? "Awaiting Clearing (Card / Wallet / COD)" : "Awaiting Clearing (Card / Wallet)", monthly.OpeningAssets.AwaitingClearing, monthly.ClosingAssets.AwaitingClearing));
+        }
+
+        if (includeDelivery && (monthly.OpeningAssets.PendingDeliveryAdvances != 0 || monthly.ClosingAssets.PendingDeliveryAdvances != 0))
+        {
+            rows.Add(("Pending Delivery Advances (Liability - Subtract)", -monthly.OpeningAssets.PendingDeliveryAdvances, -monthly.ClosingAssets.PendingDeliveryAdvances));
+        }
 
         var r = 2;
         foreach (var row in rows)

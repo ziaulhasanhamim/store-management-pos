@@ -3,6 +3,7 @@
 @attribute [Authorize]
 @attribute [StreamRendering]
 @inject InventoryService Inventory
+@inject AppSettingsService AppSettings
 @inject ILogger<Home> Logger
 
 <PageTitle>Dashboard · @(Configuration["StoreName"] ?? "RetailPOS")</PageTitle>
@@ -566,6 +567,22 @@ else if (Data is not null)
                             <span class="font-medium tabular-nums text-slate-800">@Money(Data.BankBalance.Value)</span>
                         </div>
                     }
+                    <AuthorizeView Policy="@AppPolicies.ManagePaymentClearing">
+                        @if (Data.TotalAwaitingClearing > 0)
+                        {
+                            <div class="flex items-center justify-between text-xs">
+                                <span class="text-slate-500">Card &amp; Wallet Clearing</span>
+                                <a href="/finance/clearing" class="font-medium tabular-nums text-indigo-700 hover:underline">@Money(Data.TotalAwaitingClearing)</a>
+                            </div>
+                        }
+                        @if (OnlineDeliveryEnabled && (Data.CodAwaitingClearing > 0 || Data.PendingDeliveryCount > 0))
+                        {
+                            <div class="flex items-center justify-between text-xs">
+                                <span class="text-slate-500">COD / Pending Delivery (@Data.PendingDeliveryCount)</span>
+                                <a href="/finance/cod-clearing" class="font-medium tabular-nums text-amber-700 hover:underline">@Money(Data.CodAwaitingClearing)</a>
+                            </div>
+                        }
+                    </AuthorizeView>
                     <AuthorizeView Policy="@AppPolicies.ManageInventory">
                         @if (Data.SupplierDue is not null && Data.SupplierDue.Value > 0)
                         {
@@ -598,6 +615,7 @@ else if (Data is not null)
     public string? Tab { get; set; }
 
     private DashboardData? Data;
+    private bool OnlineDeliveryEnabled;
     private bool Failed;
 
     private string ResolvedTab
@@ -632,6 +650,7 @@ else if (Data is not null)
         if (Data is not null) return;
         try
         {
+            OnlineDeliveryEnabled = (await AppSettings.GetAsync(HttpContext.RequestAborted)).OnlineDeliveryEnabled;
             Data = await Inventory.DashboardAsync(HttpContext.User, HttpContext.RequestAborted);
         }
         catch (OperationCanceledException) when (HttpContext.RequestAborted.IsCancellationRequested)

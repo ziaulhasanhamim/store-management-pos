@@ -161,9 +161,9 @@
                                 <td>
                                     <select class="field min-w-36" @bind="line.Input.Method" aria-label="Payment method"
                                             @key="@($"method-select-{line.Input.RequestId}")">
-                                        @foreach (var method in Enum.GetValues<PaymentMethod>())
+                                        @foreach (var method in PaymentMethods.Standard)
                                         {
-                                            <option @key="method" value="@method">@SplitPayments.MethodName(method)</option>
+                                            <option @key="method" value="@method">@PaymentMethods.DisplayName(method)</option>
                                         }
                                     </select>
                                 </td>

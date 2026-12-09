@@ -27,15 +27,15 @@ public sealed partial class ReportService
         var sales = db.Sales.AsNoTracking().Where(sale => !sale.IsDeleted && sale.Status == SaleStatus.Completed
                 && sale.SoldAt >= range.FromUtc && sale.SoldAt < range.ToUtc
                 && (locationId == null || sale.StockLocationId == locationId))
-            .Select(sale => new { sale.SoldAt, sale.TotalAmount, IsReturn = sale.OriginalSaleId != null || sale.TotalAmount < 0 });
+            .Select(sale => new { sale.SoldAt, ProductTotal = sale.TotalAmount - sale.DeliveryCharge, IsReturn = sale.OriginalSaleId != null || sale.TotalAmount < 0 });
         var weekdays = new SalesTimingBucket[7];
         var hours = new SalesTimingBucket[24];
         await foreach (var sale in sales.AsAsyncEnumerable().WithCancellation(ct))
         {
             var local = TimeZoneInfo.ConvertTime(sale.SoldAt, zone);
             var weekday = ((int)local.DayOfWeek + 6) % 7;
-            weekdays[weekday] = weekdays[weekday].Add(sale.TotalAmount, sale.IsReturn);
-            hours[local.Hour] = hours[local.Hour].Add(sale.TotalAmount, sale.IsReturn);
+            weekdays[weekday] = weekdays[weekday].Add(sale.ProductTotal, sale.IsReturn);
+            hours[local.Hour] = hours[local.Hour].Add(sale.ProductTotal, sale.IsReturn);
         }
         return new(range, zone.Id, locations, weekdays, hours);
     }

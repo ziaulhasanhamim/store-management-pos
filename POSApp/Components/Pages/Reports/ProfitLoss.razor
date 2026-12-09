@@ -4,6 +4,7 @@
 @using System.ComponentModel.DataAnnotations
 @using POSApp.Components.Pages.Finance
 @inject FinanceService Finance
+@inject AppSettingsService AppSettings
 @inject ILogger<ProfitLoss> Logger
 
 <PageTitle>Profit & loss · @(Configuration["StoreName"] ?? "RetailPOS")</PageTitle>
@@ -41,7 +42,7 @@
                     <span class="mt-1 text-[11px] text-slate-400">Inventory cost</span>
                 </div>
                 @{
-                    var grossProfit = Data.Revenue - Data.Cogs;
+                    var grossProfit = Data.Revenue - Data.Cogs + Data.DeliveryIncome + Data.DeliveryFines;
                     var netProfit = grossProfit - Data.Expenses - Data.Salaries + Data.StockVariance;
                 }
                 <div class="flex flex-col justify-between rounded-xl bg-emerald-50/60 p-3.5 border border-emerald-100 sm:border-0 sm:bg-emerald-50/50 sm:p-4">
@@ -91,6 +92,20 @@
                         <dt>Gross profit</dt>
                         <dd>@Money(Data.Revenue - Data.Cogs)</dd>
                     </div>
+                    @if (OnlineDeliveryEnabled && Data.DeliveryIncome != 0)
+                    {
+                        <div class="flex justify-between gap-4">
+                            <dt>Delivery income</dt>
+                            <dd>+ @Money(Data.DeliveryIncome)</dd>
+                        </div>
+                    }
+                    @if (OnlineDeliveryEnabled && Data.DeliveryFines != 0)
+                    {
+                        <div class="flex justify-between gap-4">
+                            <dt>Delivery return fines</dt>
+                            <dd>+ @Money(Data.DeliveryFines)</dd>
+                        </div>
+                    }
                     <div class="flex justify-between gap-4">
                         <dt>Operational expenses</dt>
                         <dd>− @Money(Data.Expenses)</dd>
@@ -105,7 +120,7 @@
                     </div>
                     <div class="flex justify-between gap-4 border-t border-slate-100 pt-3 text-lg font-bold">
                         <dt>Net profit</dt>
-                        <dd>@Money(Data.Revenue - Data.Cogs - Data.Expenses - Data.Salaries + Data.StockVariance)</dd>
+                        <dd>@Money(Data.Revenue - Data.Cogs + Data.DeliveryIncome + Data.DeliveryFines - Data.Expenses - Data.Salaries + Data.StockVariance)</dd>
                     </div>
                 </dl>
             </section>
@@ -129,6 +144,10 @@
                     <th class="text-right">Revenue</th>
                     <th class="text-right">COGS</th>
                     <th class="text-right">Gross profit</th>
+                    @if (OnlineDeliveryEnabled)
+                    {
+                        <th class="text-right">Delivery &amp; fines</th>
+                    }
                     <th class="text-right">Expenses</th>
                     <th class="text-right">Salaries</th>
                     <th class="text-right">Stock gain / loss</th>
@@ -138,7 +157,7 @@
             <tbody>
                 @if (Data is null)
                 {
-                    <TableStatusRow Columns="8" Loading="@(Error is null)" Error="@(Error is not null)" Message="@(Error ?? "Calculating profit & loss…")" />
+                    <TableStatusRow Columns="@(OnlineDeliveryEnabled ? 9 : 8)" Loading="@(Error is null)" Error="@(Error is not null)" Message="@(Error ?? "Calculating profit & loss…")" />
                 }
                 @foreach (var row in OrderedPeriods)
                 {
@@ -147,10 +166,14 @@
                         <td class="text-right whitespace-nowrap font-mono">@Money(row.Revenue)</td>
                         <td class="text-right whitespace-nowrap font-mono">@Money(row.Cogs)</td>
                         <td class="text-right whitespace-nowrap font-mono">@Money(row.Revenue - row.Cogs)</td>
+                        @if (OnlineDeliveryEnabled)
+                        {
+                            <td class="text-right whitespace-nowrap font-mono">@Money(row.DeliveryIncome + row.DeliveryFines)</td>
+                        }
                         <td class="text-right whitespace-nowrap font-mono">@Money(row.Expenses)</td>
                         <td class="text-right whitespace-nowrap font-mono">@Money(row.Salaries)</td>
                         <td class="text-right whitespace-nowrap font-mono">@Money(row.StockVariance)</td>
-                        <td class="text-right whitespace-nowrap font-mono font-semibold">@Money(row.Revenue - row.Cogs - row.Expenses - row.Salaries + row.StockVariance)</td>
+                        <td class="text-right whitespace-nowrap font-mono font-semibold">@Money(row.Revenue - row.Cogs + row.DeliveryIncome + row.DeliveryFines - row.Expenses - row.Salaries + row.StockVariance)</td>
                     </tr>
                 }
             </tbody>
@@ -162,10 +185,14 @@
                         <td class="text-right whitespace-nowrap font-mono py-2.5 px-3">@Money(Data.Revenue)</td>
                         <td class="text-right whitespace-nowrap font-mono py-2.5 px-3">@Money(Data.Cogs)</td>
                         <td class="text-right whitespace-nowrap font-mono py-2.5 px-3">@Money(Data.Revenue - Data.Cogs)</td>
+                        @if (OnlineDeliveryEnabled)
+                        {
+                            <td class="text-right whitespace-nowrap font-mono py-2.5 px-3">@Money(Data.DeliveryIncome + Data.DeliveryFines)</td>
+                        }
                         <td class="text-right whitespace-nowrap font-mono py-2.5 px-3">@Money(Data.Expenses)</td>
                         <td class="text-right whitespace-nowrap font-mono py-2.5 px-3">@Money(Data.Salaries)</td>
                         <td class="text-right whitespace-nowrap font-mono py-2.5 px-3">@Money(Data.StockVariance)</td>
-                        <td class="text-right whitespace-nowrap font-mono py-2.5 px-3 font-bold">@Money(Data.Revenue - Data.Cogs - Data.Expenses - Data.Salaries + Data.StockVariance)</td>
+                        <td class="text-right whitespace-nowrap font-mono py-2.5 px-3 font-bold">@Money(Data.Revenue - Data.Cogs + Data.DeliveryIncome + Data.DeliveryFines - Data.Expenses - Data.Salaries + Data.StockVariance)</td>
                     </tr>
                 </tfoot>
             }
@@ -201,14 +228,15 @@
         "date-desc" => (Data?.Periods ?? []).Reverse(),
         "revenue" => (Data?.Periods ?? []).OrderBy(row => row.Revenue),
         "revenue-desc" => (Data?.Periods ?? []).OrderByDescending(row => row.Revenue),
-        "profit" => (Data?.Periods ?? []).OrderBy(row => row.Revenue - row.Cogs - row.Expenses - row.Salaries + row.StockVariance),
-        "profit-desc" => (Data?.Periods ?? []).OrderByDescending(row => row.Revenue - row.Cogs - row.Expenses - row.Salaries + row.StockVariance),
+        "profit" => (Data?.Periods ?? []).OrderBy(row => row.Revenue - row.Cogs + row.DeliveryIncome + row.DeliveryFines - row.Expenses - row.Salaries + row.StockVariance),
+        "profit-desc" => (Data?.Periods ?? []).OrderByDescending(row => row.Revenue - row.Cogs + row.DeliveryIncome + row.DeliveryFines - row.Expenses - row.Salaries + row.StockVariance),
         "expenses" => (Data?.Periods ?? []).OrderBy(row => row.Expenses),
         "expenses-desc" => (Data?.Periods ?? []).OrderByDescending(row => row.Expenses),
         _ => Data?.Periods ?? []
     };
 
     private ProfitReport? Data;
+    private bool OnlineDeliveryEnabled;
     private string? Error;
 
     protected override async Task OnParametersSetAsync()
@@ -220,6 +248,7 @@
         Error = null;
         try
         {
+            OnlineDeliveryEnabled = (await AppSettings.GetAsync(HttpContext.RequestAborted)).OnlineDeliveryEnabled;
             Data = await Finance.ProfitAsync(HttpContext.User, Period, Start, End, Group, HttpContext.RequestAborted);
         }
         catch (ValidationException exception)

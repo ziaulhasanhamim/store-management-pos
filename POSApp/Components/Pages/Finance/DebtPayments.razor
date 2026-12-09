@@ -126,9 +126,9 @@ else if (Data is not null)
                     <div>
                         <label for="debt-method" class="field-label">Payment method</label>
                         <select id="debt-method" class="field" name="Input.Method">
-                            @foreach (var method in Enum.GetValues<PaymentMethod>())
+                            @foreach (var method in PaymentMethods.Standard)
                             {
-                                <option value="@method" selected="@(Input?.Method == method)">@SplitPayments.MethodName(method)</option>
+                                <option value="@method" selected="@(Input?.Method == method)">@PaymentMethods.DisplayName(method)</option>
                             }
                         </select>
                     </div>
