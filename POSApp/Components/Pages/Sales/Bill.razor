@@ -198,9 +198,12 @@ else
                     <h2 class="text-2xl sm:text-3xl font-black tracking-tight text-slate-900 uppercase font-sans leading-none">
                         @(Configuration["StoreName"] ?? "JAS INTERNATIONAL")
                     </h2>
-                    <p class="text-xs font-bold text-sky-600 tracking-wider uppercase mt-1">
-                        @(Configuration["StoreSubtitle"] ?? "Store Management")
-                    </p>
+                    @if (!string.IsNullOrWhiteSpace(Configuration["Store:Tagline"]))
+                    {
+                        <p class="text-xs font-bold text-sky-600 tracking-wider uppercase mt-1">
+                            @Configuration["Store:Tagline"]
+                        </p>
+                    }
                 </div>
             </div>
 
