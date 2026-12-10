@@ -244,6 +244,18 @@ internal static class MonthlyFinanceBuilder
         var closingInTransit = includeDelivery ? await FinancePositionReader.InTransitStockAtAsync(db, through, ct, locationId) : 0m;
         var closingAwaitingClearing = await FinancePositionReader.AwaitingClearingAtAsync(db, through, ct, locationId, includeCod: includeDelivery);
         var closingPendingAdvances = includeDelivery ? await FinancePositionReader.PendingAdvancesAtAsync(db, through, ct, locationId) : 0m;
+        var forecast = await MonthlyForecastLoader.LoadAsync(
+            db,
+            configuration,
+            totals.Start,
+            AccountingCalendar.Today(configuration),
+            locationId,
+            includeDelivery,
+            ct,
+            actualExpensesOverride: categories.Sum(c => c.Amount),
+            actualPayrollOverride: employees.Sum(e => e.TotalPaid),
+            stockVariance: days.Sum(d => d.StockVariance),
+            cashVariance: days.Sum(d => d.CashVariance));
         return new(days, categories, employees,
             new(openingStock, openingCash, openingBank, openingSupplierDue, openingCustomerDue)
             {
@@ -264,7 +276,8 @@ internal static class MonthlyFinanceBuilder
             Suppliers = supplierSummaries,
             SelectedLocationId = locationId,
             SelectedLocationName = selectedLocationName,
-            LocationBreakdown = locationId == null ? await BuildLocationBreakdownAsync(db, from, through, ct, totals.Start, totals.End, includeDelivery) : []
+            LocationBreakdown = locationId == null ? await BuildLocationBreakdownAsync(db, from, through, ct, totals.Start, totals.End, includeDelivery) : [],
+            Forecast = forecast
         };
     }
 

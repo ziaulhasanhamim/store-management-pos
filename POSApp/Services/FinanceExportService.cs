@@ -22,6 +22,10 @@ public static class FinanceExportService
         var monthName = totals.Start.ToString("MMMM yyyy", CultureInfo.InvariantCulture);
 
         BuildSummarySheet(workbook, totals, monthName, currencyCode, storeName, includeDelivery);
+        if (totals.Monthly?.Forecast != null)
+        {
+            BuildForecastSheet(workbook, totals, currencyCode, includeDelivery);
+        }
         if (totals.SelectedLocationId == null && (totals.LocationBreakdown.Count > 0 || (totals.Monthly?.LocationBreakdown.Count ?? 0) > 0))
         {
             BuildLocationsSheet(workbook, totals, currencyCode);
@@ -967,5 +971,105 @@ public static class FinanceExportService
 
         ws.Columns(1, 4).AdjustToContents();
         ws.Column(1).Width = Math.Max(ws.Column(1).Width, 38);
+    }
+
+    private static void BuildForecastSheet(XLWorkbook workbook, ClosingTotals totals, string currencyCode, bool includeDelivery)
+    {
+        var forecast = totals.Monthly?.Forecast;
+        var monthly = totals.Monthly;
+        if (forecast == null || monthly == null) return;
+
+        var ws = workbook.Worksheets.Add("Forecast & Pace");
+        ws.Cell(1, 1).Value = $"Monthly Forecast & Pace — {totals.Start:MMMM yyyy}";
+        ws.Cell(1, 1).Style.Font.Bold = true;
+        ws.Cell(1, 1).Style.Font.FontSize = 14;
+        ws.Cell(1, 1).Style.Font.FontColor = BrandDark;
+
+        ws.Cell(2, 1).Value = $"Health Status: {forecast.HealthLabel} | Method: {forecast.ForecastMethod} ({forecast.ConfidenceLabel}, {forecast.HistoricalDaysAnalyzed} history days) | Break-Even: {forecast.BreakEvenCoveragePercent:0.#}%";
+        ws.Cell(2, 1).Style.Font.Italic = true;
+        ws.Cell(2, 1).Style.Font.FontColor = BrandBlue;
+
+        var headers = new[] { "Metric", $"Actual MTD ({currencyCode})", $"Projected Month ({currencyCode})", $"Low Est. ({currencyCode})", $"High Est. ({currencyCode})", $"Last Month ({currencyCode})", $"3-Mo Avg ({currencyCode})" };
+        for (var i = 0; i < headers.Length; i++)
+        {
+            var cell = ws.Cell(4, i + 1);
+            cell.Value = headers[i];
+            cell.Style.Font.Bold = true;
+            cell.Style.Font.FontColor = XLColor.White;
+            cell.Style.Fill.BackgroundColor = HeaderBg;
+        }
+
+        var metricRows = new List<(string Label, decimal Mtd, decimal Projected, decimal? Low, decimal? High, decimal? LastMonth, decimal? Avg3Mo)>
+        {
+            ("Net Sales", monthly.TotalSales, forecast.ProjectedSales, forecast.ProjectedSalesLow, forecast.ProjectedSalesHigh, forecast.LastMonthFullSales, forecast.Trailing3MonthAvgSales),
+            ("Product Gross Profit", monthly.SalesProfit, forecast.ProjectedGrossProfit, null, null, null, null)
+        };
+        if (includeDelivery && (monthly.DeliveryIncome + monthly.DeliveryFines != 0 || forecast.ProjectedDeliveryContribution != 0))
+        {
+            metricRows.Add(("Delivery Charges & Fines", monthly.DeliveryIncome + monthly.DeliveryFines, forecast.ProjectedDeliveryContribution, null, null, null, null));
+        }
+        metricRows.Add(("Operating Expenses", -monthly.Expenses, -forecast.ProjectedExpenses, null, null, null, null));
+        metricRows.Add(("Payroll", -monthly.Payroll, -forecast.ProjectedPayroll, null, null, null, null));
+        metricRows.Add(("Net Profit", monthly.NetProfit, forecast.ProjectedNetProfit, forecast.ProjectedNetProfitLow, forecast.ProjectedNetProfitHigh, forecast.LastMonthFullNetProfit, forecast.Trailing3MonthAvgNetProfit));
+
+        var r = 5;
+        foreach (var row in metricRows)
+        {
+            ws.Cell(r, 1).Value = row.Label;
+            ws.Cell(r, 2).Value = row.Mtd;
+            ws.Cell(r, 3).Value = row.Projected;
+            if (row.Low.HasValue) ws.Cell(r, 4).Value = row.Low.Value;
+            if (row.High.HasValue) ws.Cell(r, 5).Value = row.High.Value;
+            if (row.LastMonth.HasValue) ws.Cell(r, 6).Value = row.LastMonth.Value;
+            if (row.Avg3Mo.HasValue) ws.Cell(r, 7).Value = row.Avg3Mo.Value;
+            for (var c = 2; c <= 7; c++) ws.Cell(r, c).Style.NumberFormat.Format = CurrencyFormat;
+            if (row.Label == "Net Profit")
+            {
+                var range = ws.Range(r, 1, r, 7);
+                range.Style.Font.Bold = true;
+                range.Style.Fill.BackgroundColor = TotalBg;
+            }
+            r++;
+        }
+
+        if (forecast.Insights.Count > 0)
+        {
+            r++;
+            ws.Cell(r, 1).Value = "Key Takeaways & Pace Signals";
+            ws.Cell(r, 1).Style.Font.Bold = true;
+            r++;
+            foreach (var insight in forecast.Insights)
+            {
+                ws.Cell(r, 1).Value = "• " + insight;
+                r++;
+            }
+        }
+
+        if (forecast.CumulativeSeries.Count > 0)
+        {
+            r++;
+            var seriesHeaders = new[] { "Date", $"Actual Cumulative ({currencyCode})", $"Projected Cumulative ({currencyCode})", $"Last Month Cumulative ({currencyCode})" };
+            for (var i = 0; i < seriesHeaders.Length; i++)
+            {
+                var cell = ws.Cell(r, i + 1);
+                cell.Value = seriesHeaders[i];
+                cell.Style.Font.Bold = true;
+                cell.Style.Font.FontColor = XLColor.White;
+                cell.Style.Fill.BackgroundColor = HeaderBg;
+            }
+            r++;
+            foreach (var pt in forecast.CumulativeSeries)
+            {
+                ws.Cell(r, 1).Value = pt.Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+                if (pt.ActualCumulativeSales.HasValue) ws.Cell(r, 2).Value = pt.ActualCumulativeSales.Value;
+                if (pt.ProjectedCumulativeSales.HasValue) ws.Cell(r, 3).Value = pt.ProjectedCumulativeSales.Value;
+                if (pt.LastMonthCumulativeSales.HasValue) ws.Cell(r, 4).Value = pt.LastMonthCumulativeSales.Value;
+                for (var c = 2; c <= 4; c++) ws.Cell(r, c).Style.NumberFormat.Format = CurrencyFormat;
+                r++;
+            }
+        }
+
+        ws.Columns(1, 7).AdjustToContents();
+        ws.Column(1).Width = Math.Max(ws.Column(1).Width, 34);
     }
 }

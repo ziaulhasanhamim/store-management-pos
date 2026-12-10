@@ -1251,13 +1251,13 @@ public sealed class InventoryService(IServiceScopeFactory scopes, IConfiguration
         var unsettledClearing = await db.PaymentClearingEntries.AsNoTracking()
             .Where(e => e.Status == PaymentClearingStatus.Unsettled
                 && (e.Payment == null || (!e.Payment.IsVoided && (e.Payment.SaleId == null || (!e.Payment.Sale!.IsDeleted && e.Payment.Sale.Status != SaleStatus.Voided)))))
-            .Select(e => new { e.Method, e.GrossAmount })
+            .Select(e => new { e.Method, e.GrossAmount, e.BusinessDate })
             .ToListAsync(ct);
         var appSettings = await AppSettingsService.ReadAsync(db, configuration, ct);
         var pendingDeliveryRows = appSettings.OnlineDeliveryEnabled
             ? await db.Sales.AsNoTracking()
                 .Where(s => !s.IsDeleted && s.Status == SaleStatus.PendingDelivery)
-                .Select(s => new { s.PendingCodAmount })
+                .Select(s => new { s.PendingCodAmount, s.SoldAt })
                 .ToListAsync(ct)
             : [];
         var codAwaitingClearing = appSettings.OnlineDeliveryEnabled
@@ -1265,6 +1265,136 @@ public sealed class InventoryService(IServiceScopeFactory scopes, IConfiguration
                 + pendingDeliveryRows.Sum(s => s.PendingCodAmount)
             : 0m;
         var cardWalletAwaitingClearing = unsettledClearing.Where(e => e.Method != PaymentMethod.CashOnDelivery).Sum(e => e.GrossAmount);
+
+        var canViewFinance = isAdmin || await StoreAccess.HasPolicyAsync(db, actor, AppPolicies.ViewFinancialReports, ct);
+        var canManageClearing = isAdmin || await StoreAccess.HasPolicyAsync(db, actor, AppPolicies.ManagePaymentClearing, ct);
+
+        DashboardMonthPace? monthPace = null;
+        var businessAlerts = new List<BusinessAlertItem>();
+
+        if (outOfStockCount > 0)
+        {
+            businessAlerts.Add(new BusinessAlertItem(
+                "stock",
+                "warning",
+                $"{outOfStockCount} {(outOfStockCount == 1 ? "item" : "items")} out of stock",
+                $"{stockAlertsCount} total items are at or below their reorder level.",
+                "/items?stock=low",
+                "Review stock"));
+        }
+        else if (stockAlertsCount > 0)
+        {
+            businessAlerts.Add(new BusinessAlertItem(
+                "stock",
+                "info",
+                $"{stockAlertsCount} low-stock {(stockAlertsCount == 1 ? "alert" : "alerts")}",
+                "Items have reached their reorder threshold.",
+                "/items?stock=low",
+                "Review stock"));
+        }
+
+        if (canManageClearing)
+        {
+            var clearingCutoff = businessDate.AddDays(-7);
+            var overdueCardEntries = unsettledClearing
+                .Where(e => e.Method != PaymentMethod.CashOnDelivery && e.BusinessDate <= clearingCutoff)
+                .ToList();
+            if (overdueCardEntries.Count > 0)
+            {
+                var overdueAmount = overdueCardEntries.Sum(e => e.GrossAmount);
+                businessAlerts.Add(new BusinessAlertItem(
+                    "clearing",
+                    "warning",
+                    $"{overdueCardEntries.Count} card/wallet {(overdueCardEntries.Count == 1 ? "payout" : "payouts")} waiting 7+ days",
+                    $"{overdueAmount:N2} awaiting settlement in Payment Clearing.",
+                    "/finance/clearing",
+                    "Settle payouts"));
+            }
+
+            if (appSettings.OnlineDeliveryEnabled)
+            {
+                var overdueCodCount = unsettledClearing.Count(e => e.Method == PaymentMethod.CashOnDelivery && e.BusinessDate <= clearingCutoff);
+                var deliveryCutoff = Utc(businessDate.AddDays(-5));
+                var overduePendingCount = pendingDeliveryRows.Count(s => s.SoldAt <= deliveryCutoff);
+                if (overdueCodCount > 0 || overduePendingCount > 0)
+                {
+                    businessAlerts.Add(new BusinessAlertItem(
+                        "delivery",
+                        "warning",
+                        "Overdue COD or pending courier deliveries",
+                        $"{overdueCodCount} COD {(overdueCodCount == 1 ? "entry" : "entries")} waiting 7+ days; {overduePendingCount} pending deliveries 5+ days.",
+                        "/finance/cod-clearing",
+                        "Open COD clearing"));
+                }
+            }
+        }
+
+        if (canViewFinance)
+        {
+            var receivableSummary = await db.Customers.AsNoTracking()
+                .Where(c => !c.IsDeleted && c.Balance != null && c.Balance.CurrentBalance > 0)
+                .GroupBy(_ => 1)
+                .Select(g => new { Count = g.Count(), Total = g.Sum(c => c.Balance!.CurrentBalance) })
+                .SingleOrDefaultAsync(ct);
+            if (receivableSummary is { Count: > 0 })
+            {
+                businessAlerts.Add(new BusinessAlertItem(
+                    "receivables",
+                    "info",
+                    $"{receivableSummary.Count} {(receivableSummary.Count == 1 ? "customer owes" : "customers owe")} {receivableSummary.Total:N2}",
+                    "Follow up on outstanding customer ledger balances.",
+                    "/customers",
+                    "View customers"));
+            }
+
+            var monthStart = new DateOnly(businessDate.Year, businessDate.Month, 1);
+            var forecast = await MonthlyForecastLoader.LoadAsync(
+                db,
+                configuration,
+                monthStart,
+                businessDate,
+                locationId: null,
+                includeDelivery: appSettings.OnlineDeliveryEnabled,
+                ct);
+
+            monthPace = new DashboardMonthPace(
+                monthStart,
+                forecast.ActualMtdSales,
+                forecast.ActualMtdNetProfit,
+                forecast.ProjectedSales,
+                forecast.ProjectedNetProfit,
+                forecast.LastMonthMtdSales,
+                forecast.SalesVsLastMonthMtdPercent,
+                forecast.BreakEvenCoveragePercent,
+                forecast.BreakEvenReached,
+                forecast.HealthStatus,
+                forecast.HealthLabel,
+                forecast.ElapsedCalendarDays,
+                forecast.TotalCalendarDays,
+                forecast.AverageDailySales);
+
+            if (forecast.UnpaidScheduledSalaries > 0 && businessDate.Day >= 20)
+            {
+                businessAlerts.Add(new BusinessAlertItem(
+                    "payroll",
+                    "info",
+                    "Scheduled monthly payroll pending",
+                    $"{forecast.UnpaidScheduledSalaries:N2} in employee salaries remaining for {monthStart:MMMM}.",
+                    "/payroll",
+                    "Open payroll"));
+            }
+
+            if (forecast.HealthStatus == "Behind" && forecast.SalesVsLastMonthMtdPercent is { } diffPct)
+            {
+                businessAlerts.Add(new BusinessAlertItem(
+                    "pace",
+                    "warning",
+                    "Monthly sales trailing last month's pace",
+                    $"{Math.Abs(diffPct):0.#}% behind last month's same-point sales.",
+                    "/finance/month?tab=forecast",
+                    "View forecast"));
+            }
+        }
 
         return new(
             productCount,
@@ -1289,7 +1419,9 @@ public sealed class InventoryService(IServiceScopeFactory scopes, IConfiguration
             StockAlertsCount = stockAlertsCount,
             CodAwaitingClearing = codAwaitingClearing,
             PendingDeliveryCount = pendingDeliveryRows.Count,
-            TotalAwaitingClearing = cardWalletAwaitingClearing
+            TotalAwaitingClearing = cardWalletAwaitingClearing,
+            MonthPace = monthPace,
+            BusinessAlerts = businessAlerts
         };
     }
 

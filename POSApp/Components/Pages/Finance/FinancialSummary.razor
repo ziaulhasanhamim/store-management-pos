@@ -108,7 +108,7 @@ else
 
     private string ActiveTab => (Kind, Tab) switch
     {
-        (ClosingKind.Month, "balances" or "suppliers" or "activity") => Tab!,
+        (ClosingKind.Month, "balances" or "suppliers" or "activity" or "forecast") => Tab!,
         (ClosingKind.Day, "payments" or "drawers") => Tab!,
         _ => "profit"
     };

@@ -1,11 +1,14 @@
 using System.Security.Claims;
 using Microsoft.EntityFrameworkCore;
+using POSApp.Client.DTOs;
+using POSApp.Client.Enums;
 using POSApp.Persistence;
 using POSApp.Persistence.Entities;
+using POSApp.Services.Calculations;
 
 namespace POSApp.Services;
 
-public sealed class CustomerService(IServiceScopeFactory scopes)
+public sealed class CustomerService(IServiceScopeFactory scopes, IConfiguration? configuration = null)
 {
     public async Task<IReadOnlyList<CustomerRow>> ListAsync(ClaimsPrincipal actor, string? search = null, CancellationToken ct = default)
     {
@@ -70,4 +73,260 @@ public sealed class CustomerService(IServiceScopeFactory scopes)
             .ToPageAsync(page, pageSize, ct);
         return new(customer, history.Items) { Pagination = history.Pagination };
     }
+
+    public async Task<CustomerAnalyticsReport> GetAnalyticsAsync(
+        ClaimsPrincipal actor,
+        DateOnly? startDate = null,
+        DateOnly? endDate = null,
+        string? segment = null,
+        string? search = null,
+        string? sort = null,
+        CancellationToken ct = default)
+    {
+        await using var scope = scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        await StoreAccess.RequireAsync(db, actor, AppRoles.SalesAssociate, ct);
+        var canSeeProfit = await StoreAccess.HasPolicyAsync(db, actor, AppPolicies.ViewCostPrice, ct);
+
+        var zone = AccountingCalendar.Zone(configuration);
+        var today = AccountingCalendar.Today(configuration);
+        DateTimeOffset Utc(DateOnly date) => new(TimeZoneInfo.ConvertTimeToUtc(
+            date.ToDateTime(TimeOnly.MinValue, DateTimeKind.Unspecified), zone), TimeSpan.Zero);
+
+        var from = startDate is { } sDate ? Utc(sDate) : (DateTimeOffset?)null;
+        var through = endDate is { } eDate ? Utc(eDate.AddDays(1)) : (DateTimeOffset?)null;
+
+        var customers = await db.Customers.AsNoTracking()
+            .Where(c => !c.IsDeleted)
+            .Select(c => new
+            {
+                c.Id,
+                c.Name,
+                c.Phone,
+                CurrentBalance = c.Balance == null ? 0m : c.Balance.CurrentBalance
+            })
+            .ToListAsync(ct);
+
+        var salesQuery = db.Sales.AsNoTracking()
+            .Where(s => !s.IsDeleted && s.Status == SaleStatus.Completed);
+        if (from.HasValue)
+        {
+            salesQuery = salesQuery.Where(s => s.SoldAt >= from.Value);
+        }
+        if (through.HasValue)
+        {
+            salesQuery = salesQuery.Where(s => s.SoldAt < through.Value);
+        }
+
+        var sales = await salesQuery
+            .Select(s => new
+            {
+                s.Id,
+                s.CustomerId,
+                s.SoldAt,
+                s.TotalAmount,
+                s.DeliveryCharge
+            })
+            .ToListAsync(ct);
+
+        Dictionary<int, decimal> cogsBySaleId = [];
+        if (canSeeProfit && sales.Count > 0)
+        {
+            var saleIds = sales.Select(s => s.Id).ToList();
+            cogsBySaleId = await db.SaleItems.AsNoTracking()
+                .Where(item => saleIds.Contains(item.SaleId))
+                .GroupBy(item => item.SaleId)
+                .ToDictionaryAsync(
+                    g => g.Key,
+                    g => g.Sum(item => item.UnitCost * item.Quantity),
+                    ct);
+        }
+
+        var walkInSalesList = sales.Where(s => s.CustomerId == null).ToList();
+        var walkInOrders = walkInSalesList.Count;
+        var walkInRevenue = decimal.Round(
+            walkInSalesList.Sum(s => SaleRevenue.ProductAmount(s.TotalAmount, s.DeliveryCharge)),
+            2, MidpointRounding.AwayFromZero);
+
+        var salesByCustomer = sales
+            .Where(s => s.CustomerId != null)
+            .GroupBy(s => s.CustomerId!.Value)
+            .ToDictionary(g => g.Key, g => g.ToList());
+
+        var positiveSpends = salesByCustomer.Values
+            .Select(list => list.Sum(s => SaleRevenue.ProductAmount(s.TotalAmount, s.DeliveryCharge)))
+            .Where(total => total > 0)
+            .OrderBy(total => total)
+            .ToList();
+
+        var vipThreshold = positiveSpends.Count >= 5
+            ? positiveSpends[(int)Math.Floor((positiveSpends.Count - 1) * 0.80)]
+            : 0m;
+
+        var allRows = new List<CustomerAnalyticsRow>(customers.Count);
+        foreach (var customer in customers)
+        {
+            salesByCustomer.TryGetValue(customer.Id, out var custSales);
+            var orderCount = custSales?.Count ?? 0;
+            var totalSpend = custSales is null
+                ? 0m
+                : decimal.Round(custSales.Sum(s => SaleRevenue.ProductAmount(s.TotalAmount, s.DeliveryCharge)), 2, MidpointRounding.AwayFromZero);
+
+            decimal? estProfit = null;
+            if (canSeeProfit)
+            {
+                var totalCogs = custSales?.Sum(s => cogsBySaleId.GetValueOrDefault(s.Id)) ?? 0m;
+                estProfit = decimal.Round(totalSpend - totalCogs, 2, MidpointRounding.AwayFromZero);
+            }
+
+            var avgOrder = orderCount > 0
+                ? decimal.Round(totalSpend / orderCount, 2, MidpointRounding.AwayFromZero)
+                : 0m;
+            var firstOrderAt = custSales is { Count: > 0 } ? custSales.Min(s => s.SoldAt) : (DateTimeOffset?)null;
+            var lastOrderAt = custSales is { Count: > 0 } ? custSales.Max(s => s.SoldAt) : (DateTimeOffset?)null;
+            int? daysSinceLast = null;
+            if (lastOrderAt.HasValue)
+            {
+                var lastLocal = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(lastOrderAt.Value, zone).DateTime);
+                daysSinceLast = Math.Max(0, today.DayNumber - lastLocal.DayNumber);
+            }
+
+            var rowSegment = ClassifySegment(orderCount, totalSpend, daysSinceLast, vipThreshold);
+            allRows.Add(new CustomerAnalyticsRow(
+                customer.Id,
+                customer.Name,
+                customer.Phone,
+                orderCount,
+                totalSpend,
+                estProfit,
+                avgOrder,
+                firstOrderAt,
+                lastOrderAt,
+                daysSinceLast,
+                customer.CurrentBalance,
+                rowSegment));
+        }
+
+        var activeCustomers = allRows.Count(r => r.OrderCount > 0);
+        var repeatCustomers = allRows.Count(r => r.OrderCount >= 2);
+        var repeatBuyerRatePercent = activeCustomers > 0
+            ? decimal.Round(repeatCustomers * 100m / activeCustomers, 1, MidpointRounding.AwayFromZero)
+            : 0m;
+        var namedCustomerSales = decimal.Round(allRows.Sum(r => r.TotalSpend), 2, MidpointRounding.AwayFromZero);
+        var combinedSales = namedCustomerSales + walkInRevenue;
+        var walkInSharePercent = combinedSales > 0
+            ? decimal.Round(walkInRevenue * 100m / combinedSales, 1, MidpointRounding.AwayFromZero)
+            : 0m;
+        var totalOutstandingDue = decimal.Round(allRows.Where(r => r.CurrentBalance > 0).Sum(r => r.CurrentBalance), 2, MidpointRounding.AwayFromZero);
+        var avgLtv = activeCustomers > 0
+            ? decimal.Round(namedCustomerSales / activeCustomers, 2, MidpointRounding.AwayFromZero)
+            : 0m;
+
+        var segmentOrder = new[]
+        {
+            CustomerSegment.Vip,
+            CustomerSegment.Loyal,
+            CustomerSegment.Regular,
+            CustomerSegment.New,
+            CustomerSegment.AtRisk,
+            CustomerSegment.Dormant,
+            CustomerSegment.NoOrders
+        };
+        var segmentSummaries = segmentOrder
+            .Select(seg =>
+            {
+                var matching = allRows.Where(r => r.Segment == seg).ToList();
+                var segSpend = decimal.Round(matching.Sum(r => r.TotalSpend), 2, MidpointRounding.AwayFromZero);
+                var share = namedCustomerSales > 0
+                    ? decimal.Round(segSpend * 100m / namedCustomerSales, 1, MidpointRounding.AwayFromZero)
+                    : 0m;
+                return new CustomerSegmentSummary(seg, SegmentLabel(seg), matching.Count, segSpend, share);
+            })
+            .Where(s => s.Segment != CustomerSegment.NoOrders || s.CustomerCount > 0)
+            .ToList();
+
+        IEnumerable<CustomerAnalyticsRow> filtered = allRows;
+        if (!string.IsNullOrWhiteSpace(segment) && !segment.Equals("all", StringComparison.OrdinalIgnoreCase))
+        {
+            if (Enum.TryParse<CustomerSegment>(segment.Trim(), ignoreCase: true, out var parsedSegment))
+            {
+                filtered = filtered.Where(r => r.Segment == parsedSegment);
+            }
+        }
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var term = search.Trim();
+            filtered = filtered.Where(r =>
+                r.Name.Contains(term, StringComparison.OrdinalIgnoreCase)
+                || (!string.IsNullOrWhiteSpace(r.Phone) && r.Phone.Contains(term, StringComparison.OrdinalIgnoreCase)));
+        }
+
+        filtered = sort?.Trim().ToLowerInvariant() switch
+        {
+            "orders" => filtered.OrderByDescending(r => r.OrderCount).ThenByDescending(r => r.TotalSpend),
+            "recent" => filtered.OrderBy(r => r.DaysSinceLastOrder ?? int.MaxValue).ThenByDescending(r => r.TotalSpend),
+            "due" => filtered.OrderByDescending(r => r.CurrentBalance).ThenByDescending(r => r.TotalSpend),
+            "profit" => filtered.OrderByDescending(r => r.EstimatedProfit ?? decimal.MinValue).ThenByDescending(r => r.TotalSpend),
+            _ => filtered.OrderByDescending(r => r.TotalSpend).ThenByDescending(r => r.OrderCount).ThenBy(r => r.Name)
+        };
+
+        return new CustomerAnalyticsReport
+        {
+            StartDate = startDate,
+            EndDate = endDate,
+            CanSeeProfit = canSeeProfit,
+            TotalCustomers = allRows.Count,
+            ActiveCustomers = activeCustomers,
+            RepeatCustomers = repeatCustomers,
+            RepeatBuyerRatePercent = repeatBuyerRatePercent,
+            NamedCustomerSales = namedCustomerSales,
+            WalkInSales = walkInRevenue,
+            WalkInOrders = walkInOrders,
+            WalkInSharePercent = walkInSharePercent,
+            TotalOutstandingDue = totalOutstandingDue,
+            AverageCustomerLifetimeValue = avgLtv,
+            Segments = segmentSummaries,
+            Customers = filtered.ToList()
+        };
+    }
+
+    public static CustomerSegment ClassifySegment(int orderCount, decimal totalSpend, int? daysSinceLastOrder, decimal vipSpendThreshold)
+    {
+        if (orderCount <= 0)
+        {
+            return CustomerSegment.NoOrders;
+        }
+        if (daysSinceLastOrder > 90)
+        {
+            return CustomerSegment.Dormant;
+        }
+        if (daysSinceLastOrder > 45)
+        {
+            return CustomerSegment.AtRisk;
+        }
+        if ((vipSpendThreshold > 0 && totalSpend >= vipSpendThreshold) || orderCount >= 8)
+        {
+            return CustomerSegment.Vip;
+        }
+        if (orderCount >= 3)
+        {
+            return CustomerSegment.Loyal;
+        }
+        if (orderCount == 1 && daysSinceLastOrder <= 30)
+        {
+            return CustomerSegment.New;
+        }
+        return CustomerSegment.Regular;
+    }
+
+    public static string SegmentLabel(CustomerSegment segment) => segment switch
+    {
+        CustomerSegment.Vip => "VIP",
+        CustomerSegment.Loyal => "Loyal",
+        CustomerSegment.Regular => "Regular",
+        CustomerSegment.New => "New",
+        CustomerSegment.AtRisk => "At Risk",
+        CustomerSegment.Dormant => "Dormant",
+        _ => "No Orders"
+    };
 }

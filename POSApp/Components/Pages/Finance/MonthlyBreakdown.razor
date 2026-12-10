@@ -16,6 +16,81 @@
     <div><dt>@(IsLocation ? "Closing drawer cash" : "Closing cash and bank")</dt><dd>@Money(ClosingFunds)</dd></div>
 </dl>
 
+@if (Data.Forecast is { } pace && !pace.IsFutureMonth)
+{
+    var paceBadgeClass = pace.HealthStatus switch
+    {
+        "Ahead" => "bg-emerald-50 text-emerald-700 border-emerald-200",
+        "Behind" => "bg-amber-50 text-amber-800 border-amber-200",
+        "Completed" => "bg-slate-100 text-slate-700 border-slate-200",
+        _ => "bg-blue-50 text-blue-700 border-blue-200"
+    };
+    <section class="mb-5 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+        <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+            <div class="flex flex-wrap items-center gap-2.5">
+                <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">How we are doing this month</span>
+                <span class="inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold @paceBadgeClass">@pace.HealthLabel</span>
+                @if (pace.IsCurrentMonth)
+                {
+                    <span class="text-xs text-slate-500">Day @pace.ElapsedCalendarDays of @pace.TotalCalendarDays (@pace.RemainingCalendarDays days left)</span>
+                }
+            </div>
+            @if (ActiveTab != "forecast")
+            {
+                <a href="@MonthLink("forecast")" class="no-print text-xs font-semibold text-blue-700 hover:underline">Forecast &amp; ML breakdown &rarr;</a>
+            }
+        </div>
+        <div class="mt-3 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <div>
+                <div class="text-xs text-slate-500">MTD sales vs last month</div>
+                <div class="mt-0.5 text-sm font-semibold text-slate-900 tabular-nums">
+                    @Money(Data.TotalSales)
+                    @if (pace.SalesVsLastMonthMtdPercent is { } mtdDiff)
+                    {
+                        <span class="ml-1.5 text-xs font-semibold @(mtdDiff >= 0 ? "text-emerald-700" : "text-rose-700")">(@FormatSignedPercent(mtdDiff))</span>
+                    }
+                </div>
+                <div class="text-xs text-slate-500 tabular-nums">Last month same point: @Money(pace.LastMonthMtdSales)</div>
+            </div>
+            <div>
+                <div class="text-xs text-slate-500">@(pace.IsCurrentMonth ? "Projected month-end sales" : "Final month sales")</div>
+                <div class="mt-0.5 text-sm font-semibold text-slate-900 tabular-nums">
+                    @Money(pace.ProjectedSales)
+                    @if (pace.ProjectedSalesVsLastMonthPercent is { } fullDiff)
+                    {
+                        <span class="ml-1.5 text-xs font-semibold @(fullDiff >= 0 ? "text-emerald-700" : "text-rose-700")">(@FormatSignedPercent(fullDiff))</span>
+                    }
+                </div>
+                <div class="text-xs text-slate-500 tabular-nums">@pace.ForecastMethod (@pace.ConfidenceLabel)</div>
+            </div>
+            <div>
+                <div class="text-xs text-slate-500">@(pace.IsCurrentMonth ? "Projected net profit" : "Final net profit")</div>
+                <div class="mt-0.5 text-sm font-semibold @(pace.ProjectedNetProfit >= 0 ? "text-emerald-700" : "text-rose-700") tabular-nums">@Money(pace.ProjectedNetProfit)</div>
+                <div class="text-xs text-slate-500 tabular-nums">
+                    @(pace.UnpaidScheduledSalaries > 0 ? $"Incl. {Money(pace.UnpaidScheduledSalaries)} unpaid salaries" : $"Range: {Money(pace.ProjectedNetProfitLow)} to {Money(pace.ProjectedNetProfitHigh)}")
+                </div>
+            </div>
+            <div>
+                <div class="text-xs text-slate-500">Monthly break-even</div>
+                <div class="mt-0.5 text-sm font-semibold text-slate-900 tabular-nums">
+                    @pace.BreakEvenCoveragePercent.ToString("0.#")% covered
+                    @if (pace.BreakEvenReached)
+                    {
+                        <span class="ml-1.5 text-xs font-semibold text-emerald-700">Reached</span>
+                    }
+                </div>
+                <div class="text-xs text-slate-500 tabular-nums">
+                    @(pace.BreakEvenReached
+                        ? $"Fixed costs: {Money(pace.FixedCostsEstimate)}"
+                        : pace.EstimatedBreakEvenDate is { } beDate
+                            ? $"Est. break-even: {beDate:MMM dd}"
+                            : $"Fixed costs est.: {Money(pace.FixedCostsEstimate)}")
+                </div>
+            </div>
+        </div>
+    </section>
+}
+
 <nav class="finance-tabs no-print mb-5" aria-label="Monthly finance sections">
     @foreach (var tab in Tabs)
     {
@@ -395,6 +470,182 @@
     }
 </div>
 
+<div class="@SectionClass("forecast")" data-finance-section="forecast">
+    @if (Data.Forecast is { } forecast)
+    {
+        <div class="mb-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <div class="rounded-xl border border-slate-200 bg-white p-4">
+                <div class="text-xs font-medium text-slate-500">@(forecast.IsCurrentMonth ? "Projected Month Sales" : "Final Month Sales")</div>
+                <div class="mt-1 text-xl font-bold text-slate-900 tabular-nums">@Money(forecast.ProjectedSales)</div>
+                <div class="mt-1 text-xs text-slate-500 tabular-nums">Band: @Money(forecast.ProjectedSalesLow) &ndash; @Money(forecast.ProjectedSalesHigh)</div>
+            </div>
+            <div class="rounded-xl border border-slate-200 bg-white p-4">
+                <div class="text-xs font-medium text-slate-500">@(forecast.IsCurrentMonth ? "Projected Net Profit" : "Final Net Profit")</div>
+                <div class="mt-1 text-xl font-bold @(forecast.ProjectedNetProfit >= 0 ? "text-emerald-700" : "text-rose-700") tabular-nums">@Money(forecast.ProjectedNetProfit)</div>
+                <div class="mt-1 text-xs text-slate-500 tabular-nums">Band: @Money(forecast.ProjectedNetProfitLow) &ndash; @Money(forecast.ProjectedNetProfitHigh)</div>
+            </div>
+            <div class="rounded-xl border border-slate-200 bg-white p-4">
+                <div class="text-xs font-medium text-slate-500">Average Daily Sales (MTD)</div>
+                <div class="mt-1 text-xl font-bold text-slate-900 tabular-nums">@Money(forecast.AverageDailySales)</div>
+                <div class="mt-1 text-xs text-slate-500 tabular-nums">
+                    @(forecast.IsCurrentMonth && forecast.RequiredDailySalesToBeatLastMonth > 0
+                        ? $"Need {Money(forecast.RequiredDailySalesToBeatLastMonth)}/day to beat last month"
+                        : $"Model: {forecast.ForecastMethod}")
+                </div>
+            </div>
+            <div class="rounded-xl border border-slate-200 bg-white p-4">
+                <div class="text-xs font-medium text-slate-500">Break-Even Progress</div>
+                <div class="mt-1 text-xl font-bold @(forecast.BreakEvenReached ? "text-emerald-700" : "text-blue-700") tabular-nums">@forecast.BreakEvenCoveragePercent.ToString("0.#")%</div>
+                <div class="mt-1 text-xs text-slate-500 tabular-nums">
+                    Contribution @Money(forecast.ContributionToDate) / @Money(forecast.FixedCostsEstimate)
+                </div>
+            </div>
+        </div>
+
+        @if (forecast.CumulativeSeries.Count > 0)
+        {
+            var forecastLabels = forecast.CumulativeSeries.Select(p => p.Date.ToString("dd")).ToArray();
+            var forecastDatasets = new object[]
+            {
+                new
+                {
+                    label = "Actual MTD Sales",
+                    data = forecast.CumulativeSeries.Select(p => p.ActualCumulativeSales).ToArray(),
+                    color = "#059669",
+                    fill = true,
+                    dashed = false,
+                    pointRadius = 2.5
+                },
+                new
+                {
+                    label = "ML Projected Path",
+                    data = forecast.CumulativeSeries.Select(p => p.ProjectedCumulativeSales).ToArray(),
+                    color = "#2563eb",
+                    fill = false,
+                    dashed = true,
+                    pointRadius = 0
+                },
+                new
+                {
+                    label = "Last Month Cumulative",
+                    data = forecast.CumulativeSeries.Select(p => p.LastMonthCumulativeSales).ToArray(),
+                    color = "#94a3b8",
+                    fill = false,
+                    dashed = true,
+                    pointRadius = 0
+                }
+            };
+            <section class="panel mb-6">
+                <div class="panel-heading">
+                    <div>
+                        <h3 class="font-semibold text-slate-900">Cumulative Sales Pace &amp; Month-End Trajectory</h3>
+                        <p class="mt-0.5 text-xs text-slate-500">@forecast.ForecastMethod &middot; @forecast.ConfidenceLabel (@forecast.HistoricalDaysAnalyzed historical days analyzed)</p>
+                    </div>
+                </div>
+                <div class="p-4">
+                    <div class="relative h-72 w-full">
+                        <canvas id="monthly-forecast-chart"
+                                data-chart="line"
+                                data-labels="@JsonSerializer.Serialize(forecastLabels)"
+                                data-datasets="@JsonSerializer.Serialize(forecastDatasets)"></canvas>
+                    </div>
+                </div>
+            </section>
+        }
+
+        <div class="grid items-start gap-6 lg:grid-cols-3">
+            <section class="panel table-scroll lg:col-span-2">
+                <div class="panel-heading">
+                    <h3 class="font-semibold text-slate-900">Projected P&amp;L vs Benchmarks</h3>
+                </div>
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th>Metric</th>
+                            <th class="text-right">Actual MTD</th>
+                            <th class="text-right">Projected Month</th>
+                            <th class="text-right">Last Month</th>
+                            <th class="text-right">3-Mo Avg</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <th scope="row">Net sales</th>
+                            <td class="text-right tabular-nums">@Money(Data.TotalSales)</td>
+                            <td class="text-right font-semibold tabular-nums">@Money(forecast.ProjectedSales)</td>
+                            <td class="text-right tabular-nums">@Money(forecast.LastMonthFullSales)</td>
+                            <td class="text-right tabular-nums">@Money(forecast.Trailing3MonthAvgSales)</td>
+                        </tr>
+                        <tr>
+                            <th scope="row">Product gross profit</th>
+                            <td class="text-right tabular-nums">@Money(Data.SalesProfit)</td>
+                            <td class="text-right tabular-nums">@Money(forecast.ProjectedGrossProfit)</td>
+                            <td class="text-right text-slate-400">&mdash;</td>
+                            <td class="text-right text-slate-400">&mdash;</td>
+                        </tr>
+                        @if (ShowDelivery && (Data.DeliveryIncome + Data.DeliveryFines != 0 || forecast.ProjectedDeliveryContribution != 0))
+                        {
+                            <tr>
+                                <th scope="row">Delivery charges &amp; fines</th>
+                                <td class="text-right tabular-nums">@Money(Data.DeliveryIncome + Data.DeliveryFines)</td>
+                                <td class="text-right tabular-nums">@Money(forecast.ProjectedDeliveryContribution)</td>
+                                <td class="text-right text-slate-400">&mdash;</td>
+                                <td class="text-right text-slate-400">&mdash;</td>
+                            </tr>
+                        }
+                        <tr>
+                            <th scope="row">Operating expenses</th>
+                            <td class="text-right tabular-nums">@Money(-Data.Expenses)</td>
+                            <td class="text-right tabular-nums">@Money(-forecast.ProjectedExpenses)</td>
+                            <td class="text-right text-slate-400">&mdash;</td>
+                            <td class="text-right text-slate-400">&mdash;</td>
+                        </tr>
+                        <tr>
+                            <th scope="row">
+                                Payroll
+                                @if (forecast.UnpaidScheduledSalaries > 0)
+                                {
+                                    <span class="block text-xs font-normal text-slate-500">Includes @Money(forecast.UnpaidScheduledSalaries) unpaid scheduled salaries</span>
+                                }
+                            </th>
+                            <td class="text-right tabular-nums">@Money(-Data.Payroll)</td>
+                            <td class="text-right tabular-nums">@Money(-forecast.ProjectedPayroll)</td>
+                            <td class="text-right text-slate-400">&mdash;</td>
+                            <td class="text-right text-slate-400">&mdash;</td>
+                        </tr>
+                    </tbody>
+                    <tfoot>
+                        <tr>
+                            <th scope="row">Net profit</th>
+                            <td class="text-right tabular-nums">@Money(Data.NetProfit)</td>
+                            <td class="text-right font-bold @(forecast.ProjectedNetProfit >= 0 ? "text-emerald-700" : "text-rose-700") tabular-nums">@Money(forecast.ProjectedNetProfit)</td>
+                            <td class="text-right tabular-nums">@Money(forecast.LastMonthFullNetProfit)</td>
+                            <td class="text-right tabular-nums">@Money(forecast.Trailing3MonthAvgNetProfit)</td>
+                        </tr>
+                    </tfoot>
+                </table>
+            </section>
+
+            <section class="panel p-4">
+                <h3 class="font-semibold text-slate-900">Key Takeaways &amp; Pace Signals</h3>
+                <ul class="mt-3 space-y-2.5 text-sm text-slate-700">
+                    @foreach (var insight in forecast.Insights)
+                    {
+                        <li class="flex items-start gap-2">
+                            <span class="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-blue-600"></span>
+                            <span>@insight</span>
+                        </li>
+                    }
+                </ul>
+            </section>
+        </div>
+    }
+    else
+    {
+        <div class="panel p-6 text-sm text-slate-600">Forecast data is not available for this selection.</div>
+    }
+</div>
+
 @code {
     [Parameter, EditorRequired] public ClosingTotals Totals { get; set; } = default!;
     [Parameter, EditorRequired] public MonthlyFinanceDetails Data { get; set; } = default!;
@@ -404,7 +655,7 @@
 
     private static readonly (string Slug, string Label)[] Tabs =
     [
-        ("profit", "Profit"), ("balances", "Cash & balances"),
+        ("profit", "Profit"), ("forecast", "Forecast & pace"), ("balances", "Cash & balances"),
         ("suppliers", "Suppliers"), ("activity", "Daily activity")
     ];
 
@@ -427,4 +678,5 @@
     }
     private string StatementLink(string account) =>
         $"/reports/statements/{account}?period=custom&start={Totals.Start:yyyy-MM-dd}&end={Totals.End:yyyy-MM-dd}";
+    private static string FormatSignedPercent(decimal pct) => $"{(pct >= 0 ? "+" : "")}{pct:0.#}%";
 }

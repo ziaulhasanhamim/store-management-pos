@@ -1,0 +1,299 @@
+@page "/reports/customers"
+@attribute [Authorize(Policy = AppPolicies.MakeSales)]
+@attribute [StreamRendering]
+@inject CustomerService Customers
+@inject ILogger<CustomerAnalytics> Logger
+
+<PageTitle>Customer analytics · @(Configuration["StoreName"] ?? "RetailPOS")</PageTitle>
+
+<div class="page-heading">
+    <div>
+        <p class="eyebrow">Customer intelligence</p>
+        <h1>Customer analytics &amp; segments</h1>
+        <p class="mt-1 text-sm text-slate-500">Repeat purchase behavior, lifetime spend, profit contribution, and at-risk accounts.</p>
+    </div>
+    <div class="flex flex-wrap gap-2">
+        <a href="/customers" class="btn-secondary">Customers directory</a>
+        <a href="/reports" class="btn-secondary">Reports hub</a>
+    </div>
+</div>
+
+@if (!string.IsNullOrWhiteSpace(Error))
+{
+    <p class="error-panel" role="alert">@Error</p>
+}
+else if (Report is null)
+{
+    <LoadingPanel Message="Analyzing customer purchase history…" />
+}
+else
+{
+    <form method="get" action="/reports/customers" data-enhance class="panel mb-5 p-4">
+        <div class="grid gap-3 md:grid-cols-4">
+            <div>
+                <label class="field-label" for="cust-period">Period</label>
+                <select id="cust-period" name="period" class="field">
+                    <option value="all" selected="@(NormalizedPeriod == "all")">All time</option>
+                    <option value="30d" selected="@(NormalizedPeriod == "30d")">Last 30 days</option>
+                    <option value="90d" selected="@(NormalizedPeriod == "90d")">Last 90 days</option>
+                    <option value="year" selected="@(NormalizedPeriod == "year")">This year</option>
+                </select>
+            </div>
+            <div>
+                <label class="field-label" for="cust-segment">Segment</label>
+                <select id="cust-segment" name="segment" class="field">
+                    <option value="all" selected="@(string.IsNullOrWhiteSpace(Segment) || Segment == "all")">All segments</option>
+                    @foreach (var seg in Report.Segments)
+                    {
+                        var val = seg.Segment.ToString().ToLowerInvariant();
+                        <option value="@val" selected="@(string.Equals(Segment, val, StringComparison.OrdinalIgnoreCase))">@seg.Label (@seg.CustomerCount)</option>
+                    }
+                </select>
+            </div>
+            <div>
+                <label class="field-label" for="cust-sort">Sort by</label>
+                <select id="cust-sort" name="sort" class="field">
+                    <option value="spend" selected="@(NormalizedSort == "spend")">Highest spend</option>
+                    <option value="orders" selected="@(NormalizedSort == "orders")">Most orders</option>
+                    @if (Report.CanSeeProfit)
+                    {
+                        <option value="profit" selected="@(NormalizedSort == "profit")">Highest profit</option>
+                    }
+                    <option value="recent" selected="@(NormalizedSort == "recent")">Most recent order</option>
+                    <option value="due" selected="@(NormalizedSort == "due")">Highest balance due</option>
+                </select>
+            </div>
+            <div>
+                <label class="field-label" for="cust-search">Search customer</label>
+                <div class="flex gap-2">
+                    <input id="cust-search" name="search" class="field flex-1" value="@Search" placeholder="Name or phone" autocomplete="off" />
+                    <button type="submit" class="btn-primary">Apply</button>
+                </div>
+            </div>
+        </div>
+    </form>
+
+    <div class="mb-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <div class="metric">
+            <p>Active buyers</p>
+            <strong class="tabular-nums">@Report.ActiveCustomers <span class="text-sm font-normal text-slate-500">/ @Report.TotalCustomers</span></strong>
+            <span class="metric-note">@Report.RepeatCustomers repeat buyers (@Report.RepeatBuyerRatePercent.ToString("0.#")%)</span>
+        </div>
+        <div class="metric">
+            <p>Named customer sales</p>
+            <strong class="tabular-nums">@Money(Report.NamedCustomerSales)</strong>
+            <span class="metric-note">Walk-in: @Money(Report.WalkInSales) (@Report.WalkInSharePercent.ToString("0.#")% across @Report.WalkInOrders bills)</span>
+        </div>
+        <div class="metric">
+            <p>Avg lifetime value</p>
+            <strong class="tabular-nums">@Money(Report.AverageCustomerLifetimeValue)</strong>
+            <span class="metric-note">Per active named customer</span>
+        </div>
+        <div class="metric">
+            <p>Outstanding receivables</p>
+            <strong class="tabular-nums @(Report.TotalOutstandingDue > 0 ? "text-amber-700" : "text-emerald-700")">@Money(Report.TotalOutstandingDue)</strong>
+            <span class="metric-note">Current ledger balance owed</span>
+        </div>
+    </div>
+
+    <section class="mb-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7">
+        <a href="@SegmentLink("all")"
+           class="rounded-xl border p-3.5 transition-colors @(string.IsNullOrWhiteSpace(Segment) || Segment == "all" ? "border-blue-500 bg-blue-50/70" : "border-slate-200 bg-white hover:bg-slate-50")">
+            <div class="text-xs font-semibold text-slate-500">All Customers</div>
+            <div class="mt-1 text-lg font-bold text-slate-900 tabular-nums">@Report.TotalCustomers</div>
+            <div class="text-xs text-slate-500 tabular-nums">@Money(Report.NamedCustomerSales)</div>
+        </a>
+        @foreach (var seg in Report.Segments)
+        {
+            var slug = seg.Segment.ToString().ToLowerInvariant();
+            var isSelected = string.Equals(Segment, slug, StringComparison.OrdinalIgnoreCase);
+            <a href="@SegmentLink(slug)"
+               class="rounded-xl border p-3.5 transition-colors @(isSelected ? "border-blue-500 bg-blue-50/70" : "border-slate-200 bg-white hover:bg-slate-50")">
+                <div class="flex items-center justify-between gap-1">
+                    <span class="inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold @SegmentBadgeClass(seg.Segment)">@seg.Label</span>
+                    <span class="text-xs font-medium text-slate-500 tabular-nums">@seg.SharePercent.ToString("0.#")%</span>
+                </div>
+                <div class="mt-1.5 text-lg font-bold text-slate-900 tabular-nums">@seg.CustomerCount</div>
+                <div class="text-xs text-slate-500 tabular-nums">@Money(seg.TotalSpend)</div>
+            </a>
+        }
+    </section>
+
+    <section class="panel table-scroll">
+        <div class="panel-heading">
+            <div>
+                <h2>Customers (@Report.Customers.Count)</h2>
+                <p class="mt-0.5 text-xs text-slate-500">Product revenue excluding delivery charges. @(Report.StartDate is { } s ? $"Showing {s:dd MMM yyyy} – {Report.EndDate:dd MMM yyyy}." : "All-time purchase history.")</p>
+            </div>
+        </div>
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th>Customer</th>
+                    <th>Segment</th>
+                    <th class="text-right">Orders</th>
+                    <th class="text-right">Total spend</th>
+                    <th class="text-right">Avg order</th>
+                    @if (Report.CanSeeProfit)
+                    {
+                        <th class="text-right">Est. profit</th>
+                    }
+                    <th>Last order</th>
+                    <th class="text-right">Balance due</th>
+                </tr>
+            </thead>
+            <tbody>
+                @if (Report.Customers.Count == 0)
+                {
+                    <TableStatusRow Columns="@(Report.CanSeeProfit ? 8 : 7)" Message="No customers match the current filter." />
+                }
+                else
+                {
+                    @foreach (var row in Report.Customers)
+                    {
+                        <tr>
+                            <td>
+                                <a href="@($"/customers/{row.CustomerId}")" class="font-semibold text-blue-700 hover:underline">@row.Name</a>
+                                @if (!string.IsNullOrWhiteSpace(row.Phone))
+                                {
+                                    <span class="mt-0.5 block text-xs text-slate-500">@row.Phone</span>
+                                }
+                            </td>
+                            <td>
+                                <span class="inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold @SegmentBadgeClass(row.Segment)">
+                                    @CustomerService.SegmentLabel(row.Segment)
+                                </span>
+                            </td>
+                            <td class="text-right tabular-nums">@row.OrderCount</td>
+                            <td class="text-right font-semibold tabular-nums">@Money(row.TotalSpend)</td>
+                            <td class="text-right tabular-nums">@Money(row.AverageOrderValue)</td>
+                            @if (Report.CanSeeProfit)
+                            {
+                                <td class="text-right tabular-nums @(row.EstimatedProfit >= 0 ? "text-emerald-700" : "text-rose-700")">
+                                    @(row.EstimatedProfit.HasValue ? Money(row.EstimatedProfit.Value) : "—")
+                                </td>
+                            }
+                            <td class="text-xs text-slate-600">
+                                @if (row.LastOrderAt is { } lastAt)
+                                {
+                                    <div>@lastAt.ToBusinessTime(Configuration).ToString("dd MMM yyyy")</div>
+                                    <div class="text-slate-400">@(row.DaysSinceLastOrder == 0 ? "Today" : $"{row.DaysSinceLastOrder}d ago")</div>
+                                }
+                                else
+                                {
+                                    <span class="text-slate-400">No orders</span>
+                                }
+                            </td>
+                            <td class="text-right tabular-nums">
+                                @if (row.CurrentBalance > 0)
+                                {
+                                    <a href="@($"/customers/payments?customerId={row.CustomerId}")" class="font-semibold text-amber-700 hover:underline" title="Collect payment">
+                                        @Money(row.CurrentBalance)
+                                    </a>
+                                }
+                                else if (row.CurrentBalance < 0)
+                                {
+                                    <span class="text-emerald-700">Credit @Money(-row.CurrentBalance)</span>
+                                }
+                                else
+                                {
+                                    <span class="text-slate-400">0.00</span>
+                                }
+                            </td>
+                        </tr>
+                    }
+                }
+            </tbody>
+        </table>
+    </section>
+}
+
+@code {
+    [CascadingParameter]
+    private HttpContext HttpContext { get; set; } = default!;
+
+    [SupplyParameterFromQuery(Name = "period")]
+    public string? Period { get; set; }
+
+    [SupplyParameterFromQuery(Name = "segment")]
+    public string? Segment { get; set; }
+
+    [SupplyParameterFromQuery(Name = "search")]
+    public string? Search { get; set; }
+
+    [SupplyParameterFromQuery(Name = "sort")]
+    public string? Sort { get; set; }
+
+    private CustomerAnalyticsReport? Report;
+    private string? Error;
+
+    private string NormalizedPeriod => Period?.Trim().ToLowerInvariant() switch
+    {
+        "30d" or "90d" or "year" => Period.Trim().ToLowerInvariant(),
+        _ => "all"
+    };
+
+    private string NormalizedSort => Sort?.Trim().ToLowerInvariant() switch
+    {
+        "orders" or "profit" or "recent" or "due" => Sort.Trim().ToLowerInvariant(),
+        _ => "spend"
+    };
+
+    protected override async Task OnParametersSetAsync()
+    {
+        try
+        {
+            var today = AccountingCalendar.Today(Configuration);
+            DateOnly? start = NormalizedPeriod switch
+            {
+                "30d" => today.AddDays(-29),
+                "90d" => today.AddDays(-89),
+                "year" => new DateOnly(today.Year, 1, 1),
+                _ => null
+            };
+            DateOnly? end = start.HasValue ? today : null;
+            Report = await Customers.GetAnalyticsAsync(
+                HttpContext.User,
+                start,
+                end,
+                Segment,
+                Search,
+                NormalizedSort,
+                HttpContext.RequestAborted);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Customer analytics failed to load.");
+            Error = "Unable to load customer analytics. Refresh to try again.";
+        }
+    }
+
+    private string Currency => Configuration["CurrencyCode"] ?? "BDT";
+    private string Money(decimal amount) => $"{Currency} {amount:N2}";
+
+    private string SegmentLink(string seg)
+    {
+        var qs = new List<string>
+        {
+            $"period={Uri.EscapeDataString(NormalizedPeriod)}",
+            $"segment={Uri.EscapeDataString(seg)}",
+            $"sort={Uri.EscapeDataString(NormalizedSort)}"
+        };
+        if (!string.IsNullOrWhiteSpace(Search))
+        {
+            qs.Add($"search={Uri.EscapeDataString(Search)}");
+        }
+        return "/reports/customers?" + string.Join("&", qs);
+    }
+
+    private static string SegmentBadgeClass(CustomerSegment segment) => segment switch
+    {
+        CustomerSegment.Vip => "border-purple-200 bg-purple-50 text-purple-800",
+        CustomerSegment.Loyal => "border-emerald-200 bg-emerald-50 text-emerald-800",
+        CustomerSegment.Regular => "border-blue-200 bg-blue-50 text-blue-800",
+        CustomerSegment.New => "border-cyan-200 bg-cyan-50 text-cyan-800",
+        CustomerSegment.AtRisk => "border-amber-200 bg-amber-50 text-amber-800",
+        CustomerSegment.Dormant => "border-rose-200 bg-rose-50 text-rose-800",
+        _ => "border-slate-200 bg-slate-100 text-slate-600"
+    };
+}

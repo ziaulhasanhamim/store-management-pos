@@ -221,19 +221,23 @@ export const engine = {
         const ctx = canvas.getContext('2d');
         const processedDatasets = datasets.map((ds, index) => {
             const color = ds.color || defaultPalette[index % defaultPalette.length];
+            const isDashed = Boolean(ds.dashed);
+            const shouldFill = ds.fill !== undefined ? Boolean(ds.fill) : !isDashed;
             return {
                 label: ds.label || 'Value',
                 data: ds.data || [],
                 borderColor: color,
                 backgroundColor: color + '1a', // 10% opacity area fill
-                fill: true,
+                fill: shouldFill,
+                borderDash: isDashed ? [6, 4] : undefined,
                 tension: 0.35,
-                borderWidth: 2.5,
-                pointRadius: 3,
+                borderWidth: ds.borderWidth || (isDashed ? 2 : 2.5),
+                pointRadius: ds.pointRadius !== undefined ? ds.pointRadius : (isDashed ? 0 : 2.5),
                 pointHoverRadius: 6,
                 pointBackgroundColor: '#ffffff',
                 pointBorderColor: color,
-                pointBorderWidth: 2
+                pointBorderWidth: 2,
+                spanGaps: ds.spanGaps !== undefined ? Boolean(ds.spanGaps) : false
             };
         });
 

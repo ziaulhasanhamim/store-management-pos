@@ -26,7 +26,33 @@ public sealed record DashboardData(
     public decimal CodAwaitingClearing { get; init; }
     public int PendingDeliveryCount { get; init; }
     public decimal TotalAwaitingClearing { get; init; }
+    public DashboardMonthPace? MonthPace { get; init; }
+    public IReadOnlyList<BusinessAlertItem> BusinessAlerts { get; init; } = [];
 }
+
+public sealed record DashboardMonthPace(
+    DateOnly MonthStart,
+    decimal MtdSales,
+    decimal MtdNetProfit,
+    decimal ProjectedSales,
+    decimal ProjectedNetProfit,
+    decimal LastMonthMtdSales,
+    decimal? SalesVsLastMonthMtdPercent,
+    decimal BreakEvenCoveragePercent,
+    bool BreakEvenReached,
+    string HealthStatus,
+    string HealthLabel,
+    int ElapsedCalendarDays,
+    int TotalCalendarDays,
+    decimal AverageDailySales);
+
+public sealed record BusinessAlertItem(
+    string Kind,
+    string Severity,
+    string Title,
+    string Detail,
+    string ActionHref,
+    string ActionLabel);
 
 public sealed record RecentSaleRow(
     int Id,

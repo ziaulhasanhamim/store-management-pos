@@ -228,6 +228,61 @@ public sealed record SupplierMonthlySummary(
     decimal PaymentsMade,
     decimal CurrentDue);
 
+public sealed record MonthlyForecastPoint(
+    DateOnly Date,
+    decimal? ActualCumulativeSales,
+    decimal? ProjectedCumulativeSales,
+    decimal? LastMonthCumulativeSales);
+
+public sealed record MonthlyProjectionSummary
+{
+    public bool IsCurrentMonth { get; init; }
+    public bool IsFutureMonth { get; init; }
+    public int ElapsedCalendarDays { get; init; }
+    public int TotalCalendarDays { get; init; }
+    public int RemainingCalendarDays { get; init; }
+    public int ElapsedTradingDays { get; init; }
+    public int RemainingTradingDays { get; init; }
+    public string HealthStatus { get; init; } = "OnTrack";
+    public string HealthLabel { get; init; } = "On Track";
+    public string ForecastMethod { get; init; } = "Run-Rate Estimate";
+    public string ConfidenceLabel { get; init; } = "Early Estimate";
+    public int HistoricalDaysAnalyzed { get; init; }
+    public decimal ActualMtdSales { get; init; }
+    public decimal ActualMtdNetProfit { get; init; }
+    public decimal ProjectedSales { get; init; }
+    public decimal ProjectedSalesLow { get; init; }
+    public decimal ProjectedSalesHigh { get; init; }
+    public decimal ProjectedGrossProfit { get; init; }
+    public decimal ProjectedServicingProfit { get; init; }
+    public decimal ProjectedDeliveryContribution { get; init; }
+    public decimal ProjectedExpenses { get; init; }
+    public decimal ProjectedPayroll { get; init; }
+    public decimal UnpaidScheduledSalaries { get; init; }
+    public decimal ProjectedNetProfit { get; init; }
+    public decimal ProjectedNetProfitLow { get; init; }
+    public decimal ProjectedNetProfitHigh { get; init; }
+    public decimal LastMonthMtdSales { get; init; }
+    public decimal LastMonthMtdNetProfit { get; init; }
+    public decimal LastMonthFullSales { get; init; }
+    public decimal LastMonthFullNetProfit { get; init; }
+    public decimal Trailing3MonthAvgSales { get; init; }
+    public decimal Trailing3MonthAvgNetProfit { get; init; }
+    public decimal? SalesVsLastMonthMtdPercent { get; init; }
+    public decimal? ProjectedSalesVsLastMonthPercent { get; init; }
+    public decimal? ProjectedSalesVs3MonthAvgPercent { get; init; }
+    public decimal? ProjectedProfitVsLastMonthPercent { get; init; }
+    public decimal AverageDailySales { get; init; }
+    public decimal RequiredDailySalesToBeatLastMonth { get; init; }
+    public decimal FixedCostsEstimate { get; init; }
+    public decimal ContributionToDate { get; init; }
+    public decimal BreakEvenCoveragePercent { get; init; }
+    public bool BreakEvenReached { get; init; }
+    public DateOnly? EstimatedBreakEvenDate { get; init; }
+    public IReadOnlyList<MonthlyForecastPoint> CumulativeSeries { get; init; } = [];
+    public IReadOnlyList<string> Insights { get; init; } = [];
+}
+
 public sealed record MonthlyFinanceDetails(IReadOnlyList<DailyBusinessResult> Days,
     IReadOnlyList<ExpenseCategoryTotal> Categories, IReadOnlyList<EmployeeMonthlyPaid> Employees,
     AssetPosition OpeningAssets, AssetPosition ClosingAssets)
@@ -237,6 +292,7 @@ public sealed record MonthlyFinanceDetails(IReadOnlyList<DailyBusinessResult> Da
     public int? SelectedLocationId { get; init; }
     public string? SelectedLocationName { get; init; }
     public IReadOnlyList<LocationFinanceSummary> LocationBreakdown { get; init; } = [];
+    public MonthlyProjectionSummary? Forecast { get; init; }
 
     public decimal StockVariance => Days.Sum(day => day.StockVariance);
     public decimal CashVariance => Days.Sum(day => day.CashVariance);
