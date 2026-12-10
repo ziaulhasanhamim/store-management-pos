@@ -44,12 +44,8 @@ internal static class MonthlyForecastLoader
         }
 
         var asOfDate = monthStart == currentMonthStart ? today : monthEnd;
-        var prior3Start = monthStart.AddMonths(-3);
-        var lookbackStart = monthStart.AddDays(-185);
-        if (prior3Start < lookbackStart)
-        {
-            lookbackStart = prior3Start;
-        }
+        var prior14Start = monthStart.AddMonths(-14);
+        var lookbackStart = prior14Start;
 
         var fromUtc = Utc(lookbackStart);
         var throughUtc = Utc(asOfDate.AddDays(1));
@@ -87,7 +83,7 @@ internal static class MonthlyForecastLoader
                 .ToDictionary(g => g.Key, g => g.Sum(x => x.DeliveryReturnFine))
             : [];
 
-        var expenseFromUtc = Utc(prior3Start);
+        var expenseFromUtc = fromUtc;
         var expenses = await db.Expenses.AsNoTracking()
             .Where(e => !e.IsVoided
                 && e.OccurredAt >= expenseFromUtc && e.OccurredAt < throughUtc
@@ -164,6 +160,7 @@ internal static class MonthlyForecastLoader
         }).ToList();
 
         var mtdFromDate = monthStart;
+        var recent3FromDate = monthStart.AddMonths(-3);
         var mtdExpenses = expenses.Where(e => LocalDate(e.OccurredAt) >= mtdFromDate && LocalDate(e.OccurredAt) <= asOfDate).ToList();
         var priorExpenses = expenses.Where(e => LocalDate(e.OccurredAt) < monthStart).ToList();
 
@@ -185,7 +182,17 @@ internal static class MonthlyForecastLoader
             .ToDictionary(g => g.Key, g =>
             {
                 var first = g.First();
-                return (Name: CatName(first.Category, first.Name), Kind: first.Category, Avg: g.Sum(x => x.Amount) / 3m);
+                var recent3Avg = g.Where(x => LocalDate(x.OccurredAt) >= recent3FromDate).Sum(x => x.Amount) / 3m;
+                var monthlyHistory = g
+                    .GroupBy(x =>
+                    {
+                        var ld = LocalDate(x.OccurredAt);
+                        return new DateOnly(ld.Year, ld.Month, 1);
+                    })
+                    .Select(mg => new MonthlyCategorySpend(mg.Key, mg.Sum(x => x.Amount)))
+                    .OrderBy(m => m.MonthStart)
+                    .ToList();
+                return (Name: CatName(first.Category, first.Name), Kind: first.Category, Avg: recent3Avg, History: (IReadOnlyList<MonthlyCategorySpend>)monthlyHistory);
             });
 
         var allCatIds = mtdCatGroups.Keys.Concat(priorCatTotals.Keys).Distinct();
@@ -198,21 +205,26 @@ internal static class MonthlyForecastLoader
                 hasMtd ? mtd.Kind : prior.Kind,
                 hasMtd ? mtd.Amount : 0m,
                 hasMtd ? mtd.Count : 0,
-                hasPrior ? prior.Avg : 0m);
+                hasPrior ? prior.Avg : 0m,
+                hasPrior ? prior.History : null);
         }).ToList();
 
-        var priorMonths = Enumerable.Range(1, 3).Select(offset =>
+        var priorMonths = Enumerable.Range(1, 14).Select(offset =>
         {
             var pmStart = monthStart.AddMonths(-offset);
-            var pmEnd = new DateOnly(pmStart.Year, pmStart.Month, DateTime.DaysInMonth(pmStart.Year, pmStart.Month));
+            var pmCalDays = DateTime.DaysInMonth(pmStart.Year, pmStart.Month);
+            var pmEnd = new DateOnly(pmStart.Year, pmStart.Month, pmCalDays);
             var pmDays = historyDays.Where(d => d.Date >= pmStart && d.Date <= pmEnd).ToList();
             var pmSales = pmDays.Sum(d => d.Sales);
-            var pmGross = pmSales - pmDays.Sum(d => d.Cogs);
+            var pmCogs = pmDays.Sum(d => d.Cogs);
+            var pmGross = pmSales - pmCogs;
             var pmDelivery = includeDelivery ? pmDays.Sum(d => d.DeliveryIncome + d.DeliveryFines) : 0m;
             var pmExpenses = pmDays.Sum(d => d.Expenses);
             var pmPayroll = pmDays.Sum(d => d.Payroll);
             var pmNet = pmGross + pmDelivery - pmExpenses - pmPayroll;
-            return new PriorMonthTotal(pmStart, pmSales, pmNet, pmExpenses, pmPayroll);
+            var pmClosed = closedDates.Count(d => d >= pmStart && d <= pmEnd);
+            var pmTradingDays = Math.Max(1, pmCalDays - pmClosed);
+            return new PriorMonthTotal(pmStart, pmSales, pmNet, pmExpenses, pmPayroll, pmCogs, 0m, pmDelivery, pmTradingDays);
         }).Where(pm => pm.Sales != 0 || pm.Expenses != 0 || pm.Payroll != 0 || pm.NetProfit != 0).ToList();
 
         var actualExpensesMtd = actualExpensesOverride ?? mtdExpenses.Sum(e => e.Amount);

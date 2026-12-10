@@ -44,7 +44,13 @@ public sealed record DashboardMonthPace(
     string HealthLabel,
     int ElapsedCalendarDays,
     int TotalCalendarDays,
-    decimal AverageDailySales);
+    decimal AverageDailySales)
+{
+    public decimal ProjectedGrossProfit { get; init; }
+    public decimal ProjectedGrossMarginPercent { get; init; }
+    public decimal ProjectedServicingProfit { get; init; }
+    public decimal ProjectedTotalExpenses { get; init; }
+}
 
 public sealed record BusinessAlertItem(
     string Kind,

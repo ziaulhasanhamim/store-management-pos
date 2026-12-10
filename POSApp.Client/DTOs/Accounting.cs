@@ -254,14 +254,21 @@ public sealed record MonthlyProjectionSummary
     public decimal ProjectedSalesLow { get; init; }
     public decimal ProjectedSalesHigh { get; init; }
     public decimal ProjectedGrossProfit { get; init; }
+    public decimal ProjectedGrossMarginPercent { get; init; }
     public decimal ProjectedServicingProfit { get; init; }
     public decimal ProjectedDeliveryContribution { get; init; }
     public decimal ProjectedExpenses { get; init; }
+    public decimal ProjectedFixedExpenses { get; init; }
+    public decimal ProjectedVariableExpenses { get; init; }
     public decimal ProjectedPayroll { get; init; }
     public decimal UnpaidScheduledSalaries { get; init; }
     public decimal ProjectedNetProfit { get; init; }
     public decimal ProjectedNetProfitLow { get; init; }
     public decimal ProjectedNetProfitHigh { get; init; }
+    public decimal? SameMonthLastYearSales { get; init; }
+    public decimal WeightedBaselineMonthlySales { get; init; }
+    public int PriorMonthsUsedCount { get; init; }
+    public bool UsedYearOverYearSeasonality { get; init; }
     public decimal LastMonthMtdSales { get; init; }
     public decimal LastMonthMtdNetProfit { get; init; }
     public decimal LastMonthFullSales { get; init; }

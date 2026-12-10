@@ -38,17 +38,13 @@ public partial class ReceivingEditor
             Product = line.Product,
             Quantity = line.Quantity,
             Cost = line.Cost,
-            BaseCost = line.Cost,
             QuantityValid = line.QuantityValid,
             CostValid = line.CostValid
         }).ToList();
-        ShowExtraCostPanel = false;
+        ShowExtraCostModal = false;
         ExtraCostAmount = 0m;
         ExtraCostAmountValid = true;
-        ExtraCostDescription = null;
-        ExtraCostApplied = false;
-        AppliedExtraCostAmount = 0m;
-        AppliedExtraCostNoteSegment = null;
+        ExtraCostStrategy = LandedCostStrategy.ByValue;
         ExtraCostRevision++;
     }
 
@@ -104,14 +100,10 @@ public partial class ReceivingEditor
     private ProductInput NewItem = new();
     private List<CartLine> Lines = [];
     private IReadOnlyList<ItemRow> Results = [];
-    private bool ShowExtraCostPanel;
+    private bool ShowExtraCostModal;
     private decimal ExtraCostAmount;
     private bool ExtraCostAmountValid = true;
-    private string? ExtraCostDescription;
     private LandedCostStrategy ExtraCostStrategy = LandedCostStrategy.ByValue;
-    private bool ExtraCostApplied;
-    private decimal AppliedExtraCostAmount;
-    private string? AppliedExtraCostNoteSegment;
     private int ExtraCostRevision;
     private CancellationTokenSource? SearchCancellation;
     private ElementReference DialogElement;
@@ -249,13 +241,11 @@ public partial class ReceivingEditor
         var current = Lines.FirstOrDefault(line => line.Product.Id == item.Id && (line.Quantity < 0) == ReturnMode);
         if (current is null)
         {
-            var initialCost = item.Cost ?? 0;
             Lines.Insert(0, new CartLine
             {
                 Product = item,
                 Quantity = ReturnMode ? -1 : 1,
-                Cost = initialCost,
-                BaseCost = initialCost
+                Cost = item.Cost ?? 0
             });
         }
         else
@@ -462,20 +452,18 @@ public partial class ReceivingEditor
         Payments = [];
         Invoice = null;
         AllowDuplicateInvoice = false;
+        IsBackdating = false;
+        CustomTransactionTime = null;
         Notes = null;
         Search = "";
         Results = [];
         Completed = null;
         Error = null;
         RequestId = Guid.NewGuid();
-        ShowExtraCostPanel = false;
+        ShowExtraCostModal = false;
         ExtraCostAmount = 0m;
         ExtraCostAmountValid = true;
-        ExtraCostDescription = null;
         ExtraCostStrategy = LandedCostStrategy.ByValue;
-        ExtraCostApplied = false;
-        AppliedExtraCostAmount = 0m;
-        AppliedExtraCostNoteSegment = null;
         ExtraCostRevision = 0;
         SearchCache.Clear();
     }
@@ -487,26 +475,27 @@ public partial class ReceivingEditor
     {
         get
         {
-            if (!ShowExtraCostPanel || !HasPositiveLines || !ExtraCostAmountValid || ExtraCostAmount <= 0m)
+            if (!ShowExtraCostModal || !HasPositiveLines || !ExtraCostAmountValid || ExtraCostAmount <= 0m)
             {
                 return null;
             }
-            var inputs = Lines.Select(l => new LandedCostLineInput(l.Key, l.Quantity, l.BaseCost)).ToArray();
+            var inputs = Lines.Select(l => new LandedCostLineInput(l.Key, l.Quantity, l.Cost)).ToArray();
             return LandedCostAllocator.Allocate(inputs, ExtraCostAmount, ExtraCostStrategy);
         }
     }
 
-    private void ToggleExtraCostPanel()
+    private void OpenExtraCostModal()
     {
-        ShowExtraCostPanel = !ShowExtraCostPanel;
+        ExtraCostAmount = 0m;
+        ExtraCostAmountValid = true;
+        ExtraCostStrategy = LandedCostStrategy.ByValue;
+        ShowExtraCostModal = true;
     }
 
-    private void OnLineCostEdited(CartLine line)
+    private void CloseExtraCostModal()
     {
-        if (!ExtraCostApplied)
-        {
-            line.BaseCost = line.Cost;
-        }
+        ShowExtraCostModal = false;
+        ExtraCostAmount = 0m;
     }
 
     private void ApplyExtraCost()
@@ -531,58 +520,10 @@ public partial class ReceivingEditor
             }
         }
 
-        var label = string.IsNullOrWhiteSpace(ExtraCostDescription) ? "Extra cost distributed" : ExtraCostDescription.Trim();
-        var nextSegment = $"{label}: {Money(preview.RequestedExtraCost)} ({ExtraCostStrategyLabel(ExtraCostStrategy)})";
-        UpdateNotesExtraCostSegment(nextSegment);
-
-        AppliedExtraCostNoteSegment = nextSegment;
-        AppliedExtraCostAmount = preview.RequestedExtraCost;
-        ExtraCostApplied = true;
+        ExtraCostAmount = 0m;
         ExtraCostRevision++;
+        ShowExtraCostModal = false;
     }
-
-    private void ResetExtraCosts()
-    {
-        foreach (var line in Lines)
-        {
-            line.Cost = line.BaseCost;
-        }
-
-        UpdateNotesExtraCostSegment(null);
-        AppliedExtraCostNoteSegment = null;
-        AppliedExtraCostAmount = 0m;
-        ExtraCostApplied = false;
-        ExtraCostRevision++;
-    }
-
-    private void UpdateNotesExtraCostSegment(string? nextSegment)
-    {
-        var current = Notes ?? "";
-        if (!string.IsNullOrWhiteSpace(AppliedExtraCostNoteSegment))
-        {
-            current = current.Replace(" | " + AppliedExtraCostNoteSegment, "", StringComparison.Ordinal)
-                             .Replace(AppliedExtraCostNoteSegment + " | ", "", StringComparison.Ordinal)
-                             .Replace(AppliedExtraCostNoteSegment, "", StringComparison.Ordinal)
-                             .Trim();
-        }
-
-        if (!string.IsNullOrWhiteSpace(nextSegment))
-        {
-            Notes = string.IsNullOrWhiteSpace(current) ? nextSegment : $"{current} | {nextSegment}";
-        }
-        else
-        {
-            Notes = string.IsNullOrWhiteSpace(current) ? null : current;
-        }
-    }
-
-    private static string ExtraCostStrategyLabel(LandedCostStrategy strategy) => strategy switch
-    {
-        LandedCostStrategy.ByValue => "by value",
-        LandedCostStrategy.ByQuantity => "by qty",
-        LandedCostStrategy.EqualPerLine => "equal per line",
-        _ => "by value"
-    };
 
     private void Report(Exception exception)
     {
@@ -617,7 +558,6 @@ public partial class ReceivingEditor
         public required ItemRow Product { get; init; }
         public decimal Quantity { get; set; }
         public decimal Cost { get; set; }
-        public decimal BaseCost { get; set; }
         public bool QuantityValid { get; set; } = true;
         public bool CostValid { get; set; } = true;
 

@@ -4,7 +4,7 @@
 @inject IJSRuntime JS
 @implements IDisposable
 
-<LocalDraft TState="ReceivingEditorState" Kind="receiving" State="DraftState" Empty="@(Completed is not null || (Lines.Count == 0 && string.IsNullOrWhiteSpace(Invoice) && string.IsNullOrWhiteSpace(Notes)))" Paused="Busy" Restore="RestoreDraft" Clear="NewReceipt" ReadyChanged="@(ready => DraftReady = ready)" @ref="Recovery" />
+<LocalDraft TState="ReceivingEditorState" Kind="receiving" State="DraftState" Empty="@(Completed is not null || (Lines.Count == 0 && SupplierId == 0 && Payments.Count == 0 && string.IsNullOrWhiteSpace(Invoice) && string.IsNullOrWhiteSpace(Notes)))" Paused="Busy" Restore="RestoreDraft" Clear="NewReceipt" ReadyChanged="@(ready => DraftReady = ready)" @ref="Recovery" />
 
 <div inert="@(Dialog is not null)">
     <ReceivingModePicker Disabled="Busy" />
@@ -129,8 +129,8 @@
                         <div class="flex flex-wrap items-center gap-2">
                             @if (HasPositiveLines)
                             {
-                                <button type="button" id="receiving-extra-cost-btn" class="btn-secondary" @onclick="ToggleExtraCostPanel">
-                                    @(ExtraCostApplied ? $"Extra cost ({Money(AppliedExtraCostAmount)})" : "Distribute extra cost")
+                                <button type="button" id="receiving-extra-cost-btn" class="btn-secondary" @onclick="OpenExtraCostModal">
+                                    Distribute extra cost
                                 </button>
                             }
                             <button type="button" class="btn-secondary" @onclick="OpenItem">
@@ -204,93 +204,6 @@
                         }
                     </div>
 
-                    @if (ShowExtraCostPanel && HasPositiveLines)
-                    {
-                        var preview = ExtraCostPreview;
-                        <div class="border-b border-slate-200 bg-slate-50/80 p-5" id="receiving-extra-cost-panel">
-                            <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
-                                <div>
-                                    <h3 class="text-sm font-semibold text-slate-900">Extra Cost Auto-Distribution (Freight, Customs, Handling)</h3>
-                                    <p class="text-xs text-slate-500">Spread extra invoice expenses into each item's unit cost without altering negative return lines.</p>
-                                </div>
-                                @if (ExtraCostApplied)
-                                {
-                                    <button type="button" class="btn-secondary text-xs" @onclick="ResetExtraCosts">Reset to base costs</button>
-                                }
-                            </div>
-                            <div class="grid gap-3 md:grid-cols-3">
-                                <div>
-                                    <label class="field-label" for="extra-cost-amount">Extra cost (@Currency)</label>
-                                    <DecimalField id="extra-cost-amount"
-                                                  class="field"
-                                                  @bind-Value="ExtraCostAmount"
-                                                  Minimum="0m"
-                                                  ValidityChanged="valid => ExtraCostAmountValid = valid"
-                                                  aria-label="Extra cost amount" />
-                                </div>
-                                <div>
-                                    <label class="field-label" for="extra-cost-strategy">Allocation method</label>
-                                    <select id="extra-cost-strategy" class="field" @bind="ExtraCostStrategy">
-                                        <option value="@LandedCostStrategy.ByValue">By item value (recommended)</option>
-                                        <option value="@LandedCostStrategy.ByQuantity">By quantity (per unit)</option>
-                                        <option value="@LandedCostStrategy.EqualPerLine">Equal per item line</option>
-                                    </select>
-                                </div>
-                                <div>
-                                    <label class="field-label" for="extra-cost-description">Label (optional)</label>
-                                    <input id="extra-cost-description" class="field" @bind="ExtraCostDescription" maxlength="80" placeholder="Transport / Customs / Labor" />
-                                </div>
-                            </div>
-
-                            @if (preview is not null)
-                            {
-                                var previewLookup = preview.Lines.ToDictionary(a => a.Key);
-                                <div class="mt-4 overflow-x-auto rounded-xl border border-slate-200 bg-white">
-                                    <table class="data-table text-xs">
-                                        <thead>
-                                            <tr>
-                                                <th>Item</th>
-                                                <th class="text-right">Qty</th>
-                                                <th class="text-right">Base cost</th>
-                                                <th class="text-right">+Extra/unit</th>
-                                                <th class="text-right">New unit cost</th>
-                                                <th class="text-right">+Line share</th>
-                                            </tr>
-                                        </thead>
-                                        <tbody>
-                                            @foreach (var l in Lines.Where(x => x.Quantity > 0))
-                                            {
-                                                if (previewLookup.TryGetValue(l.Key, out var alloc))
-                                                {
-                                                    <tr>
-                                                        <td class="font-medium text-slate-900">@l.Product.Name</td>
-                                                        <td class="text-right tabular-nums">@l.Quantity.ToString("0.###")</td>
-                                                        <td class="text-right tabular-nums">@Money(l.BaseCost)</td>
-                                                        <td class="text-right tabular-nums text-blue-700">+@Money(alloc.ExtraPerUnit)</td>
-                                                        <td class="text-right font-semibold tabular-nums">@Money(alloc.AdjustedUnitCost)</td>
-                                                        <td class="text-right tabular-nums">@Money(alloc.ExtraTotal)</td>
-                                                    </tr>
-                                                }
-                                            }
-                                        </tbody>
-                                    </table>
-                                </div>
-                                <div class="mt-3 flex flex-wrap items-center justify-between gap-3">
-                                    <div class="text-xs text-slate-600 tabular-nums">
-                                        Applied total: <strong>@Money(preview.EffectiveAppliedTotal)</strong>
-                                        @if (preview.RoundingDifference != 0m)
-                                        {
-                                            <span class="ml-2 text-amber-700">(2-decimal unit cost rounding variance: @(preview.RoundingDifference > 0 ? "+" : "")@Money(preview.RoundingDifference))</span>
-                                        }
-                                    </div>
-                                    <button type="button" id="apply-extra-cost-btn" class="btn-primary text-xs" @onclick="ApplyExtraCost" disabled="@(!CanApplyExtraCost)">
-                                        Apply to unit costs
-                                    </button>
-                                </div>
-                            }
-                        </div>
-                    }
-
                     @if (Lines.Any(line => !line.IsValid))
                     {
                         <p class="error-panel mx-5 mt-4" role="alert">
@@ -360,13 +273,8 @@
                                                               id="@(isLastItem ? "receiving-last-line-cost" : null)"
                                                               class="field min-w-28"
                                                               @bind-Value="line.Cost"
-                                                              @bind-Value:after="() => OnLineCostEdited(line)"
                                                               ValidityChanged="valid => line.CostValid = valid"
                                                               aria-label="@($"Unit cost for {line.Product.Name}")" />
-                                                @if (ExtraCostApplied && line.Cost != line.BaseCost && line.Quantity > 0)
-                                                {
-                                                    <span class="mt-0.5 block text-[11px] text-slate-500 tabular-nums">Base: @Money(line.BaseCost)</span>
-                                                }
                                             </td>
                                             <td class="text-right whitespace-nowrap">@Money(line.Total)</td>
                                             <td>
@@ -576,6 +484,75 @@
         </div>
         <div class="mt-6 flex justify-end">
             <button type="button" class="btn-primary" @onclick="() => ShowShortcuts = false">Got it</button>
+        </div>
+    </Modal>
+}
+
+@if (ShowExtraCostModal && HasPositiveLines)
+{
+    var preview = ExtraCostPreview;
+    <Modal Title="Distribute extra cost" OnClose="CloseExtraCostModal">
+        <div class="space-y-4">
+            <div class="grid gap-3 sm:grid-cols-2">
+                <div>
+                    <label class="field-label" for="extra-cost-amount">Extra cost (@Currency)</label>
+                    <DecimalField id="extra-cost-amount"
+                                  class="field"
+                                  @bind-Value="ExtraCostAmount"
+                                  Minimum="0m"
+                                  ValidityChanged="valid => ExtraCostAmountValid = valid"
+                                  aria-label="Extra cost amount" />
+                </div>
+                <div>
+                    <label class="field-label" for="extra-cost-strategy">Method</label>
+                    <select id="extra-cost-strategy" class="field" @bind="ExtraCostStrategy">
+                        <option value="@LandedCostStrategy.ByValue">By item value</option>
+                        <option value="@LandedCostStrategy.ByQuantity">By quantity</option>
+                        <option value="@LandedCostStrategy.EqualPerLine">Equal per item line</option>
+                    </select>
+                </div>
+            </div>
+
+            @if (preview is not null)
+            {
+                var previewLookup = preview.Lines.ToDictionary(a => a.Key);
+                <div class="max-h-60 overflow-y-auto rounded-xl border border-slate-200 bg-white">
+                    <table class="data-table text-xs">
+                        <thead>
+                            <tr>
+                                <th>Item</th>
+                                <th class="text-right">Qty</th>
+                                <th class="text-right">Current</th>
+                                <th class="text-right">New cost</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var l in Lines.Where(x => x.Quantity > 0))
+                            {
+                                if (previewLookup.TryGetValue(l.Key, out var alloc))
+                                {
+                                    <tr>
+                                        <td class="font-medium text-slate-900">@l.Product.Name</td>
+                                        <td class="text-right tabular-nums">@l.Quantity.ToString("0.###")</td>
+                                        <td class="text-right tabular-nums">@Money(l.Cost)</td>
+                                        <td class="text-right font-semibold tabular-nums text-blue-700">@Money(alloc.AdjustedUnitCost)</td>
+                                    </tr>
+                                }
+                            }
+                        </tbody>
+                    </table>
+                </div>
+                @if (preview.RoundingDifference != 0m)
+                {
+                    <p class="text-xs text-amber-700 tabular-nums">
+                        Effective total added: @Money(preview.EffectiveAppliedTotal) (rounding difference: @(preview.RoundingDifference > 0 ? "+" : "")@Money(preview.RoundingDifference))
+                    </p>
+                }
+            }
+
+            <div class="flex justify-end pt-2">
+                <button type="button" id="apply-extra-cost-btn" class="btn-primary" @onclick="ApplyExtraCost" disabled="@(!CanApplyExtraCost)">Distribute</button>
+            </div>
         </div>
     </Modal>
 }

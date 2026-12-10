@@ -1002,15 +1002,24 @@ public static class FinanceExportService
         var metricRows = new List<(string Label, decimal Mtd, decimal Projected, decimal? Low, decimal? High, decimal? LastMonth, decimal? Avg3Mo)>
         {
             ("Net Sales", monthly.TotalSales, forecast.ProjectedSales, forecast.ProjectedSalesLow, forecast.ProjectedSalesHigh, forecast.LastMonthFullSales, forecast.Trailing3MonthAvgSales),
-            ("Product Gross Profit", monthly.SalesProfit, forecast.ProjectedGrossProfit, null, null, null, null)
+            ($"Sales Gross Profit ({forecast.ProjectedGrossMarginPercent:0.#}% est. margin)", monthly.SalesProfit, forecast.ProjectedGrossProfit, null, null, null, null)
         };
         if (includeDelivery && (monthly.DeliveryIncome + monthly.DeliveryFines != 0 || forecast.ProjectedDeliveryContribution != 0))
         {
             metricRows.Add(("Delivery Charges & Fines", monthly.DeliveryIncome + monthly.DeliveryFines, forecast.ProjectedDeliveryContribution, null, null, null, null));
         }
-        metricRows.Add(("Operating Expenses", -monthly.Expenses, -forecast.ProjectedExpenses, null, null, null, null));
+        metricRows.Add(("Total Operating Expenses", -monthly.Expenses, -forecast.ProjectedExpenses, null, null, null, null));
+        if (forecast.ProjectedFixedExpenses > 0 || forecast.ProjectedVariableExpenses > 0)
+        {
+            metricRows.Add(("  Fixed / Recurring Bills (Est.)", 0m, -forecast.ProjectedFixedExpenses, null, null, null, null));
+            metricRows.Add(("  Variable Expenses (Est.)", 0m, -forecast.ProjectedVariableExpenses, null, null, null, null));
+        }
         metricRows.Add(("Payroll", -monthly.Payroll, -forecast.ProjectedPayroll, null, null, null, null));
         metricRows.Add(("Net Profit", monthly.NetProfit, forecast.ProjectedNetProfit, forecast.ProjectedNetProfitLow, forecast.ProjectedNetProfitHigh, forecast.LastMonthFullNetProfit, forecast.Trailing3MonthAvgNetProfit));
+        if (forecast.SameMonthLastYearSales is > 0m)
+        {
+            metricRows.Add(("Same Month Last Year Sales (Benchmark)", 0m, 0m, null, null, forecast.SameMonthLastYearSales, null));
+        }
 
         var r = 5;
         foreach (var row in metricRows)

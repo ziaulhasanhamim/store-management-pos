@@ -1373,7 +1373,13 @@ public sealed class InventoryService(IServiceScopeFactory scopes, IConfiguration
                     forecast.HealthLabel,
                     forecast.ElapsedCalendarDays,
                     forecast.TotalCalendarDays,
-                    forecast.AverageDailySales);
+                    forecast.AverageDailySales)
+                {
+                    ProjectedGrossProfit = forecast.ProjectedGrossProfit,
+                    ProjectedGrossMarginPercent = forecast.ProjectedGrossMarginPercent,
+                    ProjectedServicingProfit = forecast.ProjectedServicingProfit,
+                    ProjectedTotalExpenses = forecast.ProjectedExpenses
+                };
 
                 if (forecast.UnpaidScheduledSalaries > 0 && businessDate.Day >= 20)
                 {

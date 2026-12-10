@@ -85,7 +85,7 @@ public partial class LocalDraft<TState>
         try
         {
             Key = string.IsNullOrWhiteSpace(Owner) ? $"pos:draft:{Kind}" : $"pos:draft:{Owner}:{Kind}";
-            Module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/local-draft.js");
+            Module = await JS.InvokeAsync<IJSObjectReference>("import", "/js/local-draft.js");
             var stored = await Module.InvokeAsync<string?>("get", Key);
             if (!string.IsNullOrWhiteSpace(stored) && stored != "null")
             {
@@ -99,7 +99,7 @@ public partial class LocalDraft<TState>
                         Recovered = true;
                     }
                 }
-                catch (JsonException)
+                catch (Exception ex) when (ex is JsonException or InvalidOperationException)
                 {
                     if (Module is not null)
                     {
@@ -180,16 +180,21 @@ public partial class LocalDraft<TState>
 
     public async Task ResetAsync()
     {
-        await ClearAsync();
-        await Clear.InvokeAsync();
+        await DiscardAsync();
     }
 
     public Task RequestResetAsync() => ResetAsync();
 
     private async Task DiscardAsync()
     {
-        await ClearAsync();
+        SaveDebounce?.Cancel();
+        SaveDebounce?.Dispose();
+        SaveDebounce = null;
+        Recovered = false;
+        Cleared = true;
+        LastPayload = null;
         await Clear.InvokeAsync();
+        await ClearAsync();
     }
 
     public async ValueTask DisposeAsync()
