@@ -107,10 +107,13 @@ internal static class MonthlyForecastLoader
             .Select(e => new { e.OccurredAt, e.PaidAmount })
             .ToArrayAsync(ct);
 
-        var monthSalaries = await db.MonthlySalaries.AsNoTracking()
+        var monthSalariesRaw = await db.MonthlySalaries.AsNoTracking()
             .Where(s => s.Month == monthStart)
-            .Select(s => new { s.EmployeeId, s.Amount })
-            .ToDictionaryAsync(s => s.EmployeeId, s => s.Amount, ct);
+            .Select(s => new { s.Id, s.EmployeeId, s.Amount })
+            .ToArrayAsync(ct);
+        var monthSalaries = monthSalariesRaw
+            .GroupBy(s => s.EmployeeId)
+            .ToDictionary(g => g.Key, g => g.OrderByDescending(x => x.Id).First().Amount);
 
         var employees = await db.Employees.AsNoTracking()
             .Where(e => !e.IsDeleted)
@@ -170,12 +173,20 @@ internal static class MonthlyForecastLoader
                 : defName;
 
         var mtdCatGroups = mtdExpenses
-            .GroupBy(e => (Id: e.CategoryDefinitionId ?? -(int)e.Category, Name: CatName(e.Category, e.Name), Kind: e.Category))
-            .ToDictionary(g => g.Key.Id, g => (g.Key.Name, g.Key.Kind, Amount: g.Sum(x => x.Amount), Count: g.Count()));
+            .GroupBy(e => e.CategoryDefinitionId ?? -(int)e.Category)
+            .ToDictionary(g => g.Key, g =>
+            {
+                var first = g.First();
+                return (Name: CatName(first.Category, first.Name), Kind: first.Category, Amount: g.Sum(x => x.Amount), Count: g.Count());
+            });
 
         var priorCatTotals = priorExpenses
-            .GroupBy(e => (Id: e.CategoryDefinitionId ?? -(int)e.Category, Name: CatName(e.Category, e.Name), Kind: e.Category))
-            .ToDictionary(g => g.Key.Id, g => (g.Key.Name, g.Key.Kind, Avg: g.Sum(x => x.Amount) / 3m));
+            .GroupBy(e => e.CategoryDefinitionId ?? -(int)e.Category)
+            .ToDictionary(g => g.Key, g =>
+            {
+                var first = g.First();
+                return (Name: CatName(first.Category, first.Name), Kind: first.Category, Avg: g.Sum(x => x.Amount) / 3m);
+            });
 
         var allCatIds = mtdCatGroups.Keys.Concat(priorCatTotals.Keys).Distinct();
         var categoryPaces = allCatIds.Select(catId =>

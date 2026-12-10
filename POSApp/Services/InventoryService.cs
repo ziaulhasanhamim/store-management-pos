@@ -1347,52 +1347,59 @@ public sealed class InventoryService(IServiceScopeFactory scopes, IConfiguration
                     "View customers"));
             }
 
-            var monthStart = new DateOnly(businessDate.Year, businessDate.Month, 1);
-            var forecast = await MonthlyForecastLoader.LoadAsync(
-                db,
-                configuration,
-                monthStart,
-                businessDate,
-                locationId: null,
-                includeDelivery: appSettings.OnlineDeliveryEnabled,
-                ct);
-
-            monthPace = new DashboardMonthPace(
-                monthStart,
-                forecast.ActualMtdSales,
-                forecast.ActualMtdNetProfit,
-                forecast.ProjectedSales,
-                forecast.ProjectedNetProfit,
-                forecast.LastMonthMtdSales,
-                forecast.SalesVsLastMonthMtdPercent,
-                forecast.BreakEvenCoveragePercent,
-                forecast.BreakEvenReached,
-                forecast.HealthStatus,
-                forecast.HealthLabel,
-                forecast.ElapsedCalendarDays,
-                forecast.TotalCalendarDays,
-                forecast.AverageDailySales);
-
-            if (forecast.UnpaidScheduledSalaries > 0 && businessDate.Day >= 20)
+            try
             {
-                businessAlerts.Add(new BusinessAlertItem(
-                    "payroll",
-                    "info",
-                    "Scheduled monthly payroll pending",
-                    $"{forecast.UnpaidScheduledSalaries:N2} in employee salaries remaining for {monthStart:MMMM}.",
-                    "/payroll",
-                    "Open payroll"));
+                var monthStart = new DateOnly(businessDate.Year, businessDate.Month, 1);
+                var forecast = await MonthlyForecastLoader.LoadAsync(
+                    db,
+                    configuration,
+                    monthStart,
+                    businessDate,
+                    locationId: null,
+                    includeDelivery: appSettings.OnlineDeliveryEnabled,
+                    ct);
+
+                monthPace = new DashboardMonthPace(
+                    monthStart,
+                    forecast.ActualMtdSales,
+                    forecast.ActualMtdNetProfit,
+                    forecast.ProjectedSales,
+                    forecast.ProjectedNetProfit,
+                    forecast.LastMonthMtdSales,
+                    forecast.SalesVsLastMonthMtdPercent,
+                    forecast.BreakEvenCoveragePercent,
+                    forecast.BreakEvenReached,
+                    forecast.HealthStatus,
+                    forecast.HealthLabel,
+                    forecast.ElapsedCalendarDays,
+                    forecast.TotalCalendarDays,
+                    forecast.AverageDailySales);
+
+                if (forecast.UnpaidScheduledSalaries > 0 && businessDate.Day >= 20)
+                {
+                    businessAlerts.Add(new BusinessAlertItem(
+                        "payroll",
+                        "info",
+                        "Scheduled monthly payroll pending",
+                        $"{forecast.UnpaidScheduledSalaries:N2} in employee salaries remaining for {monthStart:MMMM}.",
+                        "/payroll",
+                        "Open payroll"));
+                }
+
+                if (forecast.HealthStatus is "SlightlyBehind" or "NeedsAttention" or "Behind" && forecast.SalesVsLastMonthMtdPercent is { } diffPct && diffPct < 0)
+                {
+                    businessAlerts.Add(new BusinessAlertItem(
+                        "pace",
+                        "warning",
+                        "Monthly sales trailing last month's pace",
+                        $"{Math.Abs(diffPct):0.#}% behind last month's same-point sales.",
+                        "/finance/month?tab=forecast",
+                        "View forecast"));
+                }
             }
-
-            if (forecast.HealthStatus == "Behind" && forecast.SalesVsLastMonthMtdPercent is { } diffPct)
+            catch (Exception) when (!ct.IsCancellationRequested)
             {
-                businessAlerts.Add(new BusinessAlertItem(
-                    "pace",
-                    "warning",
-                    "Monthly sales trailing last month's pace",
-                    $"{Math.Abs(diffPct):0.#}% behind last month's same-point sales.",
-                    "/finance/month?tab=forecast",
-                    "View forecast"));
+                monthPace = null;
             }
         }
 

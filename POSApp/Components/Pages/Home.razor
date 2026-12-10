@@ -195,7 +195,9 @@ else if (Data is not null)
         var pacePillClass = pace.HealthStatus switch
         {
             "Ahead" => "bg-emerald-50 text-emerald-700 border-emerald-200",
-            "Behind" => "bg-amber-50 text-amber-800 border-amber-200",
+            "SlightlyBehind" or "Behind" => "bg-amber-50 text-amber-800 border-amber-200",
+            "NeedsAttention" => "bg-rose-50 text-rose-700 border-rose-200",
+            "Completed" or "Early" => "bg-slate-100 text-slate-700 border-slate-200",
             _ => "bg-blue-50 text-blue-700 border-blue-200"
         };
         <section class="mt-5 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">

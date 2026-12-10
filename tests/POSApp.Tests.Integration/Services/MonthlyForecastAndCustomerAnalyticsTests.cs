@@ -235,4 +235,75 @@ public class MonthlyForecastAndCustomerAnalyticsTests : PosIntegrationTestBase
         var customerHtml = await customerResponse.Content.ReadAsStringAsync();
         await customerHtml.Should().Contain("Customer analytics");
     }
+
+    [Test]
+    public async Task MonthlyForecast_SameCategoryDefinitionAcrossDifferentExpenseEnums_DoesNotThrow()
+    {
+        await using var scope = CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var inventory = scope.ServiceProvider.GetRequiredService<InventoryService>();
+        var closing = scope.ServiceProvider.GetRequiredService<ClosingService>();
+        var config = scope.ServiceProvider.GetRequiredService<IConfiguration>();
+        var today = AccountingCalendar.Today(config);
+        var monthStart = new DateOnly(today.Year, today.Month, 1);
+        var priorMonthDay = monthStart.AddDays(-5);
+
+        var catDef = new ExpenseCategoryDefinition
+        {
+            Name = "Courier / Misc Shared",
+            NormalizedName = "COURIER / MISC SHARED"
+        };
+        db.Set<ExpenseCategoryDefinition>().Add(catDef);
+        await db.SaveChangesAsync();
+
+        db.Expenses.AddRange(
+            new Expense
+            {
+                RequestId = Guid.NewGuid(),
+                CategoryDefinitionId = catDef.Id,
+                Category = ExpenseCategory.Other,
+                Amount = 150m,
+                Method = PaymentMethod.Cash,
+                OccurredAt = AccountingCalendar.At(priorMonthDay, new TimeOnly(11, 0), config),
+                Notes = "Prior month enum 1"
+            },
+            new Expense
+            {
+                RequestId = Guid.NewGuid(),
+                CategoryDefinitionId = catDef.Id,
+                Category = ExpenseCategory.Utilities,
+                Amount = 250m,
+                Method = PaymentMethod.BankTransfer,
+                OccurredAt = AccountingCalendar.At(priorMonthDay, new TimeOnly(12, 0), config),
+                Notes = "Prior month enum 2"
+            },
+            new Expense
+            {
+                RequestId = Guid.NewGuid(),
+                CategoryDefinitionId = catDef.Id,
+                Category = ExpenseCategory.Other,
+                Amount = 100m,
+                Method = PaymentMethod.Cash,
+                OccurredAt = AccountingCalendar.At(today, new TimeOnly(11, 0), config),
+                Notes = "MTD enum 1"
+            },
+            new Expense
+            {
+                RequestId = Guid.NewGuid(),
+                CategoryDefinitionId = catDef.Id,
+                Category = ExpenseCategory.Utilities,
+                Amount = 200m,
+                Method = PaymentMethod.BankTransfer,
+                OccurredAt = AccountingCalendar.At(today, new TimeOnly(12, 0), config),
+                Notes = "MTD enum 2"
+            });
+        await db.SaveChangesAsync();
+
+        var dashboard = await inventory.DashboardAsync(AdminUser);
+        await dashboard.MonthPace.Should().NotBeNull();
+
+        var totals = await closing.ReadAsync(AdminUser, monthStart, ClosingKind.Month);
+        await totals.Monthly.Should().NotBeNull();
+        await totals.Monthly!.Forecast.Should().NotBeNull();
+    }
 }
