@@ -365,4 +365,90 @@ public class AppSettingsIntegrationTests : PosIntegrationTestBase
             await reloaded.StoreName.Should().BeEqualTo("RetailPOS");
         }
     }
+
+    [Test]
+    public async Task Bill_PaymentMethodBreakdown_RespectsAppSettingAndRendersUnderPayment()
+    {
+        int saleId;
+        await using (var scope = CreateScope())
+        {
+            var inventory = scope.ServiceProvider.GetRequiredService<InventoryService>();
+            var sales = scope.ServiceProvider.GetRequiredService<SalesService>();
+
+            var productId = await inventory.SaveProductAsync(InventoryUser, null, new ProductInput
+            {
+                Name = $"Split Payment Item {Guid.NewGuid():N}",
+                Unit = "piece",
+                CostPrice = 500m,
+                SellingPrice = 1000m,
+                SupplierId = 1,
+                CategoryId = 1
+            });
+            await inventory.ReceiveAsync(InventoryUser, new ReceiveCommand(
+                RequestId: Guid.NewGuid(),
+                SupplierId: 1,
+                LocationId: 1,
+                Lines: [new ReceiveLine(productId, Quantity: 2m, UnitCost: 500m)],
+                Payment: 1000m,
+                Method: PaymentMethod.Cash,
+                Invoice: "PO-SPLIT-1",
+                Notes: "Stock"));
+
+            var result = await sales.SaveAsync(SalesUser, new SalesCommand(
+                RequestId: Guid.NewGuid(),
+                LocationId: 1,
+                CustomerId: null,
+                Lines: [new SalesLine(productId, Quantity: 1m, UnitPrice: 1000m)],
+                Discount: 0m,
+                Payment: 0m,
+                Method: PaymentMethod.Cash,
+                Notes: "Split payment showcase test")
+            {
+                Payments =
+                [
+                    new PaymentInput(PaymentMethod.Cash, 400m),
+                    new PaymentInput(PaymentMethod.BankTransfer, 600m)
+                ]
+            }, complete: true);
+            saleId = result.Id;
+        }
+
+        // Default OFF: PAYMENT shown without payment method sub-category breakdown
+        var billOff = await (await AdminClient.GetAsync($"/sales/{saleId}/bill")).Content.ReadAsStringAsync();
+        await Assert.That(billOff).Contains("PAYMENT");
+        await Assert.That(billOff).DoesNotContain("Bank transfer");
+        await Assert.That(billOff).DoesNotContain("Paid via");
+
+        // Enable via Admin Settings form
+        var enableResp = await AdminClient.PostAsync("/administration/settings", new FormUrlEncodedContent(
+        [
+            new KeyValuePair<string, string>("_handler", "app-customization"),
+            new KeyValuePair<string, string>("Input.ShowPaymentBreakdownOnBill", "true"),
+            new KeyValuePair<string, string>("Input.DefaultDeliveryCharge", "0.00")
+        ]));
+        await Assert.That(enableResp.IsSuccessStatusCode || enableResp.StatusCode == HttpStatusCode.Found).IsTrue();
+
+        var billOn = await (await AdminClient.GetAsync($"/sales/{saleId}/bill")).Content.ReadAsStringAsync();
+        await Assert.That(billOn).Contains("PAYMENT");
+        await Assert.That(billOn).Contains("Bank transfer");
+        await Assert.That(billOn).Contains("Cash");
+        await Assert.That(billOn).Contains("600.00");
+        await Assert.That(billOn).Contains("400.00");
+        await Assert.That(billOn).DoesNotContain("Paid via");
+        var paymentIdx = billOn.IndexOf("PAYMENT", StringComparison.Ordinal);
+        var bankIdx = billOn.IndexOf("Bank transfer", StringComparison.Ordinal);
+        await Assert.That(paymentIdx >= 0 && bankIdx > paymentIdx).IsTrue();
+
+        // Disable again via Admin Settings form -> sub-rows hidden
+        var disableResp = await AdminClient.PostAsync("/administration/settings", new FormUrlEncodedContent(
+        [
+            new KeyValuePair<string, string>("_handler", "app-customization"),
+            new KeyValuePair<string, string>("Input.DefaultDeliveryCharge", "0.00")
+        ]));
+        await Assert.That(disableResp.IsSuccessStatusCode || disableResp.StatusCode == HttpStatusCode.Found).IsTrue();
+
+        var billOffAgain = await (await AdminClient.GetAsync($"/sales/{saleId}/bill")).Content.ReadAsStringAsync();
+        await Assert.That(billOffAgain).Contains("PAYMENT");
+        await Assert.That(billOffAgain).DoesNotContain("Bank transfer");
+    }
 }

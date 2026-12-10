@@ -3,6 +3,7 @@ namespace POSApp.Client.DTOs;
 public sealed record AppCustomizationSettings
 {
     public bool OnlineDeliveryEnabled { get; init; }
+    public bool ShowPaymentBreakdownOnBill { get; init; }
     public decimal DefaultDeliveryCharge { get; init; }
     public string StoreName { get; init; } = "";
     public string StoreSubtitle { get; init; } = "";
@@ -20,6 +21,7 @@ public sealed record AppCustomizationSettings
 public sealed class AppCustomizationInput
 {
     public bool OnlineDeliveryEnabled { get; set; }
+    public bool ShowPaymentBreakdownOnBill { get; set; }
     public decimal DefaultDeliveryCharge { get; set; }
     public string? StoreName { get; set; }
     public string? StoreSubtitle { get; set; }

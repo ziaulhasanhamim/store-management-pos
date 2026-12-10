@@ -21,6 +21,7 @@ public sealed class AppSettingsService(
     AppSettingsConfigurationProvider? configProvider = null)
 {
     public const string OnlineDeliveryEnabledKey = "Features:OnlineDeliveryEnabled";
+    public const string ShowPaymentBreakdownOnBillKey = "Features:ShowPaymentBreakdownOnBill";
     public const string DefaultDeliveryChargeKey = "Delivery:DefaultCharge";
     public const string StoreNameKey = "StoreName";
     public const string StoreSubtitleKey = "StoreSubtitle";
@@ -38,6 +39,7 @@ public sealed class AppSettingsService(
     public static readonly HashSet<string> ConfigOverrideKeys = new(StringComparer.OrdinalIgnoreCase)
     {
         OnlineDeliveryEnabledKey,
+        ShowPaymentBreakdownOnBillKey,
         DefaultDeliveryChargeKey,
         StoreNameKey,
         StoreSubtitleKey,
@@ -156,6 +158,7 @@ public sealed class AppSettingsService(
             var now = DateTimeOffset.UtcNow;
 
             Upsert(db, existing, OnlineDeliveryEnabledKey, input.OnlineDeliveryEnabled ? "true" : "false", actorId, now);
+            Upsert(db, existing, ShowPaymentBreakdownOnBillKey, input.ShowPaymentBreakdownOnBill ? "true" : "false", actorId, now);
             Upsert(db, existing, DefaultDeliveryChargeKey, roundedCharge.ToString("0.00", CultureInfo.InvariantCulture), actorId, now);
 
             if (normalizedStoreName is not null) Upsert(db, existing, StoreNameKey, normalizedStoreName, actorId, now);
@@ -246,6 +249,10 @@ public sealed class AppSettingsService(
             && bool.TryParse(rawEnabled, out var parsedEnabled)
             && parsedEnabled;
 
+        var showPaymentBreakdownOnBill = rows.TryGetValue(ShowPaymentBreakdownOnBillKey, out var rawBreakdown)
+            ? (bool.TryParse(rawBreakdown, out var parsedBreakdown) && parsedBreakdown)
+            : (configuration?.GetValue<bool>(ShowPaymentBreakdownOnBillKey) ?? false);
+
         decimal defaultCharge;
         if (rows.TryGetValue(DefaultDeliveryChargeKey, out var rawCharge)
             && decimal.TryParse(rawCharge, NumberStyles.Number, CultureInfo.InvariantCulture, out var parsedCharge))
@@ -266,6 +273,7 @@ public sealed class AppSettingsService(
         return new AppCustomizationSettings
         {
             OnlineDeliveryEnabled = onlineDeliveryEnabled,
+            ShowPaymentBreakdownOnBill = showPaymentBreakdownOnBill,
             DefaultDeliveryCharge = decimal.Round(defaultCharge, 2, MidpointRounding.AwayFromZero),
             StoreName = Resolve(StoreNameKey, "RetailPOS"),
             StoreSubtitle = Resolve(StoreSubtitleKey, "Store Management"),

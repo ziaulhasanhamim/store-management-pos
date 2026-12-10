@@ -241,6 +241,27 @@ else if (Saved == "reset" && ErrorMessage is null)
                         <strong>Non-destructive toggle:</strong> Existing historical delivery orders, COD entries, and charges stay safely preserved in the database and automatically reappear if you re-enable this feature later.
                     </div>
                 </div>
+
+                <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-4 sm:p-5">
+                    <div class="flex items-start justify-between gap-4">
+                        <div class="space-y-1">
+                            <label for="toggle-payment-breakdown-bill" class="text-sm font-semibold text-slate-900 cursor-pointer block">
+                                Payment Method Breakdown on Bills
+                            </label>
+                            <p class="text-xs text-slate-600 leading-relaxed">
+                                Show payment methods (Cash, Card, Bank transfer, Mobile wallet) as an indented sub-category directly under <span class="font-medium text-slate-800">PAYMENT</span> on A4 invoices and 80mm thermal receipts.
+                            </p>
+                        </div>
+                        <div class="pt-0.5 shrink-0">
+                            <input id="toggle-payment-breakdown-bill"
+                                   type="checkbox"
+                                   name="Input.ShowPaymentBreakdownOnBill"
+                                   value="true"
+                                   checked="@Input.ShowPaymentBreakdownOnBill"
+                                   class="size-5 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer" />
+                        </div>
+                    </div>
+                </div>
             </section>
 
             <div class="flex flex-wrap items-center gap-3">
@@ -290,6 +311,7 @@ else if (Saved == "reset" && ErrorMessage is null)
             Input = new AppCustomizationInput
             {
                 OnlineDeliveryEnabled = current.OnlineDeliveryEnabled,
+                ShowPaymentBreakdownOnBill = current.ShowPaymentBreakdownOnBill,
                 DefaultDeliveryCharge = current.DefaultDeliveryCharge,
                 StoreName = current.StoreName,
                 StoreSubtitle = current.StoreSubtitle,

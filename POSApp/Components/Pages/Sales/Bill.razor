@@ -356,26 +356,36 @@ else
                         <td class="py-1.5 text-right font-mono font-bold text-slate-900">@((Data.Total + Data.PreviousDue).ToString("N2"))</td>
                     </tr>
                     @{
-                        var collectedPayments = Data.Payments.Where(p => p.Method != PaymentMethod.CashOnDelivery).ToArray();
+                        var collectedPayments = Data.Payments
+                            .Where(p => p.Method != PaymentMethod.CashOnDelivery)
+                            .GroupBy(p => p.Method)
+                            .Select(g => new { Method = g.Key, Amount = g.Sum(x => x.Amount) })
+                            .Where(g => g.Amount != 0)
+                            .ToArray();
                         var collectedPaid = collectedPayments.Sum(p => p.Amount);
                         var codAmount = Data.IsPendingDelivery
                             ? Data.PendingCodAmount
                             : Data.Payments.Where(p => p.Method == PaymentMethod.CashOnDelivery).Sum(p => p.Amount);
+                        var showBreakdown = ShowPaymentBreakdownOnBill && collectedPayments.Length > 0;
                     }
-                    @if (collectedPayments.Length > 0 && (collectedPayments.Length > 1 || codAmount > 0))
+                    <tr class="@(showBreakdown ? "border-b-0" : "border-b border-slate-200")">
+                        <td class="@(showBreakdown ? "pt-1.5 pb-0.5" : "py-1.5") text-left uppercase text-slate-600 font-semibold">PAYMENT</td>
+                        <td class="@(showBreakdown ? "pt-1.5 pb-0.5" : "py-1.5") text-right font-mono font-bold text-slate-900">@collectedPaid.ToString("N2")</td>
+                    </tr>
+                    @if (showBreakdown)
                     {
-                        @foreach (var p in collectedPayments)
+                        @for (var i = 0; i < collectedPayments.Length; i++)
                         {
-                            <tr class="border-b border-slate-100 text-slate-500 text-[11px]">
-                                <td class="py-1 text-left pl-2">↳ Paid via @PaymentMethods.DisplayName(p.Method)</td>
-                                <td class="py-1 text-right font-mono">@p.Amount.ToString("N2")</td>
+                            var p = collectedPayments[i];
+                            var isLast = i == collectedPayments.Length - 1;
+                            <tr class="@(isLast ? "border-b border-slate-200" : "") text-slate-500 text-[11px]">
+                                <td class="@(isLast ? "pt-0.5 pb-1.5" : "py-0.5") text-left pl-4">
+                                    <span class="text-slate-400 mr-1">↳</span>@PaymentMethods.DisplayName(p.Method)
+                                </td>
+                                <td class="@(isLast ? "pt-0.5 pb-1.5" : "py-0.5") text-right font-mono text-slate-500">@p.Amount.ToString("N2")</td>
                             </tr>
                         }
                     }
-                    <tr class="border-b border-slate-200">
-                        <td class="py-1.5 text-left uppercase text-slate-600 font-semibold">PAYMENT</td>
-                        <td class="py-1.5 text-right font-mono font-bold text-slate-900">@collectedPaid.ToString("N2")</td>
-                    </tr>
                 </table>
 
                 @{
@@ -563,7 +573,12 @@ else
                 </div>
             }
             @{
-                var thermalCollectedPayments = Data.Payments.Where(p => p.Method != PaymentMethod.CashOnDelivery).ToArray();
+                var thermalCollectedPayments = Data.Payments
+                    .Where(p => p.Method != PaymentMethod.CashOnDelivery)
+                    .GroupBy(p => p.Method)
+                    .Select(g => new { Method = g.Key, Amount = g.Sum(x => x.Amount) })
+                    .Where(g => g.Amount != 0)
+                    .ToArray();
                 var thermalCollected = thermalCollectedPayments.Sum(p => p.Amount);
                 var thermalCod = Data.IsPendingDelivery
                     ? Data.PendingCodAmount
@@ -580,6 +595,16 @@ else
                     <span>Paid</span>
                     <span>@thermalCollected.ToString("N2")</span>
                 </div>
+                @if (ShowPaymentBreakdownOnBill && thermalCollectedPayments.Length > 0)
+                {
+                    @foreach (var p in thermalCollectedPayments)
+                    {
+                        <div class="flex justify-between items-center text-[11px] text-neutral-600 pl-3">
+                            <span>↳ @PaymentMethods.DisplayName(p.Method)</span>
+                            <span class="font-mono">@p.Amount.ToString("N2")</span>
+                        </div>
+                    }
+                }
             }
             @if (thermalCod > 0)
             {
@@ -633,6 +658,7 @@ else
     private SaleBill? Data;
     private bool Loading = true;
     private bool OnlineDeliveryEnabled;
+    private bool ShowPaymentBreakdownOnBill;
 
     [SupplyParameterFromForm(FormName = "void-sale")]
     private string? VoidReason { get; set; }
@@ -645,7 +671,9 @@ else
 
     protected override async Task OnParametersSetAsync()
     {
-        OnlineDeliveryEnabled = (await AppSettings.GetAsync(HttpContext.RequestAborted)).OnlineDeliveryEnabled;
+        var appSettings = await AppSettings.GetAsync(HttpContext.RequestAborted);
+        OnlineDeliveryEnabled = appSettings.OnlineDeliveryEnabled;
+        ShowPaymentBreakdownOnBill = appSettings.ShowPaymentBreakdownOnBill;
         Data = await Sales.BillAsync(HttpContext.User, Id, HttpContext.RequestAborted);
         Loading = false;
     }
