@@ -479,6 +479,13 @@
                 <div class="text-xs font-medium text-slate-500">@(forecast.IsCurrentMonth ? "Projected Month Sales" : "Final Month Sales")</div>
                 <div class="mt-1 text-xl font-bold text-slate-900 tabular-nums">@Money(forecast.ProjectedSales)</div>
                 <div class="mt-1 text-xs text-slate-500 tabular-nums">Band: @Money(forecast.ProjectedSalesLow) &ndash; @Money(forecast.ProjectedSalesHigh)</div>
+                @if (forecast.IsCurrentMonth)
+                {
+                    var totalOff = forecast.ElapsedOffDays + forecast.RemainingOffDays;
+                    <div class="mt-0.5 text-[11px] text-slate-500 tabular-nums">
+                        @forecast.ElapsedTradingDays open &middot; @forecast.RemainingTradingDays @(forecast.RemainingTradingDays == 1 ? "day" : "days") left@(totalOff > 0 ? $" · {totalOff} off" : "")
+                    </div>
+                }
                 @if (forecast.SameMonthLastYearSales is > 0m)
                 {
                     <div class="mt-0.5 text-[11px] text-slate-500 tabular-nums">Last year same month: @Money(forecast.SameMonthLastYearSales.Value)</div>
@@ -591,17 +598,17 @@
                             </th>
                             <td class="text-right tabular-nums">@Money(Data.SalesProfit)</td>
                             <td class="text-right tabular-nums">@Money(forecast.ProjectedGrossProfit)</td>
-                            <td class="text-right text-slate-400">&mdash;</td>
-                            <td class="text-right text-slate-400">&mdash;</td>
+                            <td class="text-right tabular-nums">@Money(forecast.LastMonthFullGrossProfit)</td>
+                            <td class="text-right tabular-nums">@Money(forecast.Trailing3MonthAvgGrossProfit)</td>
                         </tr>
-                        @if (ShowDelivery && (Data.DeliveryIncome + Data.DeliveryFines != 0 || forecast.ProjectedDeliveryContribution != 0))
+                        @if (ShowDelivery && (Data.DeliveryIncome + Data.DeliveryFines != 0 || forecast.ProjectedDeliveryContribution != 0 || forecast.LastMonthFullDeliveryContribution != 0 || forecast.Trailing3MonthAvgDeliveryContribution != 0))
                         {
                             <tr>
                                 <th scope="row">Delivery charges &amp; fines</th>
                                 <td class="text-right tabular-nums">@Money(Data.DeliveryIncome + Data.DeliveryFines)</td>
                                 <td class="text-right tabular-nums">@Money(forecast.ProjectedDeliveryContribution)</td>
-                                <td class="text-right text-slate-400">&mdash;</td>
-                                <td class="text-right text-slate-400">&mdash;</td>
+                                <td class="text-right tabular-nums">@Money(forecast.LastMonthFullDeliveryContribution)</td>
+                                <td class="text-right tabular-nums">@Money(forecast.Trailing3MonthAvgDeliveryContribution)</td>
                             </tr>
                         }
                         <tr>
@@ -614,8 +621,8 @@
                             </th>
                             <td class="text-right tabular-nums">@Money(-Data.Expenses)</td>
                             <td class="text-right tabular-nums">@Money(-forecast.ProjectedExpenses)</td>
-                            <td class="text-right text-slate-400">&mdash;</td>
-                            <td class="text-right text-slate-400">&mdash;</td>
+                            <td class="text-right tabular-nums">@Money(-forecast.LastMonthFullExpenses)</td>
+                            <td class="text-right tabular-nums">@Money(-forecast.Trailing3MonthAvgExpenses)</td>
                         </tr>
                         <tr>
                             <th scope="row">
@@ -627,8 +634,8 @@
                             </th>
                             <td class="text-right tabular-nums">@Money(-Data.Payroll)</td>
                             <td class="text-right tabular-nums">@Money(-forecast.ProjectedPayroll)</td>
-                            <td class="text-right text-slate-400">&mdash;</td>
-                            <td class="text-right text-slate-400">&mdash;</td>
+                            <td class="text-right tabular-nums">@Money(-forecast.LastMonthFullPayroll)</td>
+                            <td class="text-right tabular-nums">@Money(-forecast.Trailing3MonthAvgPayroll)</td>
                         </tr>
                     </tbody>
                     <tfoot>

@@ -162,6 +162,19 @@ public static class MonthlyForecastMLService
                 g.Sum(x => x.Expenses),
                 g.Sum(x => x.Payroll)));
 
+        var earliestActivityDate = historyByDate.Values
+            .Where(HasTradingActivity)
+            .Select(h => (DateOnly?)h.Date)
+            .Min();
+
+        var effectiveClosedDates = BuildEffectiveClosedDates(
+            request.ClosedDates,
+            historyByDate,
+            monthStart,
+            monthEnd,
+            asOfDate,
+            earliestActivityDate);
+
         var mtdDays = Enumerable.Range(0, elapsedCalendarDays)
             .Select(i => monthStart.AddDays(i))
             .Select(d => historyByDate.TryGetValue(d, out var m) ? m : new HistoricalDayMetric(d, 0m, 0m))
@@ -175,17 +188,19 @@ public static class MonthlyForecastMLService
 
         var openElapsedDates = Enumerable.Range(0, elapsedCalendarDays)
             .Select(i => monthStart.AddDays(i))
-            .Where(d => !request.ClosedDates.Contains(d))
+            .Where(d => !effectiveClosedDates.Contains(d))
             .ToList();
         var elapsedTradingDays = openElapsedDates.Count;
+        var elapsedOffDays = Math.Max(0, elapsedCalendarDays - elapsedTradingDays);
 
         var remainingOpenDates = isCurrentMonth
             ? Enumerable.Range(elapsedCalendarDays, remainingCalendarDays)
                 .Select(i => monthStart.AddDays(i))
-                .Where(d => !request.ClosedDates.Contains(d))
+                .Where(d => !effectiveClosedDates.Contains(d))
                 .ToList()
             : [];
         var remainingTradingDays = remainingOpenDates.Count;
+        var remainingOffDays = isCurrentMonth ? Math.Max(0, remainingCalendarDays - remainingTradingDays) : 0;
         var totalTradingDays = elapsedTradingDays + remainingTradingDays;
 
         // Prior month and YoY/recency benchmark calculations
@@ -202,8 +217,12 @@ public static class MonthlyForecastMLService
             {
                 var monthsAgo = MonthsBetween(p.MonthStart, monthStart);
                 var calDays = DateTime.DaysInMonth(p.MonthStart.Year, p.MonthStart.Month);
-                var td = p.TradingDays > 0 ? p.TradingDays : calDays;
-                return (Month: p, MonthsAgo: monthsAgo, Weight: MonthImportanceWeight(monthsAgo), TradingDays: Math.Max(1, td));
+                var pmEnd = new DateOnly(p.MonthStart.Year, p.MonthStart.Month, calDays);
+                var baseTd = p.TradingDays > 0 ? p.TradingDays : calDays;
+                var effectiveTd = earliestActivityDate.HasValue && pmEnd >= earliestActivityDate.Value
+                    ? Math.Min(baseTd, Math.Max(1, calDays - effectiveClosedDates.Count(d => d >= p.MonthStart && d <= pmEnd)))
+                    : baseTd;
+                return (Month: p, MonthsAgo: monthsAgo, Weight: MonthImportanceWeight(monthsAgo), TradingDays: Math.Max(1, effectiveTd));
             })
             .Where(x => x.MonthsAgo >= 1 && x.Weight > 0m)
             .OrderBy(x => x.MonthsAgo)
@@ -214,7 +233,31 @@ public static class MonthlyForecastMLService
             ?? Enumerable.Range(0, lastMonthTotalDays)
                 .Select(i => lastMonthStart.AddDays(i))
                 .Sum(d => historyByDate.TryGetValue(d, out var m) ? m.Sales : 0m);
-        var lastMonthFullNetProfit = priorLastMonth?.NetProfit ?? 0m;
+        var lastMonthFullGrossProfit = priorLastMonth is not null
+            ? priorLastMonth.Sales - priorLastMonth.Cogs
+            : Enumerable.Range(0, lastMonthTotalDays)
+                .Select(i => lastMonthStart.AddDays(i))
+                .Sum(d => historyByDate.TryGetValue(d, out var m) ? m.Sales - m.Cogs : 0m);
+        var lastMonthFullServicingProfit = priorLastMonth?.ServicingProfit
+            ?? Enumerable.Range(0, lastMonthTotalDays)
+                .Select(i => lastMonthStart.AddDays(i))
+                .Sum(d => historyByDate.TryGetValue(d, out var m) ? m.ServicingProfit : 0m);
+        var lastMonthFullDeliveryContribution = request.IncludeDelivery
+            ? (priorLastMonth?.DeliveryContribution
+                ?? Enumerable.Range(0, lastMonthTotalDays)
+                    .Select(i => lastMonthStart.AddDays(i))
+                    .Sum(d => historyByDate.TryGetValue(d, out var m) ? m.DeliveryIncome + m.DeliveryFines : 0m))
+            : 0m;
+        var lastMonthFullExpenses = priorLastMonth?.Expenses
+            ?? Enumerable.Range(0, lastMonthTotalDays)
+                .Select(i => lastMonthStart.AddDays(i))
+                .Sum(d => historyByDate.TryGetValue(d, out var m) ? m.Expenses : 0m);
+        var lastMonthFullPayroll = priorLastMonth?.Payroll
+            ?? Enumerable.Range(0, lastMonthTotalDays)
+                .Select(i => lastMonthStart.AddDays(i))
+                .Sum(d => historyByDate.TryGetValue(d, out var m) ? m.Payroll : 0m);
+        var lastMonthFullNetProfit = priorLastMonth?.NetProfit
+            ?? (lastMonthFullGrossProfit + lastMonthFullServicingProfit + lastMonthFullDeliveryContribution - lastMonthFullExpenses - lastMonthFullPayroll);
 
         var lastMonthMtdGrossAndService = Enumerable.Range(0, mtdMatchDays)
             .Select(i => lastMonthStart.AddDays(i))
@@ -227,10 +270,14 @@ public static class MonthlyForecastMLService
         var lastMonthMtdNetProfit = lastMonthMtdGrossAndService - lastMonthMtdExpensesAndPayroll;
 
         var trailingPriorMonths = allPriorMonths
-            .Where(p => p.MonthsAgo <= 3 && (p.Month.Sales != 0 || p.Month.Expenses != 0 || p.Month.Payroll != 0 || p.Month.NetProfit != 0))
+            .Where(p => p.MonthsAgo <= 3 && (p.Month.Sales != 0 || p.Month.Expenses != 0 || p.Month.Payroll != 0 || p.Month.NetProfit != 0 || p.Month.ServicingProfit != 0))
             .Select(p => p.Month)
             .ToList();
         var trailing3MonthAvgSales = trailingPriorMonths.Count > 0 ? Math.Round(trailingPriorMonths.Average(p => p.Sales), 2, MidpointRounding.AwayFromZero) : 0m;
+        var trailing3MonthAvgGrossProfit = trailingPriorMonths.Count > 0 ? Math.Round(trailingPriorMonths.Average(p => p.Sales - p.Cogs), 2, MidpointRounding.AwayFromZero) : 0m;
+        var trailing3MonthAvgServicingProfit = trailingPriorMonths.Count > 0 ? Math.Round(trailingPriorMonths.Average(p => p.ServicingProfit), 2, MidpointRounding.AwayFromZero) : 0m;
+        var trailing3MonthAvgDeliveryContribution = request.IncludeDelivery && trailingPriorMonths.Count > 0 ? Math.Round(trailingPriorMonths.Average(p => p.DeliveryContribution), 2, MidpointRounding.AwayFromZero) : 0m;
+        var trailing3MonthAvgExpenses = trailingPriorMonths.Count > 0 ? Math.Round(trailingPriorMonths.Average(p => p.Expenses), 2, MidpointRounding.AwayFromZero) : 0m;
         var trailing3MonthAvgNetProfit = trailingPriorMonths.Count > 0 ? Math.Round(trailingPriorMonths.Average(p => p.NetProfit), 2, MidpointRounding.AwayFromZero) : 0m;
         var trailing3MonthAvgPayroll = trailingPriorMonths.Count > 0 ? Math.Round(trailingPriorMonths.Average(p => p.Payroll), 2, MidpointRounding.AwayFromZero) : 0m;
 
@@ -301,7 +348,7 @@ public static class MonthlyForecastMLService
         var trainingDates = new List<DateOnly>();
         for (var d = trainingStart; d <= asOfDate; d = d.AddDays(1))
         {
-            if (!request.ClosedDates.Contains(d))
+            if (!effectiveClosedDates.Contains(d))
             {
                 trainingDates.Add(d);
             }
@@ -524,7 +571,7 @@ public static class MonthlyForecastMLService
                         cumContrib += (m.Sales - m.Cogs) + m.ServicingProfit + m.DeliveryIncome + m.DeliveryFines;
                     }
                 }
-                else if (isCurrentMonth && !request.ClosedDates.Contains(d))
+                else if (isCurrentMonth && !effectiveClosedDates.Contains(d))
                 {
                     var predSalesDay = predictedByDate.GetValueOrDefault(d, 0m);
                     cumContrib += predSalesDay * blendedMargin + dailyServicingPace + (request.IncludeDelivery ? avgDailyDelivery : 0m);
@@ -612,6 +659,8 @@ public static class MonthlyForecastMLService
             unpaidScheduledSalaries,
             requiredDailyToBeatLast,
             remainingTradingDays,
+            elapsedOffDays,
+            remainingOffDays,
             forecastMethod);
 
         return new MonthlyProjectionSummary
@@ -623,6 +672,8 @@ public static class MonthlyForecastMLService
             RemainingCalendarDays = remainingCalendarDays,
             ElapsedTradingDays = elapsedTradingDays,
             RemainingTradingDays = remainingTradingDays,
+            ElapsedOffDays = elapsedOffDays,
+            RemainingOffDays = remainingOffDays,
             HealthStatus = healthStatus,
             HealthLabel = healthLabel,
             ForecastMethod = forecastMethod,
@@ -648,12 +699,22 @@ public static class MonthlyForecastMLService
             LastMonthMtdSales = decimal.Round(lastMonthMtdSales, 2, MidpointRounding.AwayFromZero),
             LastMonthMtdNetProfit = decimal.Round(lastMonthMtdNetProfit, 2, MidpointRounding.AwayFromZero),
             LastMonthFullSales = decimal.Round(lastMonthFullSales, 2, MidpointRounding.AwayFromZero),
+            LastMonthFullGrossProfit = decimal.Round(lastMonthFullGrossProfit, 2, MidpointRounding.AwayFromZero),
+            LastMonthFullServicingProfit = decimal.Round(lastMonthFullServicingProfit, 2, MidpointRounding.AwayFromZero),
+            LastMonthFullDeliveryContribution = decimal.Round(lastMonthFullDeliveryContribution, 2, MidpointRounding.AwayFromZero),
+            LastMonthFullExpenses = decimal.Round(lastMonthFullExpenses, 2, MidpointRounding.AwayFromZero),
+            LastMonthFullPayroll = decimal.Round(lastMonthFullPayroll, 2, MidpointRounding.AwayFromZero),
             LastMonthFullNetProfit = decimal.Round(lastMonthFullNetProfit, 2, MidpointRounding.AwayFromZero),
             SameMonthLastYearSales = sameMonthLastYearSales,
             WeightedBaselineMonthlySales = weightedBaselineMonthlySales,
             PriorMonthsUsedCount = activeSalesPriors.Count,
             UsedYearOverYearSeasonality = usedYoySeasonality,
             Trailing3MonthAvgSales = trailing3MonthAvgSales,
+            Trailing3MonthAvgGrossProfit = trailing3MonthAvgGrossProfit,
+            Trailing3MonthAvgServicingProfit = trailing3MonthAvgServicingProfit,
+            Trailing3MonthAvgDeliveryContribution = trailing3MonthAvgDeliveryContribution,
+            Trailing3MonthAvgExpenses = trailing3MonthAvgExpenses,
+            Trailing3MonthAvgPayroll = trailing3MonthAvgPayroll,
             Trailing3MonthAvgNetProfit = trailing3MonthAvgNetProfit,
             SalesVsLastMonthMtdPercent = salesVsLastMtdPct,
             ProjectedSalesVsLastMonthPercent = projectedVsLastPct,
@@ -1060,6 +1121,8 @@ public static class MonthlyForecastMLService
         decimal unpaidScheduledSalaries,
         decimal requiredDailyToBeatLast,
         int remainingTradingDays,
+        int elapsedOffDays,
+        int remainingOffDays,
         string forecastMethod)
     {
         var list = new List<string>();
@@ -1119,6 +1182,12 @@ public static class MonthlyForecastMLService
             {
                 list.Add($"Need an average of {requiredDailyToBeatLast:N0}/day over the remaining {remainingTradingDays} open trading {(remainingTradingDays == 1 ? "day" : "days")} to beat last month's total sales.");
             }
+
+            var totalOffDays = elapsedOffDays + remainingOffDays;
+            if (totalOffDays > 0)
+            {
+                list.Add($"Accounts for {totalOffDays} off {(totalOffDays == 1 ? "day" : "days")} this month ({elapsedOffDays} past, {remainingOffDays} upcoming) across sales, profit, and variable costs; fixed bills and payroll remain full month.");
+            }
         }
         else
         {
@@ -1147,5 +1216,125 @@ public static class MonthlyForecastMLService
         }
 
         return list;
+    }
+
+    private static bool HasTradingActivity(HistoricalDayMetric metric) =>
+        metric.Sales != 0m || metric.ServicingProfit != 0m || metric.DeliveryIncome != 0m || metric.DeliveryFines != 0m;
+
+    private static HashSet<DateOnly> BuildEffectiveClosedDates(
+        IReadOnlySet<DateOnly> explicitClosedDates,
+        Dictionary<DateOnly, HistoricalDayMetric> historyByDate,
+        DateOnly monthStart,
+        DateOnly monthEnd,
+        DateOnly asOfDate,
+        DateOnly? earliestActivityDate)
+    {
+        var effective = new HashSet<DateOnly>(explicitClosedDates);
+        var recurringOffWeekdays = DetectRecurringOffWeekdays(explicitClosedDates, historyByDate, asOfDate, earliestActivityDate);
+        if (recurringOffWeekdays.Count == 0)
+        {
+            return effective;
+        }
+
+        var lookbackFloor = monthStart.AddMonths(-14);
+        var historicalStart = earliestActivityDate.HasValue && earliestActivityDate.Value > lookbackFloor
+            ? earliestActivityDate.Value
+            : lookbackFloor;
+
+        for (var d = historicalStart; d <= asOfDate; d = d.AddDays(1))
+        {
+            if (recurringOffWeekdays.Contains(d.DayOfWeek)
+                && (!historyByDate.TryGetValue(d, out var metric) || !HasTradingActivity(metric)))
+            {
+                effective.Add(d);
+            }
+        }
+
+        for (var d = asOfDate.AddDays(1); d <= monthEnd; d = d.AddDays(1))
+        {
+            if (recurringOffWeekdays.Contains(d.DayOfWeek))
+            {
+                effective.Add(d);
+            }
+        }
+
+        return effective;
+    }
+
+    private static HashSet<DayOfWeek> DetectRecurringOffWeekdays(
+        IReadOnlySet<DateOnly> explicitClosedDates,
+        Dictionary<DateOnly, HistoricalDayMetric> historyByDate,
+        DateOnly asOfDate,
+        DateOnly? earliestActivityDate)
+    {
+        var result = new HashSet<DayOfWeek>();
+        var windowFloor = asOfDate.AddDays(-55);
+        var windowStart = earliestActivityDate.HasValue && earliestActivityDate.Value > windowFloor
+            ? earliestActivityDate.Value
+            : windowFloor;
+
+        var totalActiveInWindow = 0;
+        var datesByDow = new Dictionary<DayOfWeek, List<DateOnly>>();
+        for (var d = windowStart; d <= asOfDate; d = d.AddDays(1))
+        {
+            if (!datesByDow.TryGetValue(d.DayOfWeek, out var list))
+            {
+                list = [];
+                datesByDow[d.DayOfWeek] = list;
+            }
+            list.Add(d);
+
+            if (historyByDate.TryGetValue(d, out var metric) && HasTradingActivity(metric))
+            {
+                totalActiveInWindow++;
+            }
+        }
+
+        if (totalActiveInWindow < 6)
+        {
+            return result;
+        }
+
+        var calendarMatched = new HashSet<DayOfWeek>();
+        var zeroActivityCandidates = new HashSet<DayOfWeek>();
+
+        foreach (var (dow, dates) in datesByDow)
+        {
+            // Explicit calendar closures pattern: last 2 consecutive occurrences closed, or >= 60% of recent >= 3 occurrences
+            if (dates.Count >= 2)
+            {
+                var recent = dates.TakeLast(6).ToList();
+                var closedCount = recent.Count(d => explicitClosedDates.Contains(d));
+                var lastTwoClosed = recent.TakeLast(2).All(d => explicitClosedDates.Contains(d));
+                if (lastTwoClosed || (recent.Count >= 3 && closedCount * 1.0 / recent.Count >= 0.6))
+                {
+                    calendarMatched.Add(dow);
+                    continue;
+                }
+            }
+
+            // Historical zero-activity pattern (4+ weeks, >= 85% inactive while other weekdays actively trade)
+            if (dates.Count >= 4 && totalActiveInWindow >= 12)
+            {
+                var activeThisDow = dates.Count(d => historyByDate.TryGetValue(d, out var m) && HasTradingActivity(m));
+                var activeOtherDays = totalActiveInWindow - activeThisDow;
+                var inactiveRate = (dates.Count - activeThisDow) / (double)dates.Count;
+                if (activeOtherDays >= 10 && inactiveRate >= 0.85)
+                {
+                    zeroActivityCandidates.Add(dow);
+                }
+            }
+        }
+
+        if (calendarMatched.Count <= 3)
+        {
+            result.UnionWith(calendarMatched);
+        }
+        if (zeroActivityCandidates.Count <= 2)
+        {
+            result.UnionWith(zeroActivityCandidates);
+        }
+
+        return result;
     }
 }

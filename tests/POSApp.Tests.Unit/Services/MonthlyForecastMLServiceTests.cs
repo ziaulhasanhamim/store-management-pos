@@ -212,4 +212,103 @@ public class MonthlyForecastMLServiceTests
         await futureForecast.IsFutureMonth.Should().BeTrue();
         await futureForecast.ProjectedSales.Should().BeEqualTo(0m);
     }
+
+    [Test]
+    public async Task BuildForecast_PopulatesLastMonthAndThreeMonthBenchmarks()
+    {
+        var today = new DateOnly(2026, 12, 11);
+        var monthStart = new DateOnly(2026, 12, 1);
+
+        var forecast = MonthlyForecastMLService.BuildForecast(new MonthlyForecastRequest
+        {
+            MonthStart = monthStart,
+            Today = today,
+            HistoryDays =
+            [
+                new(new DateOnly(2026, 12, 1), 10000m, 7000m, ServicingProfit: 500m, DeliveryIncome: 200m)
+            ],
+            ClosedDates = new HashSet<DateOnly>(),
+            CategoryPaces = [],
+            PriorMonths =
+            [
+                new(new DateOnly(2026, 11, 1), Sales: 300000m, NetProfit: 35000m, Expenses: 30000m, Payroll: 40000m, Cogs: 210000m, ServicingProfit: 12000m, DeliveryContribution: 3000m, TradingDays: 26),
+                new(new DateOnly(2026, 10, 1), Sales: 240000m, NetProfit: 17000m, Expenses: 24000m, Payroll: 38000m, Cogs: 168000m, ServicingProfit: 9000m, DeliveryContribution: 2000m, TradingDays: 27),
+                new(new DateOnly(2026, 9, 1), Sales: 180000m, NetProfit: -5000m, Expenses: 21000m, Payroll: 36000m, Cogs: 132000m, ServicingProfit: 3000m, DeliveryContribution: 1000m, TradingDays: 26)
+            ],
+            ScheduledSalariesTotal = 40000m,
+            ActualExpensesToDate = 5000m,
+            ActualPayrollToDate = 10000m,
+            IncludeDelivery = true
+        });
+
+        await forecast.LastMonthFullSales.Should().BeEqualTo(300000m);
+        await forecast.LastMonthFullGrossProfit.Should().BeEqualTo(90000m);
+        await forecast.LastMonthFullServicingProfit.Should().BeEqualTo(12000m);
+        await forecast.LastMonthFullDeliveryContribution.Should().BeEqualTo(3000m);
+        await forecast.LastMonthFullExpenses.Should().BeEqualTo(30000m);
+        await forecast.LastMonthFullPayroll.Should().BeEqualTo(40000m);
+        await forecast.LastMonthFullNetProfit.Should().BeEqualTo(35000m);
+
+        await forecast.Trailing3MonthAvgSales.Should().BeEqualTo(240000m);
+        await forecast.Trailing3MonthAvgGrossProfit.Should().BeEqualTo(70000m);
+        await forecast.Trailing3MonthAvgServicingProfit.Should().BeEqualTo(8000m);
+        await forecast.Trailing3MonthAvgDeliveryContribution.Should().BeEqualTo(2000m);
+        await forecast.Trailing3MonthAvgExpenses.Should().BeEqualTo(25000m);
+        await forecast.Trailing3MonthAvgPayroll.Should().BeEqualTo(38000m);
+        await forecast.Trailing3MonthAvgNetProfit.Should().BeEqualTo(15666.67m);
+    }
+
+    [Test]
+    public async Task BuildForecast_WithRecurringClosedFridays_ExcludesFutureFridaysFromSalesAndProfit()
+    {
+        var today = new DateOnly(2026, 12, 11); // Friday (closed)
+        var monthStart = new DateOnly(2026, 12, 1);
+
+        var closedDates = new HashSet<DateOnly>
+        {
+            new(2026, 12, 4),  // Friday
+            new(2026, 12, 11)  // Friday (today)
+        };
+
+        var history = new List<HistoricalDayMetric>();
+        for (var i = 35; i >= 0; i--)
+        {
+            var d = today.AddDays(-i);
+            if (d.DayOfWeek == DayOfWeek.Friday) continue;
+            history.Add(new HistoricalDayMetric(d, 10000m, 7000m, ServicingProfit: 500m, DeliveryIncome: 200m));
+        }
+
+        var forecast = MonthlyForecastMLService.BuildForecast(new MonthlyForecastRequest
+        {
+            MonthStart = monthStart,
+            Today = today,
+            HistoryDays = history,
+            ClosedDates = closedDates,
+            CategoryPaces =
+            [
+                new("Rent", ExpenseCategory.Rent, 20000m, 1, 20000m),
+                new("Packaging", ExpenseCategory.Other, 4500m, 9, 10000m)
+            ],
+            PriorMonths = [],
+            ScheduledSalariesTotal = 30000m,
+            ActualExpensesToDate = 24500m,
+            ActualPayrollToDate = 0m,
+            IncludeDelivery = true
+        });
+
+        await forecast.ElapsedTradingDays.Should().BeEqualTo(9);
+        await forecast.ElapsedOffDays.Should().BeEqualTo(2);
+
+        await forecast.RemainingOffDays.Should().BeEqualTo(2);
+        await forecast.RemainingTradingDays.Should().BeEqualTo(18);
+
+        await forecast.ProjectedFixedExpenses.Should().BeEqualTo(20000m);
+
+        var dec17 = forecast.CumulativeSeries.Single(p => p.Date == new DateOnly(2026, 12, 17)).ProjectedCumulativeSales;
+        var dec18 = forecast.CumulativeSeries.Single(p => p.Date == new DateOnly(2026, 12, 18)).ProjectedCumulativeSales;
+        var dec24 = forecast.CumulativeSeries.Single(p => p.Date == new DateOnly(2026, 12, 24)).ProjectedCumulativeSales;
+        var dec25 = forecast.CumulativeSeries.Single(p => p.Date == new DateOnly(2026, 12, 25)).ProjectedCumulativeSales;
+        await dec18.Should().BeEqualTo(dec17);
+        await dec25.Should().BeEqualTo(dec24);
+    }
 }

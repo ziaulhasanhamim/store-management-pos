@@ -243,6 +243,8 @@ public sealed record MonthlyProjectionSummary
     public int RemainingCalendarDays { get; init; }
     public int ElapsedTradingDays { get; init; }
     public int RemainingTradingDays { get; init; }
+    public int ElapsedOffDays { get; init; }
+    public int RemainingOffDays { get; init; }
     public string HealthStatus { get; init; } = "OnTrack";
     public string HealthLabel { get; init; } = "On Track";
     public string ForecastMethod { get; init; } = "Run-Rate Estimate";
@@ -272,8 +274,18 @@ public sealed record MonthlyProjectionSummary
     public decimal LastMonthMtdSales { get; init; }
     public decimal LastMonthMtdNetProfit { get; init; }
     public decimal LastMonthFullSales { get; init; }
+    public decimal LastMonthFullGrossProfit { get; init; }
+    public decimal LastMonthFullServicingProfit { get; init; }
+    public decimal LastMonthFullDeliveryContribution { get; init; }
+    public decimal LastMonthFullExpenses { get; init; }
+    public decimal LastMonthFullPayroll { get; init; }
     public decimal LastMonthFullNetProfit { get; init; }
     public decimal Trailing3MonthAvgSales { get; init; }
+    public decimal Trailing3MonthAvgGrossProfit { get; init; }
+    public decimal Trailing3MonthAvgServicingProfit { get; init; }
+    public decimal Trailing3MonthAvgDeliveryContribution { get; init; }
+    public decimal Trailing3MonthAvgExpenses { get; init; }
+    public decimal Trailing3MonthAvgPayroll { get; init; }
     public decimal Trailing3MonthAvgNetProfit { get; init; }
     public decimal? SalesVsLastMonthMtdPercent { get; init; }
     public decimal? ProjectedSalesVsLastMonthPercent { get; init; }
