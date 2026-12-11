@@ -332,4 +332,73 @@ public class TradingCalendarServiceTests : PosIntegrationTestBase
             await calendar.RemoveNonTradingDayAsync(AdminUser, closedDay.Id);
         }
     }
+
+    [Test]
+    public async Task VoidBackdatedSale_OnOpenDate_WhenTodayIsClosed_Succeeds()
+    {
+        await using var scope = CreateScope();
+        var calendar = scope.ServiceProvider.GetRequiredService<TradingCalendarService>();
+        var sales = scope.ServiceProvider.GetRequiredService<SalesService>();
+        var records = scope.ServiceProvider.GetRequiredService<RecordAdministration>();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+
+        var today = AccountingCalendar.Today(null);
+        var openPastDate = today.AddDays(-3);
+        var product = await db.Products.AsNoTracking().FirstAsync(p => !p.IsDeleted && !p.IsNonStocked);
+        var location = await db.StockLocations.AsNoTracking().FirstAsync(l => !l.IsDeleted);
+
+        var stockBefore = await db.InventoryBalances.AsNoTracking()
+            .Where(b => b.ProductId == product.Id && b.StockLocationId == location.Id)
+            .Select(b => b.QuantityOnHand)
+            .SingleOrDefaultAsync();
+
+        // Record a backdated sale while openPastDate is open
+        var sold = await sales.SaveAsync(AdminUser, new SalesCommand(
+            RequestId: Guid.NewGuid(),
+            LocationId: location.Id,
+            CustomerId: null,
+            Lines: [new SalesLine(product.Id, 1m, product.SellingPrice)],
+            Discount: 0m,
+            Payment: product.SellingPrice,
+            Method: PaymentMethod.BankTransfer,
+            Notes: "Backdated mistake")
+        {
+            TransactionTime = AccountingCalendar.At(openPastDate, null),
+            WorkingDate = today
+        }, complete: true);
+
+        var bill = await sales.BillAsync(AdminUser, sold.Id);
+        await Assert.That(bill).IsNotNull();
+
+        // Now mark today (e.g. Friday) as closed/non-trading
+        var closedDay = await calendar.MarkNonTradingDayAsync(AdminUser, new MarkNonTradingDayInput
+        {
+            Date = today,
+            Reason = "Weekly Holiday"
+        });
+
+        try
+        {
+            // Voiding the backdated sale whose own date (openPastDate) is open should succeed
+            await records.ChangeAsync(AdminUser, "sale", sold.Id, new RecordCorrectionInput
+            {
+                Reason = "Added by mistake on backdate",
+                ExpectedRevision = bill!.Revision
+            }, delete: true);
+
+            var voidedSale = await db.Sales.AsNoTracking().SingleAsync(s => s.Id == sold.Id);
+            await Assert.That(voidedSale.IsDeleted).IsTrue();
+            await Assert.That(voidedSale.Status).IsEqualTo(SaleStatus.Voided);
+
+            var stockAfter = await db.InventoryBalances.AsNoTracking()
+                .Where(b => b.ProductId == product.Id && b.StockLocationId == location.Id)
+                .Select(b => b.QuantityOnHand)
+                .SingleOrDefaultAsync();
+            await Assert.That(stockAfter).IsEqualTo(stockBefore);
+        }
+        finally
+        {
+            await calendar.RemoveNonTradingDayAsync(AdminUser, closedDay.Id);
+        }
+    }
 }

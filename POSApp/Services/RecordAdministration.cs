@@ -281,12 +281,8 @@ public sealed class RecordAdministration(IServiceScopeFactory scopes, IConfigura
                     }
                     ValidateRevision(sale, sale.IsDeleted || sale.Status == SaleStatus.Voided, input);
                     var saleDate = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(sale.SoldAt, zone).DateTime);
-                    // Enforce closed-period immutability on BOTH edit and void
+                    // Enforce closed-period immutability on the sale's own date for both edit and void.
                     await AccountingCalendar.EnsureOpenAsync(db, saleDate, ct);
-                    if (delete && activeDate != saleDate)
-                    {
-                        await AccountingCalendar.EnsureOpenAsync(db, activeDate, ct);
-                    }
                     before = new { sale.CustomerId, sale.SoldAt, sale.Status, sale.IsDeleted };
                     var targetCustomer = delete ? null : input.PartyId;
                     if (targetCustomer is not null && !await db.Customers.AnyAsync(customer => customer.Id == targetCustomer.Value && !customer.IsDeleted, ct))
@@ -387,12 +383,8 @@ public sealed class RecordAdministration(IServiceScopeFactory scopes, IConfigura
                     }
                     ValidateRevision(purchase, purchase.IsDeleted || purchase.Status == PurchaseStatus.Cancelled, input);
                     var purchaseDate = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(purchase.ReceivedAt ?? purchase.OrderedAt, zone).DateTime);
-                    // Enforce closed-period immutability on BOTH edit and void
+                    // Enforce closed-period immutability on the purchase's own date for both edit and void.
                     await AccountingCalendar.EnsureOpenAsync(db, purchaseDate, ct);
-                    if (delete && activeDate != purchaseDate)
-                    {
-                        await AccountingCalendar.EnsureOpenAsync(db, activeDate, ct);
-                    }
                     before = new { purchase.SupplierId, purchase.ReceivedAt, purchase.OrderedAt, purchase.Status, purchase.IsDeleted };
                     var targetSupplier = delete ? purchase.SupplierId : input.PartyId ?? 0;
                     if (!delete && !await db.Suppliers.AnyAsync(supplier => supplier.Id == targetSupplier && !supplier.IsDeleted, ct))
@@ -584,10 +576,6 @@ public sealed class RecordAdministration(IServiceScopeFactory scopes, IConfigura
                     ValidateRevision(payroll, payroll.IsVoided, input);
                     var payrollDate = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(payroll.OccurredAt, zone).DateTime);
                     await AccountingCalendar.EnsureOpenAsync(db, payrollDate, ct);
-                    if (activeDate != payrollDate)
-                    {
-                        await AccountingCalendar.EnsureOpenAsync(db, activeDate, ct);
-                    }
                     if (payroll.MonthlySalary?.CarriedToMonth is not null)
                     {
                         throw new ValidationException("Cannot void a payroll entry whose salary month has already been carried forward.");
@@ -630,10 +618,6 @@ public sealed class RecordAdministration(IServiceScopeFactory scopes, IConfigura
                     }
                     ValidateRevision(debt, debt.IsVoided, input);
                     await AccountingCalendar.EnsureOpenAsync(db, debt.BusinessDate, ct);
-                    if (activeDate != debt.BusinessDate)
-                    {
-                        await AccountingCalendar.EnsureOpenAsync(db, activeDate, ct);
-                    }
                     var lenderBalance = debt.LenderBalance ?? throw new ValidationException("Lender balance not found.");
                     if (lenderBalance.CurrentBalance - debt.Amount < 0)
                     {
@@ -663,10 +647,6 @@ public sealed class RecordAdministration(IServiceScopeFactory scopes, IConfigura
                     }
                     ValidateRevision(cashTransfer, cashTransfer.IsVoided, input);
                     await AccountingCalendar.EnsureOpenAsync(db, cashTransfer.BusinessDate, ct);
-                    if (activeDate != cashTransfer.BusinessDate)
-                    {
-                        await AccountingCalendar.EnsureOpenAsync(db, activeDate, ct);
-                    }
                     before = new { cashTransfer.SourceDrawerId, cashTransfer.DestinationDrawerId, cashTransfer.Amount, cashTransfer.IsVoided };
                     var ctNote = $"Cash transfer void #{id}: {reasonText}";
                     await ReverseEntityMovementsAsync(db, "cash-transfer", cashTransfer.Id, actorId, ctNote, activeDate, ct);
