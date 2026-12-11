@@ -7,7 +7,23 @@
 <LocalDraft TState="ReceivingEditorState" Kind="receiving" State="DraftState" Empty="@(Completed is not null || (Lines.Count == 0 && SupplierId == 0 && Payments.Count == 0 && string.IsNullOrWhiteSpace(Invoice) && string.IsNullOrWhiteSpace(Notes)))" Paused="Busy" Restore="RestoreDraft" Clear="NewReceipt" ReadyChanged="@(ready => DraftReady = ready)" @ref="Recovery" />
 
 <div inert="@(Dialog is not null)">
-    <ReceivingModePicker Disabled="Busy" />
+    <ReceivingModePicker Disabled="Busy">
+        <RightContent>
+            <label class="field-label" for="stock-location">Stock location</label>
+            <div class="flex gap-2">
+                <select id="stock-location" class="field" @bind="LocationId" disabled="@FormDisabled">
+                    <option value="0">Select location</option>
+                    @foreach (var location in Options.Locations)
+                    {
+                        <option value="@location.Id">@location.Name</option>
+                    }
+                </select>
+                <button type="button" class="btn-secondary px-3! shrink-0" aria-label="Add stock location" @onclick="OpenLocation" disabled="@FormDisabled">
+                    <Icon Name="plus" />
+                </button>
+            </div>
+        </RightContent>
+    </ReceivingModePicker>
 
     <div class="mb-4 flex items-center justify-between">
         <button type="button" id="receiving-shortcuts-btn" @onclick="() => ShowShortcuts = true" class="inline-flex items-center gap-1.5 text-xs text-slate-500 hover:text-slate-800 transition-colors">
@@ -40,87 +56,141 @@
         </div>
     }
 
-    <fieldset disabled="@(!RendererInfo.IsInteractive || !DraftReady || Busy || Completed is not null)" class="min-w-0">
-        <div class="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_340px]">
-            <div class="min-w-0 space-y-6">
-                <section class="panel">
-                    <div class="panel-heading">
-                        <h2>Receipt details</h2>
-                        <Icon Name="receive" />
-                    </div>
+    <fieldset disabled="@FormDisabled" class="min-w-0">
+        <div class="grid items-start gap-5 xl:grid-cols-[260px_minmax(0,1fr)_310px] 2xl:grid-cols-[285px_minmax(0,1fr)_330px]">
+            <section class="panel order-2 xl:order-1 overflow-visible!">
+                <div class="panel-heading">
+                    <h2>Receipt details</h2>
+                    <Icon Name="receive" />
+                </div>
 
-                    <div class="grid gap-5 p-5 sm:grid-cols-2">
-                        <div>
-                            <label class="field-label" for="supplier">Supplier</label>
-                            <div class="flex gap-2">
-                                <select id="supplier" class="field" @bind="SupplierId">
-                                    <option value="0">Select supplier</option>
-                                    @foreach (var supplier in Options.Suppliers)
-                                    {
-                                        <option value="@supplier.Id">@supplier.Name</option>
-                                    }
-                                </select>
-                                <button type="button" class="btn-secondary px-3!" aria-label="Add supplier" @onclick="OpenSupplier">
+                <div class="space-y-4 p-4 sm:p-5">
+                    <div>
+                        <label class="field-label" for="supplier-search">Supplier</label>
+                        <div class="relative">
+                            @if (SupplierDropdownOpen)
+                            {
+                                <div class="fixed inset-0 z-10" @onclick="CloseSupplierDropdown"></div>
+                            }
+                            <div class="relative z-20 flex gap-2">
+                                @if (SelectedSupplier is not null && !SupplierDropdownOpen)
+                                {
+                                    <div class="field flex min-w-0 flex-1 items-center justify-between gap-2 py-2!">
+                                        <button type="button"
+                                                id="supplier-search"
+                                                class="min-w-0 flex-1 truncate text-left font-medium text-slate-900"
+                                                @onclick="() => OpenSupplierDropdown(true)">
+                                            @SelectedSupplier.Name
+                                        </button>
+                                        <button type="button"
+                                                class="shrink-0 rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                                                aria-label="Clear selected supplier"
+                                                @onclick="ClearSupplier">
+                                            <Icon Name="close" />
+                                        </button>
+                                    </div>
+                                }
+                                else
+                                {
+                                    <div class="relative min-w-0 flex-1">
+                                        <input id="supplier-search"
+                                               @ref="SupplierSearchInput"
+                                               class="field"
+                                               placeholder="@(SelectedSupplier is not null ? SelectedSupplier.Name : "Search supplier…")"
+                                               autocomplete="off"
+                                               role="combobox"
+                                               aria-expanded="@(SupplierDropdownOpen ? "true" : "false")"
+                                               aria-controls="supplier-search-listbox"
+                                               @bind="SupplierSearch"
+                                               @bind:event="oninput"
+                                               @bind:after="OnSupplierSearchChanged"
+                                               @onfocus="() => OpenSupplierDropdown(false)"
+                                               @onkeydown="OnSupplierSearchKeyDownAsync" />
+                                    </div>
+                                }
+                                <button type="button" class="btn-secondary px-3! shrink-0" aria-label="Add supplier" @onclick="OpenSupplier">
                                     <Icon Name="plus" />
                                 </button>
                             </div>
-                            @if (SelectedSupplier is not null)
+
+                            @if (SupplierDropdownOpen)
                             {
-                                <p class="mt-2 text-xs text-slate-400">Current balance: @Money(SelectedSupplier.Balance)</p>
+                                var matches = FilteredSuppliers;
+                                <div id="supplier-search-listbox" role="listbox"
+                                     class="absolute left-0 right-0 top-full z-30 mt-1 max-h-60 overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-lg">
+                                    @if (matches.Count == 0)
+                                    {
+                                        <div class="p-3 text-xs text-slate-500">
+                                            <p>No matching suppliers.</p>
+                                            <button type="button" class="mt-2 font-semibold text-blue-700 hover:underline" @onclick="OpenSupplier">
+                                                + Add new supplier
+                                            </button>
+                                        </div>
+                                    }
+                                    else
+                                    {
+                                        @for (var i = 0; i < matches.Count; i++)
+                                        {
+                                            var supplier = matches[i];
+                                            var highlighted = i == SupplierHighlightIndex;
+                                            var selected = supplier.Id == SupplierId;
+                                            <button type="button"
+                                                    role="option"
+                                                    aria-selected="@(selected ? "true" : "false")"
+                                                    id="@($"supplier-search-option-{i}")"
+                                                    data-search-selected="@(highlighted ? "true" : "false")"
+                                                    class="flex w-full items-center justify-between gap-2 border-b border-slate-100 px-3 py-2 text-left text-sm transition-colors last:border-b-0 @(highlighted ? "bg-blue-50 text-blue-950" : selected ? "bg-slate-50 font-medium" : "hover:bg-slate-50")"
+                                                    @onmousedown:preventDefault
+                                                    @onclick="() => SelectSupplier(supplier)">
+                                                <span class="min-w-0 truncate font-medium text-slate-900">@supplier.Name</span>
+                                                <span class="shrink-0 text-[11px] text-slate-500 tabular-nums">@Money(supplier.Balance)</span>
+                                            </button>
+                                        }
+                                    }
+                                </div>
                             }
                         </div>
-
-                        <div>
-                            <label class="field-label" for="stock-location">Stock location</label>
-                            <div class="flex gap-2">
-                                <select id="stock-location" class="field" @bind="LocationId">
-                                    <option value="0">Select location</option>
-                                    @foreach (var location in Options.Locations)
-                                    {
-                                        <option value="@location.Id">@location.Name</option>
-                                    }
-                                </select>
-                                <button type="button" class="btn-secondary px-3!" aria-label="Add stock location" @onclick="OpenLocation">
-                                    <Icon Name="plus" />
-                                </button>
-                            </div>
-                        </div>
-
-                        <div>
-                            <label class="field-label" for="invoice">Supplier invoice</label>
-                            <input id="invoice" class="field" maxlength="64" @bind="Invoice" @bind:event="oninput" placeholder="Optional" />
-                            <label class="mt-2 flex items-start gap-2 text-xs text-slate-500">
-                                <input type="checkbox" @bind="AllowDuplicateInvoice" />
-                                Additional delivery against an existing invoice
-                            </label>
-                        </div>
-
-                        <div>
-                            <label class="field-label" for="notes">Notes</label>
-                            <input id="notes" class="field" maxlength="2000" @bind="Notes" @bind:event="oninput" placeholder="Optional" />
-                        </div>
-
-                        @if (Options.CanBackdate)
+                        @if (SelectedSupplier is not null)
                         {
-                            <div class="sm:col-span-2 rounded-xl border border-blue-200 bg-blue-50/70 p-3 space-y-2">
-                                <label class="inline-flex items-center gap-2 cursor-pointer text-xs font-semibold text-blue-900 select-none">
-                                    <input type="checkbox" class="rounded border-blue-300 text-blue-600 focus:ring-blue-500 cursor-pointer" @bind="IsBackdating" />
-                                    <span>Record historical purchase / receipt (backdate)</span>
-                                </label>
-                                @if (IsBackdating)
-                                {
-                                    <label class="block">
-                                        <span class="field-label text-blue-900">Transaction Date & Time</span>
-                                        <input type="datetime-local" class="field bg-white mt-1" @bind="CustomTransactionTime" />
-                                    </label>
-                                    <p class="text-[11px] text-blue-700">Backdated receipts land on their business date without interrupting live operations.</p>
-                                }
-                            </div>
+                            <p class="mt-2 text-xs text-slate-400">Current balance: @Money(SelectedSupplier.Balance)</p>
                         }
                     </div>
-                </section>
 
-                <section class="panel">
+                    <div>
+                        <label class="field-label" for="invoice">Supplier invoice</label>
+                        <input id="invoice" class="field" maxlength="64" @bind="Invoice" @bind:event="oninput" placeholder="Optional" />
+                        <label class="mt-2 flex items-start gap-2 text-xs text-slate-500">
+                            <input type="checkbox" @bind="AllowDuplicateInvoice" />
+                            Additional delivery against an existing invoice
+                        </label>
+                    </div>
+
+                    @if (Options.CanBackdate)
+                    {
+                        <div class="rounded-xl border border-blue-200 bg-blue-50/70 p-3 space-y-2">
+                            <label class="inline-flex items-center gap-2 cursor-pointer text-xs font-semibold text-blue-900 select-none">
+                                <input type="checkbox" class="rounded border-blue-300 text-blue-600 focus:ring-blue-500 cursor-pointer" @bind="IsBackdating" />
+                                <span>Record historical purchase / receipt (backdate)</span>
+                            </label>
+                            @if (IsBackdating)
+                            {
+                                <label class="block">
+                                    <span class="field-label text-blue-900">Transaction Date & Time</span>
+                                    <input type="datetime-local" class="field bg-white mt-1" @bind="CustomTransactionTime" />
+                                </label>
+                                <p class="text-[11px] text-blue-700">Backdated receipts land on their business date without interrupting live operations.</p>
+                            }
+                        </div>
+                    }
+
+                    <div>
+                        <label class="field-label" for="notes">Notes</label>
+                        <textarea id="notes" rows="2" class="field" maxlength="2000" @bind="Notes" @bind:event="oninput" placeholder="Optional"></textarea>
+                    </div>
+                </div>
+            </section>
+
+            <section class="panel min-w-0 order-1 xl:order-2">
                     <div class="panel-heading">
                         <h2>
                             Items
@@ -222,7 +292,7 @@
                     else
                     {
                         <div class="table-scroll">
-                            <table class="data-table">
+                            <table class="data-table [&_th]:px-3 [&_td]:px-3 [&_td]:py-3">
                                 <thead>
                                     <tr>
                                         <th>Item</th>
@@ -240,7 +310,7 @@
                                         var line = Lines[index];
                                         var isLastItem = (index == 0);
                                         <tr @key="line.Key">
-                                            <td class="min-w-40">
+                                            <td class="min-w-32">
                                                 <a href="@($"/items/{line.Product.Id}")" target="_blank" rel="noopener" class="font-medium text-slate-900">
                                                     @line.Product.Name
                                                 @if (line.Quantity < 0)
@@ -260,7 +330,7 @@
                                             </td>
                                             <td>
                                                 <DecimalField id="@(isLastItem ? "receiving-last-line-qty" : null)"
-                                                              class="field min-w-24"
+                                                              class="field min-w-20"
                                                               @bind-Value="line.Quantity"
                                                               Minimum="-999999999999999.999m"
                                                               Maximum="999999999999999.999m"
@@ -271,7 +341,7 @@
                                             <td>
                                                 <DecimalField @key="(line.Key, ExtraCostRevision)"
                                                               id="@(isLastItem ? "receiving-last-line-cost" : null)"
-                                                              class="field min-w-28"
+                                                              class="field min-w-24"
                                                               @bind-Value="line.Cost"
                                                               ValidityChanged="valid => line.CostValid = valid"
                                                               aria-label="@($"Unit cost for {line.Product.Name}")" />
@@ -290,9 +360,8 @@
                         </div>
                     }
                 </section>
-            </div>
 
-            <section class="panel xl:sticky xl:top-6">
+            <section class="panel order-3 xl:sticky xl:top-6">
                 <div class="panel-heading">
                     <h2>Payment summary</h2>
                     <Icon Name="wallet" />

@@ -1,11 +1,19 @@
 @inject NavigationManager Navigation
 
-<div class="mb-5 max-w-xs">
-    <label class="field-label" for="receiving-mode">Operation</label>
-    <select id="receiving-mode" class="field" value="@Mode" @onchange="ChangeMode" disabled="@(!RendererInfo.IsInteractive || Disabled)">
-        <option value="purchase">Purchase</option>
-        <option value="transfer">Stock transfer</option>
-    </select>
+<div class="mb-5 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+    <div class="w-full sm:max-w-xs">
+        <label class="field-label" for="receiving-mode">Operation</label>
+        <select id="receiving-mode" class="field" value="@Mode" @onchange="ChangeMode" disabled="@(!RendererInfo.IsInteractive || Disabled)">
+            <option value="purchase">Purchase</option>
+            <option value="transfer">Stock transfer</option>
+        </select>
+    </div>
+    @if (RightContent is not null)
+    {
+        <div class="w-full sm:w-auto sm:min-w-64">
+            @RightContent
+        </div>
+    }
 </div>
 
 @code {
@@ -14,6 +22,9 @@
 
     [Parameter]
     public bool Disabled { get; set; }
+
+    [Parameter]
+    public RenderFragment? RightContent { get; set; }
 
     private void ChangeMode(ChangeEventArgs args)
     {

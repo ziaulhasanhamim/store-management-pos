@@ -46,6 +46,10 @@ public partial class ReceivingEditor
         ExtraCostAmountValid = true;
         ExtraCostStrategy = LandedCostStrategy.ByValue;
         ExtraCostRevision++;
+        SupplierDropdownOpen = false;
+        SupplierSearch = "";
+        SupplierHighlightIndex = -1;
+        FocusSupplierSearch = false;
     }
 
     [Parameter, EditorRequired]
@@ -105,13 +109,36 @@ public partial class ReceivingEditor
     private bool ExtraCostAmountValid = true;
     private LandedCostStrategy ExtraCostStrategy = LandedCostStrategy.ByValue;
     private int ExtraCostRevision;
+    private bool SupplierDropdownOpen;
+    private string SupplierSearch = "";
+    private int SupplierHighlightIndex = -1;
+    private ElementReference SupplierSearchInput;
+    private bool FocusSupplierSearch;
     private CancellationTokenSource? SearchCancellation;
     private ElementReference DialogElement;
     private ElementReference DialogCloseButton;
     private ElementReference DialogSubmitButton;
     private bool FocusDialog;
 
+    private bool FormDisabled => !RendererInfo.IsInteractive || !DraftReady || Busy || Completed is not null;
+
     private SupplierOption? SelectedSupplier => Options.Suppliers.FirstOrDefault(supplier => supplier.Id == SupplierId);
+
+    private IReadOnlyList<SupplierOption> FilteredSuppliers
+    {
+        get
+        {
+            var term = SupplierSearch.Trim();
+            IEnumerable<SupplierOption> matches = Options.Suppliers;
+            if (!string.IsNullOrEmpty(term))
+            {
+                matches = matches.Where(supplier =>
+                    supplier.Name.Contains(term, StringComparison.OrdinalIgnoreCase)
+                    || supplier.Id.ToString().Equals(term, StringComparison.OrdinalIgnoreCase));
+            }
+            return matches.Take(50).ToArray();
+        }
+    }
 
     private decimal Total => Lines.Sum(line => line.Total);
 
@@ -285,6 +312,7 @@ public partial class ReceivingEditor
 
     private void OpenDialog(string name)
     {
+        CloseSupplierDropdown();
         Dialog = name;
         DialogError = null;
         FocusDialog = true;
@@ -300,13 +328,98 @@ public partial class ReceivingEditor
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (!FocusDialog || Dialog is null)
+        if (FocusDialog && Dialog is not null)
+        {
+            FocusDialog = false;
+            await FocusDialogFirstAsync();
+            return;
+        }
+
+        if (FocusSupplierSearch)
+        {
+            FocusSupplierSearch = false;
+            try { await SupplierSearchInput.FocusAsync(preventScroll: true); } catch { }
+        }
+    }
+
+    private void OpenSupplierDropdown(bool focus = true)
+    {
+        if (SupplierDropdownOpen && !focus)
         {
             return;
         }
 
-        FocusDialog = false;
-        await FocusDialogFirstAsync();
+        SupplierDropdownOpen = true;
+        SupplierHighlightIndex = FilteredSuppliers.Count > 0 ? 0 : -1;
+        FocusSupplierSearch = focus;
+    }
+
+    private void CloseSupplierDropdown()
+    {
+        SupplierDropdownOpen = false;
+        SupplierSearch = "";
+        SupplierHighlightIndex = -1;
+        FocusSupplierSearch = false;
+    }
+
+    private void SelectSupplier(SupplierOption supplier)
+    {
+        SupplierId = supplier.Id;
+        CloseSupplierDropdown();
+    }
+
+    private void ClearSupplier()
+    {
+        SupplierId = 0;
+        SupplierSearch = "";
+        SupplierDropdownOpen = true;
+        SupplierHighlightIndex = FilteredSuppliers.Count > 0 ? 0 : -1;
+        FocusSupplierSearch = true;
+    }
+
+    private void OnSupplierSearchChanged()
+    {
+        SupplierDropdownOpen = true;
+        SupplierHighlightIndex = FilteredSuppliers.Count > 0 ? 0 : -1;
+    }
+
+    private async Task OnSupplierSearchKeyDownAsync(KeyboardEventArgs args)
+    {
+        var matches = FilteredSuppliers;
+        if (args.Key == "ArrowDown")
+        {
+            if (!SupplierDropdownOpen)
+            {
+                OpenSupplierDropdown(focus: false);
+            }
+            else if (matches.Count > 0)
+            {
+                SupplierHighlightIndex = Math.Min(SupplierHighlightIndex + 1, matches.Count - 1);
+                try { await JS.InvokeVoidAsync("scrollSelectedIntoView", $"#supplier-search-option-{SupplierHighlightIndex}"); } catch { }
+            }
+            return;
+        }
+
+        if (args.Key == "ArrowUp")
+        {
+            if (matches.Count > 0)
+            {
+                SupplierHighlightIndex = Math.Max(SupplierHighlightIndex - 1, 0);
+                try { await JS.InvokeVoidAsync("scrollSelectedIntoView", $"#supplier-search-option-{SupplierHighlightIndex}"); } catch { }
+            }
+            return;
+        }
+
+        if (args.Key == "Escape" || args.Key == "Tab")
+        {
+            CloseSupplierDropdown();
+            return;
+        }
+
+        if (args.Key == "Enter" && SupplierDropdownOpen && SupplierHighlightIndex >= 0 && SupplierHighlightIndex < matches.Count)
+        {
+            SelectSupplier(matches[SupplierHighlightIndex]);
+        }
     }
 
     private Task FocusDialogFirstAsync()
@@ -445,6 +558,7 @@ public partial class ReceivingEditor
     private void NewReceipt()
     {
         SupplierId = 0;
+        CloseSupplierDropdown();
         ReturnMode = false;
         SearchCancellation?.Cancel();
         Searching = false;
