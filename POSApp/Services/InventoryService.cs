@@ -1089,7 +1089,6 @@ public sealed class InventoryService(IServiceScopeFactory scopes, IConfiguration
             var id = await RequireActor(db, actor, true, ct);
             await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
             var date = await AccountingCalendar.SelectedAsync(db, id, configuration, ct);
-            await AccountingCalendar.EnsureOpenAsync(db, date, ct);
             var now = AccountingCalendar.At(date, configuration);
             var supplier = new Supplier
             {

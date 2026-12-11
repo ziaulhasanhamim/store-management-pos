@@ -111,7 +111,6 @@ public sealed class SalesService(IServiceScopeFactory scopes, IConfiguration? co
             }
             await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
             var date = await AccountingCalendar.SelectedAsync(db, actorId, configuration, ct);
-            await AccountingCalendar.EnsureOpenAsync(db, date, ct);
             var at = AccountingCalendar.At(date, configuration);
             var balance = new CustomerBalance
             {

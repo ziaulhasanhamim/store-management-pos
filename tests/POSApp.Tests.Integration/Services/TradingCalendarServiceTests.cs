@@ -280,4 +280,56 @@ public class TradingCalendarServiceTests : PosIntegrationTestBase
             await calendar.RemoveNonTradingDayAsync(AdminUser, closedDay.Id);
         }
     }
+
+    [Test]
+    public async Task AddCustomerAndSupplier_WhenTodayIsClosed_Succeeds()
+    {
+        await using var scope = CreateScope();
+        var calendar = scope.ServiceProvider.GetRequiredService<TradingCalendarService>();
+        var sales = scope.ServiceProvider.GetRequiredService<SalesService>();
+        var inventory = scope.ServiceProvider.GetRequiredService<InventoryService>();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+
+        var today = AccountingCalendar.Today(null);
+        var closedDay = await calendar.MarkNonTradingDayAsync(AdminUser, new MarkNonTradingDayInput
+        {
+            Date = today,
+            Reason = "Weekly Holiday"
+        });
+
+        try
+        {
+            var customerId = await sales.AddCustomerAsync(
+                AdminUser,
+                new CustomerInput("Closed Day Customer", "01799000001", 0m));
+            var customerWithDueId = await sales.AddCustomerAsync(
+                AdminUser,
+                new CustomerInput("Closed Day Customer Due", "01799000002", 150m));
+            var supplierId = await inventory.AddSupplierAsync(
+                AdminUser,
+                "Closed Day Supplier",
+                "01799000003",
+                200m);
+
+            await Assert.That(customerId).IsGreaterThan(0);
+            await Assert.That(customerWithDueId).IsGreaterThan(0);
+            await Assert.That(supplierId).IsGreaterThan(0);
+
+            var customerDue = await db.CustomerBalances.AsNoTracking()
+                .SingleAsync(b => b.CustomerId == customerWithDueId);
+            var supplierDue = await db.SupplierBalances.AsNoTracking()
+                .SingleAsync(b => b.SupplierId == supplierId);
+            await Assert.That(customerDue.CurrentBalance).IsEqualTo(150m);
+            await Assert.That(supplierDue.CurrentBalance).IsEqualTo(200m);
+
+            // Trading operations remain blocked on closed days.
+            var ex = await Assert.ThrowsAsync<ValidationException>(() =>
+                AccountingCalendar.EnsureOpenAsync(db, today, CancellationToken.None));
+            await Assert.That(ex!.Message).Contains("marked as a closed (non-trading) day");
+        }
+        finally
+        {
+            await calendar.RemoveNonTradingDayAsync(AdminUser, closedDay.Id);
+        }
+    }
 }
