@@ -214,15 +214,7 @@
                                                               ValidityChanged="valid => line.CostValid = valid"
                                                               aria-label="@($"Unit cost for {line.Product.Name}")" />
                                             </td>
-                                            <td class="text-right whitespace-nowrap">
-                                                @Money(line.Total)
-                                                @if (line.TotalAdjustment != 0m)
-                                                {
-                                                    <span class="mt-0.5 block text-[11px] font-medium text-blue-700" title="Exact rounding adjustment applied to this line total">
-                                                        (@(line.TotalAdjustment > 0 ? "+" : "")@line.TotalAdjustment.ToString("0.00") adj.)
-                                                    </span>
-                                                }
-                                            </td>
+                                            <td class="text-right whitespace-nowrap">@Money(line.Total)</td>
                                             <td>
                                                 <button type="button" class="icon-button" @onclick="() => Lines.Remove(line)"
                                                         aria-label="@($"Remove {line.Product.Name}")">
@@ -594,7 +586,6 @@
                                 <th class="text-right">Qty</th>
                                 <th class="text-right">Current</th>
                                 <th class="text-right">New cost</th>
-                                <th class="text-right">Line total</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -602,19 +593,11 @@
                             {
                                 if (previewLookup.TryGetValue(l.Key, out var alloc))
                                 {
-                                    var adjDiff = decimal.Round(alloc.AdjustedLineTotal - decimal.Round(l.Quantity * alloc.AdjustedUnitCost, 2, MidpointRounding.AwayFromZero), 2, MidpointRounding.AwayFromZero);
                                     <tr>
                                         <td class="font-medium text-slate-900">@l.Product.Name</td>
                                         <td class="text-right tabular-nums">@l.Quantity.ToString("0.###")</td>
                                         <td class="text-right tabular-nums">@Money(l.Cost)</td>
                                         <td class="text-right font-semibold tabular-nums text-blue-700">@Money(alloc.AdjustedUnitCost)</td>
-                                        <td class="text-right tabular-nums">
-                                            @Money(alloc.AdjustedLineTotal)
-                                            @if (adjDiff != 0m)
-                                            {
-                                                <span class="ml-1 rounded bg-blue-50 px-1 py-0.5 text-[10px] font-semibold text-blue-700">@(adjDiff > 0 ? "+" : "")@adjDiff.ToString("0.00")</span>
-                                            }
-                                        </td>
                                     </tr>
                                 }
                             }

@@ -295,7 +295,6 @@ public class InventoryServiceTests : PosIntegrationTestBase
         var config = scope.ServiceProvider.GetRequiredService<IConfiguration>();
         var today = AccountingCalendar.Today(config);
 
-        // Seed 7 low-stock products so total StockAlertsCount > 6
         for (var i = 1; i <= 7; i++)
         {
             await inventory.SaveProductAsync(InventoryUser, null, new ProductInput
@@ -310,7 +309,6 @@ public class InventoryServiceTests : PosIntegrationTestBase
             });
         }
 
-        // Seed one yesterday sale (must NOT show under Today's Sales) and two today sales
         var yesterdaySale = new Sale
         {
             ReceiptNumber = "SAL-YESTERDAY",
@@ -338,7 +336,6 @@ public class InventoryServiceTests : PosIntegrationTestBase
             db.Sales.Add(sale);
         }
 
-        // Seed recent delivery first, then an older backdated delivery (should sort by ReceivedAt desc, not Id desc)
         for (var i = 1; i <= 6; i++)
         {
             db.Purchases.Add(new Purchase
@@ -396,7 +393,6 @@ public class InventoryServiceTests : PosIntegrationTestBase
             Description = "Protective covers"
         });
 
-        // Update name and description on firstId
         var savedId = await inventory.SaveCategoryAsync(InventoryUser, new CategoryInput
         {
             Id = firstId,
@@ -405,7 +401,6 @@ public class InventoryServiceTests : PosIntegrationTestBase
         });
         await savedId.Should().BeEqualTo(firstId);
 
-        // Allow updating description while keeping the same name
         await inventory.SaveCategoryAsync(InventoryUser, new CategoryInput
         {
             Id = firstId,
@@ -418,7 +413,6 @@ public class InventoryServiceTests : PosIntegrationTestBase
         await updated.Name.Should().BeEqualTo("Smart Audio & Hi-Fi");
         await updated.Description.Should().BeEqualTo("Updated audio description");
 
-        // Renaming to another existing category's name must fail
         await Assert.ThrowsAsync<System.ComponentModel.DataAnnotations.ValidationException>(() =>
             inventory.SaveCategoryAsync(InventoryUser, new CategoryInput
             {
@@ -451,49 +445,7 @@ public class InventoryServiceTests : PosIntegrationTestBase
         var saved = await db.Products.AsNoTracking().SingleAsync(p => p.Id == productId);
         await saved.ReorderLevel.Should().BeEqualTo(0);
 
-        // Seeded default product from migrations also should not remain at old default 5
         var defaultProduct = await db.Products.AsNoTracking().SingleAsync(p => p.Id == 1);
         await defaultProduct.ReorderLevel.Should().BeEqualTo(0);
-    }
-
-    [Test]
-    public async Task ReceiveAsync_WithExplicitLineTotalAdjustment_PersistsExactTotalAndWeightedCost()
-    {
-        await using var scope = CreateScope();
-        var inventory = scope.ServiceProvider.GetRequiredService<InventoryService>();
-        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-
-        var productId = await inventory.SaveProductAsync(InventoryUser, null, new ProductInput
-        {
-            Name = "Weighted Adjustment Item",
-            Unit = "piece",
-            CostPrice = 100m,
-            SellingPrice = 150m,
-            SupplierId = 1,
-            CategoryId = 1
-        });
-
-        var command = new ReceiveCommand(
-            RequestId: Guid.NewGuid(),
-            SupplierId: 1,
-            LocationId: 1,
-            Lines: [new ReceiveLine(productId, Quantity: 10m, UnitCost: 100.33m, LineTotal: 1003.33m)],
-            Payment: 0m,
-            Method: PaymentMethod.Cash,
-            Invoice: "INV-ADJ-03",
-            Notes: "Includes 0.03 leftover extra cost");
-
-        var result = await inventory.ReceiveAsync(InventoryUser, command);
-        await result.Total.Should().BeEqualTo(1003.33m);
-
-        var purchase = await db.Purchases.AsNoTracking()
-            .Include(p => p.Items)
-            .SingleAsync(p => p.Id == result.Id);
-        await purchase.TotalAmount.Should().BeEqualTo(1003.33m);
-        await purchase.Items.Single().UnitCost.Should().BeEqualTo(100.33m);
-        await purchase.Items.Single().TotalAmount.Should().BeEqualTo(1003.33m);
-
-        var product = await db.Products.AsNoTracking().SingleAsync(p => p.Id == productId);
-        await product.CostPrice.Should().BeEqualTo(100.33m);
     }
 }

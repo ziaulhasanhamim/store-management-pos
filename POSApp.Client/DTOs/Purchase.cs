@@ -11,7 +11,7 @@ public sealed record ReceivingOptions(
     public bool CanBackdate { get; init; }
 }
 
-public sealed record ReceiveLine(int ProductId, decimal Quantity, decimal UnitCost, decimal? LineTotal = null);
+public sealed record ReceiveLine(int ProductId, decimal Quantity, decimal UnitCost);
 
 public sealed record ReceiveCommand(
     Guid RequestId,

@@ -124,25 +124,24 @@ public class LandedCostAllocatorTests
         await fracResult.EffectiveAppliedTotal.Should().BeEqualTo(1.07m);
         await fracResult.RoundingDifference.Should().BeEqualTo(0m);
 
-        // Single line Qty = 3 with 1.00 extra cost leaves +0.01 at 2 decimals; absorbs onto line total so total matches exact 1.00
+        // Single line Qty = 3 with 2-decimal unit cost can only move in multiples of 0.03 -> picks closest (0.99m, diff -0.01m)
         LandedCostLineInput[] singleLine = [new(a, 3m, 100m)];
-        var exactSingle = LandedCostAllocator.Allocate(singleLine, 1.00m, LandedCostStrategy.ByValue);
-        await exactSingle.EffectiveAppliedTotal.Should().BeEqualTo(1.00m);
-        await exactSingle.AllocatedTotal.Should().BeEqualTo(1.00m);
-        await exactSingle.RoundingDifference.Should().BeEqualTo(0m);
-        await exactSingle.Lines[0].AdjustedUnitCost.Should().BeEqualTo(100.33m);
-        await exactSingle.Lines[0].AdjustedLineTotal.Should().BeEqualTo(301.00m);
+        var closest = LandedCostAllocator.Allocate(singleLine, 1.00m, LandedCostStrategy.ByValue);
+        await closest.EffectiveAppliedTotal.Should().BeEqualTo(0.99m);
+        await closest.RoundingDifference.Should().BeEqualTo(-0.01m);
+        await closest.Lines[0].AdjustedUnitCost.Should().BeEqualTo(100.33m);
+        await closest.Lines[0].AdjustedLineTotal.Should().BeEqualTo(decimal.Round(3m * closest.Lines[0].AdjustedUnitCost, 2, MidpointRounding.AwayFromZero));
 
-        // Two Qty = 10 lines with 10.03 extra cost leave 0.03 at 2 decimals; adds 0.03 to one line total with 0 rounding difference
+        // Indivisible 2-decimal case (all Qty = 10 with 10.03 extra cost) never overrides LineTotal; leaves minimal rounding difference (-0.03)
         LandedCostLineInput[] tenEachLines =
         [
             new(a, 10m, 100m),
             new(b, 10m, 200m)
         ];
-        var exact03 = LandedCostAllocator.Allocate(tenEachLines, 10.03m, LandedCostStrategy.ByValue);
-        await exact03.EffectiveAppliedTotal.Should().BeEqualTo(10.03m);
-        await exact03.AllocatedTotal.Should().BeEqualTo(10.03m);
-        await exact03.RoundingDifference.Should().BeEqualTo(0m);
-        await exact03.Lines.Sum(l => l.AdjustedLineTotal).Should().BeEqualTo(3010.03m);
+        var tenResult = LandedCostAllocator.Allocate(tenEachLines, 10.03m, LandedCostStrategy.ByValue);
+        await tenResult.EffectiveAppliedTotal.Should().BeEqualTo(10.00m);
+        await tenResult.RoundingDifference.Should().BeEqualTo(-0.03m);
+        await tenResult.Lines[0].AdjustedLineTotal.Should().BeEqualTo(decimal.Round(10m * tenResult.Lines[0].AdjustedUnitCost, 2, MidpointRounding.AwayFromZero));
+        await tenResult.Lines[1].AdjustedLineTotal.Should().BeEqualTo(decimal.Round(10m * tenResult.Lines[1].AdjustedUnitCost, 2, MidpointRounding.AwayFromZero));
     }
 }

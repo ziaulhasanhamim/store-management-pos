@@ -13,7 +13,7 @@ public partial class ReceivingEditor
     private LocalDraft<ReceivingEditorState>? Recovery;
     private ReceivingEditorState DraftState => new(RequestId, SupplierId, LocationId, Options.WorkingDate,
         Invoice, AllowDuplicateInvoice, Notes, Payments.ToArray(), Lines.Select(line => new ReceivingEditorLine(
-            line.Product, line.Quantity, line.Cost, line.QuantityValid, line.CostValid, line.TotalAdjustment)).ToArray());
+            line.Product, line.Quantity, line.Cost, line.QuantityValid, line.CostValid)).ToArray());
 
     private void RestoreDraft(ReceivingEditorState draft)
     {
@@ -39,8 +39,7 @@ public partial class ReceivingEditor
             Quantity = line.Quantity,
             Cost = line.Cost,
             QuantityValid = line.QuantityValid,
-            CostValid = line.CostValid,
-            TotalAdjustment = line.TotalAdjustment
+            CostValid = line.CostValid
         }).ToList();
         ShowExtraCostModal = false;
         ExtraCostAmount = 0m;
@@ -523,11 +522,7 @@ public partial class ReceivingEditor
                 transactionTime = UserTime.ToUtcFromLocal(CustomTransactionTime.Value);
             }
 
-            var lines = Lines.Select(line => new ReceiveLine(
-                line.Product.Id,
-                line.Quantity,
-                line.Cost,
-                line.TotalAdjustment != 0m ? line.Total : null)).ToArray();
+            var lines = Lines.Select(line => new ReceiveLine(line.Product.Id, line.Quantity, line.Cost)).ToArray();
             var command = new ReceiveCommand(RequestId, SupplierId, LocationId, lines, 0, PaymentMethod.Cash, Invoice, Notes)
             {
                 AllowDuplicateInvoice = AllowDuplicateInvoice,
@@ -635,10 +630,7 @@ public partial class ReceivingEditor
         {
             if (line.Quantity > 0 && lookup.TryGetValue(line.Key, out var alloc))
             {
-                var priorAdjustment = line.TotalAdjustment;
                 line.Cost = alloc.AdjustedUnitCost;
-                var computed = decimal.Round(line.Quantity * alloc.AdjustedUnitCost, 2, MidpointRounding.AwayFromZero);
-                line.TotalAdjustment = decimal.Round(alloc.AdjustedLineTotal - computed + priorAdjustment, 2, MidpointRounding.AwayFromZero);
             }
         }
 
@@ -676,45 +668,18 @@ public partial class ReceivingEditor
 
     private sealed class CartLine
     {
-        private decimal _quantity;
-        private decimal _cost;
-
         public Guid Key { get; } = Guid.NewGuid();
         public required ItemRow Product { get; init; }
-        public decimal Quantity
-        {
-            get => _quantity;
-            set
-            {
-                if (_quantity != value)
-                {
-                    _quantity = value;
-                    TotalAdjustment = 0m;
-                }
-            }
-        }
-        public decimal Cost
-        {
-            get => _cost;
-            set
-            {
-                if (_cost != value)
-                {
-                    _cost = value;
-                    TotalAdjustment = 0m;
-                }
-            }
-        }
-        public decimal TotalAdjustment { get; set; }
+        public decimal Quantity { get; set; }
+        public decimal Cost { get; set; }
         public bool QuantityValid { get; set; } = true;
         public bool CostValid { get; set; } = true;
 
         public bool IsValid => QuantityValid && CostValid && Quantity != 0 && Quantity >= -999999999999999.999m && Quantity <= 999999999999999.999m
             && (Product.AllowFractionUnit || decimal.Truncate(Quantity) == Quantity)
             && decimal.Round(Quantity, 3) == Quantity && Cost >= 0 && Cost <= 9999999999999999.99m
-            && decimal.Round(Cost, 2) == Cost && (Cost == 0 || Math.Abs(Quantity) <= 9999999999999999.99m / Cost)
-            && TotalAdjustment >= -decimal.Round(Math.Max(0m, Quantity * Cost), 2, MidpointRounding.AwayFromZero);
+            && decimal.Round(Cost, 2) == Cost && (Cost == 0 || Math.Abs(Quantity) <= 9999999999999999.99m / Cost);
 
-        public decimal Total => IsValid ? decimal.Round(Quantity * Cost, 2, MidpointRounding.AwayFromZero) + TotalAdjustment : 0;
+        public decimal Total => IsValid ? decimal.Round(Quantity * Cost, 2, MidpointRounding.AwayFromZero) : 0;
     }
 }

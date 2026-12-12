@@ -9,7 +9,7 @@ public sealed record EditorDraftInput(long Revision, string Payload, Guid SaveId
 public sealed record ReceivingEditorState(Guid RequestId, int SupplierId, int LocationId,
     DateOnly? WorkingDate, string? Invoice, bool AllowDuplicateInvoice, string? Notes, PaymentInput[] Payments,
     ReceivingEditorLine[] Lines);
-public sealed record ReceivingEditorLine(ItemRow Product, decimal Quantity, decimal Cost, bool QuantityValid, bool CostValid, decimal TotalAdjustment = 0m);
+public sealed record ReceivingEditorLine(ItemRow Product, decimal Quantity, decimal Cost, bool QuantityValid, bool CostValid);
 public sealed record SalesEditorState(Guid RequestId, long Revision, int LocationId, int? CustomerId,
     DateOnly? WorkingDate, decimal Discount, bool DiscountValid, string? Notes,
     PaymentInput[] Payments, SalesEditorLine[] Lines)

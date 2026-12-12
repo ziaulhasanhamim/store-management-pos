@@ -168,64 +168,15 @@ public static class LandedCostAllocator
         }
 
         var allocationsByOriginalIndex = new LandedCostLineAllocation[lines.Count];
-        var adjustedLineCents = new long[positiveCount];
-        long adjustedPositiveCentsSum = 0;
-        long basePositiveCentsSum = 0;
+        decimal allocatedTotal = 0m;
+        decimal basePositiveTotal = 0m;
+        decimal adjustedPositiveTotal = 0m;
 
         var posLookup = new Dictionary<int, int>(positiveCount);
         for (var k = 0; k < positiveCount; k++)
         {
             posLookup[positiveIndices[k]] = k;
         }
-
-        for (var k = 0; k < positiveCount; k++)
-        {
-            var qty = quantities[k];
-            var adjUnit = canReconcileInCents
-                ? adjustedUnitCents[k] / 100m
-                : decimal.Round(decimal.Round(Math.Max(0m, lines[positiveIndices[k]].BaseUnitCost), 2, MidpointRounding.AwayFromZero)
-                    + (qty > 0m ? (allocatedCents[k] / 100m) / qty : 0m), 2, MidpointRounding.AwayFromZero);
-
-            if (canReconcileInCents)
-            {
-                adjustedLineCents[k] = LineTotalCents(qty, adjustedUnitCents[k]);
-                adjustedPositiveCentsSum += adjustedLineCents[k];
-                basePositiveCentsSum += baseLineCents[k];
-            }
-        }
-
-        // If 2-decimal UnitCost math still leaves a leftover cent drift (e.g. 0.03), absorb it onto one item's line total
-        if (canReconcileInCents && totalCents > 0)
-        {
-            var residualCents = totalCents - (adjustedPositiveCentsSum - basePositiveCentsSum);
-            if (residualCents != 0)
-            {
-                var targetK = -1;
-                for (var k = 0; k < positiveCount; k++)
-                {
-                    if (adjustedLineCents[k] + residualCents < 0)
-                    {
-                        continue;
-                    }
-
-                    if (targetK < 0 ||
-                        allocatedCents[k] > allocatedCents[targetK] ||
-                        (allocatedCents[k] == allocatedCents[targetK] && adjustedLineCents[k] > adjustedLineCents[targetK]))
-                    {
-                        targetK = k;
-                    }
-                }
-
-                if (targetK >= 0)
-                {
-                    adjustedLineCents[targetK] += residualCents;
-                }
-            }
-        }
-
-        decimal allocatedTotal = 0m;
-        decimal basePositiveTotal = 0m;
-        decimal adjustedPositiveTotal = 0m;
 
         for (var i = 0; i < lines.Count; i++)
         {
@@ -247,9 +198,7 @@ public static class LandedCostAllocator
             var adjustedUnit = canReconcileInCents
                 ? adjustedUnitCents[k] / 100m
                 : decimal.Round(baseUnit + (line.Quantity > 0m ? (allocatedCents[k] / 100m) / line.Quantity : 0m), 2, MidpointRounding.AwayFromZero);
-            var adjustedLineTotal = canReconcileInCents
-                ? adjustedLineCents[k] / 100m
-                : decimal.Round(line.Quantity * adjustedUnit, 2, MidpointRounding.AwayFromZero);
+            var adjustedLineTotal = decimal.Round(line.Quantity * adjustedUnit, 2, MidpointRounding.AwayFromZero);
             var actualExtraTotal = decimal.Round(adjustedLineTotal - baseLineTotal, 2, MidpointRounding.AwayFromZero);
 
             allocatedTotal += actualExtraTotal;

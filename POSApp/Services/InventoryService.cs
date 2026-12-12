@@ -1493,16 +1493,8 @@ public sealed class InventoryService(IServiceScopeFactory scopes, IConfiguration
                 {
                     throw new ValidationException("An item total exceeds the supported limit.");
                 }
-                if (line.LineTotal is decimal explicitTotal)
-                {
-                    Money(explicitTotal, "Line total", allowNegative: line.Quantity < 0);
-                    if (line.Quantity < 0 && explicitTotal > 0)
-                    {
-                        throw new ValidationException("Return line total cannot be positive.");
-                    }
-                }
             }
-            var total = command.Lines.Sum(EffectiveLineTotal);
+            var total = command.Lines.Sum(l => decimal.Round(l.Quantity * l.UnitCost, 2, MidpointRounding.AwayFromZero));
             Money(total, "Total", allowNegative: true);
             var paymentPlan = PaymentAllocation.Allocate(total, command.Payments, command.Payment, command.Method, allowChange: false);
             var paidAmount = paymentPlan.Sum(payment => payment.Amount);
@@ -1624,24 +1616,20 @@ public sealed class InventoryService(IServiceScopeFactory scopes, IConfiguration
                 {
                     throw new ValidationException("Stock quantity exceeds the supported limit.");
                 }
-                var lineTotal = EffectiveLineTotal(line);
                 if (line.Quantity > 0)
                 {
                     var oldCost = product.CostPrice;
-                    product.CostPrice = POSApp.Services.Calculations.InventoryValuationCalculator.CalculateMovingAverageCost(oldQuantity, product.CostPrice, line.Quantity, line.UnitCost, line.LineTotal);
+                    product.CostPrice = POSApp.Services.Calculations.InventoryValuationCalculator.CalculateMovingAverageCost(oldQuantity, product.CostPrice, line.Quantity, line.UnitCost);
 
                     if (product.CostPrice != oldCost)
                     {
                         var invoiceInfo = string.IsNullOrWhiteSpace(command.Invoice) ? "" : $" (Invoice: {command.Invoice.Trim()})";
-                        var totalNote = line.LineTotal.HasValue && line.LineTotal.Value != decimal.Round(line.Quantity * line.UnitCost, 2, MidpointRounding.AwayFromZero)
-                            ? $" (total {lineTotal:N2})"
-                            : "";
                         var history = new ProductCostHistory
                         {
                             ProductId = product.Id,
                             OldCostPrice = oldCost,
                             NewCostPrice = product.CostPrice,
-                            Reason = $"Received {line.Quantity:0.###} {product.Unit} @ {line.UnitCost:N2}{totalNote}{invoiceInfo}",
+                            Reason = $"Received {line.Quantity:0.###} {product.Unit} @ {line.UnitCost:N2}{invoiceInfo}",
                             ReferenceType = "Purchase",
                             ReferenceId = 0,
                             CreatedByUserId = actorId,
@@ -1682,7 +1670,7 @@ public sealed class InventoryService(IServiceScopeFactory scopes, IConfiguration
                     Unit = product.Unit,
                     Quantity = line.Quantity,
                     UnitCost = line.UnitCost,
-                    TotalAmount = lineTotal
+                    TotalAmount = decimal.Round(line.Quantity * line.UnitCost, 2, MidpointRounding.AwayFromZero)
                 };
 
                 purchase.Items.Add(item);
@@ -1782,9 +1770,6 @@ public sealed class InventoryService(IServiceScopeFactory scopes, IConfiguration
             return new(purchase.Id, number, total, paidAmount, balance.CurrentBalance);
         }, ct);
     }
-    private static decimal EffectiveLineTotal(ReceiveLine line) =>
-        line.LineTotal ?? decimal.Round(line.Quantity * line.UnitCost, 2, MidpointRounding.AwayFromZero);
-
     private static void Money(decimal value, string label, bool allowNegative = false)
     {
         if ((!allowNegative && value < 0) || Math.Abs(value) > 9999999999999999.99m || decimal.Round(value, 2) != value)
