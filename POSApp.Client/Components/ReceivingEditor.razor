@@ -604,10 +604,16 @@
                         </tbody>
                     </table>
                 </div>
-                @if (preview.RoundingDifference != 0m)
+                @if (preview.RoundingDifference == 0m)
+                {
+                    <p class="text-xs text-emerald-700 tabular-nums">
+                        Total extra applied: @Money(preview.EffectiveAppliedTotal) (exact match)
+                    </p>
+                }
+                else
                 {
                     <p class="text-xs text-amber-700 tabular-nums">
-                        Effective total added: @Money(preview.EffectiveAppliedTotal) (rounding difference: @(preview.RoundingDifference > 0 ? "+" : "")@Money(preview.RoundingDifference))
+                        Effective total added: @Money(preview.EffectiveAppliedTotal) (closest 2-decimal unit cost match; difference: @(preview.RoundingDifference > 0 ? "+" : "")@Money(preview.RoundingDifference))
                     </p>
                 }
             }

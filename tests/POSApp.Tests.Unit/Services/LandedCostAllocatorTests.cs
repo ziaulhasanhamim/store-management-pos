@@ -67,4 +67,68 @@ public class LandedCostAllocatorTests
         await zeroCostResult.Lines[0].ExtraTotal.Should().BeEqualTo(20m);
         await zeroCostResult.Lines[1].ExtraTotal.Should().BeEqualTo(30m);
     }
+
+    [Test]
+    public async Task Allocate_WhenPerUnitRoundingLeavesDrift_AdjustsLinesToMatchExactExtraCost()
+    {
+        var a = Guid.NewGuid();
+        var b = Guid.NewGuid();
+
+        // Case 1: symmetric quantities whose initial per-unit rounding overshoots by 0.20 (100.02 * 20 * 2 -> +0.80 vs 0.60)
+        LandedCostLineInput[] qty20Lines =
+        [
+            new(a, 20m, 100m),
+            new(b, 20m, 100m)
+        ];
+        var exact20 = LandedCostAllocator.Allocate(qty20Lines, 0.60m, LandedCostStrategy.ByQuantity);
+        await exact20.EffectiveAppliedTotal.Should().BeEqualTo(0.60m);
+        await exact20.AllocatedTotal.Should().BeEqualTo(0.60m);
+        await exact20.RoundingDifference.Should().BeEqualTo(0m);
+        await exact20.Lines.All(l => l.AdjustedUnitCost >= 100m).Should().BeEqualTo(true);
+
+        // Case 2: coprime quantities requiring increasing one line and decreasing another (+0.05 - 0.03 = +0.02)
+        LandedCostLineInput[] coprimeLines =
+        [
+            new(a, 3m, 100m),
+            new(b, 5m, 100m)
+        ];
+        var exactCoprime = LandedCostAllocator.Allocate(coprimeLines, 0.02m, LandedCostStrategy.EqualPerLine);
+        await exactCoprime.EffectiveAppliedTotal.Should().BeEqualTo(0.02m);
+        await exactCoprime.RoundingDifference.Should().BeEqualTo(0m);
+
+        // Case 3: multi-line batch (Qty 25 and Qty 15, ExtraCost 1.40) stays above base cost and matches 0.00 difference
+        LandedCostLineInput[] mixedQtyLines =
+        [
+            new(a, 25m, 100m),
+            new(b, 15m, 100m)
+        ];
+        var exactMixed = LandedCostAllocator.Allocate(mixedQtyLines, 1.40m, LandedCostStrategy.ByQuantity);
+        await exactMixed.EffectiveAppliedTotal.Should().BeEqualTo(1.40m);
+        await exactMixed.RoundingDifference.Should().BeEqualTo(0m);
+        await exactMixed.Lines.All(l => l.AdjustedUnitCost >= 100m).Should().BeEqualTo(true);
+    }
+
+    [Test]
+    public async Task Allocate_FractionalQuantitiesAndSingleImpossibleLine_MinimizesRoundingError()
+    {
+        var a = Guid.NewGuid();
+        var b = Guid.NewGuid();
+
+        // Fractional weights (gcd = 0.01 possible): reconciles to exact total
+        LandedCostLineInput[] fractional =
+        [
+            new(a, 2.5m, 100m),
+            new(b, 1.5m, 80m)
+        ];
+        var fracResult = LandedCostAllocator.Allocate(fractional, 1.07m, LandedCostStrategy.ByValue);
+        await fracResult.EffectiveAppliedTotal.Should().BeEqualTo(1.07m);
+        await fracResult.RoundingDifference.Should().BeEqualTo(0m);
+
+        // Single line Qty = 3 with 2-decimal unit cost can only move in multiples of 0.03 -> picks closest (0.99m, diff -0.01m)
+        LandedCostLineInput[] singleLine = [new(a, 3m, 100m)];
+        var closest = LandedCostAllocator.Allocate(singleLine, 1.00m, LandedCostStrategy.ByValue);
+        await closest.EffectiveAppliedTotal.Should().BeEqualTo(0.99m);
+        await closest.RoundingDifference.Should().BeEqualTo(-0.01m);
+        await closest.Lines[0].AdjustedUnitCost.Should().BeEqualTo(100.33m);
+    }
 }
