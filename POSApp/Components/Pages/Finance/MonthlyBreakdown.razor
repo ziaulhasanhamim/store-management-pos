@@ -476,14 +476,14 @@
     {
         <div class="mb-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <div class="rounded-xl border border-slate-200 bg-white p-4">
-                <div class="text-xs font-medium text-slate-500">@(forecast.IsCurrentMonth ? "Projected Month Sales" : "Final Month Sales")</div>
+                <div class="text-xs font-medium text-slate-500">@((forecast.IsCurrentMonth || forecast.IsFutureMonth) ? "Projected Month Sales" : "Final Month Sales")</div>
                 <div class="mt-1 text-xl font-bold text-slate-900 tabular-nums">@Money(forecast.ProjectedSales)</div>
-                <div class="mt-1 text-xs text-slate-500 tabular-nums">Band: @Money(forecast.ProjectedSalesLow) &ndash; @Money(forecast.ProjectedSalesHigh)</div>
-                @if (forecast.IsCurrentMonth)
+                <div class="mt-1 text-xs text-slate-500 tabular-nums">Estimated sales range: @Money(forecast.ProjectedSalesLow) &ndash; @Money(forecast.ProjectedSalesHigh)</div>
+                @if (forecast.IsCurrentMonth || forecast.IsFutureMonth)
                 {
                     var totalOff = forecast.ElapsedOffDays + forecast.RemainingOffDays;
                     <div class="mt-0.5 text-[11px] text-slate-500 tabular-nums">
-                        @forecast.ElapsedTradingDays open &middot; @forecast.RemainingTradingDays @(forecast.RemainingTradingDays == 1 ? "day" : "days") left@(totalOff > 0 ? $" · {totalOff} off" : "")
+                        @forecast.TotalCalendarDays calendar days &middot; @forecast.ElapsedTradingDays elapsed open &middot; @forecast.RemainingTradingDays @(forecast.RemainingTradingDays == 1 ? "day" : "days") left@(totalOff > 0 ? $" · {totalOff} off" : "")
                     </div>
                 }
                 @if (forecast.SameMonthLastYearSales is > 0m)
@@ -502,7 +502,7 @@
                 <div class="mt-1 text-xs text-slate-500 tabular-nums">
                     @if (forecast.ProjectedFixedExpenses > 0 || forecast.ProjectedVariableExpenses > 0)
                     {
-                        <span>Fixed bills: @Money(forecast.ProjectedFixedExpenses) &middot; Variable: @Money(forecast.ProjectedVariableExpenses)</span>
+                        <span>Fixed bills: @Money(forecast.ProjectedFixedExpenses) &middot; Variable: @Money(forecast.ProjectedVariableExpenses) &middot; Payroll: @Money(forecast.ProjectedPayroll)</span>
                     }
                     else
                     {
@@ -511,7 +511,7 @@
                 </div>
             </div>
             <div class="rounded-xl border border-slate-200 bg-white p-4">
-                <div class="text-xs font-medium text-slate-500">@(forecast.IsCurrentMonth ? "Projected Net Profit" : "Final Net Profit")</div>
+                <div class="text-xs font-medium text-slate-500">@((forecast.IsCurrentMonth || forecast.IsFutureMonth) ? "Projected Net Profit" : "Final Net Profit")</div>
                 <div class="mt-1 text-xl font-bold @(forecast.ProjectedNetProfit >= 0 ? "text-emerald-700" : "text-rose-700") tabular-nums">@Money(forecast.ProjectedNetProfit)</div>
                 <div class="mt-1 text-xs text-slate-500 tabular-nums">Break-even: @forecast.BreakEvenCoveragePercent.ToString("0.#")% (@Money(forecast.ProjectedNetProfitLow) &ndash; @Money(forecast.ProjectedNetProfitHigh))</div>
             </div>
@@ -558,6 +558,10 @@
                     </div>
                 </div>
                 <div class="p-4">
+                    @if (forecast.BacktestWeeklySalesError is { } error)
+                    {
+                        <p class="mb-2 text-xs text-slate-600">Sales backtest on @forecast.BacktestCalendarDays held-out calendar days. Average error per seven trading days @Money(error) · weekday baseline @Money(forecast.BacktestBaselineWeeklySalesError ?? 0m).</p>
+                    }
                     <div class="relative h-72 w-full">
                         <canvas id="monthly-forecast-chart"
                                 data-chart="line"
@@ -616,7 +620,7 @@
                                 Total operating expenses
                                 @if (forecast.IsCurrentMonth && (forecast.ProjectedFixedExpenses > 0 || forecast.ProjectedVariableExpenses > 0))
                                 {
-                                    <span class="block text-xs font-normal text-slate-500">Fixed bills: @Money(forecast.ProjectedFixedExpenses) &middot; Variable: @Money(forecast.ProjectedVariableExpenses)</span>
+                                    <span class="block text-xs font-normal text-slate-500">Fixed bills: @Money(forecast.ProjectedFixedExpenses) &middot; Variable: @Money(forecast.ProjectedVariableExpenses) &middot; Payroll: @Money(forecast.ProjectedPayroll)</span>
                                 }
                             </th>
                             <td class="text-right tabular-nums">@Money(-Data.Expenses)</td>

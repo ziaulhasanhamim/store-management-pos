@@ -1,0 +1,206 @@
+@page "/finance/report"
+@page "/finance/month-range"
+@attribute [Authorize(Policy = AppPolicies.ViewFinancialReports)]
+@inject ClosingService Closings
+@inject IConfiguration Configuration
+@using System.ComponentModel.DataAnnotations
+
+<PageTitle>Finance Report</PageTitle>
+
+<div class="page-heading no-print">
+    <h1>Finance Report</h1>
+    <div class="flex flex-wrap gap-2">
+        @if (Data is not null)
+        {
+            <a href="@($"/api/finance/report.xlsx?{RangeQuery}")" class="btn-primary" data-enhance-nav="false">Export Excel</a>
+            @if (PrintView)
+            {
+                <button type="button" class="btn-secondary" data-print>Print / PDF</button>
+                <a href="@($"/finance/report?{RangeQuery}")" class="btn-secondary">Back to report</a>
+            }
+            else
+            {
+                <a href="@($"/finance/report?{RangeQuery}&view=print")" class="btn-secondary">Print full report</a>
+            }
+        }
+    </div>
+</div>
+
+<form method="get" action="/finance/report" class="no-print panel mb-5 flex flex-wrap items-end gap-3 p-4" data-enhance>
+    <input type="hidden" name="view" value="@Tab" />
+    <label><span class="field-label">From month</span><input type="month" name="from" class="field" value="@(From ?? First.ToString("yyyy-MM"))" required /></label>
+    <label><span class="field-label">Through month</span><input type="month" name="to" class="field" value="@(To ?? Last.ToString("yyyy-MM"))" required /></label>
+    <label><span class="field-label">Stock location</span>
+        <select name="locationId" class="field">
+            <option value="">All locations</option>
+            @foreach (var location in Locations)
+            {
+                <option value="@location.Id" selected="@(location.Id == LocationId)">@location.Name</option>
+            }
+        </select>
+    </label>
+    <button type="submit" class="btn-primary">Show report</button>
+    <a href="@($"/finance/report?locationId={LocationId}")" class="btn-secondary">Current year</a>
+</form>
+
+@if (Error is not null)
+{
+    <p role="alert" class="error-panel">@Error</p>
+}
+else if (Data is { } range)
+{
+    <header class="mb-4">
+        <h2>@range.First.ToString("MMMM yyyy") – @range.Last.ToString("MMMM yyyy")</h2>
+        <p class="text-sm text-slate-600">
+            @range.LocationName
+            @if (range.First <= range.Through)
+            {
+                <span>· Recorded activity through @range.Through.ToString("dd MMM yyyy")</span>
+            }
+        </p>
+        @if (LocationId.HasValue)
+        {
+            <p class="mt-1 text-xs text-slate-600">Payroll, bank balances, receivables, payables, and loans are business-wide. Stock and drawer cash are for the selected location.</p>
+        }
+    </header>
+
+    @if (range.Details is null)
+    {
+        <div class="panel p-5">This period has no elapsed months yet.</div>
+    }
+    else
+    {
+        <dl class="mb-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+            <div class="panel p-4"><dt class="text-sm text-slate-600">Net sales</dt><dd class="text-xl font-semibold tabular-nums">@Money(range.Actual.Sales)</dd></div>
+            <div class="panel p-4"><dt class="text-sm text-slate-600">Gross profit</dt><dd class="text-xl font-semibold tabular-nums">@Money(range.Actual.GrossProfit)</dd></div>
+            <div class="panel p-4"><dt class="text-sm text-slate-600">Expenses and payroll</dt><dd class="text-xl font-semibold tabular-nums">@Money(range.Actual.Expenses + range.Actual.Payroll)</dd></div>
+            <div class="panel p-4"><dt class="text-sm text-slate-600">Net profit</dt><dd class="text-xl font-semibold tabular-nums @(range.Actual.NetProfit < 0 ? "text-rose-700" : "text-emerald-800")">@Money(range.Actual.NetProfit)</dd></div>
+        </dl>
+
+        <nav aria-label="Finance report sections" class="no-print mb-5 flex flex-wrap gap-2">
+            @foreach (var section in FinanceReportTables.VisibleSections(range))
+            {
+                <a href="@($"/finance/report?{RangeQuery}&view={section.Id}")"
+                   class="@(Tab == section.Id ? "btn-primary" : "btn-secondary")"
+                   aria-current="@(Tab == section.Id ? "page" : null)">@section.Label</a>
+            }
+        </nav>
+
+        @if (Tab == "cash")
+        {
+            <p class="mb-3 text-sm text-slate-600">Ledger activity includes transfers and reversals. Cash counts pending review are displayed separately from recorded profit adjustments.</p>
+        }
+        @if (Tab == "deliveries" || (PrintView && range.DeliveryEnabled))
+        {
+            <p class="mb-3 text-sm text-slate-600">Orders appear on the delivery or return date. Courier expenses appear when posted, which may be in a later month. These expenses are already included in the business profit and loss.</p>
+        }
+        @if (Tab == "accounts" && LocationId.HasValue)
+        {
+            <p class="mb-3 text-sm text-slate-600">Supplier payments from shared bank accounts appear in the all-locations view.</p>
+        }
+
+        var tables = PrintView
+            ? FinanceReportTables.VisibleSections(range).SelectMany(section => FinanceReportTables.For(range, section.Id))
+            : FinanceReportTables.For(range, Tab);
+        @foreach (var table in tables)
+        {
+            var rows = table.Rows.ToArray();
+            @if (table.Detail)
+            {
+                <details class="panel mb-4" open="@PrintView">
+                    <summary class="cursor-pointer px-4 py-3 font-semibold">@table.Title <span class="ml-2 text-sm font-normal text-slate-500">@rows.Length</span></summary>
+                    @RenderTable(table, rows)
+                </details>
+            }
+            else
+            {
+                <section class="panel mb-4">
+                    <div class="panel-heading"><h2>@table.Title</h2></div>
+                    @RenderTable(table, rows)
+                </section>
+            }
+        }
+    }
+}
+
+@code {
+    [CascadingParameter] private HttpContext HttpContext { get; set; } = default!;
+    [SupplyParameterFromQuery] public string? From { get; set; }
+    [SupplyParameterFromQuery] public string? To { get; set; }
+    [SupplyParameterFromQuery] public string? View { get; set; }
+    [SupplyParameterFromQuery] public int? LocationId { get; set; }
+
+    private DateOnly First;
+    private DateOnly Last;
+    private string? Error;
+    private FinancialMonthRange? Data;
+    private IReadOnlyList<StockLocationOption> Locations = [];
+    private bool PrintView => View == "print";
+    private string Tab => Data is { } range && FinanceReportTables.VisibleSections(range).Any(section => section.Id == View) ? View! : "profit";
+    private string RangeQuery => $"from={First:yyyy-MM}&to={Last:yyyy-MM}&locationId={LocationId}";
+    private string Money(decimal value) => $"{Configuration["CurrencyCode"] ?? "BDT"} {value:N2}";
+
+    private RenderFragment RenderTable(FinanceReportTable table, object?[][] rows) => @<div class="table-scroll">
+        <table class="data-table">
+            <caption class="sr-only">@table.Title</caption>
+            <thead><tr>
+                @foreach (var heading in table.Headings)
+                {
+                    <th scope="col">@heading</th>
+                }
+            </tr></thead>
+            <tbody>
+                @if (rows.Length == 0)
+                {
+                    <tr><td colspan="@table.Headings.Length" class="text-slate-600">No activity in this period.</td></tr>
+                }
+                @foreach (var cells in rows)
+                {
+                    <tr>
+                        @foreach (var cell in cells)
+                        {
+                            <td class="@(cell is decimal or int ? "text-right tabular-nums whitespace-nowrap" : null)">
+                                @switch (cell)
+                                {
+                                    case FinanceReportLink link:
+                                        <a href="@link.Url" class="text-blue-700 underline">@link.Text</a>
+                                        break;
+                                    case decimal amount:
+                                        @Money(amount)
+                                        break;
+                                    case DateOnly date:
+                                        @date.ToString("dd MMM yyyy")
+                                        break;
+                                    default:
+                                        @(cell ?? "—")
+                                        break;
+                                }
+                            </td>
+                        }
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        Error = null;
+        Data = null;
+        var today = AccountingCalendar.Today(Configuration);
+        Last = FinancialMonthRange.TryParseMonth(To, out var to) ? to : new(today.Year, 12, 1);
+        First = FinancialMonthRange.TryParseMonth(From, out var from) ? from : new(Last.Year, 1, 1);
+        Locations = await Closings.LocationsAsync(HttpContext.User, HttpContext.RequestAborted);
+        if ((From is not null && from == default) || (To is not null && to == default))
+        {
+            Error = "Enter both months in the YYYY-MM format.";
+            return;
+        }
+
+        try
+        {
+            Data = await Closings.ReadMonthRangeAsync(HttpContext.User, First, Last, LocationId, HttpContext.RequestAborted);
+        }
+        catch (ValidationException ex) { Error = ex.Message; }
+    }
+}

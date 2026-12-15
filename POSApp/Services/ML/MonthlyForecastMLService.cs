@@ -45,6 +45,7 @@ public sealed record MonthlyForecastRequest
     public required IReadOnlyList<ExpenseCategoryPaceInput> CategoryPaces { get; init; }
     public required IReadOnlyList<PriorMonthTotal> PriorMonths { get; init; }
     public decimal ScheduledSalariesTotal { get; init; }
+    public decimal? OutstandingSalaryCash { get; init; }
     public decimal ActualExpensesToDate { get; init; }
     public decimal ActualPayrollToDate { get; init; }
     public decimal ActualStockVarianceToDate { get; init; }
@@ -66,8 +67,6 @@ public sealed class DailySalesRegressionInput
     public float IsMonthEnd { get; set; }
     public float Rolling7DayAvg { get; set; }
     public float Rolling28DayAvg { get; set; }
-    public float RecencyWeightedDailyBaseline { get; set; }
-    public float SameMonthLastYearDailyAvg { get; set; }
     public float TrendIndex { get; set; }
     public float SampleWeight { get; set; } = 1f;
     public float Label { get; set; }
@@ -127,30 +126,14 @@ public static class MonthlyForecastMLService
         var isCurrentMonth = monthStart == currentMonthStart;
         var isFutureMonth = monthStart > currentMonthStart;
 
-        if (isFutureMonth)
-        {
-            return new MonthlyProjectionSummary
-            {
-                IsCurrentMonth = false,
-                IsFutureMonth = true,
-                TotalCalendarDays = totalCalendarDays,
-                RemainingCalendarDays = totalCalendarDays,
-                HealthStatus = "Early",
-                HealthLabel = "Upcoming Month",
-                ForecastMethod = "Not Started",
-                ConfidenceLabel = "N/A",
-                Insights = ["This accounting month has not started yet."]
-            };
-        }
-
-        var asOfDate = isCurrentMonth
-            ? (request.Today < monthStart ? monthStart : request.Today > monthEnd ? monthEnd : request.Today)
-            : monthEnd;
-
-        var elapsedCalendarDays = asOfDate.Day;
-        var remainingCalendarDays = isCurrentMonth ? Math.Max(0, totalCalendarDays - elapsedCalendarDays) : 0;
+        var projectsMonth = isCurrentMonth || isFutureMonth;
+        var asOfDate = projectsMonth ? request.Today : monthEnd;
+        var trainingThrough = projectsMonth ? asOfDate.AddDays(-1) : asOfDate;
+        var elapsedCalendarDays = isFutureMonth ? 0 : asOfDate.Day;
+        var remainingCalendarDays = totalCalendarDays - elapsedCalendarDays;
 
         var historyByDate = request.HistoryDays
+            .Where(h => h.Date <= asOfDate)
             .GroupBy(h => h.Date)
             .ToDictionary(g => g.Key, g => new HistoricalDayMetric(
                 g.Key,
@@ -173,6 +156,7 @@ public static class MonthlyForecastMLService
             monthStart,
             monthEnd,
             asOfDate,
+            trainingThrough,
             earliestActivityDate);
 
         var mtdDays = Enumerable.Range(0, elapsedCalendarDays)
@@ -193,14 +177,14 @@ public static class MonthlyForecastMLService
         var elapsedTradingDays = openElapsedDates.Count;
         var elapsedOffDays = Math.Max(0, elapsedCalendarDays - elapsedTradingDays);
 
-        var remainingOpenDates = isCurrentMonth
+        var remainingOpenDates = projectsMonth
             ? Enumerable.Range(elapsedCalendarDays, remainingCalendarDays)
                 .Select(i => monthStart.AddDays(i))
                 .Where(d => !effectiveClosedDates.Contains(d))
                 .ToList()
             : [];
         var remainingTradingDays = remainingOpenDates.Count;
-        var remainingOffDays = isCurrentMonth ? Math.Max(0, remainingCalendarDays - remainingTradingDays) : 0;
+        var remainingOffDays = projectsMonth ? Math.Max(0, remainingCalendarDays - remainingTradingDays) : 0;
         var totalTradingDays = elapsedTradingDays + remainingTradingDays;
 
         // Prior month and YoY/recency benchmark calculations
@@ -212,7 +196,7 @@ public static class MonthlyForecastMLService
             .Sum(d => historyByDate.TryGetValue(d, out var m) ? m.Sales : 0m);
 
         var allPriorMonths = request.PriorMonths
-            .Where(p => p.MonthStart < monthStart)
+            .Where(p => p.MonthStart < monthStart && p.MonthStart < currentMonthStart)
             .Select(p =>
             {
                 var monthsAgo = MonthsBetween(p.MonthStart, monthStart);
@@ -269,8 +253,9 @@ public static class MonthlyForecastMLService
             .Sum(d => historyByDate.TryGetValue(d, out var m) ? (m.Expenses + m.Payroll) : 0m);
         var lastMonthMtdNetProfit = lastMonthMtdGrossAndService - lastMonthMtdExpensesAndPayroll;
 
+        var baselineMonth = isFutureMonth ? currentMonthStart : monthStart;
         var trailingPriorMonths = allPriorMonths
-            .Where(p => p.MonthsAgo <= 3 && (p.Month.Sales != 0 || p.Month.Expenses != 0 || p.Month.Payroll != 0 || p.Month.NetProfit != 0 || p.Month.ServicingProfit != 0))
+            .Where(p => p.Month.MonthStart >= baselineMonth.AddMonths(-3) && (p.Month.Sales != 0 || p.Month.Expenses != 0 || p.Month.Payroll != 0 || p.Month.NetProfit != 0 || p.Month.ServicingProfit != 0))
             .Select(p => p.Month)
             .ToList();
         var trailing3MonthAvgSales = trailingPriorMonths.Count > 0 ? Math.Round(trailingPriorMonths.Average(p => p.Sales), 2, MidpointRounding.AwayFromZero) : 0m;
@@ -288,7 +273,7 @@ public static class MonthlyForecastMLService
             ? decimal.Round(sameMonthLastYearEntry.Month.Sales, 2, MidpointRounding.AwayFromZero)
             : (decimal?)null;
 
-        var recent3Sales = activeSalesPriors.Where(p => p.MonthsAgo <= 3).Select(p => p.Month.Sales).ToList();
+        var recent3Sales = activeSalesPriors.Where(p => p.Month.MonthStart >= baselineMonth.AddMonths(-3)).Select(p => p.Month.Sales).ToList();
         var lastYearAdjSales = activeSalesPriors.Where(p => p.MonthsAgo is >= 11 and <= 13).Select(p => p.Month.Sales).ToList();
         var yoyGrowthFactor = 1m;
         if (recent3Sales.Count > 0 && lastYearAdjSales.Count > 0 && lastYearAdjSales.Average() > 0m)
@@ -318,9 +303,6 @@ public static class MonthlyForecastMLService
         }
 
         var usedYoySeasonality = sameMonthLastYearEntry.Month is not null || activeSalesPriors.Any(p => p.MonthsAgo is 11 or 13);
-        var sameMonthLastYearDailyAvg = sameMonthLastYearEntry.Month is not null
-            ? (sameMonthLastYearEntry.Month.Sales * yoyGrowthFactor) / sameMonthLastYearEntry.TradingDays
-            : weightedDailySalesRate;
 
         // Build cumulative series for Last Month (Day 1..DaysInMonth)
         var lastMonthCumByDay = new decimal[totalCalendarDays];
@@ -344,9 +326,10 @@ public static class MonthlyForecastMLService
 
         // Historical open training days across the lookback window up to asOfDate
         var earliestHistory = historyByDate.Count > 0 ? historyByDate.Keys.Min() : monthStart.AddMonths(-14);
-        var trainingStart = earliestHistory < monthStart.AddMonths(-14) ? monthStart.AddMonths(-14) : earliestHistory;
+        var historyFloor = baselineMonth.AddMonths(-14);
+        var trainingStart = earliestHistory < historyFloor ? historyFloor : earliestHistory;
         var trainingDates = new List<DateOnly>();
-        for (var d = trainingStart; d <= asOfDate; d = d.AddDays(1))
+        for (var d = trainingStart; d <= trainingThrough; d = d.AddDays(1))
         {
             if (!effectiveClosedDates.Contains(d))
             {
@@ -355,7 +338,7 @@ public static class MonthlyForecastMLService
         }
         var nonZeroTrainingDays = trainingDates.Count(d => historyByDate.TryGetValue(d, out var m) && m.Sales > 0);
         // Use only days since first recorded sale so empty pre-launch calendar days don't skew ML down to zero
-        var firstSaleDate = historyByDate.Values.Where(h => h.Sales > 0 && h.Date <= asOfDate).Select(h => (DateOnly?)h.Date).Min();
+        var firstSaleDate = historyByDate.Values.Where(h => h.Sales > 0 && h.Date <= trainingThrough).Select(h => (DateOnly?)h.Date).Min();
         var activeTrainingDates = firstSaleDate.HasValue
             ? trainingDates.Where(d => d >= firstSaleDate.Value).ToList()
             : [];
@@ -365,71 +348,93 @@ public static class MonthlyForecastMLService
         var forecastMethod = "Completed Month";
         var confidenceLabel = "Actual";
         decimal sigma = 0m;
+        ForecastValidation? validation = null;
 
-        if (isCurrentMonth)
+        if (projectsMonth)
         {
             if (remainingOpenDates.Count == 0)
             {
-                forecastMethod = "Month Closing";
-                confidenceLabel = "High";
-            }
-            else if (activeTrainingDates.Count >= MinimumTrainingDays && nonZeroTrainingDays >= 7)
-            {
-                (predictedByDate, sigma, var usedMl) = PredictRemainingWithMl(
-                    activeTrainingDates, remainingOpenDates, historyByDate, monthStart, asOfDate,
-                    weightedDailySalesRate, sameMonthLastYearDailyAvg);
-                if (usedMl)
-                {
-                    forecastMethod = usedYoySeasonality || activeSalesPriors.Count > 0
-                        ? "ML.NET Seasonal Regression"
-                        : "ML.NET Regression";
-                    confidenceLabel = activeTrainingDates.Count >= 60 ? "High" : "Medium";
-                }
-                else
-                {
-                    (predictedByDate, sigma, forecastMethod, confidenceLabel) = PredictWithSeasonalOrRunRate(
-                        activeTrainingDates, openElapsedDates, remainingOpenDates, historyByDate, actualSales, weightedDailySalesRate, usedYoySeasonality);
-                }
+                forecastMethod = "No trading days remaining";
             }
             else
             {
-                (predictedByDate, sigma, forecastMethod, confidenceLabel) = PredictWithSeasonalOrRunRate(
+                var (baseline, baselineSigma, method, confidence) = PredictWithSeasonalOrRunRate(
                     activeTrainingDates, openElapsedDates, remainingOpenDates, historyByDate, actualSales, weightedDailySalesRate, usedYoySeasonality);
-            }
+                predictedByDate = baseline;
+                sigma = baselineSigma;
+                forecastMethod = method;
+                confidenceLabel = confidence;
 
-            // Smoothly anchor daily predictions with importance-weighted prior monthly daily pace early in the month
-            if (weightedDailySalesRate > 0m && predictedByDate.Count > 0)
-            {
-                var mtdFraction = totalTradingDays > 0 ? (decimal)elapsedTradingDays / totalTradingDays : 0m;
-                var priorAnchorWeight = Math.Clamp(0.45m * (1m - mtdFraction), 0.10m, 0.45m);
-                foreach (var d in remainingOpenDates)
+                // Hold out the latest complete trading weeks and forecast them recursively, exactly
+                // as a future sequence. The weekday baseline gets the same cutoff and inputs.
+                const int validationDays = 21;
+                if (activeTrainingDates.Count >= MinimumTrainingDays + validationDays && nonZeroTrainingDays >= 14)
                 {
-                    if (predictedByDate.TryGetValue(d, out var mlVal))
+                    var validationCalendar = Enumerable.Range(0, trainingThrough.DayNumber - firstSaleDate!.Value.DayNumber + 1)
+                        .Select(firstSaleDate.Value.AddDays).ToList();
+                    var heldOut = validationCalendar.TakeLast(validationDays).ToList();
+                    var cutoff = heldOut[0].AddDays(-1);
+                    var knownOffWeekdays = DetectRecurringOffWeekdays(request.ClosedDates, historyByDate, cutoff, firstSaleDate);
+                    var training = validationCalendar.Where(date => date <= cutoff
+                        && ((!request.ClosedDates.Contains(date) && !knownOffWeekdays.Contains(date.DayOfWeek))
+                            || HasRecordedActivity(date))).ToList();
+                    var validationOpen = heldOut.Where(date => !request.ClosedDates.Contains(date)
+                        && !knownOffWeekdays.Contains(date.DayOfWeek)).ToList();
+                    var (baselineTest, _, _, _) = PredictWithSeasonalOrRunRate(
+                        training, [], validationOpen, historyByDate, 0m, 0m, false);
+                    var baselineScore = Score(heldOut, baselineTest, historyByDate);
+                    validation = baselineScore with { BaselineWeeklyError = baselineScore.WeeklyMeanAbsoluteError };
+                    // A short holdout can validate the month-end model. Further-out months use the
+                    // seasonal baseline because it does not extrapolate recursive daily lags.
+                    if (isCurrentMonth)
                     {
-                        var blendedDay = mlVal * (1m - priorAnchorWeight) + weightedDailySalesRate * priorAnchorWeight;
-                        predictedByDate[d] = decimal.Round(Math.Max(0m, blendedDay), 2, MidpointRounding.AwayFromZero);
+                        var (mlTest, mlSucceeded) = PredictRemainingWithMl(training, validationOpen, historyByDate, monthStart, cutoff);
+                        var mlScore = Score(heldOut, mlTest, historyByDate);
+                        if (mlSucceeded && mlScore.WeeklyMeanAbsoluteError < baselineScore.WeeklyMeanAbsoluteError * 0.98m)
+                        {
+                            var (mlPredictions, succeeded) = PredictRemainingWithMl(
+                                activeTrainingDates, remainingOpenDates, historyByDate, monthStart, trainingThrough);
+                            if (succeeded)
+                            {
+                                predictedByDate = mlPredictions;
+                                validation = mlScore with { BaselineWeeklyError = baselineScore.WeeklyMeanAbsoluteError };
+                                forecastMethod = "ML.NET regression";
+                            }
+                        }
                     }
+                    sigma = validation.DailyRootMeanSquareError;
+                    confidenceLabel = isFutureMonth ? "Planning estimate" : validation.RelativeWeekError switch
+                    {
+                        <= 0.15m => "High",
+                        <= 0.30m => "Medium",
+                        _ => "Low"
+                    };
                 }
             }
         }
 
+        bool HasRecordedActivity(DateOnly date) =>
+            historyByDate.TryGetValue(date, out var day) && HasTradingActivity(day);
+
         var predictedRemainingSales = predictedByDate.Values.Sum();
-        var projectedSales = isCurrentMonth
+        var projectedSales = projectsMonth
             ? decimal.Round(actualSales + predictedRemainingSales, 2, MidpointRounding.AwayFromZero)
             : actualSales;
 
-        var spread = isCurrentMonth && remainingTradingDays > 0
-            ? decimal.Round(sigma * 0.85m * (decimal)Math.Sqrt(remainingTradingDays), 2, MidpointRounding.AwayFromZero)
+        var spread = projectsMonth && remainingTradingDays > 0
+            ? decimal.Round(Math.Max(sigma * (decimal)Math.Sqrt(remainingTradingDays),
+                (validation?.WeeklyMeanAbsoluteError ?? 0m) * remainingTradingDays / 7m)
+                * (isFutureMonth ? 1m + 0.12m * MonthsBetween(currentMonthStart, monthStart) : 1m), 2, MidpointRounding.AwayFromZero)
             : 0m;
-        if (isCurrentMonth && remainingTradingDays > 0 && spread == 0m && predictedRemainingSales > 0m)
+        if (projectsMonth && remainingTradingDays > 0 && spread == 0m && predictedRemainingSales > 0m)
         {
             spread = decimal.Round(predictedRemainingSales * 0.15m, 2, MidpointRounding.AwayFromZero);
         }
 
-        var projectedSalesLow = isCurrentMonth
+        var projectedSalesLow = projectsMonth
             ? Math.Max(actualSales, decimal.Round(projectedSales - spread, 2, MidpointRounding.AwayFromZero))
             : actualSales;
-        var projectedSalesHigh = isCurrentMonth
+        var projectedSalesHigh = projectsMonth
             ? decimal.Round(projectedSales + spread, 2, MidpointRounding.AwayFromZero)
             : actualSales;
 
@@ -468,7 +473,7 @@ public static class MonthlyForecastMLService
         }
         blendedMargin = Math.Clamp(blendedMargin, -0.5m, 0.95m);
 
-        var projectedGrossProfit = isCurrentMonth
+        var projectedGrossProfit = projectsMonth
             ? decimal.Round(actualGrossProfit + predictedRemainingSales * blendedMargin, 2, MidpointRounding.AwayFromZero)
             : actualGrossProfit;
         var projectedGrossMarginPercent = projectedSales > 0
@@ -502,32 +507,40 @@ public static class MonthlyForecastMLService
             dailyServicingPace = avgDailyServicing;
         }
 
-        var avgDailyDelivery = elapsedTradingDays > 0 ? actualDelivery / elapsedTradingDays : 0m;
-        var projectedServicing = isCurrentMonth
+        var historicalDelivery = allPriorMonths.Where(p => p.Month.MonthStart >= baselineMonth.AddMonths(-3)).ToArray();
+        var historicalDeliveryRate = historicalDelivery.Length == 0 ? 0m
+            : historicalDelivery.Sum(p => p.Month.DeliveryContribution) / historicalDelivery.Sum(p => p.TradingDays);
+        var deliveryWeight = Math.Min(1m, elapsedTradingDays / 14m);
+        var avgDailyDelivery = elapsedTradingDays > 0
+            ? (historicalDelivery.Length == 0 ? actualDelivery / elapsedTradingDays
+                : deliveryWeight * actualDelivery / elapsedTradingDays + (1m - deliveryWeight) * historicalDeliveryRate)
+            : historicalDeliveryRate;
+        var projectedServicing = projectsMonth
             ? decimal.Round(actualServicing + dailyServicingPace * remainingTradingDays, 2, MidpointRounding.AwayFromZero)
             : actualServicing;
         var projectedDelivery = request.IncludeDelivery
-            ? (isCurrentMonth
+            ? (projectsMonth
                 ? decimal.Round(actualDelivery + avgDailyDelivery * remainingTradingDays, 2, MidpointRounding.AwayFromZero)
                 : actualDelivery)
             : 0m;
 
         // Fixed vs Variable Expenses & Payroll
-        var (projectedExpenses, projectedFixedExpenses, projectedVariableExpenses) = isCurrentMonth
-            ? ProjectExpensesDetailed(monthStart, request.ActualExpensesToDate, request.CategoryPaces, elapsedTradingDays, remainingTradingDays)
+        var (projectedExpenses, projectedFixedExpenses, projectedVariableExpenses) = projectsMonth
+            ? ProjectExpensesDetailed(monthStart, baselineMonth, request.ActualExpensesToDate, request.CategoryPaces,
+                elapsedTradingDays, remainingTradingDays, allPriorMonths.ToDictionary(p => p.Month.MonthStart, p => p.TradingDays))
             : (request.ActualExpensesToDate, 0m, request.ActualExpensesToDate);
 
-        var unpaidScheduledSalaries = isCurrentMonth
-            ? Math.Max(0m, request.ScheduledSalariesTotal - request.ActualPayrollToDate)
+        var unpaidScheduledSalaries = projectsMonth
+            ? request.OutstandingSalaryCash ?? Math.Max(0m, request.ScheduledSalariesTotal - request.ActualPayrollToDate)
             : 0m;
         decimal projectedPayroll;
-        if (!isCurrentMonth)
+        if (!projectsMonth)
         {
             projectedPayroll = request.ActualPayrollToDate;
         }
-        else if (request.ScheduledSalariesTotal > 0)
+        else if (request.ScheduledSalariesTotal > 0 || unpaidScheduledSalaries > 0)
         {
-            projectedPayroll = Math.Max(request.ActualPayrollToDate, request.ScheduledSalariesTotal);
+            projectedPayroll = request.ActualPayrollToDate + unpaidScheduledSalaries;
         }
         else if (trailing3MonthAvgPayroll > 0 && remainingCalendarDays > 0)
         {
@@ -546,8 +559,8 @@ public static class MonthlyForecastMLService
             2, MidpointRounding.AwayFromZero);
 
         var profitSpread = decimal.Round(spread * Math.Abs(blendedMargin), 2, MidpointRounding.AwayFromZero);
-        var projectedNetProfitLow = isCurrentMonth ? projectedNetProfit - profitSpread : projectedNetProfit;
-        var projectedNetProfitHigh = isCurrentMonth ? projectedNetProfit + profitSpread : projectedNetProfit;
+        var projectedNetProfitLow = projectsMonth ? projectedNetProfit - profitSpread : projectedNetProfit;
+        var projectedNetProfitHigh = projectsMonth ? projectedNetProfit + profitSpread : projectedNetProfit;
 
         // Break-even calculations
         var fixedCostsEstimate = decimal.Round(projectedExpenses + projectedPayroll, 2, MidpointRounding.AwayFromZero);
@@ -571,7 +584,7 @@ public static class MonthlyForecastMLService
                         cumContrib += (m.Sales - m.Cogs) + m.ServicingProfit + m.DeliveryIncome + m.DeliveryFines;
                     }
                 }
-                else if (isCurrentMonth && !effectiveClosedDates.Contains(d))
+                else if (projectsMonth && !effectiveClosedDates.Contains(d))
                 {
                     var predSalesDay = predictedByDate.GetValueOrDefault(d, 0m);
                     cumContrib += predSalesDay * blendedMargin + dailyServicingPace + (request.IncludeDelivery ? avgDailyDelivery : 0m);
@@ -602,13 +615,13 @@ public static class MonthlyForecastMLService
                     runningActual += m.Sales;
                 }
                 actualCum = decimal.Round(runningActual, 2, MidpointRounding.AwayFromZero);
-                if (isCurrentMonth && d == asOfDate)
+                if (projectsMonth && d == asOfDate)
                 {
                     runningProjected = runningActual;
                     projectedCum = actualCum;
                 }
             }
-            else if (isCurrentMonth)
+            else if (projectsMonth)
             {
                 runningProjected += predictedByDate.GetValueOrDefault(d, 0m);
                 projectedCum = decimal.Round(runningProjected, 2, MidpointRounding.AwayFromZero);
@@ -628,16 +641,16 @@ public static class MonthlyForecastMLService
             ? PctDelta(projectedNetProfit, lastMonthFullNetProfit)
             : null;
 
-        var requiredDailyToBeatLast = isCurrentMonth && remainingTradingDays > 0 && lastMonthFullSales > actualSales
+        var requiredDailyToBeatLast = projectsMonth && remainingTradingDays > 0 && lastMonthFullSales > actualSales
             ? decimal.Round((lastMonthFullSales - actualSales) / remainingTradingDays, 2, MidpointRounding.AwayFromZero)
             : 0m;
 
-        var (healthStatus, healthLabel) = DetermineHealth(
-            isCurrentMonth, elapsedTradingDays, actualSales, projectedNetProfit,
+        var (healthStatus, healthLabel) = isFutureMonth ? ("Early", "Upcoming Month") : DetermineHealth(
+            projectsMonth, elapsedTradingDays, actualSales, projectedNetProfit,
             salesVsLastMtdPct, projectedVsLastPct, projectedVs3MoPct);
 
-        var insights = BuildInsights(
-            isCurrentMonth,
+        var insights = isFutureMonth ? ["Projected from recorded history, planned closures and scheduled payroll."] : BuildInsights(
+            projectsMonth,
             projectedSales,
             projectedGrossProfit,
             projectedGrossMarginPercent,
@@ -666,7 +679,7 @@ public static class MonthlyForecastMLService
         return new MonthlyProjectionSummary
         {
             IsCurrentMonth = isCurrentMonth,
-            IsFutureMonth = false,
+            IsFutureMonth = isFutureMonth,
             ElapsedCalendarDays = elapsedCalendarDays,
             TotalCalendarDays = totalCalendarDays,
             RemainingCalendarDays = remainingCalendarDays,
@@ -679,6 +692,9 @@ public static class MonthlyForecastMLService
             ForecastMethod = forecastMethod,
             ConfidenceLabel = confidenceLabel,
             HistoricalDaysAnalyzed = activeTrainingDates.Count,
+            BacktestCalendarDays = validation?.Days ?? 0,
+            BacktestWeeklySalesError = validation?.WeeklyMeanAbsoluteError,
+            BacktestBaselineWeeklySalesError = validation?.BaselineWeeklyError,
             ActualMtdSales = decimal.Round(actualSales, 2, MidpointRounding.AwayFromZero),
             ActualMtdNetProfit = decimal.Round(actualGrossProfit + actualServicing + actualDelivery - request.ActualExpensesToDate - request.ActualPayrollToDate + request.ActualStockVarianceToDate + request.ActualCashVarianceToDate, 2, MidpointRounding.AwayFromZero),
             ProjectedSales = projectedSales,
@@ -732,14 +748,12 @@ public static class MonthlyForecastMLService
         };
     }
 
-    private static (Dictionary<DateOnly, decimal> Predictions, decimal Sigma, bool Succeeded) PredictRemainingWithMl(
+    private static (Dictionary<DateOnly, decimal> Predictions, bool Succeeded) PredictRemainingWithMl(
         List<DateOnly> trainingDates,
         List<DateOnly> remainingOpenDates,
         Dictionary<DateOnly, HistoricalDayMetric> historyByDate,
         DateOnly targetMonthStart,
-        DateOnly asOfDate,
-        decimal recencyWeightedDailyBaseline,
-        decimal sameMonthLastYearDailyAvg)
+        DateOnly asOfDate)
     {
         try
         {
@@ -756,8 +770,7 @@ public static class MonthlyForecastMLService
                 var r28 = TrailingAvg(salesHistory, i, 28);
                 var sampleWeight = ComputeSampleWeight(date, targetMonthStart, asOfDate);
                 inputs.Add(BuildFeatureRow(
-                    date, r7, r28, recencyWeightedDailyBaseline, sameMonthLastYearDailyAvg,
-                    i, sampleWeight, salesHistory[i]));
+                    date, r7, r28, i, sampleWeight, salesHistory[i]));
             }
 
             var mlContext = new MLContext(seed: 42);
@@ -777,8 +790,6 @@ public static class MonthlyForecastMLService
                     nameof(DailySalesRegressionInput.IsMonthEnd),
                     nameof(DailySalesRegressionInput.Rolling7DayAvg),
                     nameof(DailySalesRegressionInput.Rolling28DayAvg),
-                    nameof(DailySalesRegressionInput.RecencyWeightedDailyBaseline),
-                    nameof(DailySalesRegressionInput.SameMonthLastYearDailyAvg),
                     nameof(DailySalesRegressionInput.TrendIndex))
                 .Append(mlContext.Transforms.NormalizeMinMax("Features"))
                 .Append(mlContext.Regression.Trainers.Sdca(
@@ -790,23 +801,10 @@ public static class MonthlyForecastMLService
             var model = pipeline.Fit(dataView);
             var predEngine = mlContext.Model.CreatePredictionEngine<DailySalesRegressionInput, DailySalesRegressionPrediction>(model);
 
-            // Compute weighted residual standard deviation from training window
-            double weightedSqSum = 0d;
-            double totalW = 0d;
-            foreach (var row in inputs)
-            {
-                var pred = Math.Max(0f, predEngine.Predict(row).PredictedSales);
-                var diff = (double)row.Label - pred;
-                var w = Math.Max(0.05, row.SampleWeight);
-                weightedSqSum += w * diff * diff;
-                totalW += w;
-            }
-            var sigma = totalW > 0d ? (decimal)Math.Sqrt(weightedSqSum / totalW) : 0m;
-
             var sortedSales = salesHistory.OrderBy(s => s).ToList();
             var p95 = sortedSales.Count > 0 ? sortedSales[(int)Math.Min(sortedSales.Count - 1, Math.Floor((sortedSales.Count - 1) * 0.95))] : 0m;
             var mean = salesHistory.Count > 0 ? salesHistory.Average() : 0m;
-            var clampMax = Math.Max(Math.Max(p95 * 2.2m, mean * 3m), recencyWeightedDailyBaseline * 3m);
+            var clampMax = Math.Max(p95 * 2.2m, mean * 3m);
 
             var rollingSeries = new List<decimal>(salesHistory);
             var result = new Dictionary<DateOnly, decimal>(remainingOpenDates.Count);
@@ -818,20 +816,33 @@ public static class MonthlyForecastMLService
                 var r7 = TrailingAvg(rollingSeries, idx, 7);
                 var r28 = TrailingAvg(rollingSeries, idx, 28);
                 var row = BuildFeatureRow(
-                    futureDate, r7, r28, recencyWeightedDailyBaseline, sameMonthLastYearDailyAvg,
-                    trendIdx++, 1f, 0m);
+                    futureDate, r7, r28, trendIdx++, 1f, 0m);
                 var rawPred = (decimal)predEngine.Predict(row).PredictedSales;
                 var clamped = decimal.Round(Math.Clamp(rawPred, 0m, clampMax), 2, MidpointRounding.AwayFromZero);
                 result[futureDate] = clamped;
                 rollingSeries.Add(clamped);
             }
 
-            return (result, decimal.Round(sigma, 2, MidpointRounding.AwayFromZero), true);
+            return (result, true);
         }
         catch
         {
-            return ([], 0m, false);
+            return ([], false);
         }
+    }
+
+    private sealed record ForecastValidation(int Days, decimal WeeklyMeanAbsoluteError,
+        decimal DailyRootMeanSquareError, decimal? RelativeWeekError, decimal? BaselineWeeklyError = null);
+
+    private static ForecastValidation Score(List<DateOnly> dates, Dictionary<DateOnly, decimal> predictions,
+        Dictionary<DateOnly, HistoricalDayMetric> history)
+    {
+        var actual = dates.Select(date => history.GetValueOrDefault(date)?.Sales ?? 0m).ToArray();
+        var differences = dates.Select((date, index) => predictions.GetValueOrDefault(date) - actual[index]).ToArray();
+        var weeklyErrors = differences.Chunk(7).Select(week => Math.Abs(week.Sum())).ToArray();
+        var volume = actual.Chunk(7).Sum(week => Math.Abs(week.Sum()));
+        var rmse = (decimal)Math.Sqrt((double)differences.Average(error => error * error));
+        return new(dates.Count, weeklyErrors.Average(), rmse, volume > 0m ? weeklyErrors.Sum() / volume : null);
     }
 
     private static float ComputeSampleWeight(DateOnly sampleDate, DateOnly targetMonthStart, DateOnly asOfDate)
@@ -863,16 +874,30 @@ public static class MonthlyForecastMLService
 
         if (activeTrainingDates.Count >= 7)
         {
-            var overallAvg = trainingSales.Average();
-            var byDow = activeTrainingDates
-                .GroupBy(d => d.DayOfWeek)
-                .ToDictionary(
-                    g => g.Key,
-                    g => g.Average(d => historyByDate.TryGetValue(d, out var m) ? m.Sales : 0m));
-
-            var pred = remainingOpenDates.ToDictionary(
-                d => d,
-                d => decimal.Round(Math.Max(0m, byDow.GetValueOrDefault(d.DayOfWeek, overallAvg)), 2, MidpointRounding.AwayFromZero));
+            var recent = activeTrainingDates.TakeLast(56).ToArray();
+            var overallAvg = recent.TakeLast(21).Average(d => historyByDate.GetValueOrDefault(d)?.Sales ?? 0m);
+            var recentAvg = recent.Average(d => historyByDate.GetValueOrDefault(d)?.Sales ?? 0m);
+            var byDow = recent.GroupBy(d => d.DayOfWeek).ToDictionary(g => g.Key, g =>
+            {
+                var ratio = recentAvg > 0m ? g.Average(d => historyByDate.GetValueOrDefault(d)?.Sales ?? 0m) / recentAvg : 1m;
+                return (ratio * g.Count() + 2m) / (g.Count() + 2m);
+            });
+            var pred = remainingOpenDates.GroupBy(d => new DateOnly(d.Year, d.Month, 1))
+                .SelectMany(group =>
+                {
+                    var lastYear = group.Key.AddYears(-1);
+                    var seasonal = activeTrainingDates.Where(d => d.Year == lastYear.Year && d.Month == lastYear.Month).ToArray();
+                    var seasonReference = activeTrainingDates.Where(d => d >= lastYear.AddMonths(-1)
+                        && d < lastYear.AddMonths(2) && d.Month != lastYear.Month).ToArray();
+                    var seasonalRate = seasonal.Length >= 10 ? seasonal.Average(d => historyByDate.GetValueOrDefault(d)?.Sales ?? 0m) : 0m;
+                    var referenceRate = seasonReference.Length >= 10
+                        ? seasonReference.Average(d => historyByDate.GetValueOrDefault(d)?.Sales ?? 0m) : 0m;
+                    var seasonalFactor = seasonalRate > 0m && referenceRate > 0m
+                        ? 0.65m + 0.35m * Math.Clamp(seasonalRate / referenceRate, 0.5m, 1.5m) : 1m;
+                    return group.Select(d => (Date: d, Sales: decimal.Round(
+                        Math.Max(0m, byDow.GetValueOrDefault(d.DayOfWeek, 1m) * overallAvg * seasonalFactor), 2,
+                        MidpointRounding.AwayFromZero)));
+                }).ToDictionary(row => row.Date, row => row.Sales);
 
             var method = usedYoySeasonality || weightedDailySalesRate > 0 ? "Weighted Seasonal Pace" : "Weekday Pace";
             return (pred, sigma, method, "Medium");
@@ -892,15 +917,13 @@ public static class MonthlyForecastMLService
 
     private static (decimal Total, decimal Fixed, decimal Variable) ProjectExpensesDetailed(
         DateOnly targetMonthStart,
+        DateOnly baselineMonth,
         decimal actualExpensesToDate,
         IReadOnlyList<ExpenseCategoryPaceInput> categoryPaces,
         int elapsedTradingDays,
-        int remainingTradingDays)
+        int remainingTradingDays,
+        IReadOnlyDictionary<DateOnly, int> tradingDaysByMonth)
     {
-        if (remainingTradingDays <= 0)
-        {
-            return (actualExpensesToDate, 0m, actualExpensesToDate);
-        }
         if (categoryPaces.Count == 0)
         {
             var avgDaily = elapsedTradingDays > 0 ? actualExpensesToDate / elapsedTradingDays : 0m;
@@ -910,12 +933,13 @@ public static class MonthlyForecastMLService
 
         decimal fixedProjected = 0m;
         decimal variableProjected = 0m;
-        var recent3Cutoff = targetMonthStart.AddMonths(-3);
+        var recent3Cutoff = baselineMonth.AddMonths(-3);
+        var recentTradingDays = tradingDaysByMonth.Where(entry => entry.Key >= recent3Cutoff).Sum(entry => entry.Value);
 
         foreach (var cat in categoryPaces)
         {
             var weightedAvg = ComputeWeightedMonthlySpend(cat.MonthlyHistory, targetMonthStart, cat.Trailing3MonthMonthlyAverage);
-            var isFixedMonthly = IsRecurringFixedExpense(cat, targetMonthStart, recent3Cutoff);
+            var isFixedMonthly = IsRecurringFixedExpense(cat, baselineMonth, recent3Cutoff);
 
             if (isFixedMonthly)
             {
@@ -924,17 +948,13 @@ public static class MonthlyForecastMLService
             else
             {
                 var dailyPace = elapsedTradingDays > 0 ? cat.MtdAmount / elapsedTradingDays : 0m;
-                var mtdRunRate = cat.MtdAmount + dailyPace * remainingTradingDays;
-                if (weightedAvg > 0m)
-                {
-                    var mtdWeight = elapsedTradingDays > 0 ? Math.Min(0.80m, elapsedTradingDays / 14m) : 0m;
-                    var blended = mtdRunRate * mtdWeight + Math.Max(cat.MtdAmount, weightedAvg) * (1m - mtdWeight);
-                    variableProjected += Math.Max(cat.MtdAmount, blended);
-                }
-                else
-                {
-                    variableProjected += Math.Max(cat.MtdAmount, mtdRunRate);
-                }
+                var recordedSpend = cat.MonthlyHistory?.Where(entry => entry.MonthStart >= recent3Cutoff
+                    && entry.MonthStart < baselineMonth).Sum(entry => entry.Amount) ?? 0m;
+                var priorPace = recentTradingDays > 0 && cat.MonthlyHistory is not null
+                    ? recordedSpend / recentTradingDays : weightedAvg / 26m;
+                var mtdWeight = elapsedTradingDays > 0
+                    ? (priorPace > 0m ? Math.Min(0.85m, elapsedTradingDays / 14m) : 1m) : 0m;
+                variableProjected += cat.MtdAmount + Math.Max(0m, dailyPace * mtdWeight + priorPace * (1m - mtdWeight)) * remainingTradingDays;
             }
         }
 
@@ -1007,8 +1027,6 @@ public static class MonthlyForecastMLService
         DateOnly date,
         decimal rolling7,
         decimal rolling28,
-        decimal recencyWeightedDailyBaseline,
-        decimal sameMonthLastYearDailyAvg,
         int trendIndex,
         float sampleWeight,
         decimal label)
@@ -1028,8 +1046,6 @@ public static class MonthlyForecastMLService
             IsMonthEnd = date.Day > daysInMonth - 5 ? 1f : 0f,
             Rolling7DayAvg = (float)rolling7,
             Rolling28DayAvg = (float)rolling28,
-            RecencyWeightedDailyBaseline = (float)recencyWeightedDailyBaseline,
-            SameMonthLastYearDailyAvg = (float)sameMonthLastYearDailyAvg,
             TrendIndex = trendIndex,
             SampleWeight = sampleWeight,
             Label = (float)label
@@ -1227,16 +1243,17 @@ public static class MonthlyForecastMLService
         DateOnly monthStart,
         DateOnly monthEnd,
         DateOnly asOfDate,
+        DateOnly trainingThrough,
         DateOnly? earliestActivityDate)
     {
         var effective = new HashSet<DateOnly>(explicitClosedDates);
-        var recurringOffWeekdays = DetectRecurringOffWeekdays(explicitClosedDates, historyByDate, asOfDate, earliestActivityDate);
+        var recurringOffWeekdays = DetectRecurringOffWeekdays(explicitClosedDates, historyByDate, trainingThrough, earliestActivityDate);
         if (recurringOffWeekdays.Count == 0)
         {
             return effective;
         }
 
-        var lookbackFloor = monthStart.AddMonths(-14);
+        var lookbackFloor = new DateOnly(asOfDate.Year, asOfDate.Month, 1).AddMonths(-14);
         var historicalStart = earliestActivityDate.HasValue && earliestActivityDate.Value > lookbackFloor
             ? earliestActivityDate.Value
             : lookbackFloor;

@@ -132,6 +132,66 @@ public class ClosingService(IServiceScopeFactory scopes, IConfiguration configur
         }, ct);
     }
 
+    public async Task<FinancialMonthRange> ReadMonthRangeAsync(ClaimsPrincipal actor, DateOnly first, DateOnly last,
+        int? locationId = null, CancellationToken ct = default)
+    {
+        first = new DateOnly(first.Year, first.Month, 1);
+        last = new DateOnly(last.Year, last.Month, 1);
+        var monthCount = (last.Year - first.Year) * 12 + last.Month - first.Month + 1;
+        if (first.Year < 3 || last.Year >= 9999 || monthCount is < 1 or > 36)
+        {
+            throw new ValidationException("Choose a month range in chronological order, up to 36 months.");
+        }
+
+        await using var scope = scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        await StoreAccess.RequireAsync(db, actor, AppPolicies.ViewFinancialReports, ct);
+        await using var transaction = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct);
+        var settings = await AppSettingsService.ReadAsync(db, configuration, ct);
+        var today = AccountingCalendar.Today(configuration);
+        var currentMonth = new DateOnly(today.Year, today.Month, 1);
+        var end = last.AddMonths(1).AddDays(-1);
+        var actualEnd = end <= today ? end : today;
+        var locationName = locationId is int id
+            ? await db.StockLocations.AsNoTracking().Where(l => l.Id == id && !l.IsDeleted)
+                .Select(l => l.Name).SingleOrDefaultAsync(ct)
+                ?? throw new ValidationException("Choose an existing stock location.")
+            : "All locations";
+
+        if (first > actualEnd)
+        {
+            return new(first, last, today, locationId, locationName, [], null, new(), settings.OnlineDeliveryEnabled);
+        }
+
+        var from = Utc(first);
+        var through = Utc(actualEnd.AddDays(1));
+        var drawers = await db.CashDrawers.AsNoTracking()
+            .Where(drawer => locationId == null || drawer.StockLocationId == locationId).ToArrayAsync(ct);
+        decimal openingCash = 0m;
+        foreach (var drawer in drawers)
+        {
+            openingCash += await CashDrawerService.CalculateLiveBalanceAsync(db, drawer, from, ct, configuration);
+        }
+
+        var totals = await BuildAsync(db, first, ClosingKind.Month, openingCash, null, ct,
+            locationId, settings.OnlineDeliveryEnabled, actualEnd);
+        var details = await MonthlyFinanceBuilder.BuildAsync(db, configuration, totals, ct, locationId,
+            settings.OnlineDeliveryEnabled, includeForecast: false);
+        var (openingBank, closingBank) = await FinanceReportReader.BankBalancesAsync(db, first, actualEnd, from, through, ct);
+        details = details with
+        {
+            OpeningAssets = details.OpeningAssets with { Bank = openingBank },
+            ClosingAssets = details.ClosingAssets with { Cash = totals.ClosingCash, Bank = closingBank }
+        };
+        var byMonth = details.Days.ToLookup(day => new DateOnly(day.Date.Year, day.Date.Month, 1));
+        var months = Enumerable.Range(0, monthCount).Select(first.AddMonths)
+            .Where(month => month <= actualEnd)
+            .Select(month => new FinancialMonthRow(month, FinancialMonthValues.FromDays(byMonth[month]))).ToArray();
+        var activity = await FinanceReportReader.ReadAsync(db, configuration, first, actualEnd, locationId, settings.OnlineDeliveryEnabled, ct);
+        await transaction.CommitAsync(ct);
+        return new(first, last, today, locationId, locationName, months, details, activity, settings.OnlineDeliveryEnabled);
+    }
+
     public Task SaveAsync(ClaimsPrincipal actor, ClosingInput input, bool close, CancellationToken ct = default)
     {
         // Continuous timeline: manual day/month locking is eliminated.
@@ -139,9 +199,9 @@ public class ClosingService(IServiceScopeFactory scopes, IConfiguration configur
     }
 
     private async Task<ClosingTotals> BuildAsync(
-        AppDbContext db, DateOnly start, ClosingKind kind, decimal openingCash, string? notes, CancellationToken ct, int? locationId = null, bool includeDelivery = true)
+        AppDbContext db, DateOnly start, ClosingKind kind, decimal openingCash, string? notes, CancellationToken ct, int? locationId = null, bool includeDelivery = true, DateOnly? endDate = null)
     {
-        var end = End(start, kind);
+        var end = endDate ?? End(start, kind);
         var from = Utc(start);
         var through = Utc(end.AddDays(1));
 
@@ -251,11 +311,7 @@ public class ClosingService(IServiceScopeFactory scopes, IConfiguration configur
             CashVariance = variance,
             DeliveryIncome = deliveryIncome,
             DeliveryFines = deliveryFines,
-            StockVariance = (await db.InventoryMovements.Where(move => (move.StockTakeItemId != null || move.StockAdjustmentItemId != null || move.Type == InventoryMovementType.Adjustment)
-                    && (move.StockAdjustmentItem == null || !move.StockAdjustmentItem.StockAdjustment!.IsVoided)
-                    && (move.StockTakeItem == null || !move.StockTakeItem.StockTake!.IsVoided)
-                    && move.OccurredAt >= from && move.OccurredAt < through
-                    && (locationId == null || move.StockLocationId == locationId.Value))
+            StockVariance = (await FinanceReportReader.StockMovements(db, from, through, locationId)
                 .Select(move => new { move.Quantity, move.UnitCost }).ToArrayAsync(ct))
                 .Sum(move => decimal.Round(move.Quantity * move.UnitCost, 2, MidpointRounding.AwayFromZero))
         };

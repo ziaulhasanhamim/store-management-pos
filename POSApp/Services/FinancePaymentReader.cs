@@ -24,7 +24,10 @@ internal static class FinancePaymentReader
                 && move.ReversesMovementId == null && !db.CashMovements.Any(reverse => reverse.ReversesMovementId == move.Id)
                 && (locationId == null || (move.CashDrawer != null && move.CashDrawer.StockLocationId == locationId)
                     || (move.CashSession != null && move.CashSession.StockLocationId == locationId)))
-            .Select(move => new FinanceVariance(move.OccurredAt, move.Amount))
+            .Select(move => new FinanceVariance(move.OccurredAt, move.Amount,
+                move.CashDrawer != null && move.CashDrawer.StockLocation != null ? move.CashDrawer.StockLocation.Name
+                    : move.CashSession != null && move.CashSession.StockLocation != null ? move.CashSession.StockLocation.Name : "Unassigned",
+                "Posted adjustment"))
             .ToArrayAsync(ct);
 
         var counts = db.CashCounts.AsNoTracking().Where(count => !count.IsDeleted
@@ -33,7 +36,8 @@ internal static class FinancePaymentReader
             .Where(count => count.CountedAt >= from && count.CountedAt < through && count.VarianceMovementId == null
                 && (locationId == null || count.StockLocationId == locationId)
                 && !movements.Any(move => move.CashDrawerId == count.CashDrawerId && move.OccurredAt == count.CountedAt))
-            .Select(count => new FinanceVariance(count.CountedAt, count.AcceptedVariance ?? (count.CountedCash - count.ExpectedCash)))
+            .Select(count => new FinanceVariance(count.CountedAt, count.AcceptedVariance ?? (count.CountedCash - count.ExpectedCash),
+                count.StockLocation!.Name, "Completed cash count"))
             .ToArrayAsync(ct);
 
         var legacySessions = await db.CashSessions.AsNoTracking()
@@ -43,11 +47,14 @@ internal static class FinancePaymentReader
                 && !counts.Any(count => count.CashDrawerId == session.CashDrawerId && count.CountedAt == session.ClosedAt)
                 && !movements.Any(move => move.OccurredAt == session.ClosedAt
                     && (move.CashSessionId == session.Id || move.CashDrawerId == session.CashDrawerId)))
-            .Select(session => new FinanceVariance(session.ClosedAt!.Value, session.Difference!.Value))
+            .Select(session => new FinanceVariance(session.ClosedAt!.Value, session.Difference!.Value,
+                session.StockLocation != null ? session.StockLocation.Name
+                    : session.CashDrawer != null && session.CashDrawer.StockLocation != null ? session.CashDrawer.StockLocation.Name : "Unassigned",
+                "Legacy drawer session"))
             .ToArrayAsync(ct);
 
         return posted.Concat(unpostedCounts).Concat(legacySessions).ToArray();
     }
 
-    internal sealed record FinanceVariance(DateTimeOffset At, decimal Amount);
+    internal sealed record FinanceVariance(DateTimeOffset At, decimal Amount, string Location, string Source);
 }

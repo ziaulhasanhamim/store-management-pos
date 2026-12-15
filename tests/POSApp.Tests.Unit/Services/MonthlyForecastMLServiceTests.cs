@@ -21,7 +21,7 @@ public class MonthlyForecastMLServiceTests
     }
 
     [Test]
-    public async Task BuildForecast_WithSufficientHistoryAndYoy_UsesSeasonalMlAndProjectsProfitAndServicing()
+    public async Task BuildForecast_WithSufficientHistoryAndYoy_ReportsHoldoutAndProjectsProfitAndServicing()
     {
         var today = new DateOnly(2026, 12, 10);
         var monthStart = new DateOnly(2026, 12, 1);
@@ -73,7 +73,9 @@ public class MonthlyForecastMLServiceTests
 
         await forecast.IsCurrentMonth.Should().BeTrue();
         await forecast.IsFutureMonth.Should().BeFalse();
-        await forecast.ForecastMethod.Should().BeEqualTo("ML.NET Seasonal Regression");
+        await forecast.BacktestCalendarDays.Should().BeEqualTo(21);
+        await forecast.BacktestWeeklySalesError.HasValue.Should().BeTrue();
+        await (forecast.BacktestWeeklySalesError <= forecast.BacktestBaselineWeeklySalesError).Should().BeTrue();
         await forecast.UsedYearOverYearSeasonality.Should().BeTrue();
         await forecast.SameMonthLastYearSales.Should().BeEqualTo(410000m);
         await forecast.ActualMtdSales.Should().BeGreaterThan(0m);
@@ -310,5 +312,62 @@ public class MonthlyForecastMLServiceTests
         var dec25 = forecast.CumulativeSeries.Single(p => p.Date == new DateOnly(2026, 12, 25)).ProjectedCumulativeSales;
         await dec18.Should().BeEqualTo(dec17);
         await dec25.Should().BeEqualTo(dec24);
+    }
+
+    [Test]
+    public async Task BuildForecast_FutureLeapMonthUsesClosuresSalaryAndCostWithoutFutureActuals()
+    {
+        var today = new DateOnly(2028, 1, 25);
+        var month = new DateOnly(2028, 2, 1);
+        var history = Enumerable.Range(1, 85).Select(i => today.AddDays(-i))
+            .Where(d => d.DayOfWeek != DayOfWeek.Friday)
+            .Select(d => new HistoricalDayMetric(d, 1000m, 600m, DeliveryIncome: 40m))
+            .Append(new HistoricalDayMetric(month.AddDays(1), 900000m, 0m))
+            .ToArray();
+        var result = MonthlyForecastMLService.BuildForecast(new MonthlyForecastRequest
+        {
+            MonthStart = month,
+            Today = today,
+            HistoryDays = history,
+            ClosedDates = new HashSet<DateOnly> { new(2028, 2, 10) },
+            PriorMonths = [new(new DateOnly(2027, 12, 1), 26000m, 8000m, 3100m, 2100m, 15600m, 0m, 1040m, 26)],
+            CategoryPaces = [new("Rent", ExpenseCategory.Rent, 0m, 0, 1200m)],
+            ScheduledSalariesTotal = 2500m,
+            OutstandingSalaryCash = 2500m
+        });
+
+        await result.TotalCalendarDays.Should().BeEqualTo(29);
+        await result.RemainingTradingDays.Should().BeEqualTo(24);
+        await result.ActualMtdSales.Should().BeEqualTo(0m);
+        await result.ProjectedSales.Should().BeEqualTo(24000m);
+        await result.ProjectedGrossProfit.Should().BeEqualTo(9600m);
+        await result.ProjectedFixedExpenses.Should().BeEqualTo(1200m);
+        await result.ProjectedPayroll.Should().BeEqualTo(2500m);
+        await result.ProjectedNetProfit.Should().BeEqualTo(6860m);
+        await result.CumulativeSeries.Single(day => day.Date == new DateOnly(2028, 2, 10)).ProjectedCumulativeSales
+            .Should().BeEqualTo(result.CumulativeSeries.Single(day => day.Date == new DateOnly(2028, 2, 9)).ProjectedCumulativeSales);
+        await result.BacktestCalendarDays.Should().BeEqualTo(21);
+        await result.BacktestWeeklySalesError.Should().BeEqualTo(0m);
+    }
+
+    [Test]
+    public async Task BuildForecast_ActualPayrollAndUnpaidSalaryAreAddedSeparately()
+    {
+        var today = new DateOnly(2026, 6, 12);
+        var result = MonthlyForecastMLService.BuildForecast(new MonthlyForecastRequest
+        {
+            MonthStart = today,
+            Today = today,
+            HistoryDays = [],
+            ClosedDates = new HashSet<DateOnly>(),
+            CategoryPaces = [],
+            PriorMonths = [],
+            ScheduledSalariesTotal = 20000m,
+            ActualPayrollToDate = 10000m,
+            OutstandingSalaryCash = 17000m
+        });
+        await result.UnpaidScheduledSalaries.Should().BeEqualTo(17000m);
+        await result.ProjectedPayroll.Should().BeEqualTo(27000m);
+        await result.ProjectedNetProfit.Should().BeEqualTo(-27000m);
     }
 }

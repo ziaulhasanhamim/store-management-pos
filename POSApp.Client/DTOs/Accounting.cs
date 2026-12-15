@@ -234,6 +234,94 @@ public sealed record MonthlyForecastPoint(
     decimal? ProjectedCumulativeSales,
     decimal? LastMonthCumulativeSales);
 
+public sealed record FinancialMonthValues(decimal Sales, decimal Cogs, decimal Expenses, decimal Payroll,
+    decimal Delivery, decimal Servicing, decimal StockVariance, decimal CashVariance)
+{
+    public decimal GrossProfit => Sales - Cogs;
+    public decimal NetProfit => GrossProfit + Delivery + Servicing - Expenses - Payroll + StockVariance + CashVariance;
+
+    public static FinancialMonthValues FromDays(IEnumerable<DailyBusinessResult> days)
+    {
+        var rows = days.ToArray();
+        return new(rows.Sum(d => d.Sales), rows.Sum(d => d.Cogs), rows.Sum(d => d.Expenses),
+            rows.Sum(d => d.Payroll), rows.Sum(d => d.DeliveryIncome + d.DeliveryFines), 0m,
+            rows.Sum(d => d.StockVariance), rows.Sum(d => d.CashVariance));
+    }
+}
+
+public sealed record FinancialMonthRow(DateOnly Month, FinancialMonthValues Actual);
+
+public sealed record FinancialMonthRange(DateOnly First, DateOnly Last, DateOnly Today, int? LocationId,
+    string LocationName, IReadOnlyList<FinancialMonthRow> Months, MonthlyFinanceDetails? Details,
+    FinanceReportActivity Activity, bool DeliveryEnabled)
+{
+    public DateOnly End => Last.AddMonths(1).AddDays(-1);
+    public DateOnly Through => Today < End ? Today : End;
+    public FinancialMonthValues Actual => FinancialMonthValues.FromDays(Details?.Days ?? []);
+
+    public static bool TryParseMonth(string? value, out DateOnly month) => DateOnly.TryParseExact(
+        value + "-01", "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture,
+        System.Globalization.DateTimeStyles.None, out month);
+}
+
+public sealed record FinanceReportActivity
+{
+    public FinanceDeliveryActivity? Delivery { get; init; }
+    public IReadOnlyList<FinanceStockMovement> StockMovements { get; init; } = [];
+    public IReadOnlyList<FinanceStockTransfer> StockTransfers { get; init; } = [];
+    public IReadOnlyList<FinanceStocktake> Stocktakes { get; init; } = [];
+    public IReadOnlyList<FinanceCashCount> CashCounts { get; init; } = [];
+    public IReadOnlyList<FinanceRecognizedCashVariance> CashVariances { get; init; } = [];
+    public IReadOnlyList<FinanceExpenseLine> Expenses { get; init; } = [];
+    public IReadOnlyList<FinancePartyBalance> PartyBalances { get; init; } = [];
+    public IReadOnlyList<FinanceMoneyFlow> MoneyFlows { get; init; } = [];
+    public decimal DamageAndWaste => -StockMovements.Where(row => row.IsDamageAndWaste).Sum(row => row.Value);
+    public decimal StocktakeShortages => -StockMovements.Where(row => row.StocktakeId != null && row.Value < 0).Sum(row => row.Value);
+    public decimal StocktakeOverages => StockMovements.Where(row => row.StocktakeId != null && row.Value > 0).Sum(row => row.Value);
+    public decimal OtherStockVariance => StockMovements.Where(row => row.StocktakeId == null && !row.IsDamageAndWaste).Sum(row => row.Value);
+    public decimal CashShortages => -CashVariances.Where(row => row.Amount < 0).Sum(row => row.Amount);
+    public decimal CashOverages => CashVariances.Where(row => row.Amount > 0).Sum(row => row.Amount);
+}
+
+public sealed record FinanceDeliveryOrder(DateOnly Date, int Id, string Receipt, string Location, string? Courier,
+    decimal ProductSales, decimal ProductCost, decimal DeliveryCharge, decimal ReturnFine, decimal Refund, bool Returned, bool ProductReturn = false)
+{
+    public decimal GrossProfit => ProductSales - ProductCost;
+}
+
+public sealed record FinanceDeliveryExpense(DateOnly Date, string Location, string Source, decimal Amount, string Notes);
+public sealed record FinanceDeliveryActivity(IReadOnlyList<FinanceDeliveryOrder> Orders, IReadOnlyList<FinanceDeliveryExpense> Costs)
+{
+    public decimal ProductSales => Orders.Sum(order => order.ProductSales);
+    public decimal ProductCost => Orders.Sum(order => order.ProductCost);
+    public decimal DeliveryCharges => Orders.Sum(order => order.DeliveryCharge);
+    public decimal ReturnFines => Orders.Sum(order => order.ReturnFine);
+    public decimal ShippingResult => DeliveryCharges + ReturnFines - Costs.Sum(cost => cost.Amount);
+    public decimal NetContribution => ProductSales - ProductCost + ShippingResult;
+}
+
+public sealed record FinanceStockMovement(DateOnly Date, string Location, string Product, string Unit, string Reason,
+    decimal Quantity, decimal Cost, int? StocktakeId, string? Notes)
+{
+    public decimal Value => decimal.Round(Quantity * Cost, 2, MidpointRounding.AwayFromZero);
+    public bool IsDamageAndWaste => StocktakeId == null && Quantity < 0 && Reason is "Damaged / Broken" or "Expired" or "Damage / Waste";
+}
+
+public sealed record FinanceStockTransfer(DateOnly Date, string From, string To, int Items, decimal Value, string Notes);
+public sealed record FinanceStocktake(int Id, DateOnly Date, string Location, string Reason, int ItemsCounted);
+public sealed record FinanceCashCount(DateOnly Date, string Location, decimal Expected, decimal Counted,
+    decimal? AcceptedVariance, CashCountStatus Status, string? Notes)
+{
+    public decimal Difference => Counted - Expected;
+}
+public sealed record FinanceRecognizedCashVariance(DateOnly Date, string Location, string Source, decimal Amount);
+public sealed record FinanceExpenseLine(DateOnly Date, string Category, string Location, PaymentMethod Method, decimal Amount, string Notes);
+public sealed record FinancePartyBalance(int Id, string Name, bool IsSupplier, decimal Opening, decimal Closing);
+public sealed record FinanceMoneyFlow(string Account, string Activity, decimal In, decimal Out)
+{
+    public decimal Net => In - Out;
+}
+
 public sealed record MonthlyProjectionSummary
 {
     public bool IsCurrentMonth { get; init; }
@@ -250,6 +338,9 @@ public sealed record MonthlyProjectionSummary
     public string ForecastMethod { get; init; } = "Run-Rate Estimate";
     public string ConfidenceLabel { get; init; } = "Early Estimate";
     public int HistoricalDaysAnalyzed { get; init; }
+    public int BacktestCalendarDays { get; init; }
+    public decimal? BacktestWeeklySalesError { get; init; }
+    public decimal? BacktestBaselineWeeklySalesError { get; init; }
     public decimal ActualMtdSales { get; init; }
     public decimal ActualMtdNetProfit { get; init; }
     public decimal ProjectedSales { get; init; }

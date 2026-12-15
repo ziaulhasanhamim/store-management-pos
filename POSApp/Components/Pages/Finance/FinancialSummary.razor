@@ -51,6 +51,10 @@
     </div>
     <button type="submit" class="btn-primary">Apply filters</button>
     <a href="@SwitchPeriodLink" class="btn-secondary">@(Kind == ClosingKind.Month ? "Daily finance" : "Monthly finance")</a>
+    @if (Kind == ClosingKind.Month)
+    {
+        <a href="@($"/finance/report?locationId={LocationId}")" class="btn-secondary">Finance Report</a>
+    }
     <a href="/finance" class="btn-secondary">Finance overview</a>
 </form>
 

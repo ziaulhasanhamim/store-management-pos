@@ -377,7 +377,7 @@ public sealed partial class ReportService(IServiceScopeFactory scopes, IConfigur
         }, ct);
     }
 
-    private static string DetermineReason(bool isStockTake, string? notes)
+    internal static string DetermineReason(bool isStockTake, string? notes)
     {
         if (isStockTake) return "Stock Take Shortage";
         if (string.IsNullOrWhiteSpace(notes)) return "Damage / Waste";

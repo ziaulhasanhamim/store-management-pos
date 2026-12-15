@@ -8,7 +8,7 @@ internal static class MonthlyFinanceBuilder
     public const int AssetCalculationVersion = 2;
 
     public static async Task<MonthlyFinanceDetails> BuildAsync(
-        AppDbContext db, IConfiguration configuration, ClosingTotals totals, CancellationToken ct, int? locationId = null, bool includeDelivery = true)
+        AppDbContext db, IConfiguration configuration, ClosingTotals totals, CancellationToken ct, int? locationId = null, bool includeDelivery = true, bool includeForecast = true)
     {
         var zone = AccountingCalendar.Zone(configuration);
         DateTimeOffset Utc(DateOnly date) => new(TimeZoneInfo.ConvertTimeToUtc(
@@ -65,12 +65,7 @@ internal static class MonthlyFinanceBuilder
                 Sales: group.Sum(sale => Calculations.SaleRevenue.ProductAmount(sale.TotalAmount, sale.DeliveryCharge)),
                 Delivery: group.Sum(sale => Calculations.SaleRevenue.DeliveryAmount(sale.DeliveryCharge)),
                 Cogs: group.Sum(sale => costs.GetValueOrDefault(sale.Id))));
-        var adjustments = await db.InventoryMovements.AsNoTracking()
-            .Where(move => (move.StockTakeItemId != null || move.StockAdjustmentItemId != null || move.Type == InventoryMovementType.Adjustment)
-                && (move.StockAdjustmentItem == null || !move.StockAdjustmentItem.StockAdjustment!.IsVoided)
-                && (move.StockTakeItem == null || !move.StockTakeItem.StockTake!.IsVoided)
-                && move.OccurredAt >= from && move.OccurredAt < through
-                && (locationId == null || move.StockLocationId == locationId.Value))
+        var adjustments = await FinanceReportReader.StockMovements(db, from, through, locationId)
             .Select(move => new { move.OccurredAt, move.Quantity, move.UnitCost }).ToArrayAsync(ct);
         var dailyVariance = adjustments.GroupBy(move => Date(move.OccurredAt))
             .ToDictionary(group => group.Key, group => group.Sum(move =>
@@ -244,7 +239,7 @@ internal static class MonthlyFinanceBuilder
         var closingInTransit = includeDelivery ? await FinancePositionReader.InTransitStockAtAsync(db, through, ct, locationId) : 0m;
         var closingAwaitingClearing = await FinancePositionReader.AwaitingClearingAtAsync(db, through, ct, locationId, includeCod: includeDelivery);
         var closingPendingAdvances = includeDelivery ? await FinancePositionReader.PendingAdvancesAtAsync(db, through, ct, locationId) : 0m;
-        var forecast = await MonthlyForecastLoader.LoadAsync(
+        var forecast = !includeForecast ? null : await MonthlyForecastLoader.LoadAsync(
             db,
             configuration,
             totals.Start,
@@ -252,10 +247,8 @@ internal static class MonthlyFinanceBuilder
             locationId,
             includeDelivery,
             ct,
-            actualExpensesOverride: categories.Sum(c => c.Amount),
-            actualPayrollOverride: employees.Sum(e => e.TotalPaid),
-            stockVariance: days.Sum(d => d.StockVariance),
-            cashVariance: days.Sum(d => d.CashVariance));
+            stockVariance: days.Where(d => d.Date <= AccountingCalendar.Today(configuration)).Sum(d => d.StockVariance),
+            cashVariance: days.Where(d => d.Date <= AccountingCalendar.Today(configuration)).Sum(d => d.CashVariance));
         return new(days, categories, employees,
             new(openingStock, openingCash, openingBank, openingSupplierDue, openingCustomerDue)
             {

@@ -15,7 +15,7 @@ internal sealed class ReportLocationDefaults(RequestDelegate next)
         "/reports/inventory-velocity", "/reports/stock-intelligence", "/reports/stock-loss", "/reports/waste",
         "/reports/categories", "/reports/suppliers-sales", "/reports/margin-matrix",
         "/reports/expenses", "/reports/sales-timing", "/reports/statements/stock",
-        "/finance/day", "/finance/month", "/finance/summary", "/finance/closing"
+        "/finance/day", "/finance/month", "/finance/month-range", "/finance/report", "/finance/summary", "/finance/closing"
     };
 
     public async Task InvokeAsync(HttpContext context)

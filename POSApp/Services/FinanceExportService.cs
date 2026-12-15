@@ -16,6 +16,68 @@ public static class FinanceExportService
     private static readonly XLColor SuccessGreen = XLColor.FromHtml("#047857");
     private static readonly XLColor DangerRed = XLColor.FromHtml("#B91C1C");
 
+    public static byte[] GenerateMonthRangeExcel(FinancialMonthRange range, string currency)
+    {
+        using var workbook = new XLWorkbook();
+        foreach (var section in FinanceReportTables.VisibleSections(range))
+        {
+            var sheet = workbook.AddWorksheet(section.Label.Replace("/", " and "));
+            sheet.Cell(1, 1).Value = $"{range.First:MMMM yyyy} – {range.Last:MMMM yyyy}";
+            sheet.Cell(2, 1).Value = $"{range.LocationName} · {currency}"
+                + (range.First <= range.Through ? $" · Recorded through {range.Through:dd MMM yyyy}" : " · Future period");
+            var index = 4;
+            var width = 1;
+            foreach (var table in FinanceReportTables.For(range, section.Id))
+            {
+                sheet.Cell(index, 1).Value = table.Title;
+                sheet.Cell(index++, 1).Style.Font.Bold = true;
+                for (var column = 0; column < table.Headings.Length; column++)
+                {
+                    sheet.Cell(index, column + 1).Value = table.Headings[column];
+                }
+                var header = sheet.Range(index, 1, index, table.Headings.Length);
+                index++;
+                header.Style.Font.Bold = true;
+                header.Style.Font.FontColor = XLColor.White;
+                header.Style.Fill.BackgroundColor = HeaderBg;
+                width = Math.Max(width, table.Headings.Length);
+                foreach (var row in table.Rows)
+                {
+                    for (var column = 0; column < row.Length; column++)
+                    {
+                        var cell = sheet.Cell(index, column + 1);
+                        switch (row[column])
+                        {
+                            case FinanceReportLink link:
+                                cell.Value = link.Text;
+                                break;
+                            case decimal value:
+                                cell.Value = value;
+                                cell.Style.NumberFormat.Format = CurrencyFormat;
+                                break;
+                            case int count:
+                                cell.Value = count;
+                                break;
+                            case DateOnly date:
+                                cell.Value = date.ToDateTime(TimeOnly.MinValue);
+                                cell.Style.DateFormat.Format = "dd mmm yyyy";
+                                break;
+                            case string text:
+                                cell.Value = text;
+                                break;
+                        }
+                    }
+                    index++;
+                }
+                index++;
+            }
+            sheet.Columns(1, width).AdjustToContents(4, Math.Max(4, index - 1), 12, 50);
+        }
+        using var stream = new MemoryStream();
+        workbook.SaveAs(stream);
+        return stream.ToArray();
+    }
+
     public static byte[] GenerateMonthExcel(ClosingTotals totals, string currencyCode = "BDT", string storeName = "RetailPOS", bool includeDelivery = true)
     {
         using var workbook = new XLWorkbook();
@@ -988,6 +1050,10 @@ public static class FinanceExportService
         ws.Cell(2, 1).Value = $"Health Status: {forecast.HealthLabel} | Method: {forecast.ForecastMethod} ({forecast.ConfidenceLabel}, {forecast.HistoricalDaysAnalyzed} history days) | Break-Even: {forecast.BreakEvenCoveragePercent:0.#}%";
         ws.Cell(2, 1).Style.Font.Italic = true;
         ws.Cell(2, 1).Style.Font.FontColor = BrandBlue;
+        if (forecast.BacktestWeeklySalesError is decimal error)
+        {
+            ws.Cell(3, 1).Value = $"Sales backtest ({forecast.BacktestCalendarDays} calendar days): average error per week {error:N2} {currencyCode}. Baseline {forecast.BacktestBaselineWeeklySalesError:N2} {currencyCode}.";
+        }
 
         var headers = new[] { "Metric", $"Actual MTD ({currencyCode})", $"Projected Month ({currencyCode})", $"Low Est. ({currencyCode})", $"High Est. ({currencyCode})", $"Last Month ({currencyCode})", $"3-Mo Avg ({currencyCode})" };
         for (var i = 0; i < headers.Length; i++)

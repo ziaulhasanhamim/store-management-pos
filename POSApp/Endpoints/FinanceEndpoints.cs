@@ -9,6 +9,8 @@ public static class FinanceEndpoints
     public static RouteGroupBuilder MapFinanceEndpoints(this RouteGroupBuilder group)
     {
         group.AddEndpointFilter<StoreRequestFilter>();
+        group.MapGet("/report.xlsx", ExportMonthRangeExcelAsync).RequireAuthorization(AppPolicies.ViewFinancialReports);
+        group.MapGet("/month-range.xlsx", ExportMonthRangeExcelAsync).RequireAuthorization(AppPolicies.ViewFinancialReports);
         group.MapGet("/summary.xlsx", ExportClosingExcelAsync).RequireAuthorization(AppPolicies.ViewFinancialReports);
         group.MapGet("/closing.xlsx", ExportClosingExcelAsync).RequireAuthorization(AppPolicies.ViewFinancialReports);
         group.MapGet("/cash-drawer/expected-at", GetHistoricalExpectedCashAsync).RequireAuthorization(AppPolicies.ManageDrawer);
@@ -51,6 +53,19 @@ public static class FinanceEndpoints
 
         var expected = await drawerService.GetExpectedAtAsync(context.User, locationId ?? 0, targetTime, context.RequestAborted);
         return Results.Ok(new { expectedCash = expected });
+    }
+
+    public static async Task<IResult> ExportMonthRangeExcelAsync(
+        string from, string to, int? locationId, HttpContext context, ClosingService closings, IConfiguration configuration)
+    {
+        if (!FinancialMonthRange.TryParseMonth(from, out var first) || !FinancialMonthRange.TryParseMonth(to, out var last))
+        {
+            return Results.BadRequest(new { error = "Enter both months in the YYYY-MM format." });
+        }
+        var data = await closings.ReadMonthRangeAsync(context.User, first, last, locationId, context.RequestAborted);
+        var bytes = FinanceExportService.GenerateMonthRangeExcel(data, configuration["CurrencyCode"] ?? "BDT");
+        return Results.File(bytes, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            $"Finance_Report_{first:yyyy-MM}_to_{last:yyyy-MM}.xlsx");
     }
 
     public static async Task<IResult> ExportClosingExcelAsync(

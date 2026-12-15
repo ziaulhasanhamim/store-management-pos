@@ -132,6 +132,7 @@
                         <AuthorizeView Policy="@AppPolicies.ViewFinancialReports" Context="closeAuth">
                             <NavLink href="/finance/day">Daily financial summary</NavLink>
                             <NavLink href="/finance/month">Monthly financial summary</NavLink>
+                            <NavLink href="/finance/report">Finance Report</NavLink>
                         </AuthorizeView>
                         <AuthorizeView Policy="@AppPolicies.ManageDebtAndBanking" Context="bankAuth">
                             <NavLink href="/finance/bank">Bank & digital accounts</NavLink>
