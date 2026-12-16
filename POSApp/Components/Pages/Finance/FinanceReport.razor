@@ -4,120 +4,358 @@
 @inject ClosingService Closings
 @inject IConfiguration Configuration
 @using System.ComponentModel.DataAnnotations
+@using System.Text.Json
 
 <PageTitle>Finance Report</PageTitle>
 
 <div class="page-heading no-print">
-    <h1>Finance Report</h1>
-    <div class="flex flex-wrap gap-2">
+    <div>
+        <div class="eyebrow">Reports &amp; Analytics</div>
+        <h1>Finance Report</h1>
+        <p class="mt-1 text-sm text-slate-500">Multi-month profitability, cash &amp; bank movements, inventory adjustments, and balance sheet posture.</p>
+    </div>
+    <div class="flex flex-wrap items-center gap-2">
         @if (Data is not null)
         {
-            <a href="@($"/api/finance/report.xlsx?{RangeQuery}")" class="btn-primary" data-enhance-nav="false">Export Excel</a>
+            <a href="@($"/api/finance/report.xlsx?{RangeQuery}")" class="btn-primary" data-enhance-nav="false">
+                <svg class="size-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 10v6m0 0-3-3m3 3 3-3m2 8H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5.586a1 1 0 0 1 .707.293l5.414 5.414a1 1 0 0 1 .293.707V19a2 2 0 0 1-2 2z" /></svg>
+                Export Excel
+            </a>
             @if (PrintView)
             {
-                <button type="button" class="btn-secondary" data-print>Print / PDF</button>
+                <button type="button" class="btn-secondary" data-print>
+                    <svg class="size-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M17 17h2a2 2 0 0 0 2-2v-4a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v4a2 2 0 0 0 2 2h2m2 4h6a2 2 0 0 0 2-2v-4a2 2 0 0 0-2-2H9a2 2 0 0 0-2 2v4a2 2 0 0 0 2 2zm8-12V5a2 2 0 0 0-2-2H9a2 2 0 0 0-2 2v4h10z" /></svg>
+                    Print / PDF
+                </button>
                 <a href="@($"/finance/report?{RangeQuery}")" class="btn-secondary">Back to report</a>
             }
             else
             {
-                <a href="@($"/finance/report?{RangeQuery}&view=print")" class="btn-secondary">Print full report</a>
+                <a href="@($"/finance/report?{RangeQuery}&view=print")" class="btn-secondary">
+                    <svg class="size-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M17 17h2a2 2 0 0 0 2-2v-4a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v4a2 2 0 0 0 2 2h2m2 4h6a2 2 0 0 0 2-2v-4a2 2 0 0 0-2-2H9a2 2 0 0 0-2 2v4a2 2 0 0 0 2 2zm8-12V5a2 2 0 0 0-2-2H9a2 2 0 0 0-2 2v4h10z" /></svg>
+                    Print full report
+                </a>
             }
         }
     </div>
 </div>
 
-<form method="get" action="/finance/report" class="no-print panel mb-5 flex flex-wrap items-end gap-3 p-4" data-enhance>
-    <input type="hidden" name="view" value="@Tab" />
-    <label><span class="field-label">From month</span><input type="month" name="from" class="field" value="@(From ?? First.ToString("yyyy-MM"))" required /></label>
-    <label><span class="field-label">Through month</span><input type="month" name="to" class="field" value="@(To ?? Last.ToString("yyyy-MM"))" required /></label>
-    <label><span class="field-label">Stock location</span>
-        <select name="locationId" class="field">
-            <option value="">All locations</option>
-            @foreach (var location in Locations)
+@{
+    var today = AccountingCalendar.Today(Configuration);
+    var currentMonth = new DateOnly(today.Year, today.Month, 1);
+    var presets = new (string Label, DateOnly Start, DateOnly End)[]
+    {
+        ("This month", currentMonth, currentMonth),
+        ("Last 3 months", currentMonth.AddMonths(-2), currentMonth),
+        ("Last 6 months", currentMonth.AddMonths(-5), currentMonth),
+        ("This year", new(today.Year, 1, 1), new(today.Year, 12, 1)),
+        ("Last year", new(today.Year - 1, 1, 1), new(today.Year - 1, 12, 1))
+    };
+}
+
+<section class="panel no-print mb-5 p-4 sm:p-5">
+    <div class="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+        <span class="text-xs font-semibold uppercase tracking-wider text-slate-400">Quick ranges</span>
+        <div class="flex flex-wrap gap-1.5">
+            @foreach (var preset in presets)
             {
-                <option value="@location.Id" selected="@(location.Id == LocationId)">@location.Name</option>
+                var isActive = First == preset.Start && Last == preset.End;
+                <a href="@($"/finance/report?from={preset.Start:yyyy-MM}&to={preset.End:yyyy-MM}&locationId={LocationId}&view={(PrintView ? "print" : Tab)}")"
+                   class="fr-preset @(isActive ? "fr-preset-active" : null)">@preset.Label</a>
             }
-        </select>
-    </label>
-    <button type="submit" class="btn-primary">Show report</button>
-    <a href="@($"/finance/report?locationId={LocationId}")" class="btn-secondary">Current year</a>
-</form>
+        </div>
+    </div>
+
+    <form method="get" action="/finance/report" class="grid items-end gap-3 sm:grid-cols-2 lg:grid-cols-12" data-enhance>
+        <input type="hidden" name="view" value="@(PrintView ? "print" : Tab)" />
+        <label class="lg:col-span-3">
+            <span class="field-label">From month</span>
+            <input type="month" name="from" class="field" value="@(From ?? First.ToString("yyyy-MM"))" required />
+        </label>
+        <label class="lg:col-span-3">
+            <span class="field-label">Through month</span>
+            <input type="month" name="to" class="field" value="@(To ?? Last.ToString("yyyy-MM"))" required />
+        </label>
+        <label class="lg:col-span-4">
+            <span class="field-label">Stock location</span>
+            <select name="locationId" class="field">
+                <option value="">All locations (business-wide)</option>
+                @foreach (var location in Locations)
+                {
+                    <option value="@location.Id" selected="@(location.Id == LocationId)">@location.Name</option>
+                }
+            </select>
+        </label>
+        <div class="flex gap-2 lg:col-span-2">
+            <button type="submit" class="btn-primary w-full">Apply</button>
+        </div>
+    </form>
+</section>
 
 @if (Error is not null)
 {
-    <p role="alert" class="error-panel">@Error</p>
+    <div role="alert" class="error-panel mb-5">@Error</div>
 }
 else if (Data is { } range)
 {
-    <header class="mb-4">
-        <h2>@range.First.ToString("MMMM yyyy") – @range.Last.ToString("MMMM yyyy")</h2>
-        <p class="text-sm text-slate-600">
-            @range.LocationName
-            @if (range.First <= range.Through)
+    <header class="mb-5 rounded-2xl border border-slate-200/90 bg-white px-5 py-4 shadow-xs">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+            <div>
+                <h2 class="text-lg font-bold tracking-tight text-slate-900 sm:text-xl">@range.First.ToString("MMMM yyyy") – @range.Last.ToString("MMMM yyyy")</h2>
+                <div class="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-slate-600">
+                    <span class="inline-flex items-center rounded-full bg-indigo-50 px-2.5 py-0.5 font-semibold text-indigo-700 ring-1 ring-inset ring-indigo-200/80">@range.LocationName</span>
+                    @if (range.Months.Count > 0)
+                    {
+                        <span class="inline-flex items-center rounded-full bg-slate-100 px-2.5 py-0.5 font-medium text-slate-700">@range.Months.Count @(range.Months.Count == 1 ? "elapsed month" : "elapsed months")</span>
+                    }
+                    @if (range.First <= range.Through)
+                    {
+                        <span class="text-slate-500">Recorded activity through <strong class="font-medium text-slate-700">@range.Through.ToString("dd MMM yyyy")</strong></span>
+                    }
+                </div>
+            </div>
+            @if (PrintView)
             {
-                <span>· Recorded activity through @range.Through.ToString("dd MMM yyyy")</span>
+                <div class="text-right text-xs text-slate-500">Full Printable Statement</div>
             }
-        </p>
+        </div>
         @if (LocationId.HasValue)
         {
-            <p class="mt-1 text-xs text-slate-600">Payroll, bank balances, receivables, payables, and loans are business-wide. Stock and drawer cash are for the selected location.</p>
+            <p class="mt-3 rounded-lg border border-indigo-100 bg-indigo-50/50 px-3 py-2 text-xs text-slate-600">
+                <strong class="font-semibold text-indigo-900">Scope note:</strong> Payroll, bank balances, receivables, payables, and loans are business-wide. Sales, COGS, stock valuation, and drawer cash reflect the selected location.
+            </p>
         }
     </header>
 
     @if (range.Details is null)
     {
-        <div class="panel p-5">This period has no elapsed months yet.</div>
+        <div class="panel p-6 text-sm text-slate-600">This period has no elapsed months yet.</div>
     }
     else
     {
-        <dl class="mb-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-            <div class="panel p-4"><dt class="text-sm text-slate-600">Net sales</dt><dd class="text-xl font-semibold tabular-nums">@Money(range.Actual.Sales)</dd></div>
-            <div class="panel p-4"><dt class="text-sm text-slate-600">Gross profit</dt><dd class="text-xl font-semibold tabular-nums">@Money(range.Actual.GrossProfit)</dd></div>
-            <div class="panel p-4"><dt class="text-sm text-slate-600">Expenses and payroll</dt><dd class="text-xl font-semibold tabular-nums">@Money(range.Actual.Expenses + range.Actual.Payroll)</dd></div>
-            <div class="panel p-4"><dt class="text-sm text-slate-600">Net profit</dt><dd class="text-xl font-semibold tabular-nums @(range.Actual.NetProfit < 0 ? "text-rose-700" : "text-emerald-800")">@Money(range.Actual.NetProfit)</dd></div>
+        var details = range.Details;
+        var monthsCount = Math.Max(1, range.Months.Count);
+        var actual = range.Actual;
+        var totalSpend = actual.Expenses + actual.Payroll;
+        var grossMarginPct = actual.Sales > 0m ? decimal.Round(actual.GrossProfit / actual.Sales * 100m, 1, MidpointRounding.AwayFromZero) : 0m;
+        var netMarginPct = actual.Sales > 0m ? decimal.Round(actual.NetProfit / actual.Sales * 100m, 1, MidpointRounding.AwayFromZero) : 0m;
+        var spendPct = actual.Sales > 0m ? decimal.Round(totalSpend / actual.Sales * 100m, 1, MidpointRounding.AwayFromZero) : 0m;
+        var avgMonthlySales = decimal.Round(actual.Sales / monthsCount, 2, MidpointRounding.AwayFromZero);
+        var assetDelta = details.ClosingAssets.NetAssets - details.OpeningAssets.NetAssets;
+        var showNetAssetsKpi = range.LocationId is null;
+
+        <dl class="mb-6 grid gap-3.5 sm:grid-cols-2 lg:grid-cols-4 @(showNetAssetsKpi ? "2xl:grid-cols-5" : "")">
+            <div class="rounded-2xl border border-slate-200/90 border-l-4 border-l-indigo-600 bg-white p-4 shadow-xs">
+                <dt class="text-xs font-semibold uppercase tracking-wide text-slate-500">Net sales</dt>
+                <dd class="mt-1.5 text-xl font-bold tracking-tight text-slate-900 tabular-nums">@Money(actual.Sales)</dd>
+                <div class="mt-2 text-[11px] text-slate-500 tabular-nums">Avg @Money(avgMonthlySales)/mo · @monthsCount @(monthsCount == 1 ? "mo" : "mos")</div>
+            </div>
+            <div class="rounded-2xl border border-slate-200/90 border-l-4 border-l-emerald-600 bg-white p-4 shadow-xs">
+                <dt class="text-xs font-semibold uppercase tracking-wide text-slate-500">Gross profit</dt>
+                <dd class="mt-1.5 text-xl font-bold tracking-tight text-slate-900 tabular-nums">@Money(actual.GrossProfit)</dd>
+                <div class="mt-2 text-[11px] text-slate-500 tabular-nums">Gross margin <strong class="font-semibold text-emerald-700">@grossMarginPct.ToString("0.#")%</strong> · COGS @Money(actual.Cogs)</div>
+            </div>
+            <div class="rounded-2xl border border-slate-200/90 border-l-4 border-l-amber-500 bg-white p-4 shadow-xs">
+                <dt class="text-xs font-semibold uppercase tracking-wide text-slate-500">Expenses and payroll</dt>
+                <dd class="mt-1.5 text-xl font-bold tracking-tight text-slate-900 tabular-nums">@Money(totalSpend)</dd>
+                <div class="mt-2 text-[11px] text-slate-500 tabular-nums">
+                    OpEx @Money(actual.Expenses) · Payroll @Money(actual.Payroll)@(actual.Sales > 0m ? $" ({spendPct:0.#}% of sales)" : "")
+                </div>
+            </div>
+            <div class="rounded-2xl border border-slate-200/90 border-l-4 @(actual.NetProfit < 0 ? "border-l-rose-600" : "border-l-blue-600") bg-white p-4 shadow-xs">
+                <dt class="text-xs font-semibold uppercase tracking-wide text-slate-500">Net profit</dt>
+                <dd class="mt-1.5 text-xl font-bold tracking-tight tabular-nums @(actual.NetProfit < 0 ? "text-rose-700" : "text-emerald-700")">@Money(actual.NetProfit)</dd>
+                <div class="mt-2 text-[11px] text-slate-500 tabular-nums">Net margin <strong class="font-semibold @(netMarginPct < 0 ? "text-rose-700" : "text-slate-700")">@netMarginPct.ToString("0.#")%</strong></div>
+            </div>
+            @if (showNetAssetsKpi)
+            {
+                <div class="rounded-2xl border border-slate-200/90 border-l-4 border-l-slate-700 bg-white p-4 shadow-xs sm:col-span-2 lg:col-span-4 2xl:col-span-1">
+                    <dt class="text-xs font-semibold uppercase tracking-wide text-slate-500">Closing net assets</dt>
+                    <dd class="mt-1.5 text-xl font-bold tracking-tight text-slate-900 tabular-nums">@Money(details.ClosingAssets.NetAssets)</dd>
+                    <div class="mt-2 text-[11px] text-slate-500 tabular-nums">
+                        Period change <strong class="font-semibold @(assetDelta < 0 ? "text-rose-700" : "text-emerald-700")">@((assetDelta >= 0 ? "+" : "") + Money(assetDelta))</strong>
+                    </div>
+                </div>
+            }
         </dl>
 
-        <nav aria-label="Finance report sections" class="no-print mb-5 flex flex-wrap gap-2">
-            @foreach (var section in FinanceReportTables.VisibleSections(range))
+        @if (!PrintView)
+        {
+            <nav aria-label="Finance report sections" class="fr-tabs no-print mb-5">
+                @foreach (var section in FinanceReportTables.VisibleSections(range))
+                {
+                    var badge = SectionBadgeText(range, section.Id);
+                    <a href="@($"/finance/report?{RangeQuery}&view={section.Id}")"
+                       class="fr-tab"
+                       aria-current="@(Tab == section.Id ? "page" : null)">
+                        <span>@section.Label</span>
+                        @if (badge is not null)
+                        {
+                            <span class="fr-tab-badge">@badge</span>
+                        }
+                    </a>
+                }
+            </nav>
+        }
+
+        @if (PrintView)
+        {
+            foreach (var section in FinanceReportTables.VisibleSections(range))
             {
-                <a href="@($"/finance/report?{RangeQuery}&view={section.Id}")"
-                   class="@(Tab == section.Id ? "btn-primary" : "btn-secondary")"
-                   aria-current="@(Tab == section.Id ? "page" : null)">@section.Label</a>
+                var sectionTables = FinanceReportTables.For(range, section.Id).ToArray();
+                <section class="fr-print-section mb-7">
+                    <div class="mb-3 flex items-center justify-between border-b border-slate-300 pb-2">
+                        <h3 class="text-base font-bold text-slate-900">@section.Label</h3>
+                    </div>
+                    @RenderSectionNote(range, section.Id)
+                    @RenderTableCollection(sectionTables, openDetails: true)
+                </section>
             }
-        </nav>
+        }
+        else
+        {
+            var tables = FinanceReportTables.For(range, Tab).ToArray();
+            @RenderSectionNote(range, Tab)
 
-        @if (Tab == "cash")
-        {
-            <p class="mb-3 text-sm text-slate-600">Ledger activity includes transfers and reversals. Cash counts pending review are displayed separately from recorded profit adjustments.</p>
-        }
-        @if (Tab == "deliveries" || (PrintView && range.DeliveryEnabled))
-        {
-            <p class="mb-3 text-sm text-slate-600">Orders appear on the delivery or return date. Courier expenses appear when posted, which may be in a later month. These expenses are already included in the business profit and loss.</p>
-        }
-        @if (Tab == "accounts" && LocationId.HasValue)
-        {
-            <p class="mb-3 text-sm text-slate-600">Supplier payments from shared bank accounts appear in the all-locations view.</p>
-        }
-
-        var tables = PrintView
-            ? FinanceReportTables.VisibleSections(range).SelectMany(section => FinanceReportTables.For(range, section.Id))
-            : FinanceReportTables.For(range, Tab);
-        @foreach (var table in tables)
-        {
-            var rows = table.Rows.ToArray();
-            @if (table.Detail)
+            @if (Tab == "profit")
             {
-                <details class="panel mb-4" open="@PrintView">
-                    <summary class="cursor-pointer px-4 py-3 font-semibold">@table.Title <span class="ml-2 text-sm font-normal text-slate-500">@rows.Length</span></summary>
-                    @RenderTable(table, rows)
-                </details>
+                var pnlTable = tables.FirstOrDefault(t => t.Title == "Profit and loss");
+                var otherSummaryTables = tables.Where(t => !t.Detail && t.Title != "Profit and loss").ToArray();
+                var detailTables = tables.Where(t => t.Detail).ToArray();
+
+                @if (pnlTable is not null)
+                {
+                    @if (range.Months.Count > 1)
+                    {
+                        var chartLabels = range.Months.Select(m => m.Month.ToString("MMM yy")).ToArray();
+                        var chartDatasets = new object[]
+                        {
+                            new { label = "Net sales", data = range.Months.Select(m => m.Actual.Sales).ToArray(), color = "#4f46e5" },
+                            new { label = "Gross profit", data = range.Months.Select(m => m.Actual.GrossProfit).ToArray(), color = "#10b981" },
+                            new { label = "Net profit", data = range.Months.Select(m => m.Actual.NetProfit).ToArray(), color = "#0ea5e9" }
+                        };
+                        <div class="mb-5 grid items-start gap-5 lg:grid-cols-12">
+                            <div class="lg:col-span-5">@RenderSummaryCard(pnlTable)</div>
+                            <section class="panel no-print lg:col-span-7">
+                                <div class="panel-heading">
+                                    <div>
+                                        <h2>Monthly Sales &amp; Profit Trend</h2>
+                                        <p class="mt-0.5 text-xs text-slate-500">Comparison of net sales, gross profit, and bottom-line net profit across elapsed months.</p>
+                                    </div>
+                                </div>
+                                <div class="p-4 sm:p-5">
+                                    <div class="relative h-72 w-full">
+                                        <canvas id="fr-profit-trend"
+                                                data-chart="bar"
+                                                data-currency="@(Configuration["CurrencyCode"] ?? "BDT")"
+                                                data-labels="@JsonSerializer.Serialize(chartLabels)"
+                                                data-datasets="@JsonSerializer.Serialize(chartDatasets)"></canvas>
+                                    </div>
+                                </div>
+                            </section>
+                        </div>
+                    }
+                    else
+                    {
+                        <div class="mb-5">@RenderSummaryCard(pnlTable)</div>
+                    }
+                }
+                @RenderSummaryAndDetails(otherSummaryTables, detailTables, openDetails: false)
+            }
+            else if (Tab == "expenses")
+            {
+                var catTable = tables.FirstOrDefault(t => t.Title == "Operating expenses by category");
+                var otherSummaryTables = tables.Where(t => !t.Detail && t.Title != "Operating expenses by category").ToArray();
+                var detailTables = tables.Where(t => t.Detail).ToArray();
+                var positiveCats = (details.Categories ?? []).Where(c => c.Amount > 0m).OrderByDescending(c => c.Amount).ToList();
+
+                @if (catTable is not null)
+                {
+                    @if (positiveCats.Count > 0)
+                    {
+                        var topCats = positiveCats.Take(6).ToList();
+                        var restSum = positiveCats.Skip(6).Sum(c => c.Amount);
+                        var catLabels = restSum > 0m
+                            ? topCats.Select(c => c.Name).Append("Other categories").ToArray()
+                            : topCats.Select(c => c.Name).ToArray();
+                        var catValues = restSum > 0m
+                            ? topCats.Select(c => c.Amount).Append(restSum).ToArray()
+                            : topCats.Select(c => c.Amount).ToArray();
+
+                        <div class="mb-5 grid items-start gap-5 lg:grid-cols-12">
+                            <div class="lg:col-span-7">@RenderSummaryCard(catTable)</div>
+                            <section class="panel no-print lg:col-span-5">
+                                <div class="panel-heading">
+                                    <div>
+                                        <h2>Expense Mix</h2>
+                                        <p class="mt-0.5 text-xs text-slate-500">Share of operating expenses across top spending categories.</p>
+                                    </div>
+                                </div>
+                                <div class="p-4 sm:p-5">
+                                    <div class="relative h-72 w-full">
+                                        <canvas id="fr-expense-mix"
+                                                data-chart="donut"
+                                                data-currency="@(Configuration["CurrencyCode"] ?? "BDT")"
+                                                data-labels="@JsonSerializer.Serialize(catLabels)"
+                                                data-values="@JsonSerializer.Serialize(catValues)"></canvas>
+                                    </div>
+                                </div>
+                            </section>
+                        </div>
+                    }
+                    else
+                    {
+                        <div class="mb-5">@RenderSummaryCard(catTable)</div>
+                    }
+                }
+                @RenderSummaryAndDetails(otherSummaryTables, detailTables, openDetails: false)
+            }
+            else if (Tab == "deliveries" && range.Months.Count > 1 && range.Activity.Delivery is { } deliveryActivity)
+            {
+                var pnlTable = tables.FirstOrDefault(t => t.Title == "Online delivery profit and loss");
+                var otherSummaryTables = tables.Where(t => !t.Detail && t.Title != "Online delivery profit and loss").ToArray();
+                var detailTables = tables.Where(t => t.Detail).ToArray();
+                var periodOrders = deliveryActivity.Orders.ToLookup(o => new DateOnly(o.Date.Year, o.Date.Month, 1));
+                var periodCosts = deliveryActivity.Costs.ToLookup(c => new DateOnly(c.Date.Year, c.Date.Month, 1));
+                var delLabels = range.Months.Select(m => m.Month.ToString("MMM yy")).ToArray();
+                var delDatasets = new object[]
+                {
+                    new { label = "Product gross profit", data = range.Months.Select(m => periodOrders[m.Month].Sum(o => o.GrossProfit)).ToArray(), color = "#4f46e5" },
+                    new { label = "Online contribution", data = range.Months.Select(m =>
+                        {
+                            var ord = periodOrders[m.Month];
+                            return ord.Sum(o => o.GrossProfit) + ord.Sum(o => o.DeliveryCharge + o.ReturnFine) - periodCosts[m.Month].Sum(c => c.Amount);
+                        }).ToArray(), color = "#10b981" }
+                };
+
+                @if (pnlTable is not null)
+                {
+                    <div class="mb-5 grid items-start gap-5 lg:grid-cols-12">
+                        <div class="lg:col-span-5">@RenderSummaryCard(pnlTable)</div>
+                        <section class="panel no-print lg:col-span-7">
+                            <div class="panel-heading">
+                                <div>
+                                    <h2>Monthly Online Contribution</h2>
+                                    <p class="mt-0.5 text-xs text-slate-500">Online product margin vs net contribution after billed shipping and courier deductions.</p>
+                                </div>
+                            </div>
+                            <div class="p-4 sm:p-5">
+                                <div class="relative h-72 w-full">
+                                    <canvas id="fr-delivery-trend"
+                                            data-chart="bar"
+                                            data-currency="@(Configuration["CurrencyCode"] ?? "BDT")"
+                                            data-labels="@JsonSerializer.Serialize(delLabels)"
+                                            data-datasets="@JsonSerializer.Serialize(delDatasets)"></canvas>
+                                </div>
+                            </div>
+                        </section>
+                    </div>
+                }
+                @RenderSummaryAndDetails(otherSummaryTables, detailTables, openDetails: false)
             }
             else
             {
-                <section class="panel mb-4">
-                    <div class="panel-heading"><h2>@table.Title</h2></div>
-                    @RenderTable(table, rows)
-                </section>
+                @RenderTableCollection(tables, openDetails: false)
             }
         }
     }
@@ -140,48 +378,275 @@ else if (Data is { } range)
     private string RangeQuery => $"from={First:yyyy-MM}&to={Last:yyyy-MM}&locationId={LocationId}";
     private string Money(decimal value) => $"{Configuration["CurrencyCode"] ?? "BDT"} {value:N2}";
 
-    private RenderFragment RenderTable(FinanceReportTable table, object?[][] rows) => @<div class="table-scroll">
-        <table class="data-table">
-            <caption class="sr-only">@table.Title</caption>
-            <thead><tr>
-                @foreach (var heading in table.Headings)
+    private static readonly HashSet<string> SubtotalRowLabels = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Gross profit",
+        "Online product gross profit",
+        "Net delivery charges and courier costs"
+    };
+
+    private static readonly HashSet<string> TotalRowLabels = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Net profit",
+        "Net assets",
+        "Online delivery contribution before shared expenses",
+        "Net effect of stock adjustments on profit",
+        "Net effect of cash discrepancies on profit"
+    };
+
+    private static readonly HashSet<string> SignedOutcomeHeadings = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Net profit",
+        "Online contribution",
+        "Delivery result",
+        "Net adjustment",
+        "Net movement",
+        "Difference",
+        "Accepted variance",
+        "Stock adjustments",
+        "Cash discrepancies",
+        "Shop profit"
+    };
+
+    private static readonly HashSet<string> KnownNumericHeadings = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Amount", "Value", "Opening", "Closing", "Net sales", "Cost of goods", "Gross profit",
+        "Expenses", "Payroll", "Delivery", "Servicing profit", "Stock adjustments", "Cash discrepancies",
+        "Net profit", "Stock received", "Closing stock at cost", "Salary paid", "Bonus paid",
+        "Advances paid", "Total paid", "Collected", "Parts cost", "Technician pay", "Shop profit",
+        "Loss at cost", "Gain at cost", "Net adjustment", "Items counted", "Shortage at cost",
+        "Overage at cost", "Unit cost", "Value change", "Items", "Transfer value", "Delivered",
+        "Failed deliveries", "Product returns", "Product gross profit", "Delivery charges",
+        "Return fines", "Courier costs", "Delivery result", "Online contribution", "Delivery charge",
+        "Fine", "Refund issued", "Expense", "Money in", "Money out", "Net movement", "Expected",
+        "Counted", "Difference", "Accepted variance", "Payments recorded"
+    };
+
+    private string? SectionBadgeText(FinancialMonthRange range, string sectionId) => sectionId switch
+    {
+        "profit" => range.Months.Count > 0 ? range.Months.Count.ToString() : null,
+        "expenses" => range.Activity.Expenses.Count > 0 ? range.Activity.Expenses.Count.ToString() : null,
+        "stock" => (range.Activity.Stocktakes.Count + range.Activity.StockMovements.Count) > 0
+            ? (range.Activity.Stocktakes.Count + range.Activity.StockMovements.Count).ToString()
+            : null,
+        "deliveries" => range.Activity.Delivery?.Orders.Count > 0 ? range.Activity.Delivery.Orders.Count.ToString() : null,
+        "cash" => range.Activity.CashCounts.Count > 0 ? range.Activity.CashCounts.Count.ToString() : null,
+        "accounts" => range.Activity.PartyBalances.Count > 0 ? range.Activity.PartyBalances.Count.ToString() : null,
+        _ => null
+    };
+
+    private RenderFragment? RenderSectionNote(FinancialMonthRange range, string sectionId)
+    {
+        string? note = sectionId switch
+        {
+            "cash" => "Ledger activity includes transfers and reversals. Cash counts pending review are displayed separately from recorded profit adjustments.",
+            "deliveries" when range.DeliveryEnabled => "Orders appear on the delivery or return date. Courier expenses appear when posted, which may be in a later month. These expenses are already included in the business profit and loss.",
+            "accounts" when LocationId.HasValue => "Supplier payments from shared bank accounts appear in the all-locations view.",
+            _ => null
+        };
+        return note is null ? null : @<p class="mb-4 rounded-xl border border-slate-200/80 bg-slate-50/90 px-4 py-2.5 text-xs text-slate-600">@note</p>;
+    }
+
+    private RenderFragment RenderTableCollection(FinanceReportTable[] tables, bool openDetails)
+    {
+        var summaries = tables.Where(t => !t.Detail).ToArray();
+        var details = tables.Where(t => t.Detail).ToArray();
+        return RenderSummaryAndDetails(summaries, details, openDetails);
+    }
+
+    private RenderFragment RenderSummaryAndDetails(FinanceReportTable[] summaries, FinanceReportTable[] details, bool openDetails) => @<div>
+        @{
+            var i = 0;
+            while (i < summaries.Length)
+            {
+                var current = summaries[i];
+                if (!current.Wide && i + 1 < summaries.Length && !summaries[i + 1].Wide)
                 {
-                    <th scope="col">@heading</th>
+                    var next = summaries[i + 1];
+                    <div class="mb-5 grid items-start gap-5 lg:grid-cols-2">
+                        @RenderSummaryCard(current)
+                        @RenderSummaryCard(next)
+                    </div>
+                    i += 2;
                 }
-            </tr></thead>
-            <tbody>
-                @if (rows.Length == 0)
+                else
                 {
-                    <tr><td colspan="@table.Headings.Length" class="text-slate-600">No activity in this period.</td></tr>
+                    <div class="mb-5">@RenderSummaryCard(current)</div>
+                    i++;
                 }
-                @foreach (var cells in rows)
-                {
-                    <tr>
-                        @foreach (var cell in cells)
-                        {
-                            <td class="@(cell is decimal or int ? "text-right tabular-nums whitespace-nowrap" : null)">
-                                @switch (cell)
+            }
+        }
+
+        @if (details.Length > 0)
+        {
+            <div class="mt-6 mb-3 flex items-center justify-between">
+                <h3 class="text-xs font-semibold uppercase tracking-wider text-slate-500">Supporting Details &amp; Audit Trail</h3>
+                <span class="text-xs text-slate-400">@details.Length @(details.Length == 1 ? "register" : "registers")</span>
+            </div>
+            @foreach (var table in details)
+            {
+                var rows = table.Rows.ToArray();
+                <details class="panel fr-print-card mb-4" open="@openDetails">
+                    <summary class="fr-detail-summary">
+                        <div class="flex items-center gap-2.5">
+                            <svg class="fr-detail-chevron" fill="none" stroke="currentColor" stroke-width="2.25" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="m9 5 7 7-7 7" /></svg>
+                            <div>
+                                <div class="text-sm font-semibold text-slate-900">@table.Title</div>
+                                @if (!string.IsNullOrWhiteSpace(table.Description))
                                 {
-                                    case FinanceReportLink link:
-                                        <a href="@link.Url" class="text-blue-700 underline">@link.Text</a>
-                                        break;
-                                    case decimal amount:
-                                        @Money(amount)
-                                        break;
-                                    case DateOnly date:
-                                        @date.ToString("dd MMM yyyy")
-                                        break;
-                                    default:
-                                        @(cell ?? "—")
-                                        break;
+                                    <div class="mt-0.5 text-xs text-slate-500">@table.Description</div>
                                 }
-                            </td>
+                            </div>
+                        </div>
+                        <span class="inline-flex shrink-0 items-center rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-700 tabular-nums">
+                            @rows.Length @(rows.Length == 1 ? "entry" : "entries")
+                        </span>
+                    </summary>
+                    @RenderTable(table, rows)
+                </details>
+            }
+        }
+    </div>;
+
+    private RenderFragment RenderSummaryCard(FinanceReportTable table)
+    {
+        var rows = table.Rows.ToArray();
+        return @<section class="panel fr-print-card">
+            <div class="panel-heading">
+                <div>
+                    <h2>@table.Title</h2>
+                    @if (!string.IsNullOrWhiteSpace(table.Description))
+                    {
+                        <p class="mt-0.5 text-xs text-slate-500">@table.Description</p>
+                    }
+                </div>
+                @if (rows.Length > 0 && table.ShowTotals)
+                {
+                    <span class="inline-flex shrink-0 items-center rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-medium text-slate-600 tabular-nums">@rows.Length</span>
+                }
+            </div>
+            @RenderTable(table, rows)
+        </section>;
+    }
+
+    private RenderFragment RenderTable(FinanceReportTable table, object?[][] rows)
+    {
+        var colCount = table.Headings.Length;
+        var isNumericCol = new bool[colCount];
+        for (var col = 0; col < colCount; col++)
+        {
+            isNumericCol[col] = rows.Any(r => col < r.Length && r[col] is decimal or int)
+                || KnownNumericHeadings.Contains(table.Headings[col]);
+        }
+        var statusColIndex = Array.FindIndex(table.Headings, h => h.Equals("Status", StringComparison.OrdinalIgnoreCase));
+
+        return @<div class="table-scroll">
+            <table class="data-table">
+                <caption class="sr-only">@table.Title</caption>
+                <thead>
+                    <tr>
+                        @for (var col = 0; col < colCount; col++)
+                        {
+                            <th scope="col" class="@(isNumericCol[col] ? "text-right" : null)">@table.Headings[col]</th>
                         }
                     </tr>
+                </thead>
+                <tbody>
+                    @if (rows.Length == 0)
+                    {
+                        <tr>
+                            <td colspan="@colCount" class="py-6 text-center text-xs text-slate-500">No activity recorded in this period.</td>
+                        </tr>
+                    }
+                    @foreach (var cells in rows)
+                    {
+                        var firstLabel = cells.Length > 0 ? cells[0]?.ToString() ?? "" : "";
+                        var isSubtotal = SubtotalRowLabels.Contains(firstLabel);
+                        var isTotal = TotalRowLabels.Contains(firstLabel);
+                        var rowClass = isTotal ? "fr-row-total" : isSubtotal ? "fr-row-subtotal" : null;
+
+                        <tr class="@rowClass">
+                            @for (var col = 0; col < cells.Length; col++)
+                            {
+                                var cell = cells[col];
+                                var heading = col < colCount ? table.Headings[col] : "";
+                                var isSignedColor = isTotal || (col > 0 && SignedOutcomeHeadings.Contains(heading));
+                                string? valueColor = null;
+                                if (cell is decimal signedAmount && isSignedColor && signedAmount != 0m)
+                                {
+                                    valueColor = signedAmount < 0m ? "text-rose-700" : "text-emerald-700";
+                                }
+
+                                var tdClass = cell is decimal or int
+                                    ? $"text-right tabular-nums whitespace-nowrap {valueColor}"
+                                    : (col == 0 && (isTotal || isSubtotal) ? "font-semibold text-slate-900" : null);
+
+                                <td class="@tdClass">
+                                    @switch (cell)
+                                    {
+                                        case FinanceReportLink link:
+                                            <a href="@link.Url" class="font-medium text-indigo-700 hover:text-indigo-900 hover:underline">@link.Text</a>
+                                            break;
+                                        case decimal amount:
+                                            @Money(amount)
+                                            break;
+                                        case DateOnly date:
+                                            <span class="whitespace-nowrap">@date.ToString("dd MMM yyyy")</span>
+                                            break;
+                                        case string statusText when col == statusColIndex && !string.IsNullOrWhiteSpace(statusText):
+                                            <span class="inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-semibold @StatusBadgeClass(statusText)">@statusText</span>
+                                            break;
+                                        default:
+                                            @(cell ?? "—")
+                                            break;
+                                    }
+                                </td>
+                            }
+                        </tr>
+                    }
+                </tbody>
+                @if (table.ShowTotals && rows.Length > 1)
+                {
+                    <tfoot>
+                        <tr class="fr-tfoot-row">
+                            <td class="font-semibold text-slate-900">Total</td>
+                            @for (var col = 1; col < colCount; col++)
+                            {
+                                var heading = table.Headings[col];
+                                var hasDecimal = rows.Any(r => col < r.Length && r[col] is decimal);
+                                var hasInt = !hasDecimal && rows.Any(r => col < r.Length && r[col] is int);
+                                if (hasDecimal)
+                                {
+                                    var totalDec = rows.Sum(r => col < r.Length && r[col] is decimal d ? d : 0m);
+                                    var color = SignedOutcomeHeadings.Contains(heading) && totalDec != 0m
+                                        ? (totalDec < 0m ? "text-rose-700" : "text-emerald-700")
+                                        : null;
+                                    <td class="text-right font-bold tabular-nums whitespace-nowrap @color">@Money(totalDec)</td>
+                                }
+                                else if (hasInt)
+                                {
+                                    var totalInt = rows.Sum(r => col < r.Length && r[col] is int count ? count : 0);
+                                    <td class="text-right font-bold tabular-nums whitespace-nowrap">@totalInt</td>
+                                }
+                                else
+                                {
+                                    <td></td>
+                                }
+                            }
+                        </tr>
+                    </tfoot>
                 }
-            </tbody>
-        </table>
-    </div>;
+            </table>
+        </div>;
+    }
+
+    private static string StatusBadgeClass(string status) => status switch
+    {
+        "Delivered" or "Matched" => "bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-200",
+        "Pending review" => "bg-amber-50 text-amber-800 ring-1 ring-inset ring-amber-200",
+        "Failed delivery" or "Product return" => "bg-rose-50 text-rose-700 ring-1 ring-inset ring-rose-200",
+        _ => "bg-slate-100 text-slate-700 ring-1 ring-inset ring-slate-200"
+    };
 
     protected override async Task OnParametersSetAsync()
     {

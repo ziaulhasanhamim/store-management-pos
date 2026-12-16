@@ -560,7 +560,17 @@
                 <div class="p-4">
                     @if (forecast.BacktestWeeklySalesError is { } error)
                     {
-                        <p class="mb-2 text-xs text-slate-600">Sales backtest on @forecast.BacktestCalendarDays held-out calendar days. Average error per seven trading days @Money(error) · weekday baseline @Money(forecast.BacktestBaselineWeeklySalesError ?? 0m).</p>
+                        var baselineErr = forecast.BacktestBaselineWeeklySalesError ?? 0m;
+                        var improvementPct = baselineErr > 0m && error < baselineErr
+                            ? decimal.Round((1m - error / baselineErr) * 100m, 0, MidpointRounding.AwayFromZero)
+                            : 0m;
+                        <p class="mb-2 flex flex-wrap items-center gap-2 text-xs text-slate-600">
+                            <span>Sales backtest on @forecast.BacktestCalendarDays held-out calendar days. Average error per seven trading days @Money(error) · weekday baseline @Money(baselineErr).</span>
+                            @if (improvementPct > 0m)
+                            {
+                                <span class="inline-flex items-center rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 ring-1 ring-inset ring-emerald-200">@($"{improvementPct:0}% more accurate than baseline")</span>
+                            }
+                        </p>
                     }
                     <div class="relative h-72 w-full">
                         <canvas id="monthly-forecast-chart"

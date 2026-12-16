@@ -384,24 +384,37 @@ public static class MonthlyForecastMLService
                         training, [], validationOpen, historyByDate, 0m, 0m, false);
                     var baselineScore = Score(heldOut, baselineTest, historyByDate);
                     validation = baselineScore with { BaselineWeeklyError = baselineScore.WeeklyMeanAbsoluteError };
-                    // A short holdout can validate the month-end model. Further-out months use the
-                    // seasonal baseline because it does not extrapolate recursive daily lags.
-                    if (isCurrentMonth)
+
+                    // Validate and blend diverse ML + Deep Learning candidates for current-month forecasting.
+                    // Future months keep the seasonal weekday baseline so recursive daily lags never drift across months.
+                    if (isCurrentMonth && baselineScore.WeeklyMeanAbsoluteError > 0m && validationOpen.Count > 0)
                     {
-                        var (mlTest, mlSucceeded) = PredictRemainingWithMl(training, validationOpen, historyByDate, monthStart, cutoff);
-                        var mlScore = Score(heldOut, mlTest, historyByDate);
-                        if (mlSucceeded && mlScore.WeeklyMeanAbsoluteError < baselineScore.WeeklyMeanAbsoluteError * 0.98m)
+                        var (mlPredictions, mlValidation, mlMethod) = SelectAndRefitBestForecast(
+                            training,
+                            validationOpen,
+                            heldOut,
+                            validationCalendar,
+                            firstSaleDate.Value,
+                            baselineTest,
+                            baselineScore,
+                            activeTrainingDates,
+                            remainingOpenDates,
+                            historyByDate,
+                            request.ClosedDates,
+                            knownOffWeekdays,
+                            effectiveClosedDates,
+                            monthStart,
+                            cutoff,
+                            trainingThrough);
+
+                        if (mlPredictions is not null && mlValidation is not null && mlMethod is not null)
                         {
-                            var (mlPredictions, succeeded) = PredictRemainingWithMl(
-                                activeTrainingDates, remainingOpenDates, historyByDate, monthStart, trainingThrough);
-                            if (succeeded)
-                            {
-                                predictedByDate = mlPredictions;
-                                validation = mlScore with { BaselineWeeklyError = baselineScore.WeeklyMeanAbsoluteError };
-                                forecastMethod = "ML.NET regression";
-                            }
+                            predictedByDate = mlPredictions;
+                            validation = mlValidation with { BaselineWeeklyError = baselineScore.WeeklyMeanAbsoluteError };
+                            forecastMethod = mlMethod;
                         }
                     }
+
                     sigma = validation.DailyRootMeanSquareError;
                     confidenceLabel = isFutureMonth ? "Planning estimate" : validation.RelativeWeekError switch
                     {
@@ -746,6 +759,611 @@ public static class MonthlyForecastMLService
             CumulativeSeries = cumulativeSeries,
             Insights = insights
         };
+    }
+
+    private enum ForecastCandidateKind
+    {
+        Baseline,
+        MlNetSdca,
+        RidgeTimeSeries,
+        GradientBoostedTrees,
+        DeepResidualNeuralNet
+    }
+
+    private sealed record RichTrainingSet(
+        List<DateOnly> OrderedDates,
+        List<decimal> SalesHistory,
+        float[][] Features,
+        float[] LogTargets,
+        float[] Weights,
+        decimal ClampMax,
+        DateOnly FirstDate);
+
+    private static (Dictionary<DateOnly, decimal>? Predictions, ForecastValidation? Validation, string? Method) SelectAndRefitBestForecast(
+        List<DateOnly> training,
+        List<DateOnly> validationOpen,
+        List<DateOnly> heldOut,
+        List<DateOnly> validationCalendar,
+        DateOnly firstSaleDate,
+        Dictionary<DateOnly, decimal> baselineTest,
+        ForecastValidation baselineScore,
+        List<DateOnly> fullTrainingDates,
+        List<DateOnly> remainingOpenDates,
+        Dictionary<DateOnly, HistoricalDayMetric> historyByDate,
+        IReadOnlySet<DateOnly> explicitClosedDates,
+        HashSet<DayOfWeek> backtestOffWeekdays,
+        HashSet<DateOnly> fullEffectiveClosedDates,
+        DateOnly monthStart,
+        DateOnly backtestCutoff,
+        DateOnly trainingThrough)
+    {
+        var fullOffWeekdays = fullEffectiveClosedDates
+            .Where(d => !explicitClosedDates.Contains(d))
+            .Select(d => d.DayOfWeek)
+            .ToHashSet();
+
+        var backtestClosed = new HashSet<DateOnly>(explicitClosedDates);
+        foreach (var d in heldOut)
+        {
+            if (backtestOffWeekdays.Contains(d.DayOfWeek))
+            {
+                backtestClosed.Add(d);
+            }
+        }
+        foreach (var d in training)
+        {
+            if (backtestOffWeekdays.Contains(d.DayOfWeek) && !historyByDate.ContainsKey(d))
+            {
+                backtestClosed.Add(d);
+            }
+        }
+
+        Dictionary<DateOnly, decimal> PredictCandidate(
+            ForecastCandidateKind kind,
+            List<DateOnly> trainDates,
+            List<DateOnly> predDates,
+            HashSet<DateOnly> closedSet,
+            DateOnly cutoff,
+            out bool ok)
+        {
+            switch (kind)
+            {
+                case ForecastCandidateKind.MlNetSdca:
+                    var mlRes = PredictRemainingWithMl(trainDates, predDates, historyByDate, monthStart, cutoff);
+                    ok = mlRes.Succeeded;
+                    return mlRes.Predictions;
+                case ForecastCandidateKind.RidgeTimeSeries:
+                case ForecastCandidateKind.GradientBoostedTrees:
+                case ForecastCandidateKind.DeepResidualNeuralNet:
+                    var richRes = PredictRemainingWithRichModel(kind, trainDates, predDates, historyByDate, closedSet, monthStart, cutoff);
+                    ok = richRes.Succeeded;
+                    return richRes.Predictions;
+                default:
+                    ok = false;
+                    return [];
+            }
+        }
+
+        ForecastCandidateKind[] mlKinds =
+        [
+            ForecastCandidateKind.GradientBoostedTrees,
+            ForecastCandidateKind.DeepResidualNeuralNet,
+            ForecastCandidateKind.RidgeTimeSeries,
+            ForecastCandidateKind.MlNetSdca
+        ];
+
+        var evaluated = new List<(ForecastCandidateKind Kind, string Label, Dictionary<DateOnly, decimal> Pred, ForecastValidation Score, decimal StabilityError)>();
+        foreach (var kind in mlKinds)
+        {
+            var pred = PredictCandidate(kind, training, validationOpen, backtestClosed, backtestCutoff, out var ok);
+            if (!ok || pred.Count == 0) continue;
+            var score = Score(heldOut, pred, historyByDate);
+            evaluated.Add((kind, CandidateDisplayName(kind), pred, score, score.WeeklyMeanAbsoluteError));
+        }
+
+        if (evaluated.Count == 0)
+        {
+            return (null, null, null);
+        }
+
+        // Optional earlier rolling-origin fold (14 days before backtestCutoff) to stabilize ensemble weights when history >= 63 days
+        if (validationCalendar.Count >= 63)
+        {
+            var earlierHeldOut = validationCalendar.SkipLast(21).TakeLast(14).ToList();
+            if (earlierHeldOut.Count == 14)
+            {
+                var cutoff2 = earlierHeldOut[0].AddDays(-1);
+                var off2 = DetectRecurringOffWeekdays(explicitClosedDates, historyByDate, cutoff2, firstSaleDate);
+                var train2 = validationCalendar.Where(d => d <= cutoff2
+                    && ((!explicitClosedDates.Contains(d) && !off2.Contains(d.DayOfWeek))
+                        || (historyByDate.TryGetValue(d, out var m) && HasTradingActivity(m)))).ToList();
+                var open2 = earlierHeldOut.Where(d => !explicitClosedDates.Contains(d) && !off2.Contains(d.DayOfWeek)).ToList();
+                if (train2.Count >= MinimumTrainingDays && open2.Count > 0)
+                {
+                    var closed2 = new HashSet<DateOnly>(explicitClosedDates);
+                    foreach (var d in earlierHeldOut)
+                    {
+                        if (off2.Contains(d.DayOfWeek)) closed2.Add(d);
+                    }
+                    for (var idx = 0; idx < evaluated.Count; idx++)
+                    {
+                        var item = evaluated[idx];
+                        if (item.Score.WeeklyMeanAbsoluteError > baselineScore.WeeklyMeanAbsoluteError * 1.25m) continue;
+                        var p2 = PredictCandidate(item.Kind, train2, open2, closed2, cutoff2, out var ok2);
+                        if (ok2 && p2.Count > 0)
+                        {
+                            var s2 = Score(earlierHeldOut, p2, historyByDate);
+                            evaluated[idx] = item with
+                            {
+                                StabilityError = 0.65m * item.Score.WeeklyMeanAbsoluteError + 0.35m * s2.WeeklyMeanAbsoluteError
+                            };
+                        }
+                    }
+                }
+            }
+        }
+
+        // Build Ensemble 1: Pure ML + Deep Learning Stacking Ensemble from top diverse models
+        var eligibleMl = evaluated
+            .Where(e => e.Score.WeeklyMeanAbsoluteError <= baselineScore.WeeklyMeanAbsoluteError * 1.15m)
+            .OrderBy(e => e.StabilityError)
+            .Take(3)
+            .ToList();
+
+        var winnerWeights = new List<(ForecastCandidateKind Kind, decimal Weight)>();
+        ForecastValidation? bestValidation = null;
+        string? bestName = null;
+        var bestIsEnsemble = false;
+
+        void ConsiderSingle(ForecastCandidateKind kind, string name, ForecastValidation score)
+        {
+            if (score.WeeklyMeanAbsoluteError >= baselineScore.WeeklyMeanAbsoluteError * 0.995m) return;
+            if (bestValidation is null
+                || score.WeeklyMeanAbsoluteError < bestValidation.WeeklyMeanAbsoluteError
+                || (score.WeeklyMeanAbsoluteError == bestValidation.WeeklyMeanAbsoluteError
+                    && score.DailyRootMeanSquareError < bestValidation.DailyRootMeanSquareError))
+            {
+                bestValidation = score;
+                bestName = name;
+                bestIsEnsemble = false;
+                winnerWeights = [(kind, 1m)];
+            }
+        }
+
+        void ConsiderEnsemble(List<(ForecastCandidateKind Kind, Dictionary<DateOnly, decimal> Pred, decimal Err)> members, string name)
+        {
+            if (members.Count < 2) return;
+            var rawWeights = members.Select(m => 1m / (m.Err * m.Err + 1m)).ToArray();
+            var sumW = rawWeights.Sum();
+            if (sumW <= 0m) return;
+            var normWeights = rawWeights.Select(w => w / sumW).ToArray();
+
+            var blendedPred = new Dictionary<DateOnly, decimal>(validationOpen.Count);
+            foreach (var d in validationOpen)
+            {
+                decimal total = 0m;
+                for (var k = 0; k < members.Count; k++)
+                {
+                    total += normWeights[k] * members[k].Pred.GetValueOrDefault(d, 0m);
+                }
+                blendedPred[d] = decimal.Round(Math.Max(0m, total), 2, MidpointRounding.AwayFromZero);
+            }
+
+            var ensScore = Score(heldOut, blendedPred, historyByDate);
+            if (ensScore.WeeklyMeanAbsoluteError >= baselineScore.WeeklyMeanAbsoluteError * 0.995m) return;
+
+            var beatsCurrent = bestValidation is null
+                || ensScore.WeeklyMeanAbsoluteError <= bestValidation.WeeklyMeanAbsoluteError * (bestIsEnsemble ? 1.000m : 1.002m);
+            if (beatsCurrent)
+            {
+                bestValidation = ensScore;
+                bestName = name;
+                bestIsEnsemble = true;
+                winnerWeights = members.Select((m, idx) => (m.Kind, normWeights[idx])).ToList();
+            }
+        }
+
+        foreach (var candidate in evaluated)
+        {
+            ConsiderSingle(candidate.Kind, candidate.Label, candidate.Score);
+        }
+
+        if (eligibleMl.Count >= 2)
+        {
+            ConsiderEnsemble(
+                eligibleMl.Select(e => (e.Kind, e.Pred, e.StabilityError)).ToList(),
+                BuildEnsembleDisplayName(eligibleMl.Select(e => e.Kind)));
+        }
+
+        // Build Ensemble 2: Hybrid blend of top 2 ML/DL models + seasonal baseline (stabilizes small/noisy datasets)
+        var hybridMl = evaluated.OrderBy(e => e.StabilityError).Take(2)
+            .Where(e => e.Score.WeeklyMeanAbsoluteError <= baselineScore.WeeklyMeanAbsoluteError * 1.12m)
+            .ToList();
+        if (hybridMl.Count >= 1)
+        {
+            var hybridMembers = hybridMl.Select(e => (e.Kind, e.Pred, e.StabilityError)).ToList();
+            hybridMembers.Add((ForecastCandidateKind.Baseline, baselineTest, baselineScore.WeeklyMeanAbsoluteError));
+            ConsiderEnsemble(hybridMembers, "ML + Deep Learning Hybrid Ensemble");
+        }
+
+        if (bestValidation is null || winnerWeights.Count == 0 || bestName is null)
+        {
+            return (null, null, null);
+        }
+
+        // Refit winning model(s) on full active training history through trainingThrough
+        var refitted = new Dictionary<DateOnly, decimal>(remainingOpenDates.Count);
+        foreach (var d in remainingOpenDates) refitted[d] = 0m;
+
+        Dictionary<DateOnly, decimal>? fullBaseline = null;
+        decimal weightUsed = 0m;
+        foreach (var (kind, weight) in winnerWeights)
+        {
+            if (kind == ForecastCandidateKind.Baseline)
+            {
+                fullBaseline ??= PredictWithSeasonalOrRunRate(
+                    fullTrainingDates, [], remainingOpenDates, historyByDate, 0m, 0m, false).Predictions;
+                foreach (var d in remainingOpenDates)
+                {
+                    refitted[d] += weight * fullBaseline.GetValueOrDefault(d, 0m);
+                }
+                weightUsed += weight;
+                continue;
+            }
+
+            var fullPred = PredictCandidate(kind, fullTrainingDates, remainingOpenDates, fullEffectiveClosedDates, trainingThrough, out var refitOk);
+            if (!refitOk || fullPred.Count == 0)
+            {
+                return (null, null, null);
+            }
+            foreach (var d in remainingOpenDates)
+            {
+                refitted[d] += weight * fullPred.GetValueOrDefault(d, 0m);
+            }
+            weightUsed += weight;
+        }
+
+        if (weightUsed <= 0m)
+        {
+            return (null, null, null);
+        }
+
+        foreach (var d in remainingOpenDates)
+        {
+            refitted[d] = decimal.Round(Math.Max(0m, refitted[d] / weightUsed), 2, MidpointRounding.AwayFromZero);
+        }
+
+        return (refitted, bestValidation, bestName);
+    }
+
+    private static string CandidateDisplayName(ForecastCandidateKind kind) => kind switch
+    {
+        ForecastCandidateKind.GradientBoostedTrees => "Gradient Boosted Trees (GBDT)",
+        ForecastCandidateKind.DeepResidualNeuralNet => "Deep Residual Neural Network",
+        ForecastCandidateKind.RidgeTimeSeries => "Ridge Time-Series Regression",
+        ForecastCandidateKind.MlNetSdca => "ML.NET Regression",
+        _ => "Weighted Seasonal Pace"
+    };
+
+    private static string BuildEnsembleDisplayName(IEnumerable<ForecastCandidateKind> kinds)
+    {
+        var set = kinds.ToHashSet();
+        if (set.Contains(ForecastCandidateKind.GradientBoostedTrees) && set.Contains(ForecastCandidateKind.DeepResidualNeuralNet))
+        {
+            return "ML + Deep Learning Ensemble (GBDT + Neural Net)";
+        }
+        return "ML + Deep Learning Ensemble";
+    }
+
+    private static (Dictionary<DateOnly, decimal> Predictions, bool Succeeded) PredictRemainingWithRichModel(
+        ForecastCandidateKind kind,
+        List<DateOnly> trainingDates,
+        List<DateOnly> remainingOpenDates,
+        Dictionary<DateOnly, HistoricalDayMetric> historyByDate,
+        IReadOnlySet<DateOnly> closedDates,
+        DateOnly targetMonthStart,
+        DateOnly cutoffDate)
+    {
+        try
+        {
+            var training = PrepareRichTrainingSet(trainingDates, historyByDate, closedDates, targetMonthStart, cutoffDate);
+            if (training.OrderedDates.Count < MinimumTrainingDays || remainingOpenDates.Count == 0)
+            {
+                return ([], false);
+            }
+
+            Func<float[], float> predictLog = kind switch
+            {
+                ForecastCandidateKind.RidgeTimeSeries =>
+                    RidgeLinearModel.Fit(training.Features, training.LogTargets, training.Weights).Predict,
+                ForecastCandidateKind.GradientBoostedTrees =>
+                    GradientBoostedTrees.Fit(training.Features, training.LogTargets, training.Weights, seed: 42).Predict,
+                ForecastCandidateKind.DeepResidualNeuralNet =>
+                    NeuralNetBag.Fit(training.Features, training.LogTargets, training.Weights, seed: 137, bagSize: 3).Predict,
+                _ => throw new ArgumentOutOfRangeException(nameof(kind))
+            };
+
+            var predictions = RolloutRichModel(predictLog, training, remainingOpenDates, historyByDate, closedDates, cutoffDate);
+            return (predictions, true);
+        }
+        catch
+        {
+            return ([], false);
+        }
+    }
+
+    private static RichTrainingSet PrepareRichTrainingSet(
+        List<DateOnly> trainingDates,
+        Dictionary<DateOnly, HistoricalDayMetric> historyByDate,
+        IReadOnlySet<DateOnly> closedDates,
+        DateOnly targetMonthStart,
+        DateOnly cutoffDate)
+    {
+        var ordered = trainingDates.OrderBy(d => d).ToList();
+        var n = ordered.Count;
+        var salesHistory = ordered
+            .Select(d => historyByDate.TryGetValue(d, out var m) ? Math.Max(0m, m.Sales) : 0m)
+            .ToList();
+
+        var features = new float[n][];
+        var targets = new float[n];
+        var weights = new float[n];
+        var firstDate = n > 0 ? ordered[0] : cutoffDate;
+
+        var dowQueues = new Queue<decimal>[7];
+        for (var d = 0; d < 7; d++) dowQueues[d] = new Queue<decimal>();
+        var lastSalesWindow14 = new Queue<decimal>();
+        double ewma7 = n > 0 ? (double)salesHistory[0] : 0d;
+        double ewma21 = ewma7;
+
+        for (var i = 0; i < n; i++)
+        {
+            var date = ordered[i];
+            var sales = salesHistory[i];
+            var prevOpen = i > 0 ? salesHistory[i - 1] : sales;
+
+            features[i] = BuildRichFeatureVector(
+                date,
+                firstDate,
+                i,
+                prevOpen,
+                ewma7,
+                ewma21,
+                dowQueues[(int)date.DayOfWeek],
+                lastSalesWindow14,
+                historyByDate,
+                closedDates,
+                cutoffDate);
+
+            targets[i] = MathF.Log(1f + Math.Max(0f, (float)sales));
+            weights[i] = ComputeSampleWeight(date, targetMonthStart, cutoffDate);
+
+            // Causal state update AFTER building row i
+            if (i == 0)
+            {
+                ewma7 = (double)sales;
+                ewma21 = (double)sales;
+            }
+            else
+            {
+                ewma7 = 0.25d * (double)sales + 0.75d * ewma7;
+                ewma21 = 0.09d * (double)sales + 0.91d * ewma21;
+            }
+
+            var dow = (int)date.DayOfWeek;
+            dowQueues[dow].Enqueue(sales);
+            if (dowQueues[dow].Count > 4) dowQueues[dow].Dequeue();
+
+            lastSalesWindow14.Enqueue(sales);
+            if (lastSalesWindow14.Count > 14) lastSalesWindow14.Dequeue();
+        }
+
+        var sortedSales = salesHistory.OrderBy(s => s).ToList();
+        var p95 = sortedSales.Count > 0 ? sortedSales[(int)Math.Min(sortedSales.Count - 1, Math.Floor((sortedSales.Count - 1) * 0.95))] : 0m;
+        var mean = salesHistory.Count > 0 ? salesHistory.Average() : 0m;
+        var clampMax = Math.Max(p95 * 2.2m, mean * 3m);
+
+        return new RichTrainingSet(ordered, salesHistory, features, targets, weights, clampMax, firstDate);
+    }
+
+    private static Dictionary<DateOnly, decimal> RolloutRichModel(
+        Func<float[], float> predictLog,
+        RichTrainingSet training,
+        List<DateOnly> remainingOpenDates,
+        Dictionary<DateOnly, HistoricalDayMetric> historyByDate,
+        IReadOnlySet<DateOnly> closedDates,
+        DateOnly cutoffDate)
+    {
+        var dowQueues = new Queue<decimal>[7];
+        for (var d = 0; d < 7; d++) dowQueues[d] = new Queue<decimal>();
+        var lastSalesWindow14 = new Queue<decimal>();
+        double ewma7 = 0d;
+        double ewma21 = 0d;
+        decimal lastOpen = 0m;
+
+        for (var i = 0; i < training.OrderedDates.Count; i++)
+        {
+            var sales = training.SalesHistory[i];
+            if (i == 0)
+            {
+                ewma7 = (double)sales;
+                ewma21 = (double)sales;
+            }
+            else
+            {
+                ewma7 = 0.25d * (double)sales + 0.75d * ewma7;
+                ewma21 = 0.09d * (double)sales + 0.91d * ewma21;
+            }
+            lastOpen = sales;
+
+            var dow = (int)training.OrderedDates[i].DayOfWeek;
+            dowQueues[dow].Enqueue(sales);
+            if (dowQueues[dow].Count > 4) dowQueues[dow].Dequeue();
+
+            lastSalesWindow14.Enqueue(sales);
+            if (lastSalesWindow14.Count > 14) lastSalesWindow14.Dequeue();
+        }
+
+        var result = new Dictionary<DateOnly, decimal>(remainingOpenDates.Count);
+        var trendIdx = training.OrderedDates.Count;
+        foreach (var futureDate in remainingOpenDates.OrderBy(d => d))
+        {
+            var row = BuildRichFeatureVector(
+                futureDate,
+                training.FirstDate,
+                trendIdx++,
+                lastOpen,
+                ewma7,
+                ewma21,
+                dowQueues[(int)futureDate.DayOfWeek],
+                lastSalesWindow14,
+                historyByDate,
+                closedDates,
+                cutoffDate);
+
+            var predLog = predictLog(row);
+            var raw = double.IsFinite(predLog)
+                ? (decimal)(Math.Exp(Math.Clamp((double)predLog, -2.0, 22.0)) - 1.0)
+                : (decimal)ewma21;
+            var clamped = decimal.Round(Math.Clamp(raw, 0m, training.ClampMax), 2, MidpointRounding.AwayFromZero);
+            result[futureDate] = clamped;
+
+            lastOpen = clamped;
+            ewma7 = 0.25d * (double)clamped + 0.75d * ewma7;
+            ewma21 = 0.09d * (double)clamped + 0.91d * ewma21;
+
+            var dow = (int)futureDate.DayOfWeek;
+            dowQueues[dow].Enqueue(clamped);
+            if (dowQueues[dow].Count > 4) dowQueues[dow].Dequeue();
+
+            lastSalesWindow14.Enqueue(clamped);
+            if (lastSalesWindow14.Count > 14) lastSalesWindow14.Dequeue();
+        }
+
+        return result;
+    }
+
+    private static float[] BuildRichFeatureVector(
+        DateOnly date,
+        DateOnly firstDate,
+        int index,
+        decimal prevOpenSales,
+        double ewma7,
+        double ewma21,
+        Queue<decimal> sameDowRecent,
+        Queue<decimal> window14,
+        Dictionary<DateOnly, HistoricalDayMetric> historyByDate,
+        IReadOnlySet<DateOnly> closedDates,
+        DateOnly cutoffDate)
+    {
+        var daysInMonth = Math.Max(1, DateTime.DaysInMonth(date.Year, date.Month));
+        var dow = (int)date.DayOfWeek;
+
+        var dowAngle = 2.0 * Math.PI * dow / 7.0;
+        var domAngle = 2.0 * Math.PI * (date.Day - 1) / daysInMonth;
+        var doyAngle = 2.0 * Math.PI * (date.DayOfYear - 1) / 365.25;
+
+        var wasPrevClosed = closedDates.Contains(date.AddDays(-1)) ? 1f : 0f;
+        var isNextClosed = closedDates.Contains(date.AddDays(1)) ? 1f : 0f;
+
+        decimal sameDowLast = (decimal)ewma7;
+        decimal sameDowAvg4 = (decimal)ewma21;
+        if (sameDowRecent.Count > 0)
+        {
+            decimal sum = 0m;
+            decimal last = 0m;
+            foreach (var v in sameDowRecent)
+            {
+                sum += v;
+                last = v;
+            }
+            sameDowLast = last;
+            sameDowAvg4 = sum / sameDowRecent.Count;
+        }
+
+        var volatility14 = 0f;
+        if (window14.Count >= 3)
+        {
+            var mean14 = window14.Average();
+            if (mean14 > 1m)
+            {
+                var std14 = StdDev(window14.ToArray());
+                volatility14 = (float)Math.Clamp(std14 / mean14, 0m, 2m);
+            }
+        }
+
+        // Strict causal YoY ratio: only reads history strictly on/before cutoffDate
+        var yoyRatio = 0f;
+        var lyStart = new DateOnly(date.Year - 1, date.Month, 1);
+        var lyEnd = lyStart.AddMonths(1);
+        if (lyEnd.AddDays(-1) <= cutoffDate)
+        {
+            decimal lySum = 0m;
+            int lyCount = 0;
+            decimal adjSum = 0m;
+            int adjCount = 0;
+            var adjFloor = lyStart.AddMonths(-1);
+            var adjCeil = lyEnd.AddMonths(1);
+            foreach (var kv in historyByDate)
+            {
+                if (kv.Key > cutoffDate || kv.Key < adjFloor || kv.Key >= adjCeil || kv.Value.Sales <= 0m) continue;
+                if (kv.Key >= lyStart && kv.Key < lyEnd)
+                {
+                    lySum += kv.Value.Sales;
+                    lyCount++;
+                }
+                else
+                {
+                    adjSum += kv.Value.Sales;
+                    adjCount++;
+                }
+            }
+            if (lyCount >= 10 && adjCount >= 10)
+            {
+                var lyAvg = lySum / lyCount;
+                var adjAvg = adjSum / adjCount;
+                if (adjAvg > 0m)
+                {
+                    yoyRatio = (float)(Math.Clamp(lyAvg / adjAvg, 0.5m, 1.6m) - 1m);
+                }
+            }
+        }
+
+        var momentum = (float)(Math.Clamp((ewma7 + 1d) / (ewma21 + 1d), 0.4d, 2.5d) - 1d);
+        var daysElapsed = Math.Max(0, date.DayNumber - firstDate.DayNumber);
+        var dampedTrend = MathF.Tanh(Math.Max(index, daysElapsed) / 90f);
+
+        return
+        [
+            dow == 0 ? 1f : 0f,
+            dow == 1 ? 1f : 0f,
+            dow == 2 ? 1f : 0f,
+            dow == 3 ? 1f : 0f,
+            dow == 4 ? 1f : 0f,
+            dow == 5 ? 1f : 0f,
+            dow == 6 ? 1f : 0f,
+            (float)Math.Sin(dowAngle),
+            (float)Math.Cos(dowAngle),
+            (float)Math.Sin(domAngle),
+            (float)Math.Cos(domAngle),
+            (float)Math.Sin(doyAngle),
+            (float)Math.Cos(doyAngle),
+            (float)date.Day / daysInMonth,
+            date.Day <= 7 ? 1f : 0f,
+            date.Day is >= 13 and <= 17 ? 1f : 0f,
+            date.Day > daysInMonth - 5 ? 1f : 0f,
+            wasPrevClosed,
+            isNextClosed,
+            MathF.Log(1f + Math.Max(0f, (float)prevOpenSales)),
+            MathF.Log(1f + Math.Max(0f, (float)sameDowLast)),
+            MathF.Log(1f + Math.Max(0f, (float)ewma7)),
+            MathF.Log(1f + Math.Max(0f, (float)ewma21)),
+            MathF.Log(1f + Math.Max(0f, (float)sameDowAvg4)),
+            momentum,
+            volatility14,
+            yoyRatio,
+            dampedTrend
+        ];
     }
 
     private static (Dictionary<DateOnly, decimal> Predictions, bool Succeeded) PredictRemainingWithMl(

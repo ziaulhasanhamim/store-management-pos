@@ -370,4 +370,120 @@ public class MonthlyForecastMLServiceTests
         await result.ProjectedPayroll.Should().BeEqualTo(27000m);
         await result.ProjectedNetProfit.Should().BeEqualTo(-27000m);
     }
+
+    [Test]
+    public async Task BuildForecast_NonLinearPaydayAndWeekendSurge_MlOrEnsembleBeatsBaseline()
+    {
+        var today = new DateOnly(2026, 12, 10);
+        var monthStart = new DateOnly(2026, 12, 1);
+        var history = new List<HistoricalDayMetric>();
+
+        // 90 days with strong non-linear payday + Friday interaction and upward trend
+        for (var i = 90; i >= 0; i--)
+        {
+            var date = today.AddDays(-i);
+            var isFriday = date.DayOfWeek == DayOfWeek.Friday;
+            var isPayday = date.Day <= 7;
+            var isMonthEnd = date.Day > DateTime.DaysInMonth(date.Year, date.Month) - 5;
+            var trend = (90 - i) * 75m;
+            var sales = 10000m + trend;
+            if (isPayday) sales += 4500m;
+            if (isFriday) sales += isPayday ? 6000m : 2500m;
+            if (isMonthEnd) sales += 2000m;
+
+            history.Add(new HistoricalDayMetric(date, sales, sales * 0.68m, ServicingProfit: 450m));
+        }
+
+        var forecast = MonthlyForecastMLService.BuildForecast(new MonthlyForecastRequest
+        {
+            MonthStart = monthStart,
+            Today = today,
+            HistoryDays = history,
+            ClosedDates = new HashSet<DateOnly>(),
+            CategoryPaces = [],
+            PriorMonths = [],
+            ActualExpensesToDate = 10000m,
+            ActualPayrollToDate = 5000m
+        });
+
+        await forecast.BacktestCalendarDays.Should().BeEqualTo(21);
+        await forecast.BacktestWeeklySalesError.HasValue.Should().BeTrue();
+        await forecast.BacktestBaselineWeeklySalesError.HasValue.Should().BeTrue();
+        await (forecast.BacktestWeeklySalesError!.Value < forecast.BacktestBaselineWeeklySalesError!.Value).Should().BeTrue();
+        await (forecast.ForecastMethod.Contains("ML") || forecast.ForecastMethod.Contains("Boosted") || forecast.ForecastMethod.Contains("Neural") || forecast.ForecastMethod.Contains("Ridge")).Should().BeTrue();
+    }
+
+    [Test]
+    public async Task BuildForecast_WithSingleMassiveOutlierSpike_RemainsRobust()
+    {
+        var today = new DateOnly(2026, 12, 12);
+        var monthStart = new DateOnly(2026, 12, 1);
+        var history = new List<HistoricalDayMetric>();
+
+        for (var i = 70; i >= 0; i--)
+        {
+            var date = today.AddDays(-i);
+            // Steady ~10,000/day store with one 8x bulk institutional order 10 days ago
+            var sales = i == 10 ? 80000m : 10000m;
+            history.Add(new HistoricalDayMetric(date, sales, sales * 0.7m));
+        }
+
+        var forecast = MonthlyForecastMLService.BuildForecast(new MonthlyForecastRequest
+        {
+            MonthStart = monthStart,
+            Today = today,
+            HistoryDays = history,
+            ClosedDates = new HashSet<DateOnly>(),
+            CategoryPaces = [],
+            PriorMonths = [],
+            ActualExpensesToDate = 5000m,
+            ActualPayrollToDate = 0m
+        });
+
+        await forecast.BacktestCalendarDays.Should().BeEqualTo(21);
+        await (forecast.BacktestWeeklySalesError <= forecast.BacktestBaselineWeeklySalesError).Should().BeTrue();
+        // Projected sales should stay grounded near normal ~310k + one spike (~380k), not exploded to >500k
+        await forecast.ProjectedSales.Should().BeGreaterThan(280000m);
+        await forecast.ProjectedSales.Should().BeLessThan(460000m);
+    }
+
+    [Test]
+    public async Task ForecastModels_DirectSmallSampleAndConstantSanity()
+    {
+        const int n = 35;
+        var x = new float[n][];
+        var yNonLinear = new float[n];
+        var yConst = new float[n];
+        var weights = new float[n];
+
+        for (var i = 0; i < n; i++)
+        {
+            var f0 = (i % 7) / 6f;
+            var f1 = i < 10 ? 1f : 0f;
+            x[i] = [f0, f1, MathF.Sin(i), MathF.Cos(i), f0 * f1, i / 35f];
+            yNonLinear[i] = 9.0f + 0.35f * f0 + 0.5f * f0 * f1 + 0.01f * i;
+            yConst[i] = 6.908755f;
+            weights[i] = 1f;
+        }
+
+        var gbdtConst = GradientBoostedTrees.Fit(x, yConst, weights, seed: 42);
+        var mlpConst = NeuralNetBag.Fit(x, yConst, weights, seed: 137);
+        var ridgeConst = RidgeLinearModel.Fit(x, yConst, weights);
+
+        await Math.Abs(gbdtConst.Predict(x[0]) - yConst[0]).Should().BeLessThan(1e-3f);
+        await Math.Abs(mlpConst.Predict(x[0]) - yConst[0]).Should().BeLessThan(1e-3f);
+        await Math.Abs(ridgeConst.Predict(x[0]) - yConst[0]).Should().BeLessThan(1e-3f);
+
+        var gbdt = GradientBoostedTrees.Fit(x, yNonLinear, weights, seed: 42);
+        var mlp = NeuralNetBag.Fit(x, yNonLinear, weights, seed: 137);
+        var ridge = RidgeLinearModel.Fit(x, yNonLinear, weights);
+
+        var gbdtMae = Enumerable.Range(0, n).Average(i => Math.Abs(gbdt.Predict(x[i]) - yNonLinear[i]));
+        var mlpMae = Enumerable.Range(0, n).Average(i => Math.Abs(mlp.Predict(x[i]) - yNonLinear[i]));
+        var ridgeMae = Enumerable.Range(0, n).Average(i => Math.Abs(ridge.Predict(x[i]) - yNonLinear[i]));
+
+        await gbdtMae.Should().BeLessThan(0.25f);
+        await mlpMae.Should().BeLessThan(0.25f);
+        await ridgeMae.Should().BeLessThan(0.25f);
+    }
 }
