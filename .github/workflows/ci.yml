@@ -15,6 +15,20 @@ jobs:
     name: Build, test and container validation
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    services:
+      postgres:
+        image: public.ecr.aws/docker/library/postgres:16-alpine
+        env:
+          POSTGRES_DB: posapp_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d posapp_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
@@ -35,6 +49,8 @@ jobs:
       - name: Run unit tests
         run: dotnet run --project tests/POSApp.Tests.Unit/POSApp.Tests.Unit.csproj --no-build --configuration Release
       - name: Run PostgreSQL integration tests
+        env:
+          TEST_DB_URL: Host=localhost;Port=55432;Database=posapp_test;Username=postgres;Password=postgres
         run: dotnet run --project tests/POSApp.Tests.Integration/POSApp.Tests.Integration.csproj --no-build --configuration Release
       - name: Build production container
         run: docker build --tag app-validation:${{ github.sha }} .

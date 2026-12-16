@@ -1,5 +1,5 @@
 # Stage 1: Build Tailwind CSS
-FROM node:22-alpine AS css-build
+FROM public.ecr.aws/docker/library/node:22-alpine AS css-build
 WORKDIR /src
 COPY package*.json ./
 RUN npm ci

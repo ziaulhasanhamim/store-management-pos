@@ -1,3 +1,4 @@
+using System.Runtime.ExceptionServices;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
@@ -17,58 +18,69 @@ public static class PostgreSqlTestDatabase
     private static PostgreSqlContainer? _container;
     private static Respawner? _respawner;
     private static bool _initialized;
+    private static ExceptionDispatchInfo? _initError;
 
     public static string ConnectionString { get; private set; } = string.Empty;
 
     public static async Task InitializeAsync()
     {
         if (_initialized) return;
+        _initError?.Throw();
 
         await Lock.WaitAsync();
         try
         {
             if (_initialized) return;
+            _initError?.Throw();
 
-            var testDbUrl = Environment.GetEnvironmentVariable("TEST_DB_URL");
-            if (!string.IsNullOrWhiteSpace(testDbUrl))
+            try
             {
-                ConnectionString = testDbUrl;
-            }
-            else
-            {
-                _container = new PostgreSqlBuilder("postgres:16-alpine")
-                    .WithDatabase("jasintstore_test")
-                    .WithUsername("postgres")
-                    .WithPassword("postgres")
-                    .Build();
-
-                await _container.StartAsync();
-                ConnectionString = _container.GetConnectionString();
-            }
-
-            var options = new DbContextOptionsBuilder<AppDbContext>()
-                .UseNpgsql(ConnectionString)
-                .ConfigureWarnings(w => w.Ignore(Microsoft.EntityFrameworkCore.Diagnostics.RelationalEventId.PendingModelChangesWarning))
-                .Options;
-
-            await using (var db = new AppDbContext(options))
-            {
-                await db.Database.MigrateAsync();
-            }
-
-            await using (var connection = new NpgsqlConnection(ConnectionString))
-            {
-                await connection.OpenAsync();
-                _respawner = await Respawner.CreateAsync(connection, new RespawnerOptions
+                var testDbUrl = Environment.GetEnvironmentVariable("TEST_DB_URL");
+                if (!string.IsNullOrWhiteSpace(testDbUrl))
                 {
-                    DbAdapter = DbAdapter.Postgres,
-                    SchemasToInclude = ["public"],
-                    TablesToIgnore = [new Table("__EFMigrationsHistory")]
-                });
-            }
+                    ConnectionString = testDbUrl;
+                }
+                else
+                {
+                    _container = new PostgreSqlBuilder("postgres:16-alpine")
+                        .WithDatabase("jasintstore_test")
+                        .WithUsername("postgres")
+                        .WithPassword("postgres")
+                        .Build();
 
-            await ResetCoreAsync();
-            _initialized = true;
+                    await _container.StartAsync();
+                    ConnectionString = _container.GetConnectionString();
+                }
+
+                var options = new DbContextOptionsBuilder<AppDbContext>()
+                    .UseNpgsql(ConnectionString)
+                    .ConfigureWarnings(w => w.Ignore(Microsoft.EntityFrameworkCore.Diagnostics.RelationalEventId.PendingModelChangesWarning))
+                    .Options;
+
+                await using (var db = new AppDbContext(options))
+                {
+                    await db.Database.MigrateAsync();
+                }
+
+                await using (var connection = new NpgsqlConnection(ConnectionString))
+                {
+                    await connection.OpenAsync();
+                    _respawner = await Respawner.CreateAsync(connection, new RespawnerOptions
+                    {
+                        DbAdapter = DbAdapter.Postgres,
+                        SchemasToInclude = ["public"],
+                        TablesToIgnore = [new Table("__EFMigrationsHistory")]
+                    });
+                }
+
+                await ResetCoreAsync();
+                _initialized = true;
+            }
+            catch (Exception ex)
+            {
+                _initError = ExceptionDispatchInfo.Capture(ex);
+                throw;
+            }
         }
         finally
         {
