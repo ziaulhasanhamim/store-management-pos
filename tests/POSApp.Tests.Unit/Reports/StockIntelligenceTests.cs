@@ -149,4 +149,38 @@ public class StockIntelligenceTests
         await classifications[201].IsDeadStock.Should().BeFalse();
         await classifications[202].IsDeadStock.Should().BeFalse();
     }
+
+    [Test]
+    public async Task ForecastModels_SpanAndTensorPrimitivesOptimization_ProducesFiniteDeterministicPredictions()
+    {
+        var samples = Enumerable.Range(0, 24)
+            .Select(i => new float[]
+            {
+                (i + 1) / 24f,
+                MathF.Sin(i * 0.5f),
+                MathF.Cos(i * 0.5f),
+                1000f + i * 120f
+            })
+            .ToArray();
+        var targets = Enumerable.Range(0, 24)
+            .Select(i => 1200f + i * 110f + MathF.Sin(i * 0.5f) * 80f)
+            .ToArray();
+        var weights = Enumerable.Repeat(1f, samples.Length).ToArray();
+
+        var gbdt1 = GradientBoostedTrees.Fit(samples, targets, weights, seed: 42, treeCount: 16, maxDepth: 3);
+        var gbdt2 = GradientBoostedTrees.Fit(samples, targets, weights, seed: 42, treeCount: 16, maxDepth: 3);
+        var bag1 = NeuralNetBag.Fit(samples, targets, weights, seed: 42, bagSize: 3);
+        var bag2 = NeuralNetBag.Fit(samples, targets, weights, seed: 42, bagSize: 3);
+
+        float[] probe = [1.05f, 0.25f, 0.95f, 3800f];
+        var gPred1 = gbdt1.Predict(probe);
+        var gPred2 = gbdt2.Predict(probe);
+        var nPred1 = bag1.Predict(probe);
+        var nPred2 = bag2.Predict(probe);
+
+        await float.IsFinite(gPred1).Should().BeTrue();
+        await gPred1.Should().BeEqualTo(gPred2);
+        await float.IsFinite(nPred1).Should().BeTrue();
+        await nPred1.Should().BeEqualTo(nPred2);
+    }
 }

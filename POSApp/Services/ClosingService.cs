@@ -1,28 +1,41 @@
 using System.ComponentModel.DataAnnotations;
 using System.Security.Claims;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Hybrid;
 using POSApp.Client.DTOs;
 using POSApp.Client.Enums;
 using POSApp.Client.Security;
 using POSApp.Persistence;
 using POSApp.Persistence.Entities;
+using POSApp.Security;
 
 namespace POSApp.Services;
 
-public class ClosingService(IServiceScopeFactory scopes, IConfiguration configuration)
+public class ClosingService(IServiceScopeFactory scopes, IConfiguration configuration, HybridCache? cache = null)
 {
     public Task<DateOnly> SelectedAsync(ClaimsPrincipal actor, CancellationToken ct = default) =>
         Task.FromResult(AccountingCalendar.Today(configuration));
 
     private static async Task RequireReportOrSalesAccessAsync(AppDbContext db, ClaimsPrincipal actor, CancellationToken ct)
     {
-        if (await StoreAccess.HasPolicyAsync(db, actor, AppPolicies.ViewFinancialReports, ct))
+        if (actor.Identity?.IsAuthenticated != true ||
+            !int.TryParse(actor.FindFirstValue(ClaimTypes.NameIdentifier), out var userId))
         {
-            await StoreAccess.RequireAsync(db, actor, AppPolicies.ViewFinancialReports, ct);
-            return;
+            throw new UnauthorizedAccessException("Your account no longer has access to this operation.");
         }
 
-        await StoreAccess.RequireAsync(db, actor, AppRoles.SalesAssociate, ct);
+        var roles = await db.UserRoles.AsNoTracking()
+            .Where(ur => ur.UserId == userId)
+            .Join(db.Roles, ur => ur.RoleId, r => r.Id, (ur, r) => r.Name!)
+            .Where(name => name != null)
+            .ToArrayAsync(ct);
+
+        if (roles.Length == 0 ||
+            (!await RolePermissionService.HasPolicyForRolesAsync(db, roles, AppPolicies.ViewFinancialReports, ct)
+             && !await RolePermissionService.HasPolicyForRolesAsync(db, roles, AppRoles.SalesAssociate, ct)))
+        {
+            throw new UnauthorizedAccessException("Your account no longer has access to this operation.");
+        }
     }
 
     public async Task<IReadOnlyList<StockLocationOption>> LocationsAsync(ClaimsPrincipal actor, CancellationToken ct = default)
@@ -73,7 +86,7 @@ public class ClosingService(IServiceScopeFactory scopes, IConfiguration configur
         return Task.CompletedTask;
     }
 
-    public async Task<ClosingTotals> ReadAsync(ClaimsPrincipal actor, DateOnly date, ClosingKind kind, CancellationToken ct = default, int? locationId = null)
+    public async Task<ClosingTotals> ReadAsync(ClaimsPrincipal actor, DateOnly date, ClosingKind kind, CancellationToken ct = default, int? locationId = null, bool includeForecast = true)
     {
         return await StoreOperation.RunAsync<ClosingTotals>(async () =>
         {
@@ -99,13 +112,9 @@ public class ClosingService(IServiceScopeFactory scopes, IConfiguration configur
 
             var drawers = await db.CashDrawers.AsNoTracking()
                 .Where(d => locationId == null || d.StockLocationId == locationId.Value)
-                .ToListAsync(ct);
+                .ToArrayAsync(ct);
 
-            decimal opening = 0m;
-            foreach (var drawer in drawers)
-            {
-                opening += await CashDrawerService.CalculateLiveBalanceAsync(db, drawer, from, ct, configuration);
-            }
+            var opening = await CashDrawerService.CalculateTotalLiveBalanceAsync(db, drawers, from, ct, configuration);
 
             var appSettings = await AppSettingsService.ReadAsync(db, configuration, ct);
             var includeDelivery = appSettings.OnlineDeliveryEnabled;
@@ -124,11 +133,39 @@ public class ClosingService(IServiceScopeFactory scopes, IConfiguration configur
                 LocationBreakdown = dayBreakdown,
                 Locations = kind == ClosingKind.Day ? await LocationClosingsAsync(db, normalized, ct, locationId) : [],
                 Daily = kind == ClosingKind.Day ? await DailyFinanceBuilder.BuildAsync(db, configuration, normalized, ct, locationId, includeDelivery) : null,
-                Monthly = kind == ClosingKind.Month ? await MonthlyFinanceBuilder.BuildAsync(db, configuration, totals, ct, locationId, includeDelivery) : null,
+                Monthly = kind == ClosingKind.Month ? await MonthlyFinanceBuilder.BuildAsync(db, configuration, totals, ct, locationId, includeDelivery, includeForecast: includeForecast, cache: cache) : null,
                 DayOpened = true,
                 OpeningLocked = false,
                 IsWorkingDay = true
             };
+        }, ct);
+    }
+
+    public async Task<MonthlyProjectionSummary?> LoadForecastAsync(
+        ClaimsPrincipal actor,
+        DateOnly monthStart,
+        int? locationId,
+        bool includeDelivery,
+        decimal stockVariance,
+        decimal cashVariance,
+        CancellationToken ct = default)
+    {
+        return await StoreOperation.RunAsync<MonthlyProjectionSummary?>(async () =>
+        {
+            await using var scope = scopes.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            await RequireReportOrSalesAccessAsync(db, actor, ct);
+            return await MonthlyForecastLoader.LoadAsync(
+                db,
+                configuration,
+                monthStart,
+                AccountingCalendar.Today(configuration),
+                locationId,
+                includeDelivery,
+                ct,
+                stockVariance: stockVariance,
+                cashVariance: cashVariance,
+                cache: cache);
         }, ct);
     }
 
@@ -167,11 +204,7 @@ public class ClosingService(IServiceScopeFactory scopes, IConfiguration configur
         var through = Utc(actualEnd.AddDays(1));
         var drawers = await db.CashDrawers.AsNoTracking()
             .Where(drawer => locationId == null || drawer.StockLocationId == locationId).ToArrayAsync(ct);
-        decimal openingCash = 0m;
-        foreach (var drawer in drawers)
-        {
-            openingCash += await CashDrawerService.CalculateLiveBalanceAsync(db, drawer, from, ct, configuration);
-        }
+        var openingCash = await CashDrawerService.CalculateTotalLiveBalanceAsync(db, drawers, from, ct, configuration);
 
         var totals = await BuildAsync(db, first, ClosingKind.Month, openingCash, null, ct,
             locationId, settings.OnlineDeliveryEnabled, actualEnd);
@@ -205,17 +238,35 @@ public class ClosingService(IServiceScopeFactory scopes, IConfiguration configur
         var from = Utc(start);
         var through = Utc(end.AddDays(1));
 
-        var cash = await db.CashMovements.Where(move => move.OccurredAt >= from && move.OccurredAt < through
+        var cash = await db.CashMovements.AsNoTracking().Where(move => move.OccurredAt >= from && move.OccurredAt < through
                 && move.CashTransferId == null
                 && move.ReversesMovementId == null && !db.CashMovements.Any(reverse => reverse.ReversesMovementId == move.Id)
                 && (locationId == null || (move.CashDrawer != null && move.CashDrawer.StockLocationId == locationId.Value) || (move.CashSession != null && move.CashSession.StockLocationId == locationId.Value)))
-            .Select(move => new { move.Kind, move.Amount, IsCollection = move.Payment != null && move.Payment.SaleId == null }).ToListAsync(ct);
+            .GroupBy(move => new { move.Kind, IsCollection = move.Payment != null && move.Payment.SaleId == null })
+            .Select(group => new
+            {
+                group.Key.Kind,
+                group.Key.IsCollection,
+                Amount = group.Sum(move => move.Amount),
+                In = group.Sum(move => move.Amount > 0 ? move.Amount : 0m),
+                Out = -group.Sum(move => move.Amount < 0 ? move.Amount : 0m)
+            })
+            .ToArrayAsync(ct);
 
         var bank = locationId == null
-            ? await db.BankMovements.Where(move => move.OccurredAt >= from && move.OccurredAt < through
+            ? await db.BankMovements.AsNoTracking().Where(move => move.OccurredAt >= from && move.OccurredAt < through
                     && move.Kind != CashMovementKind.OpeningBalance && move.ReversesMovementId == null
                     && !db.BankMovements.Any(reverse => reverse.ReversesMovementId == move.Id))
-                .Select(move => new { move.Kind, move.Amount, IsCollection = move.Payment != null && move.Payment.SaleId == null }).ToListAsync(ct)
+                .GroupBy(move => new { move.Kind, IsCollection = move.Payment != null && move.Payment.SaleId == null })
+                .Select(group => new
+                {
+                    group.Key.Kind,
+                    group.Key.IsCollection,
+                    Amount = group.Sum(move => move.Amount),
+                    In = group.Sum(move => move.Amount > 0 ? move.Amount : 0m),
+                    Out = -group.Sum(move => move.Amount < 0 ? move.Amount : 0m)
+                })
+                .ToArrayAsync(ct)
             : [];
 
         var account = await db.BankAccounts.AsNoTracking().SingleOrDefaultAsync(a => a.Code == "MAIN", ct);
@@ -223,35 +274,49 @@ public class ClosingService(IServiceScopeFactory scopes, IConfiguration configur
             + (await db.BankMovements.Where(move => move.OccurredAt < from && move.Kind != CashMovementKind.OpeningBalance)
                 .Select(move => (decimal?)move.Amount).SumAsync(ct) ?? 0);
 
-        var sales = db.Sales.Where(sale => !sale.IsDeleted && sale.Status == SaleStatus.Completed && sale.SoldAt >= from && sale.SoldAt < through
-            && (locationId == null || sale.StockLocationId == locationId.Value));
-        var saleTotals = await sales.Select(sale => new { sale.TotalAmount, sale.DeliveryCharge }).ToListAsync(ct);
-        var revenue = saleTotals.Sum(sale => Calculations.SaleRevenue.ProductAmount(sale.TotalAmount, sale.DeliveryCharge));
-        var deliveryIncome = includeDelivery ? saleTotals.Sum(sale => Calculations.SaleRevenue.DeliveryAmount(sale.DeliveryCharge)) : 0m;
+        var saleTotals = await db.Sales.AsNoTracking()
+            .Where(sale => !sale.IsDeleted && sale.Status == SaleStatus.Completed && sale.SoldAt >= from && sale.SoldAt < through
+                && (locationId == null || sale.StockLocationId == locationId.Value))
+            .GroupBy(_ => 1)
+            .Select(g => new
+            {
+                Revenue = g.Sum(sale => sale.TotalAmount - sale.DeliveryCharge),
+                Delivery = g.Sum(sale => sale.DeliveryCharge)
+            })
+            .SingleOrDefaultAsync(ct);
+        var revenue = saleTotals?.Revenue ?? 0m;
+        var deliveryIncome = includeDelivery ? (saleTotals?.Delivery ?? 0m) : 0m;
         var deliveryFines = includeDelivery
-            ? (await db.Sales.Where(sale => !sale.IsDeleted && sale.Status == SaleStatus.DeliveryReturned
+            ? (await db.Sales.AsNoTracking().Where(sale => !sale.IsDeleted && sale.Status == SaleStatus.DeliveryReturned
                     && sale.DeliveryReturnFine > 0
                     && (sale.DeliveryReturnedAt ?? sale.SoldAt) >= from && (sale.DeliveryReturnedAt ?? sale.SoldAt) < through
                     && (locationId == null || sale.StockLocationId == locationId.Value))
                 .Select(sale => (decimal?)sale.DeliveryReturnFine).SumAsync(ct) ?? 0m)
             : 0m;
 
-        var costs = await db.SaleItems.Where(item => !item.Sale!.IsDeleted && item.Sale.Status == SaleStatus.Completed
+        var cogs = await db.SaleItems.AsNoTracking().Where(item => !item.Sale!.IsDeleted && item.Sale.Status == SaleStatus.Completed
                 && item.Sale.SoldAt >= from && item.Sale.SoldAt < through
                 && (locationId == null || item.Sale.StockLocationId == locationId.Value))
-            .Select(item => new { item.UnitCost, item.Quantity }).ToListAsync(ct);
-        var cogs = costs.Sum(item => decimal.Round(item.UnitCost * item.Quantity, 2, MidpointRounding.AwayFromZero));
+            .Select(item => (decimal?)Math.Round(item.UnitCost * item.Quantity, 2))
+            .SumAsync(ct) ?? 0m;
 
-        var expenses = await db.Expenses.Where(expense => !expense.IsVoided && expense.OccurredAt >= from && expense.OccurredAt < through
+        var expenses = await db.Expenses.AsNoTracking().Where(expense => !expense.IsVoided && expense.OccurredAt >= from && expense.OccurredAt < through
                 && (locationId == null || expense.StockLocationId == locationId.Value))
             .Select(expense => (decimal?)expense.Amount).SumAsync(ct) ?? 0;
 
-        var salaries = await db.PayrollEntries.Where(entry => !entry.IsVoided && entry.OccurredAt >= from && entry.OccurredAt < through)
-            .Select(entry => (decimal?)entry.PaidAmount).SumAsync(ct) ?? 0;
-        var advances = await db.PayrollEntries.Where(entry => !entry.IsVoided && entry.OccurredAt >= from && entry.OccurredAt < through && entry.AdvanceCreated > 0)
-            .Select(entry => (decimal?)entry.AdvanceCreated).SumAsync(ct) ?? 0;
+        var payrollTotals = await db.PayrollEntries.AsNoTracking()
+            .Where(entry => !entry.IsVoided && entry.OccurredAt >= from && entry.OccurredAt < through)
+            .GroupBy(_ => 1)
+            .Select(g => new
+            {
+                Salaries = g.Sum(entry => entry.PaidAmount),
+                Advances = g.Where(entry => entry.AdvanceCreated > 0).Sum(entry => entry.AdvanceCreated)
+            })
+            .SingleOrDefaultAsync(ct);
+        var salaries = payrollTotals?.Salaries ?? 0m;
+        var advances = payrollTotals?.Advances ?? 0m;
 
-        var purchaseTotal = await db.Purchases.Where(purchase => !purchase.IsDeleted && purchase.ReceivedAt >= from && purchase.ReceivedAt < through
+        var purchaseTotal = await db.Purchases.AsNoTracking().Where(purchase => !purchase.IsDeleted && purchase.ReceivedAt >= from && purchase.ReceivedAt < through
                 && (locationId == null || purchase.StockLocationId == locationId.Value))
             .Select(purchase => (decimal?)purchase.TotalAmount).SumAsync(ct) ?? 0;
 
@@ -271,20 +336,20 @@ public class ClosingService(IServiceScopeFactory scopes, IConfiguration configur
 
         var drawers = await db.CashDrawers.AsNoTracking()
             .Where(d => locationId == null || d.StockLocationId == locationId.Value)
-            .ToListAsync(ct);
+            .ToArrayAsync(ct);
 
-        decimal closingCash = 0m;
         var now = DateTimeOffset.UtcNow;
         var effectiveEnd = through > now ? null : (DateTimeOffset?)through;
-        foreach (var drawer in drawers)
-        {
-            closingCash += await CashDrawerService.CalculateLiveBalanceAsync(db, drawer, effectiveEnd, ct, configuration);
-        }
+        var closingCash = await CashDrawerService.CalculateTotalLiveBalanceAsync(db, drawers, effectiveEnd, ct, configuration);
 
-        var cashIn = cash.Where(move => move.Amount > 0).Sum(move => move.Amount);
-        var cashOut = -cash.Where(move => move.Amount < 0).Sum(move => move.Amount);
-        var bankIn = bank.Where(move => move.Amount > 0).Sum(move => move.Amount);
-        var bankOut = -bank.Where(move => move.Amount < 0).Sum(move => move.Amount);
+        var cashIn = cash.Sum(move => move.In);
+        var cashOut = cash.Sum(move => move.Out);
+        var bankIn = bank.Sum(move => move.In);
+        var bankOut = bank.Sum(move => move.Out);
+
+        var stockVariance = await FinanceReportReader.StockMovements(db, from, through, locationId)
+            .Select(move => (decimal?)Math.Round(move.Quantity * move.UnitCost, 2))
+            .SumAsync(ct) ?? 0m;
 
         var totals = new ClosingTotals(start, end, openingCash, bankOpening, cashIn, cashOut, bankIn, bankOut,
             closingCash, bankOpening + bankIn - bankOut, revenue, cogs, expenses, salaries,
@@ -311,9 +376,7 @@ public class ClosingService(IServiceScopeFactory scopes, IConfiguration configur
             CashVariance = variance,
             DeliveryIncome = deliveryIncome,
             DeliveryFines = deliveryFines,
-            StockVariance = (await FinanceReportReader.StockMovements(db, from, through, locationId)
-                .Select(move => new { move.Quantity, move.UnitCost }).ToArrayAsync(ct))
-                .Sum(move => decimal.Round(move.Quantity * move.UnitCost, 2, MidpointRounding.AwayFromZero))
+            StockVariance = stockVariance
         };
 
         return totals;
@@ -384,5 +447,5 @@ public class ClosingService(IServiceScopeFactory scopes, IConfiguration configur
     private static DateOnly End(DateOnly date, ClosingKind kind) => kind == ClosingKind.Month ? date.AddMonths(1).AddDays(-1) : date;
 }
 
-public sealed class FinancialSummaryService(IServiceScopeFactory scopes, IConfiguration configuration)
-    : ClosingService(scopes, configuration);
+public sealed class FinancialSummaryService(IServiceScopeFactory scopes, IConfiguration configuration, HybridCache? cache = null)
+    : ClosingService(scopes, configuration, cache);

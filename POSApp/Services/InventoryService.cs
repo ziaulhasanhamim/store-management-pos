@@ -2,6 +2,8 @@ using System.ComponentModel.DataAnnotations;
 using System.Data;
 using System.Security.Claims;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Hybrid;
+using POSApp.Client.DTOs;
 using POSApp.Persistence;
 using POSApp.Persistence.Entities;
 using POSApp.Security;
@@ -9,7 +11,7 @@ using POSApp.Security;
 namespace POSApp.Services;
 
 // Each operation owns a short-lived scope/context, including calls from interactive circuits.
-public sealed class InventoryService(IServiceScopeFactory scopes, IConfiguration? configuration = null)
+public sealed class InventoryService(IServiceScopeFactory scopes, IConfiguration? configuration = null, HybridCache? cache = null)
 {
     private static async Task<int> RequireActor(AppDbContext db, ClaimsPrincipal actor, bool manage, CancellationToken ct)
     {
@@ -145,10 +147,11 @@ public sealed class InventoryService(IServiceScopeFactory scopes, IConfiguration
         if (!string.IsNullOrWhiteSpace(search))
         {
             var term = search.Trim();
+            var termLower = term.ToLower();
             var normalizedTerm = NameNormalization.Normalize(term);
             _ = int.TryParse(term, out var productId);
             query = query.Where(p => p.NormalizedName.Contains(normalizedTerm)
-                || (p.Barcode != null && p.Barcode.ToLower().Contains(term.ToLower()))
+                || (p.Barcode != null && (p.Barcode == term || p.Barcode.ToLower().Contains(termLower)))
                 || (p.Supplier != null && p.Supplier.NormalizedName.Contains(normalizedTerm))
                 || (p.Category != null && p.Category.NormalizedName.Contains(normalizedTerm))
                 || p.Id == productId);
@@ -236,10 +239,11 @@ public sealed class InventoryService(IServiceScopeFactory scopes, IConfiguration
         if (!string.IsNullOrWhiteSpace(search))
         {
             var term = search.Trim();
+            var termLower = term.ToLower();
             var normalizedTerm = NameNormalization.Normalize(term);
             _ = int.TryParse(term, out var productId);
             query = query.Where(product => product.NormalizedName.Contains(normalizedTerm)
-                || (product.Barcode != null && product.Barcode.ToLower().Contains(term.ToLower()))
+                || (product.Barcode != null && (product.Barcode == term || product.Barcode.ToLower().Contains(termLower)))
                 || (product.Supplier != null && product.Supplier.NormalizedName.Contains(normalizedTerm))
                 || (product.Category != null && product.Category.NormalizedName.Contains(normalizedTerm))
                 || product.Id == productId);
@@ -992,18 +996,24 @@ public sealed class InventoryService(IServiceScopeFactory scopes, IConfiguration
             throw new ValidationException("Select a target supplier or target category to apply.");
         }
 
-        Supplier? targetSupplier = null;
+        int? targetSupplierId = null;
         if (input.TargetSupplierId is not null && input.TargetSupplierId > 0)
         {
-            targetSupplier = await db.Suppliers.SingleOrDefaultAsync(s => s.Id == input.TargetSupplierId.Value && !s.IsDeleted, ct)
-                ?? throw new ValidationException("Target supplier not found.");
+            if (!await db.Suppliers.AnyAsync(s => s.Id == input.TargetSupplierId.Value && !s.IsDeleted, ct))
+            {
+                throw new ValidationException("Target supplier not found.");
+            }
+            targetSupplierId = input.TargetSupplierId.Value;
         }
 
-        Category? targetCategory = null;
+        int? targetCategoryId = null;
         if (input.TargetCategoryId is not null && input.TargetCategoryId > 0)
         {
-            targetCategory = await db.Categories.SingleOrDefaultAsync(c => c.Id == input.TargetCategoryId.Value && !c.IsDeleted, ct)
-                ?? throw new ValidationException("Target category not found.");
+            if (!await db.Categories.AnyAsync(c => c.Id == input.TargetCategoryId.Value && !c.IsDeleted, ct))
+            {
+                throw new ValidationException("Target category not found.");
+            }
+            targetCategoryId = input.TargetCategoryId.Value;
         }
 
         IQueryable<Product> query = db.Products.Where(p => !p.IsDeleted);
@@ -1029,13 +1039,13 @@ public sealed class InventoryService(IServiceScopeFactory scopes, IConfiguration
 
         foreach (var product in products)
         {
-            if (targetSupplier is not null)
+            if (targetSupplierId is int supId)
             {
-                product.SupplierId = targetSupplier.Id;
+                product.SupplierId = supId;
             }
-            if (targetCategory is not null)
+            if (targetCategoryId is int catId)
             {
-                product.CategoryId = targetCategory.Id;
+                product.CategoryId = catId;
             }
             product.UpdatedAt = DateTimeOffset.UtcNow;
             product.UpdatedByUserId = actorId;
@@ -1126,18 +1136,31 @@ public sealed class InventoryService(IServiceScopeFactory scopes, IConfiguration
         }, ct);
     }
 
-    public async Task<DashboardData> DashboardAsync(ClaimsPrincipal actor, CancellationToken ct = default)
+    public async Task<DashboardData> DashboardAsync(ClaimsPrincipal actor, CancellationToken ct = default, bool includeForecast = true)
     {
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        var (id, costs) = await RequireActorWithPermissions(db, actor, false, ct);
+        if (actor.Identity?.IsAuthenticated != true ||
+            !int.TryParse(actor.FindFirstValue(ClaimTypes.NameIdentifier), out var id))
+        {
+            throw new UnauthorizedAccessException();
+        }
+
         var userRoles = await db.UserRoles
             .Where(userRole => userRole.UserId == id)
-            .Join(db.Roles, ur => ur.RoleId, r => r.Id, (ur, r) => r.Name)
-            .ToListAsync(ct);
-        var canManageInventory = userRoles.Any(r => r == AppRoles.Admin || r == AppRoles.InventoryManager);
-        var canMakeSales = canManageInventory || userRoles.Any(r => r == AppRoles.SalesAssociate);
+            .Join(db.Roles, ur => ur.RoleId, r => r.Id, (ur, r) => r.Name!)
+            .Where(name => name != null)
+            .ToArrayAsync(ct);
+
+        if (userRoles.Length == 0)
+        {
+            throw new UnauthorizedAccessException();
+        }
+
+        var costs = await RolePermissionService.HasPolicyForRolesAsync(db, userRoles, AppPolicies.ViewCostPrice, ct);
         var isAdmin = userRoles.Any(r => r == AppRoles.Admin);
+        var canManageInventory = isAdmin || userRoles.Any(r => r == AppRoles.InventoryManager);
+        var canMakeSales = canManageInventory || userRoles.Any(r => r == AppRoles.SalesAssociate);
         var zone = AccountingCalendar.Zone(configuration);
         DateTimeOffset Utc(DateOnly date) => new(TimeZoneInfo.ConvertTimeToUtc(
             date.ToDateTime(TimeOnly.MinValue, DateTimeKind.Unspecified), zone), TimeSpan.Zero);
@@ -1147,19 +1170,22 @@ public sealed class InventoryService(IServiceScopeFactory scopes, IConfiguration
         var through = Utc(businessDate.AddDays(1));
 
         // Execute aggregated queries directly in PostgreSQL without loading entire catalogs into memory.
-        var activeProducts = db.Products.Where(product => !product.IsDeleted);
+        var activeProducts = db.Products.AsNoTracking().Where(product => !product.IsDeleted);
         var productCount = await activeProducts.CountAsync(ct);
-        var totalQuantity = await db.InventoryBalances
+        var stockStats = await db.InventoryBalances.AsNoTracking()
             .Where(balance => !balance.Product!.IsDeleted)
-            .SumAsync(balance => (decimal?)balance.QuantityOnHand, ct) ?? 0m;
+            .GroupBy(_ => 1)
+            .Select(g => new
+            {
+                TotalQuantity = g.Sum(balance => (decimal?)balance.QuantityOnHand) ?? 0m,
+                Valuation = costs ? (g.Sum(balance => (decimal?)(balance.QuantityOnHand * balance.Product!.CostPrice)) ?? 0m) : 0m
+            })
+            .SingleOrDefaultAsync(ct);
+        var totalQuantity = stockStats?.TotalQuantity ?? 0m;
+        decimal? stockValuation = costs ? (stockStats?.Valuation ?? 0m) : null;
         var outOfStockCount = await activeProducts
             .Where(product => !product.IsNonStocked && product.InventoryBalances.Sum(balance => (decimal?)balance.QuantityOnHand ?? 0) <= 0)
             .CountAsync(ct);
-        decimal? stockValuation = costs
-            ? await db.InventoryBalances
-                .Where(balance => !balance.Product!.IsDeleted)
-                .SumAsync(balance => (decimal?)(balance.QuantityOnHand * balance.Product!.CostPrice), ct) ?? 0m
-            : null;
 
         decimal? due = canManageInventory ? (await db.SupplierBalances.SumAsync(b => (decimal?)b.CurrentBalance, ct) ?? 0m) : null;
         var receiptsQuery = db.Purchases
@@ -1176,8 +1202,18 @@ public sealed class InventoryService(IServiceScopeFactory scopes, IConfiguration
         var salesQuery = db.Sales.AsNoTracking()
             .Where(s => !s.IsDeleted && s.Status == SaleStatus.Completed && s.SoldAt >= from && s.SoldAt < through);
 
-        var todaySalesCount = canMakeSales ? await salesQuery.CountAsync(ct) : 0;
-        var todaySalesAmount = canMakeSales ? (await salesQuery.SumAsync(s => (decimal?)(s.TotalAmount - s.DeliveryCharge), ct) ?? 0m) : 0m;
+        var todaySalesStats = canMakeSales
+            ? await salesQuery
+                .GroupBy(_ => 1)
+                .Select(g => new
+                {
+                    Count = g.Count(),
+                    Amount = g.Sum(s => (decimal?)(s.TotalAmount - s.DeliveryCharge)) ?? 0m
+                })
+                .SingleOrDefaultAsync(ct)
+            : null;
+        var todaySalesCount = todaySalesStats?.Count ?? 0;
+        var todaySalesAmount = todaySalesStats?.Amount ?? 0m;
 
         decimal? todayProfit = null;
         if (isAdmin)
@@ -1247,26 +1283,44 @@ public sealed class InventoryService(IServiceScopeFactory scopes, IConfiguration
                 p.ReorderLevel))
             .ToListAsync(ct);
 
-        var unsettledClearing = await db.PaymentClearingEntries.AsNoTracking()
+        var appSettings = await AppSettingsService.ReadAsync(db, configuration, ct);
+        var clearingCutoff = businessDate.AddDays(-7);
+        var clearingSummary = await db.PaymentClearingEntries.AsNoTracking()
             .Where(e => e.Status == PaymentClearingStatus.Unsettled
                 && (e.Payment == null || (!e.Payment.IsVoided && (e.Payment.SaleId == null || (!e.Payment.Sale!.IsDeleted && e.Payment.Sale.Status != SaleStatus.Voided)))))
-            .Select(e => new { e.Method, e.GrossAmount, e.BusinessDate })
-            .ToListAsync(ct);
-        var appSettings = await AppSettingsService.ReadAsync(db, configuration, ct);
-        var pendingDeliveryRows = appSettings.OnlineDeliveryEnabled
+            .GroupBy(_ => 1)
+            .Select(g => new
+            {
+                CodAmount = g.Where(e => e.Method == PaymentMethod.CashOnDelivery).Sum(e => (decimal?)e.GrossAmount) ?? 0m,
+                CardWalletAmount = g.Where(e => e.Method != PaymentMethod.CashOnDelivery).Sum(e => (decimal?)e.GrossAmount) ?? 0m,
+                OverdueCardCount = g.Count(e => e.Method != PaymentMethod.CashOnDelivery && e.BusinessDate <= clearingCutoff),
+                OverdueCardAmount = g.Where(e => e.Method != PaymentMethod.CashOnDelivery && e.BusinessDate <= clearingCutoff).Sum(e => (decimal?)e.GrossAmount) ?? 0m,
+                OverdueCodCount = g.Count(e => e.Method == PaymentMethod.CashOnDelivery && e.BusinessDate <= clearingCutoff)
+            })
+            .SingleOrDefaultAsync(ct);
+
+        var deliveryCutoff = Utc(businessDate.AddDays(-5));
+        var pendingDeliveryStats = appSettings.OnlineDeliveryEnabled
             ? await db.Sales.AsNoTracking()
                 .Where(s => !s.IsDeleted && s.Status == SaleStatus.PendingDelivery)
-                .Select(s => new { s.PendingCodAmount, s.SoldAt })
-                .ToListAsync(ct)
-            : [];
-        var codAwaitingClearing = appSettings.OnlineDeliveryEnabled
-            ? unsettledClearing.Where(e => e.Method == PaymentMethod.CashOnDelivery).Sum(e => e.GrossAmount)
-                + pendingDeliveryRows.Sum(s => s.PendingCodAmount)
-            : 0m;
-        var cardWalletAwaitingClearing = unsettledClearing.Where(e => e.Method != PaymentMethod.CashOnDelivery).Sum(e => e.GrossAmount);
+                .GroupBy(_ => 1)
+                .Select(g => new
+                {
+                    Count = g.Count(),
+                    PendingCodAmount = g.Sum(s => (decimal?)s.PendingCodAmount) ?? 0m,
+                    OverdueCount = g.Count(s => s.SoldAt <= deliveryCutoff)
+                })
+                .SingleOrDefaultAsync(ct)
+            : null;
 
-        var canViewFinance = isAdmin || await StoreAccess.HasPolicyAsync(db, actor, AppPolicies.ViewFinancialReports, ct);
-        var canManageClearing = isAdmin || await StoreAccess.HasPolicyAsync(db, actor, AppPolicies.ManagePaymentClearing, ct);
+        var pendingDeliveryCount = pendingDeliveryStats?.Count ?? 0;
+        var codAwaitingClearing = appSettings.OnlineDeliveryEnabled
+            ? (clearingSummary?.CodAmount ?? 0m) + (pendingDeliveryStats?.PendingCodAmount ?? 0m)
+            : 0m;
+        var cardWalletAwaitingClearing = clearingSummary?.CardWalletAmount ?? 0m;
+
+        var canViewFinance = isAdmin || await RolePermissionService.HasPolicyForRolesAsync(db, userRoles, AppPolicies.ViewFinancialReports, ct);
+        var canManageClearing = isAdmin || await RolePermissionService.HasPolicyForRolesAsync(db, userRoles, AppPolicies.ManagePaymentClearing, ct);
 
         DashboardMonthPace? monthPace = null;
         var businessAlerts = new List<BusinessAlertItem>();
@@ -1294,17 +1348,14 @@ public sealed class InventoryService(IServiceScopeFactory scopes, IConfiguration
 
         if (canManageClearing)
         {
-            var clearingCutoff = businessDate.AddDays(-7);
-            var overdueCardEntries = unsettledClearing
-                .Where(e => e.Method != PaymentMethod.CashOnDelivery && e.BusinessDate <= clearingCutoff)
-                .ToList();
-            if (overdueCardEntries.Count > 0)
+            var overdueCardCount = clearingSummary?.OverdueCardCount ?? 0;
+            if (overdueCardCount > 0)
             {
-                var overdueAmount = overdueCardEntries.Sum(e => e.GrossAmount);
+                var overdueAmount = clearingSummary?.OverdueCardAmount ?? 0m;
                 businessAlerts.Add(new BusinessAlertItem(
                     "clearing",
                     "warning",
-                    $"{overdueCardEntries.Count} card/wallet {(overdueCardEntries.Count == 1 ? "payout" : "payouts")} waiting 7+ days",
+                    $"{overdueCardCount} card/wallet {(overdueCardCount == 1 ? "payout" : "payouts")} waiting 7+ days",
                     $"{overdueAmount:N2} awaiting settlement in Payment Clearing.",
                     "/finance/clearing",
                     "Settle payouts"));
@@ -1312,9 +1363,8 @@ public sealed class InventoryService(IServiceScopeFactory scopes, IConfiguration
 
             if (appSettings.OnlineDeliveryEnabled)
             {
-                var overdueCodCount = unsettledClearing.Count(e => e.Method == PaymentMethod.CashOnDelivery && e.BusinessDate <= clearingCutoff);
-                var deliveryCutoff = Utc(businessDate.AddDays(-5));
-                var overduePendingCount = pendingDeliveryRows.Count(s => s.SoldAt <= deliveryCutoff);
+                var overdueCodCount = clearingSummary?.OverdueCodCount ?? 0;
+                var overduePendingCount = pendingDeliveryStats?.OverdueCount ?? 0;
                 if (overdueCodCount > 0 || overduePendingCount > 0)
                 {
                     businessAlerts.Add(new BusinessAlertItem(
@@ -1346,65 +1396,11 @@ public sealed class InventoryService(IServiceScopeFactory scopes, IConfiguration
                     "View customers"));
             }
 
-            try
+            if (includeForecast)
             {
-                var monthStart = new DateOnly(businessDate.Year, businessDate.Month, 1);
-                var forecast = await MonthlyForecastLoader.LoadAsync(
-                    db,
-                    configuration,
-                    monthStart,
-                    businessDate,
-                    locationId: null,
-                    includeDelivery: appSettings.OnlineDeliveryEnabled,
-                    ct);
-
-                monthPace = new DashboardMonthPace(
-                    monthStart,
-                    forecast.ActualMtdSales,
-                    forecast.ActualMtdNetProfit,
-                    forecast.ProjectedSales,
-                    forecast.ProjectedNetProfit,
-                    forecast.LastMonthMtdSales,
-                    forecast.SalesVsLastMonthMtdPercent,
-                    forecast.BreakEvenCoveragePercent,
-                    forecast.BreakEvenReached,
-                    forecast.HealthStatus,
-                    forecast.HealthLabel,
-                    forecast.ElapsedCalendarDays,
-                    forecast.TotalCalendarDays,
-                    forecast.AverageDailySales)
-                {
-                    ProjectedGrossProfit = forecast.ProjectedGrossProfit,
-                    ProjectedGrossMarginPercent = forecast.ProjectedGrossMarginPercent,
-                    ProjectedServicingProfit = forecast.ProjectedServicingProfit,
-                    ProjectedTotalExpenses = forecast.ProjectedExpenses
-                };
-
-                if (forecast.UnpaidScheduledSalaries > 0 && businessDate.Day >= 20)
-                {
-                    businessAlerts.Add(new BusinessAlertItem(
-                        "payroll",
-                        "info",
-                        "Scheduled monthly payroll pending",
-                        $"{forecast.UnpaidScheduledSalaries:N2} in employee salaries remaining for {monthStart:MMMM}.",
-                        "/payroll",
-                        "Open payroll"));
-                }
-
-                if (forecast.HealthStatus is "SlightlyBehind" or "NeedsAttention" or "Behind" && forecast.SalesVsLastMonthMtdPercent is { } diffPct && diffPct < 0)
-                {
-                    businessAlerts.Add(new BusinessAlertItem(
-                        "pace",
-                        "warning",
-                        "Monthly sales trailing last month's pace",
-                        $"{Math.Abs(diffPct):0.#}% behind last month's same-point sales.",
-                        "/finance/month?tab=forecast",
-                        "View forecast"));
-                }
-            }
-            catch (Exception) when (!ct.IsCancellationRequested)
-            {
-                monthPace = null;
+                var paceResult = await BuildMonthPaceAsync(db, businessDate, appSettings.OnlineDeliveryEnabled, ct);
+                monthPace = paceResult.MonthPace;
+                businessAlerts.AddRange(paceResult.Alerts);
             }
         }
 
@@ -1430,11 +1426,93 @@ public sealed class InventoryService(IServiceScopeFactory scopes, IConfiguration
             StockAlerts = stockAlerts,
             StockAlertsCount = stockAlertsCount,
             CodAwaitingClearing = codAwaitingClearing,
-            PendingDeliveryCount = pendingDeliveryRows.Count,
+            PendingDeliveryCount = pendingDeliveryCount,
             TotalAwaitingClearing = cardWalletAwaitingClearing,
             MonthPace = monthPace,
             BusinessAlerts = businessAlerts
         };
+    }
+
+    public async Task<DashboardMonthPaceResult> LoadDashboardMonthPaceAsync(ClaimsPrincipal actor, CancellationToken ct = default)
+    {
+        await using var scope = scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var actorId = await StoreAccess.RequireAsync(db, actor, AppPolicies.ViewFinancialReports, ct);
+        var businessDate = await AccountingCalendar.SelectedAsync(db, actorId, configuration, ct);
+        var appSettings = await AppSettingsService.ReadAsync(db, configuration, ct);
+        return await BuildMonthPaceAsync(db, businessDate, appSettings.OnlineDeliveryEnabled, ct);
+    }
+
+    private async Task<DashboardMonthPaceResult> BuildMonthPaceAsync(
+        AppDbContext db,
+        DateOnly businessDate,
+        bool includeDelivery,
+        CancellationToken ct)
+    {
+        try
+        {
+            var monthStart = new DateOnly(businessDate.Year, businessDate.Month, 1);
+            var forecast = await MonthlyForecastLoader.LoadAsync(
+                db,
+                configuration,
+                monthStart,
+                businessDate,
+                locationId: null,
+                includeDelivery: includeDelivery,
+                ct,
+                cache: cache);
+
+            var monthPace = new DashboardMonthPace(
+                monthStart,
+                forecast.ActualMtdSales,
+                forecast.ActualMtdNetProfit,
+                forecast.ProjectedSales,
+                forecast.ProjectedNetProfit,
+                forecast.LastMonthMtdSales,
+                forecast.SalesVsLastMonthMtdPercent,
+                forecast.BreakEvenCoveragePercent,
+                forecast.BreakEvenReached,
+                forecast.HealthStatus,
+                forecast.HealthLabel,
+                forecast.ElapsedCalendarDays,
+                forecast.TotalCalendarDays,
+                forecast.AverageDailySales)
+            {
+                ProjectedGrossProfit = forecast.ProjectedGrossProfit,
+                ProjectedGrossMarginPercent = forecast.ProjectedGrossMarginPercent,
+                ProjectedServicingProfit = forecast.ProjectedServicingProfit,
+                ProjectedTotalExpenses = forecast.ProjectedExpenses
+            };
+
+            var alerts = new List<BusinessAlertItem>();
+            if (forecast.UnpaidScheduledSalaries > 0 && businessDate.Day >= 20)
+            {
+                alerts.Add(new BusinessAlertItem(
+                    "payroll",
+                    "info",
+                    "Scheduled monthly payroll pending",
+                    $"{forecast.UnpaidScheduledSalaries:N2} in employee salaries remaining for {monthStart:MMMM}.",
+                    "/payroll",
+                    "Open payroll"));
+            }
+
+            if (forecast.HealthStatus is "SlightlyBehind" or "NeedsAttention" or "Behind" && forecast.SalesVsLastMonthMtdPercent is { } diffPct && diffPct < 0)
+            {
+                alerts.Add(new BusinessAlertItem(
+                    "pace",
+                    "warning",
+                    "Monthly sales trailing last month's pace",
+                    $"{Math.Abs(diffPct):0.#}% behind last month's same-point sales.",
+                    "/finance/month?tab=forecast",
+                    "View forecast"));
+            }
+
+            return new DashboardMonthPaceResult(monthPace, alerts);
+        }
+        catch (Exception) when (!ct.IsCancellationRequested)
+        {
+            return new DashboardMonthPaceResult(null, []);
+        }
     }
 
     private static IQueryable<ReceiptRow> ReceiptQuery(IQueryable<Purchase> purchases) => purchases.AsNoTracking()
@@ -1767,6 +1845,11 @@ public sealed class InventoryService(IServiceScopeFactory scopes, IConfiguration
                 await db.SaveChangesAsync(ct);
             }
             await transaction.CommitAsync(ct);
+            if (cache is not null)
+            {
+                await cache.RemoveByTagAsync("stock-intelligence", ct);
+                await cache.RemoveByTagAsync("supplier-order-intel", ct);
+            }
             return new(purchase.Id, number, total, paidAmount, balance.CurrentBalance);
         }, ct);
     }

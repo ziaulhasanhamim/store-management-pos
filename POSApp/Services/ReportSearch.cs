@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using POSApp.Client.Enums;
 
 namespace POSApp.Services;
@@ -10,7 +11,7 @@ public sealed record ReportSearchToken(string? Field, string Value);
 /// </summary>
 public static class ReportSearch
 {
-    private static readonly Dictionary<string, string> FieldAliases = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly FrozenDictionary<string, string> FieldAliases = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
     {
         ["supplier"] = "supplier",
         ["sup"] = "supplier",
@@ -45,7 +46,10 @@ public static class ReportSearch
         ["tier"] = "tier",
         ["segment"] = "tier",
         ["id"] = "id"
-    };
+    }.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
+
+    private static readonly FrozenDictionary<string, string>.AlternateLookup<ReadOnlySpan<char>> FieldAliasSpanLookup =
+        FieldAliases.GetAlternateLookup<ReadOnlySpan<char>>();
 
     public static IReadOnlyList<ReportSearchToken> Parse(string? search)
     {
@@ -119,8 +123,8 @@ public static class ReportSearch
             var colon = raw.IndexOf(':');
             if (colon > 0 && colon < raw.Length - 1)
             {
-                var prefix = raw[..colon];
-                if (FieldAliases.TryGetValue(prefix, out var canonicalField))
+                var prefix = raw.AsSpan(0, colon);
+                if (FieldAliasSpanLookup.TryGetValue(prefix, out var canonicalField))
                 {
                     var fieldVal = raw[(colon + 1)..].Trim().Trim('"');
                     if (fieldVal.Length > 0)
@@ -146,8 +150,18 @@ public static class ReportSearch
     public static bool Contains(string? source, string value)
         => !string.IsNullOrEmpty(source) && source.Contains(value, StringComparison.OrdinalIgnoreCase);
 
-    public static bool HasField(ReportSearchToken token, params string[] fields)
-        => token.Field is null || fields.Contains(token.Field, StringComparer.OrdinalIgnoreCase);
+    public static bool HasField(ReportSearchToken token, params ReadOnlySpan<string> fields)
+    {
+        if (token.Field is null) return true;
+        foreach (var field in fields)
+        {
+            if (string.Equals(token.Field, field, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
 
     public static PaymentMethod[] MatchPaymentMethods(string value)
     {

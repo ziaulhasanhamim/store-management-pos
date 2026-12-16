@@ -1,6 +1,7 @@
 using System.ComponentModel.DataAnnotations;
 using System.Security.Claims;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Hybrid;
 using POSApp.Client.DTOs;
 using POSApp.Client.Enums;
 using POSApp.Client.Security;
@@ -9,7 +10,7 @@ using POSApp.Persistence.Entities;
 
 namespace POSApp.Services;
 
-public sealed class TradingCalendarService(IServiceScopeFactory scopes, IConfiguration configuration)
+public sealed class TradingCalendarService(IServiceScopeFactory scopes, IConfiguration configuration, HybridCache? cache = null)
 {
     public async Task<TradingCalendarPageData> GetTradingCalendarPageDataAsync(
         ClaimsPrincipal actor,
@@ -184,6 +185,10 @@ public sealed class TradingCalendarService(IServiceScopeFactory scopes, IConfigu
 
         db.NonTradingDays.Add(entity);
         await db.SaveChangesAsync(ct);
+        if (cache is not null)
+        {
+            await cache.RemoveByTagAsync("monthly-forecast", ct);
+        }
 
         var locationName = "All Locations (Store-wide)";
         if (entity.StockLocationId.HasValue)
@@ -222,5 +227,9 @@ public sealed class TradingCalendarService(IServiceScopeFactory scopes, IConfigu
 
         db.NonTradingDays.Remove(closure);
         await db.SaveChangesAsync(ct);
+        if (cache is not null)
+        {
+            await cache.RemoveByTagAsync("monthly-forecast", ct);
+        }
     }
 }

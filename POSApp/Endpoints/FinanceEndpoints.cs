@@ -30,7 +30,7 @@ public static class FinanceEndpoints
 
         if (DateTimeOffset.TryParse(asOf, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var parsedOffset))
         {
-            if (!asOf.Contains("+") && !asOf.EndsWith("Z", StringComparison.OrdinalIgnoreCase) && !(asOf.Length > 19 && (asOf[19] == '-' || asOf[19] == '+')))
+            if (!asOf.Contains('+') && !asOf.EndsWith("Z", StringComparison.OrdinalIgnoreCase) && !(asOf.Length > 19 && (asOf[19] == '-' || asOf[19] == '+')))
             {
                 var dt = DateTime.Parse(asOf, System.Globalization.CultureInfo.InvariantCulture);
                 var offset = zone.GetUtcOffset(dt);

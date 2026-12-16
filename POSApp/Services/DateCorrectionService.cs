@@ -560,6 +560,7 @@ public sealed class DateCorrectionService(IServiceScopeFactory scopes, IConfigur
             case "sale":
             {
                 var sale = await db.Sales
+                    .AsSplitQuery()
                     .Include(s => s.Items)
                     .Include(s => s.Payments)
                     .SingleOrDefaultAsync(s => s.Id == recordId, ct)
@@ -711,15 +712,23 @@ public sealed class DateCorrectionService(IServiceScopeFactory scopes, IConfigur
                 foreach (var e in supplierEntries) e.OccurredAt = newTimestamp;
 
                 var payments = await db.SupplierPayments.Where(p => p.PurchaseId == recordId).ToListAsync(ct);
-                foreach (var p in payments)
+                if (payments.Count > 0)
                 {
-                    p.PaidAt = newTimestamp;
-                    var cash = await db.CashMovements.Where(m => m.SupplierPaymentId == p.Id).ToListAsync(ct);
+                    var paymentIds = payments.Select(p => p.Id).ToArray();
+                    foreach (var p in payments)
+                    {
+                        p.PaidAt = newTimestamp;
+                    }
+                    var cash = await db.CashMovements
+                        .Where(m => m.SupplierPaymentId != null && paymentIds.Contains(m.SupplierPaymentId.Value))
+                        .ToListAsync(ct);
                     foreach (var c in cash)
                     {
                         c.OccurredAt = newTimestamp;
                     }
-                    var bank = await db.BankMovements.Where(m => m.SupplierPaymentId == p.Id).ToListAsync(ct);
+                    var bank = await db.BankMovements
+                        .Where(m => m.SupplierPaymentId != null && paymentIds.Contains(m.SupplierPaymentId.Value))
+                        .ToListAsync(ct);
                     foreach (var b in bank)
                     {
                         b.OccurredAt = newTimestamp;

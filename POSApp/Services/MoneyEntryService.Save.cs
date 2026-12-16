@@ -377,6 +377,10 @@ public sealed partial class MoneyEntryService
             });
             await db.SaveChangesAsync(ct);
             await transaction.CommitAsync(ct);
+            if (cache is not null)
+            {
+                await cache.RemoveByTagAsync("monthly-forecast", ct);
+            }
             return new(ids) { Warnings = warnings };
         }, ct);
     }
@@ -532,6 +536,10 @@ public sealed partial class MoneyEntryService
 
                 await db.SaveChangesAsync(ct);
                 await transaction.CommitAsync(ct);
+                if (cache is not null)
+                {
+                    await cache.RemoveByTagAsync("monthly-forecast", ct);
+                }
             }
             else if (kind == "expenses")
             {
@@ -573,6 +581,10 @@ public sealed partial class MoneyEntryService
 
                 await db.SaveChangesAsync(ct);
                 await transaction.CommitAsync(ct);
+                if (cache is not null)
+                {
+                    await cache.RemoveByTagAsync("monthly-forecast", ct);
+                }
             }
             else if (kind == "customer-payments")
             {
@@ -634,6 +646,10 @@ public sealed partial class MoneyEntryService
 
                 await db.SaveChangesAsync(ct);
                 await transaction.CommitAsync(ct);
+                if (cache is not null)
+                {
+                    await cache.RemoveByTagAsync("monthly-forecast", ct);
+                }
             }
             else
             {

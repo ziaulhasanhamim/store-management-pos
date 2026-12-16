@@ -61,6 +61,9 @@ public partial class ReceivingEditor
     [Parameter]
     public string Currency { get; set; } = "BDT";
 
+    [Parameter]
+    public ReceivingEditorState? InitialPrefill { get; set; }
+
     private ReceivingOptions Options = default!;
     private IReadOnlyList<Lookup> Categories = [];
     private bool Busy;
@@ -155,6 +158,26 @@ public partial class ReceivingEditor
         if (Options.Locations.Count == 1)
         {
             LocationId = Options.Locations[0].Id;
+        }
+        if (InitialPrefill is { } prefill)
+        {
+            SupplierId = prefill.SupplierId;
+            if (prefill.LocationId > 0 && Options.Locations.Any(l => l.Id == prefill.LocationId))
+            {
+                LocationId = prefill.LocationId;
+            }
+            Notes = prefill.Notes;
+            if (prefill.Lines is { Length: > 0 })
+            {
+                Lines = prefill.Lines.Select(line => new CartLine
+                {
+                    Product = line.Product,
+                    Quantity = line.Quantity,
+                    Cost = line.Cost,
+                    QuantityValid = line.QuantityValid,
+                    CostValid = line.CostValid
+                }).ToList();
+            }
         }
     }
 

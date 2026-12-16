@@ -10,20 +10,20 @@ internal static class FinancePositionReader
     {
         // Stored balances include imported opening dues. Undo later operational postings rather
         // than subtracting the initial opening balance, and exclude accounts opened on/after the target date.
-        var suppliers = await db.SupplierBalances.AsNoTracking()
+        var supplierDue = await db.SupplierBalances.AsNoTracking()
             .Where(balance => balance.OpenedAt == null || balance.OpenedAt < before)
-            .Select(balance => balance.CurrentBalance
+            .Select(balance => (decimal?)(balance.CurrentBalance
                 - (balance.Entries.Where(entry => entry.OccurredAt >= before)
-                    .Select(entry => (decimal?)entry.Amount).Sum() ?? 0))
-            .ToArrayAsync(ct);
-        var customers = await db.CustomerBalances.AsNoTracking()
+                    .Select(entry => (decimal?)entry.Amount).Sum() ?? 0)))
+            .SumAsync(ct) ?? 0m;
+        var customerDue = await db.CustomerBalances.AsNoTracking()
             .Where(balance => balance.OpenedAt == null || balance.OpenedAt < before)
-            .Select(balance => balance.CurrentBalance
+            .Select(balance => (decimal?)(balance.CurrentBalance
                 - (balance.Entries.Where(entry => entry.OccurredAt >= before)
-                    .Select(entry => (decimal?)entry.Amount).Sum() ?? 0))
-            .ToArrayAsync(ct);
+                    .Select(entry => (decimal?)entry.Amount).Sum() ?? 0)))
+            .SumAsync(ct) ?? 0m;
 
-        return (suppliers.Sum(), customers.Sum());
+        return (supplierDue, customerDue);
     }
 
     public static async Task<decimal> StockValueAtAsync(
@@ -68,6 +68,7 @@ internal static class FinancePositionReader
 
         if (revaluedIds.Length > 0)
         {
+            var productsById = products.ToDictionary(product => product.Id);
             var history = await activeMovements.Where(move => revaluedIds.Contains(move.ProductId))
                 .OrderBy(move => move.Id)
                 .Select(move => new { move.ProductId, move.OccurredAt, move.Type, move.Quantity, move.UnitCost })
@@ -75,7 +76,7 @@ internal static class FinancePositionReader
 
             foreach (var group in history.GroupBy(move => move.ProductId))
             {
-                var product = products.Single(product => product.Id == group.Key);
+                var product = productsById[group.Key];
                 var quantity = product.Quantity - group.Sum(move => move.Quantity);
                 var cost = quantity == 0 ? 0 : product.CostPrice;
 
@@ -102,7 +103,7 @@ internal static class FinancePositionReader
     public static async Task<decimal> InTransitStockAtAsync(
         AppDbContext db, DateTimeOffset before, CancellationToken ct, int? locationId = null)
     {
-        var rows = await db.InventoryMovements.AsNoTracking()
+        return await db.InventoryMovements.AsNoTracking()
             .Where(m => m.SaleItem != null
                 && m.Type == InventoryMovementType.Sale
                 && m.Quantity < 0
@@ -114,10 +115,8 @@ internal static class FinancePositionReader
                 && (m.SaleItem.Sale.Status == SaleStatus.PendingDelivery
                     || (m.SaleItem.Sale.Status == SaleStatus.Completed && m.SaleItem.Sale.DeliveredAt != null && m.SaleItem.Sale.SoldAt >= before)
                     || (m.SaleItem.Sale.Status == SaleStatus.DeliveryReturned && (m.SaleItem.Sale.DeliveryReturnedAt ?? m.SaleItem.Sale.SoldAt) >= before)))
-            .Select(m => new { m.Quantity, m.UnitCost })
-            .ToArrayAsync(ct);
-
-        return rows.Sum(r => decimal.Round((-r.Quantity) * r.UnitCost, 2, MidpointRounding.AwayFromZero));
+            .Select(m => (decimal?)Math.Round((-m.Quantity) * m.UnitCost, 2))
+            .SumAsync(ct) ?? 0m;
     }
 
     public static async Task<decimal> PendingAdvancesAtAsync(

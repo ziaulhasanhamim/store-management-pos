@@ -170,12 +170,21 @@ internal static class FinanceReportReader
 
         var movements = db.BankMovements.AsNoTracking()
             .Where(move => move.BankAccountId == bank.Id && move.Kind != CashMovementKind.OpeningBalance);
+        var sums = await movements
+            .GroupBy(_ => 1)
+            .Select(g => new
+            {
+                All = g.Sum(move => (decimal?)move.Amount) ?? 0m,
+                BeforeFrom = g.Where(move => move.OccurredAt < from).Sum(move => (decimal?)move.Amount) ?? 0m,
+                BeforeThrough = g.Where(move => move.OccurredAt < through).Sum(move => (decimal?)move.Amount) ?? 0m
+            })
+            .SingleOrDefaultAsync(ct);
         var initial = bank.OpeningBalance != 0 ? bank.OpeningBalance
-            : bank.CurrentBalance - await movements.SumAsync(move => move.Amount, ct);
+            : bank.CurrentBalance - (sums?.All ?? 0m);
         var opening = (bank.OpeningDate == null || bank.OpeningDate <= first ? initial : 0m)
-            + await movements.Where(move => move.OccurredAt < from).SumAsync(move => move.Amount, ct);
+            + (sums?.BeforeFrom ?? 0m);
         var closing = (bank.OpeningDate == null || bank.OpeningDate <= last ? initial : 0m)
-            + await movements.Where(move => move.OccurredAt < through).SumAsync(move => move.Amount, ct);
+            + (sums?.BeforeThrough ?? 0m);
         return (opening, closing);
     }
 

@@ -1,5 +1,6 @@
 @page "/reports/stock-intelligence"
 @attribute [Authorize(Policy = AppPolicies.ManageInventory)]
+@attribute [StreamRendering]
 @using System.ComponentModel.DataAnnotations
 @using System.Text.Json
 @using POSApp.Client.DTOs
@@ -9,7 +10,7 @@
 @inject IConfiguration Configuration
 @inject NavigationManager Navigation
 
-<PageTitle>AI Stock Intelligence & Reordering · @(Configuration["StoreName"] ?? "JAS International")</PageTitle>
+<PageTitle>@(IsOrderMode ? "Supplier Order Intelligence" : "AI Stock Intelligence & Reordering") · @(Configuration["StoreName"] ?? "JAS International")</PageTitle>
 
 <div class="page-heading">
     <div>
@@ -20,10 +21,22 @@
             <span>/</span>
             <span>AI stock intelligence & reordering</span>
         </nav>
-        <h1 class="mt-1">AI Stock Intelligence & Reordering</h1>
+        <h1 class="mt-1">AI Stock Intelligence &amp; Reordering</h1>
         <p class="text-sm text-slate-500">
-            Demand, purchasing and stockout trends for selling locations, with suggested reorder quantities.
+            @(IsOrderMode
+                ? "Purchase-history-backed supplier order builder based on real vendor receipts, sales velocity, and current stock cover."
+                : "Demand, purchasing and stockout trends for selling locations, with suggested reorder quantities.")
         </p>
+        <div class="mt-3 inline-flex rounded-xl border border-slate-200 bg-slate-100 p-1 no-print">
+            <a href="@ModeLink("catalog")"
+               class="@(!IsOrderMode ? "rounded-lg bg-white px-3.5 py-1.5 text-xs font-semibold text-indigo-700 shadow-xs" : "px-3.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900")">
+                Catalog Intelligence
+            </a>
+            <a href="@ModeLink("order")"
+               class="@(IsOrderMode ? "rounded-lg bg-white px-3.5 py-1.5 text-xs font-semibold text-indigo-700 shadow-xs" : "px-3.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900")">
+                Order Intelligence (By Supplier)
+            </a>
+        </div>
     </div>
     <div class="flex flex-wrap items-center gap-2 no-print">
         <form method="post" @formname="retrain-ai" @onsubmit="RetrainAsync" data-enhance class="inline-block">
@@ -33,10 +46,29 @@
                 Refresh Analysis
             </button>
         </form>
-        <a href="@ExportCsvUrl" class="btn-secondary" download>
-            <Icon Name="history" Class="size-4 mr-1.5" />
-            Export CSV
-        </a>
+        @if (IsOrderMode && OrderData is { SupplierId: not null })
+        {
+            @if (OrderData.RecommendedSkuCount > 0)
+            {
+                <AuthorizeView Policy="@AppPolicies.ManageInventory">
+                    <a href="@ReceivingPrefillUrl" class="btn-primary">
+                        <Icon Name="plus" Class="size-4 mr-1.5" />
+                        Open in Receiving (@Math.Min(100, OrderData.RecommendedSkuCount))
+                    </a>
+                </AuthorizeView>
+            }
+            <a href="@OrderExportCsvUrl" class="btn-secondary" download data-enhance-nav="false">
+                <Icon Name="history" Class="size-4 mr-1.5" />
+                Export Order CSV
+            </a>
+        }
+        else if (!IsOrderMode)
+        {
+            <a href="@ExportCsvUrl" class="btn-secondary" download data-enhance-nav="false">
+                <Icon Name="history" Class="size-4 mr-1.5" />
+                Export CSV
+            </a>
+        }
     </div>
 </div>
 
@@ -56,7 +88,242 @@
     <p class="error-panel mb-4" role="alert">@Error</p>
 }
 
-@if (Data is null)
+@if (IsOrderMode)
+{
+    if (OrderData is null)
+    {
+        <LoadingPanel Message="Analyzing supplier purchase history, vendor costs and store demand…" />
+    }
+    else
+    {
+        <section class="panel no-print mb-6 p-4 sm:p-5">
+            <form method="get" action="/reports/stock-intelligence" class="grid items-end gap-3 sm:grid-cols-2 lg:grid-cols-12" data-enhance>
+                <input type="hidden" name="mode" value="order" />
+                @if (Coverage.HasValue && Coverage.Value > 0)
+                {
+                    <input type="hidden" name="coverage" value="@Coverage.Value" />
+                }
+                <div class="lg:col-span-4">
+                    <label class="field-label" for="oi-supplier">Supplier (by actual purchase history)</label>
+                    <select id="oi-supplier" name="supplierId" class="field">
+                        <option value="">Choose a supplier with past purchases…</option>
+                        @foreach (var sup in OrderData.AvailableSuppliers)
+                        {
+                            var lastLabel = sup.LastReceivedDate.HasValue ? $" · last {sup.LastReceivedDate.Value:dd MMM}" : "";
+                            <option value="@sup.SupplierId" selected="@(SupplierId == sup.SupplierId)">
+                                @($"{sup.SupplierName} ({sup.ProductCount} items · {sup.ReceiptCount} receipts{lastLabel})")
+                            </option>
+                        }
+                    </select>
+                </div>
+                <div class="lg:col-span-3">
+                    <label class="field-label" for="oi-location">Stock &amp; demand location</label>
+                    <select id="oi-location" name="locationId" class="field">
+                        <option value="">All Selling Locations</option>
+                        @foreach (var loc in OrderData.Locations)
+                        {
+                            <option value="@loc.Id" selected="@(LocationId == loc.Id)">@loc.Name</option>
+                        }
+                    </select>
+                </div>
+                <div class="lg:col-span-3">
+                    <label class="field-label" for="oi-search">Search items</label>
+                    <input id="oi-search" name="search" class="field" value="@Search" placeholder="Name, barcode or category" maxlength="200" autocomplete="off" />
+                </div>
+                <div class="flex items-end gap-2 lg:col-span-2">
+                    <button type="submit" class="btn-primary w-full">Analyze</button>
+                </div>
+                <div class="sm:col-span-2 lg:col-span-12 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3">
+                    <div class="flex flex-wrap items-center gap-1.5">
+                        <span class="text-xs font-semibold text-slate-500 mr-1">Target stock cover:</span>
+                        <a href="@OrderLink(SupplierId, 0, ShowAll)" class="@((Coverage ?? 0) == 0 ? "px-2.5 py-1 rounded-full text-xs font-semibold bg-indigo-600 text-white" : "px-2.5 py-1 rounded-full text-xs font-semibold border border-slate-200 bg-white text-slate-600 hover:bg-slate-50")">
+                            Auto (@OrderData.InferredCadenceDays d cadence)
+                        </a>
+                        @foreach (var days in new[] { 14, 30, 45, 60 })
+                        {
+                            <a href="@OrderLink(SupplierId, days, ShowAll)" class="@(Coverage == days ? "px-2.5 py-1 rounded-full text-xs font-semibold bg-indigo-600 text-white" : "px-2.5 py-1 rounded-full text-xs font-semibold border border-slate-200 bg-white text-slate-600 hover:bg-slate-50")">
+                                @days days
+                            </a>
+                        }
+                    </div>
+                    <label class="inline-flex items-center gap-2 text-xs text-slate-600 cursor-pointer">
+                        <input type="checkbox" name="showAll" value="true" checked="@ShowAll" class="rounded border-slate-300 text-indigo-600" />
+                        <span>Include healthy &amp; zero-order items</span>
+                    </label>
+                </div>
+            </form>
+        </section>
+
+        @if (OrderData.SupplierId is null)
+        {
+            <div class="panel p-8 text-center">
+                <h2 class="text-base font-semibold text-slate-900">Select a supplier to build an order plan</h2>
+                <p class="mt-1 text-sm text-slate-500 max-w-xl mx-auto">
+                    Order Intelligence inspects every historical receipt posted from a supplier (ignoring static catalog defaults), tracks how well those products sold, checks current stock across your selling locations, and recommends exact reorder quantities.
+                </p>
+                @if (OrderData.AvailableSuppliers.Count > 0)
+                {
+                    <div class="mt-5 flex flex-wrap justify-center gap-2">
+                        @foreach (var sup in OrderData.AvailableSuppliers.Take(8))
+                        {
+                            <a href="@OrderLink(sup.SupplierId, Coverage ?? 0, ShowAll)"
+                               class="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-800 transition">
+                                @sup.SupplierName
+                                <span class="ml-1 text-slate-400">(@sup.ProductCount)</span>
+                            </a>
+                        }
+                    </div>
+                }
+                else
+                {
+                    <p class="mt-3 text-xs text-amber-700">No posted supplier receipts found yet.</p>
+                }
+            </div>
+        }
+        else
+        {
+            <div class="mb-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+                <div class="rounded-xl border border-slate-200 border-l-4 border-l-indigo-600 bg-white p-4 shadow-xs">
+                    <div class="text-xs font-semibold uppercase tracking-wide text-slate-500">SKUs to Order</div>
+                    <div class="mt-1.5 text-2xl font-bold text-slate-900 tabular-nums">@OrderData.RecommendedSkuCount</div>
+                    <div class="mt-1 text-xs text-slate-500">
+                        <span class="@(OrderData.UrgentSkuCount > 0 ? "font-semibold text-rose-700" : "")">@OrderData.UrgentSkuCount urgent</span> · of @OrderData.TotalHistoricalSkus bought
+                    </div>
+                </div>
+                @if (OrderData.CanSeeCost)
+                {
+                    <div class="rounded-xl border border-slate-200 border-l-4 border-l-blue-600 bg-white p-4 shadow-xs">
+                        <div class="text-xs font-semibold uppercase tracking-wide text-slate-500">Est. Order Total</div>
+                        <div class="mt-1.5 text-2xl font-bold text-slate-900 tabular-nums">@Money(OrderData.EstimatedOrderTotal)</div>
+                        <div class="mt-1 text-xs text-slate-500">At last unit cost paid to @OrderData.SupplierName</div>
+                    </div>
+                    <div class="rounded-xl border border-slate-200 border-l-4 border-l-emerald-600 bg-white p-4 shadow-xs">
+                        <div class="text-xs font-semibold uppercase tracking-wide text-slate-500">Expected Profit Return</div>
+                        <div class="mt-1.5 text-2xl font-bold text-emerald-700 tabular-nums">@Money(OrderData.ExpectedProfitTotal)</div>
+                        <div class="mt-1 text-xs text-slate-500">Projected gross margin from reorder</div>
+                    </div>
+                }
+                <div class="rounded-xl border border-slate-200 border-l-4 border-l-amber-500 bg-white p-4 shadow-xs">
+                    <div class="text-xs font-semibold uppercase tracking-wide text-slate-500">Supplier Payable</div>
+                    <div class="mt-1.5 text-2xl font-bold text-slate-900 tabular-nums">@Money(OrderData.CurrentPayable)</div>
+                    <div class="mt-1 text-xs text-slate-500">Current business-wide balance</div>
+                </div>
+                <div class="rounded-xl border border-slate-200 border-l-4 border-l-slate-600 bg-white p-4 shadow-xs">
+                    <div class="text-xs font-semibold uppercase tracking-wide text-slate-500">Reorder Cycle</div>
+                    <div class="mt-1.5 text-2xl font-bold text-slate-900 tabular-nums">@OrderData.CoverageDays days</div>
+                    <div class="mt-1 text-xs text-slate-500">
+                        @OrderData.TotalReceiptsWithSupplier receipts@(OrderData.LastOrderDate.HasValue ? $" · last {OrderData.LastOrderDate.Value:dd MMM yyyy}" : "")
+                    </div>
+                </div>
+            </div>
+
+            var filteredOrderItems = FilterOrderItems(OrderData.Items);
+            <div class="panel overflow-hidden">
+                <div class="panel-heading">
+                    <div>
+                        <h2>Recommended Order Plan · @OrderData.SupplierName</h2>
+                        <p class="mt-0.5 text-xs text-slate-500">Based strictly on historical purchases from @OrderData.SupplierName, location sales velocity, and @OrderData.CoverageDays-day cover target.</p>
+                    </div>
+                    <span class="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-700 tabular-nums">@filteredOrderItems.Count items</span>
+                </div>
+                <div class="overflow-x-auto">
+                    <table class="w-full text-left border-collapse text-xs">
+                        <thead>
+                            <tr class="border-b border-slate-200 bg-slate-50/80 text-[11px] font-bold uppercase tracking-wider text-slate-600">
+                                <th class="py-2.5 px-3.5">Product</th>
+                                <th class="py-2.5 px-3">Purchased From Supplier</th>
+                                <th class="py-2.5 px-3 text-right">Sales (30d / 90d)</th>
+                                <th class="py-2.5 px-3 text-right">On Hand · Cover</th>
+                                @if (OrderData.CanSeeCost)
+                                {
+                                    <th class="py-2.5 px-3 text-right">Last Unit Cost</th>
+                                }
+                                <th class="py-2.5 px-3 text-right">Order Qty</th>
+                                @if (OrderData.CanSeeCost)
+                                {
+                                    <th class="py-2.5 px-3 text-right">Est. Line Cost</th>
+                                }
+                                <th class="py-2.5 px-3">Priority &amp; Reason</th>
+                            </tr>
+                        </thead>
+                        <tbody class="divide-y divide-slate-100">
+                            @if (filteredOrderItems.Count == 0)
+                            {
+                                <tr>
+                                    <td colspan="@(OrderData.CanSeeCost ? 8 : 6)" class="py-10 text-center text-slate-500">
+                                        All historically purchased items from @OrderData.SupplierName currently have healthy cover. Enable "Include healthy &amp; zero-order items" to view the full supplier history.
+                                    </td>
+                                </tr>
+                            }
+                            @foreach (var item in filteredOrderItems)
+                            {
+                                <tr class="hover:bg-slate-50/80 @(item.Priority == SupplierOrderPriority.MustOrder ? "bg-rose-50/30" : "")">
+                                    <td class="py-2.5 px-3.5 min-w-48">
+                                        <a href="/items/@item.ProductId" class="font-semibold text-slate-900 hover:text-indigo-700">@item.ProductName</a>
+                                        <div class="mt-0.5 text-[11px] text-slate-500">
+                                            @item.CategoryName@(string.IsNullOrEmpty(item.Barcode) ? "" : $" · {item.Barcode}")
+                                        </div>
+                                    </td>
+                                    <td class="py-2.5 px-3 whitespace-nowrap">
+                                        <div class="font-medium text-slate-800 tabular-nums">@item.TotalUnitsPurchasedFromSupplier.ToString("0.###") @item.Unit</div>
+                                        <div class="text-[11px] text-slate-500">
+                                            @item.SupplierReceiptCount @(item.SupplierReceiptCount == 1 ? "receipt" : "receipts") · last @item.LastPurchasedDate.ToString("dd MMM yy") (@($"{item.SupplierSharePercent:0}% share"))
+                                        </div>
+                                        @if (item.SupplierReturnRatePercent > 0m)
+                                        {
+                                            <div class="text-[11px] text-amber-700">Returns: @item.UnitsReturnedToSupplier.ToString("0.###") (@item.SupplierReturnRatePercent.ToString("0.#")%)</div>
+                                        }
+                                    </td>
+                                    <td class="py-2.5 px-3 text-right whitespace-nowrap tabular-nums">
+                                        <div class="font-semibold text-slate-800">@item.UnitsSoldLast30Days.ToString("0.###") / @item.UnitsSoldLast90Days.ToString("0.###")</div>
+                                        <div class="text-[11px] text-slate-500">@item.DailyVelocity.ToString("0.##")/day</div>
+                                    </td>
+                                    <td class="py-2.5 px-3 text-right whitespace-nowrap tabular-nums">
+                                        <div class="font-semibold @(item.CurrentStock <= 0m ? "text-rose-700" : "text-slate-800")">@item.CurrentStock.ToString("0.###") @item.Unit</div>
+                                        <div class="text-[11px] text-slate-500">
+                                            @(item.DaysOfSupply >= 999m ? "No velocity" : $"{item.DaysOfSupply:0.#}d cover")
+                                        </div>
+                                    </td>
+                                    @if (OrderData.CanSeeCost)
+                                    {
+                                        <td class="py-2.5 px-3 text-right whitespace-nowrap tabular-nums">
+                                            <div class="font-medium text-slate-800">@Money(item.LastUnitCostFromSupplier)</div>
+                                            @if (item.CheaperAlternateSupplierName is not null && item.CheaperAlternateUnitCost is { } altCost)
+                                            {
+                                                <div class="mt-0.5 inline-flex items-center rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 border border-emerald-200">
+                                                    Cheaper: @item.CheaperAlternateSupplierName @@ @Money(altCost)
+                                                </div>
+                                            }
+                                        </td>
+                                    }
+                                    <td class="py-2.5 px-3 text-right whitespace-nowrap tabular-nums">
+                                        <span class="inline-flex items-center rounded-lg px-2.5 py-1 text-xs font-bold @(item.RecommendedOrderQty > 0m ? "bg-indigo-50 text-indigo-800 ring-1 ring-inset ring-indigo-200" : "text-slate-400")">
+                                            @item.RecommendedOrderQty.ToString("0.###") @item.Unit
+                                        </span>
+                                        <div class="mt-0.5 text-[11px] text-slate-400">Typical: @item.MedianOrderQtyFromSupplier.ToString("0.###")</div>
+                                    </td>
+                                    @if (OrderData.CanSeeCost)
+                                    {
+                                        <td class="py-2.5 px-3 text-right whitespace-nowrap font-semibold text-slate-900 tabular-nums">
+                                            @Money(item.EstimatedLineCost)
+                                        </td>
+                                    }
+                                    <td class="py-2.5 px-3">
+                                        <span class="inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-bold @OrderPriorityClass(item.Priority)">
+                                            @OrderPriorityLabel(item.Priority)
+                                        </span>
+                                        <div class="mt-0.5 text-[11px] text-slate-500">@item.RecommendationReason</div>
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        }
+    }
+}
+else if (Data is null)
 {
     <LoadingPanel Message="Analyzing sales, receipts and daily inventory history…" />
 }
@@ -434,21 +701,38 @@ else
     [SupplyParameterFromQuery(Name = "segment")]
     public string? ActiveSegment { get; set; }
 
+    [SupplyParameterFromQuery(Name = "mode")]
+    public string? Mode { get; set; }
+
+    [SupplyParameterFromQuery(Name = "coverage")]
+    public int? Coverage { get; set; }
+
+    [SupplyParameterFromQuery(Name = "showAll")]
+    public bool ShowAll { get; set; }
+
     [SupplyParameterFromQuery]
     public int Page { get; set; } = 1;
 
     [SupplyParameterFromQuery]
     public int PageSize { get; set; } = 50;
 
+    private bool IsOrderMode => string.Equals(Mode, "order", StringComparison.OrdinalIgnoreCase);
     private int EffectivePageSize => PageSize is 10 or 30 or 50 or 100 or 250 ? PageSize : 50;
 
     private StockIntelligenceReportData? Data { get; set; }
+    private SupplierOrderIntelligenceData? OrderData { get; set; }
     private string? Error { get; set; }
     private string? SuccessMessage { get; set; }
     private string Currency => Configuration["CurrencyCode"] ?? "BDT";
 
     private string ExportCsvUrl =>
         $"/api/reports/export/stock-intelligence?locationId={LocationId}&categoryId={CategoryId}&supplierId={SupplierId}&search={Uri.EscapeDataString(Search ?? "")}";
+
+    private string OrderExportCsvUrl =>
+        $"/api/reports/export/order-intelligence?supplierId={SupplierId}&locationId={LocationId}&coverage={Coverage ?? 0}&showAll={ShowAll}&search={Uri.EscapeDataString(Search ?? "")}";
+
+    private string ReceivingPrefillUrl =>
+        $"/receiving?orderSupplierId={SupplierId}&orderLocationId={LocationId}&orderCoverage={OrderData?.CoverageDays ?? Coverage ?? 0}";
 
     protected override async Task OnInitializedAsync()
     {
@@ -460,11 +744,27 @@ else
         try
         {
             Error = null;
-            Data = await Intelligence.GetStockIntelligenceAsync(
-                HttpContext.User,
-                LocationId,
-                forceRefresh,
-                HttpContext.RequestAborted);
+            if (IsOrderMode)
+            {
+                Data = null;
+                OrderData = await Intelligence.GetSupplierOrderIntelligenceAsync(
+                    HttpContext.User,
+                    SupplierId,
+                    LocationId,
+                    Coverage ?? 0,
+                    ShowAll,
+                    forceRefresh,
+                    HttpContext.RequestAborted);
+            }
+            else
+            {
+                OrderData = null;
+                Data = await Intelligence.GetStockIntelligenceAsync(
+                    HttpContext.User,
+                    LocationId,
+                    forceRefresh,
+                    HttpContext.RequestAborted);
+            }
         }
         catch (ValidationException ex)
         {
@@ -479,8 +779,73 @@ else
     private async Task RetrainAsync()
     {
         await LoadDataAsync(forceRefresh: true);
-        if (Error is null) SuccessMessage = "Stock intelligence refreshed.";
+        if (Error is null) SuccessMessage = IsOrderMode ? "Supplier order intelligence refreshed." : "Stock intelligence refreshed.";
     }
+
+    private List<SupplierOrderItemRow> FilterOrderItems(IReadOnlyList<SupplierOrderItemRow> items)
+    {
+        var tokens = ReportSearch.Parse(Search);
+        if (tokens.Count == 0) return items.ToList();
+
+        return items.Where(x =>
+        {
+            foreach (var token in tokens)
+            {
+                var id = ReportSearch.TryParseId(token.Value);
+                var matched = token.Field switch
+                {
+                    "id" => x.ProductId == id,
+                    "category" => ReportSearch.Contains(x.CategoryName, token.Value),
+                    "barcode" => ReportSearch.Contains(x.Barcode, token.Value),
+                    "product" => ReportSearch.Contains(x.ProductName, token.Value),
+                    _ => x.ProductId == id
+                        || ReportSearch.Contains(x.ProductName, token.Value)
+                        || ReportSearch.Contains(x.Barcode, token.Value)
+                        || ReportSearch.Contains(x.CategoryName, token.Value)
+                };
+                if (!matched) return false;
+            }
+            return true;
+        }).ToList();
+    }
+
+    private string ModeLink(string targetMode)
+    {
+        var query = new List<string>();
+        if (targetMode == "order") query.Add("mode=order");
+        if (LocationId.HasValue) query.Add($"locationId={LocationId.Value}");
+        if (SupplierId.HasValue) query.Add($"supplierId={SupplierId.Value}");
+        return query.Count > 0 ? $"/reports/stock-intelligence?{string.Join("&", query)}" : "/reports/stock-intelligence";
+    }
+
+    private string OrderLink(int? supplierId, int coverage, bool showAll)
+    {
+        var query = new List<string> { "mode=order" };
+        if (supplierId.HasValue) query.Add($"supplierId={supplierId.Value}");
+        if (LocationId.HasValue) query.Add($"locationId={LocationId.Value}");
+        if (coverage > 0) query.Add($"coverage={coverage}");
+        if (showAll) query.Add("showAll=true");
+        if (!string.IsNullOrWhiteSpace(Search)) query.Add($"search={Uri.EscapeDataString(Search)}");
+        return $"/reports/stock-intelligence?{string.Join("&", query)}";
+    }
+
+    private static string OrderPriorityLabel(SupplierOrderPriority p) => p switch
+    {
+        SupplierOrderPriority.MustOrder => "MUST ORDER",
+        SupplierOrderPriority.Recommended => "RECOMMENDED",
+        SupplierOrderPriority.Watchlist => "WATCHLIST",
+        SupplierOrderPriority.AvoidDeadStock => "AVOID (DEAD STOCK)",
+        _ => "HEALTHY"
+    };
+
+    private static string OrderPriorityClass(SupplierOrderPriority p) => p switch
+    {
+        SupplierOrderPriority.MustOrder => "bg-rose-100 text-rose-800",
+        SupplierOrderPriority.Recommended => "bg-indigo-100 text-indigo-800",
+        SupplierOrderPriority.Watchlist => "bg-amber-100 text-amber-800",
+        SupplierOrderPriority.AvoidDeadStock => "bg-slate-200 text-slate-700",
+        _ => "bg-emerald-50 text-emerald-700"
+    };
 
     private async Task SetOverrideAsync(int productId, bool? isDeadStock)
     {

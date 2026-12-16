@@ -31,6 +31,31 @@ function resolveColors(count, customColors) {
 }
 
 const instances = {};
+let chartJsLoadPromise = null;
+
+function ensureChartJs() {
+    if (typeof Chart !== 'undefined') {
+        return Promise.resolve(Chart);
+    }
+    if (chartJsLoadPromise) {
+        return chartJsLoadPromise;
+    }
+
+    const meta = document.querySelector('meta[name="chartjs-src"]');
+    const src = meta?.getAttribute('content') || '/lib/chart.umd.min.js';
+    chartJsLoadPromise = new Promise((resolve, reject) => {
+        const script = document.createElement('script');
+        script.src = src;
+        script.async = true;
+        script.onload = () => resolve(window.Chart);
+        script.onerror = (err) => {
+            chartJsLoadPromise = null;
+            reject(err);
+        };
+        document.head.appendChild(script);
+    });
+    return chartJsLoadPromise;
+}
 
 export const engine = {
     instances: instances,
@@ -307,12 +332,18 @@ export const engine = {
     },
 
     initDeclarativeCharts: function () {
-        if (typeof Chart === 'undefined') {
-            setTimeout(engine.initDeclarativeCharts, 50);
+        const chartElements = document.querySelectorAll('canvas[data-chart]');
+        if (chartElements.length === 0) {
             return;
         }
 
-        const chartElements = document.querySelectorAll('canvas[data-chart]');
+        if (typeof Chart === 'undefined') {
+            ensureChartJs()
+                .then(() => engine.initDeclarativeCharts())
+                .catch(e => console.error('Failed to lazy-load Chart.js', e));
+            return;
+        }
+
         chartElements.forEach(canvas => {
             const type = canvas.dataset.chart;
             const canvasId = canvas.id;

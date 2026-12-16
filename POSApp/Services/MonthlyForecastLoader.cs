@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Hybrid;
 using POSApp.Client.DTOs;
 using POSApp.Persistence;
 using POSApp.Persistence.Entities;
@@ -8,11 +9,35 @@ namespace POSApp.Services;
 
 internal static class MonthlyForecastLoader
 {
+    private static readonly TimeSpan ForecastCacheDuration = TimeSpan.FromMinutes(10);
+
     public static async Task<MonthlyProjectionSummary> LoadAsync(
         AppDbContext db, IConfiguration? configuration, DateOnly monthStart, DateOnly today,
-        int? locationId, bool includeDelivery, CancellationToken ct, decimal stockVariance = 0m, decimal cashVariance = 0m)
+        int? locationId, bool includeDelivery, CancellationToken ct,
+        decimal stockVariance = 0m, decimal cashVariance = 0m, HybridCache? cache = null)
     {
         var month = new DateOnly(monthStart.Year, monthStart.Month, 1);
+        if (cache is not null)
+        {
+            var cacheKey = $"monthly-forecast:v2:{month:yyyy-MM}:{locationId?.ToString() ?? "all"}:{includeDelivery}:{today:yyyy-MM-dd}:{stockVariance:0.00}:{cashVariance:0.00}";
+            var options = new HybridCacheEntryOptions
+            {
+                Expiration = ForecastCacheDuration,
+                LocalCacheExpiration = ForecastCacheDuration
+            };
+            return await cache.GetOrCreateAsync(
+                cacheKey,
+                async token =>
+                {
+                    var res = await LoadMonthsAsync(db, configuration, [month], today, locationId, includeDelivery,
+                        new Dictionary<DateOnly, decimal> { [month] = stockVariance + cashVariance }, token);
+                    return res[month];
+                },
+                options,
+                ["monthly-forecast"],
+                ct);
+        }
+
         var projections = await LoadMonthsAsync(db, configuration, [month], today, locationId, includeDelivery,
             new Dictionary<DateOnly, decimal> { [month] = stockVariance + cashVariance }, ct);
         return projections[month];
@@ -50,17 +75,14 @@ internal static class MonthlyForecastLoader
             .Select(s => new { s.Id, s.SoldAt, s.TotalAmount, s.DeliveryCharge })
             .ToArrayAsync(ct);
 
-        var lineCosts = await db.SaleItems.AsNoTracking()
+        var cogsBySaleId = await db.SaleItems.AsNoTracking()
             .Where(i => !i.Sale!.IsDeleted
                 && i.Sale.Status == SaleStatus.Completed
                 && i.Sale.SoldAt >= fromUtc && i.Sale.SoldAt < throughUtc
                 && (locationId == null || i.Sale.StockLocationId == locationId.Value))
-            .Select(i => new { i.SaleId, Cost = i.UnitCost * i.Quantity })
-            .ToArrayAsync(ct);
-
-        var cogsBySaleId = lineCosts
-            .GroupBy(x => x.SaleId)
-            .ToDictionary(g => g.Key, g => g.Sum(x => decimal.Round(x.Cost, 2, MidpointRounding.AwayFromZero)));
+            .GroupBy(i => i.SaleId)
+            .Select(g => new { SaleId = g.Key, Cost = g.Sum(x => Math.Round(x.UnitCost * x.Quantity, 2)) })
+            .ToDictionaryAsync(x => x.SaleId, x => x.Cost, ct);
 
         var dailyFines = includeDelivery
             ? (await db.Sales.AsNoTracking()
@@ -76,7 +98,7 @@ internal static class MonthlyForecastLoader
             : [];
 
         var expenseFromUtc = fromUtc;
-        var expenses = await db.Expenses.AsNoTracking()
+        var expensesRaw = await db.Expenses.AsNoTracking()
             .Where(e => !e.IsVoided
                 && e.OccurredAt >= expenseFromUtc && e.OccurredAt < throughUtc
                 && (locationId == null || e.StockLocationId == locationId.Value))
@@ -90,10 +112,22 @@ internal static class MonthlyForecastLoader
             })
             .ToArrayAsync(ct);
 
-        var payrollEntries = await db.PayrollEntries.AsNoTracking()
+        var expenses = expensesRaw
+            .Select(e =>
+            {
+                var date = LocalDate(e.OccurredAt);
+                return (Date: date, MonthStart: new DateOnly(date.Year, date.Month, 1), e.Category, e.CategoryDefinitionId, e.Name, e.Amount);
+            })
+            .ToArray();
+
+        var payrollRaw = await db.PayrollEntries.AsNoTracking()
             .Where(e => !e.IsVoided && e.OccurredAt >= expenseFromUtc && e.OccurredAt < throughUtc)
             .Select(e => new { e.OccurredAt, e.PaidAmount })
             .ToArrayAsync(ct);
+
+        var payrollEntries = payrollRaw
+            .Select(p => (Date: LocalDate(p.OccurredAt), p.PaidAmount))
+            .ToArray();
 
         var lastMonth = months[^1];
         var salaries = await db.MonthlySalaries.AsNoTracking()
@@ -126,23 +160,22 @@ internal static class MonthlyForecastLoader
                 Delivery: g.Sum(s => Calculations.SaleRevenue.DeliveryAmount(s.DeliveryCharge)),
                 Cogs: g.Sum(s => cogsBySaleId.GetValueOrDefault(s.Id))));
 
-        var expensesByDate = expenses.GroupBy(e => LocalDate(e.OccurredAt))
+        var expensesByDate = expenses.GroupBy(e => e.Date)
             .ToDictionary(g => g.Key, g => g.Sum(e => e.Amount));
 
-        var payrollByDate = payrollEntries.GroupBy(e => LocalDate(e.OccurredAt))
+        var payrollByDate = payrollEntries.GroupBy(e => e.Date)
             .ToDictionary(g => g.Key, g => g.Sum(e => e.PaidAmount));
 
-        var allDates = salesByDate.Keys
-            .Concat(dailyFines.Keys)
-            .Concat(expensesByDate.Keys)
-            .Concat(payrollByDate.Keys)
-            .Distinct()
-            .ToList();
+        var allDates = new HashSet<DateOnly>(salesByDate.Keys);
+        allDates.UnionWith(dailyFines.Keys);
+        allDates.UnionWith(expensesByDate.Keys);
+        allDates.UnionWith(payrollByDate.Keys);
 
-        var historyDays = allDates.Select(d =>
+        var historyDays = new List<HistoricalDayMetric>(allDates.Count);
+        foreach (var d in allDates)
         {
             var s = salesByDate.GetValueOrDefault(d);
-            return new HistoricalDayMetric(
+            historyDays.Add(new HistoricalDayMetric(
                 d,
                 s.Sales,
                 s.Cogs,
@@ -150,8 +183,14 @@ internal static class MonthlyForecastLoader
                 includeDelivery ? s.Delivery : 0m,
                 includeDelivery ? dailyFines.GetValueOrDefault(d) : 0m,
                 expensesByDate.GetValueOrDefault(d),
-                payrollByDate.GetValueOrDefault(d));
-        }).ToList();
+                payrollByDate.GetValueOrDefault(d)));
+        }
+
+        // Pre-index historyDays and closedDates by (Year, Month) in O(N)
+        var historyByMonth = historyDays.ToLookup(d => new DateOnly(d.Date.Year, d.Date.Month, 1));
+        var closedCountByMonth = closedDates
+            .GroupBy(d => new DateOnly(d.Year, d.Month, 1))
+            .ToDictionary(g => g.Key, g => g.Count());
 
         var results = new Dictionary<DateOnly, MonthlyProjectionSummary>(months.Count);
         foreach (var month in months)
@@ -175,8 +214,8 @@ internal static class MonthlyForecastLoader
             var mtdFromDate = monthStart;
             var lastCompleteMonthEnd = monthStart > currentMonthStart ? currentMonthStart : monthStart;
             var recent3FromDate = lastCompleteMonthEnd.AddMonths(-3);
-            var mtdExpenses = expenses.Where(e => LocalDate(e.OccurredAt) >= mtdFromDate && LocalDate(e.OccurredAt) <= asOfDate).ToList();
-            var priorExpenses = expenses.Where(e => LocalDate(e.OccurredAt) < lastCompleteMonthEnd).ToList();
+            var mtdExpenses = expenses.Where(e => e.Date >= mtdFromDate && e.Date <= asOfDate).ToList();
+            var priorExpenses = expenses.Where(e => e.Date < lastCompleteMonthEnd).ToList();
 
             string CatName(ExpenseCategory cat, string? defName) =>
                 string.IsNullOrWhiteSpace(defName)
@@ -196,13 +235,9 @@ internal static class MonthlyForecastLoader
                 .ToDictionary(g => g.Key, g =>
                 {
                     var first = g.First();
-                    var recent3Avg = g.Where(x => LocalDate(x.OccurredAt) >= recent3FromDate).Sum(x => x.Amount) / 3m;
+                    var recent3Avg = g.Where(x => x.Date >= recent3FromDate).Sum(x => x.Amount) / 3m;
                     var monthlyHistory = g
-                        .GroupBy(x =>
-                        {
-                            var ld = LocalDate(x.OccurredAt);
-                            return new DateOnly(ld.Year, ld.Month, 1);
-                        })
+                        .GroupBy(x => x.MonthStart)
                         .Select(mg => new MonthlyCategorySpend(mg.Key, mg.Sum(x => x.Amount)))
                         .OrderBy(m => m.MonthStart)
                         .ToList();
@@ -223,27 +258,38 @@ internal static class MonthlyForecastLoader
                     hasPrior ? prior.History : null);
             }).ToList();
 
-            var priorMonths = Enumerable.Range(1, 14).Select(offset =>
+            var priorMonths = new List<PriorMonthTotal>(14);
+            for (var offset = 1; offset <= 14; offset++)
             {
                 var pmStart = lastCompleteMonthEnd.AddMonths(-offset);
+                if (pmStart >= lastCompleteMonthEnd) continue;
                 var pmCalDays = DateTime.DaysInMonth(pmStart.Year, pmStart.Month);
-                var pmEnd = new DateOnly(pmStart.Year, pmStart.Month, pmCalDays);
-                var pmDays = historyDays.Where(d => d.Date >= pmStart && d.Date <= pmEnd).ToList();
-                var pmSales = pmDays.Sum(d => d.Sales);
-                var pmCogs = pmDays.Sum(d => d.Cogs);
+
+                decimal pmSales = 0m, pmCogs = 0m, pmDelivery = 0m, pmExpenses = 0m, pmPayroll = 0m;
+                foreach (var d in historyByMonth[pmStart])
+                {
+                    pmSales += d.Sales;
+                    pmCogs += d.Cogs;
+                    if (includeDelivery) pmDelivery += d.DeliveryIncome + d.DeliveryFines;
+                    pmExpenses += d.Expenses;
+                    pmPayroll += d.Payroll;
+                }
+                if (pmSales == 0m && pmExpenses == 0m && pmPayroll == 0m && pmCogs == 0m && pmDelivery == 0m)
+                    continue;
+
                 var pmGross = pmSales - pmCogs;
-                var pmDelivery = includeDelivery ? pmDays.Sum(d => d.DeliveryIncome + d.DeliveryFines) : 0m;
-                var pmExpenses = pmDays.Sum(d => d.Expenses);
-                var pmPayroll = pmDays.Sum(d => d.Payroll);
                 var pmNet = pmGross + pmDelivery - pmExpenses - pmPayroll;
-                var pmClosed = closedDates.Count(d => d >= pmStart && d <= pmEnd);
+                if (pmSales == 0m && pmExpenses == 0m && pmPayroll == 0m && pmNet == 0m)
+                    continue;
+
+                var pmClosed = closedCountByMonth.GetValueOrDefault(pmStart);
                 var pmTradingDays = Math.Max(1, pmCalDays - pmClosed);
-                return new PriorMonthTotal(pmStart, pmSales, pmNet, pmExpenses, pmPayroll, pmCogs, 0m, pmDelivery, pmTradingDays);
-            }).Where(pm => pm.MonthStart < lastCompleteMonthEnd).Where(pm => pm.Sales != 0 || pm.Expenses != 0 || pm.Payroll != 0 || pm.NetProfit != 0).ToList();
+                priorMonths.Add(new PriorMonthTotal(pmStart, pmSales, pmNet, pmExpenses, pmPayroll, pmCogs, 0m, pmDelivery, pmTradingDays));
+            }
 
             var actualExpensesMtd = mtdExpenses.Sum(e => e.Amount);
             var actualPayrollMtd = payrollEntries
-                .Where(p => LocalDate(p.OccurredAt) >= monthStart && LocalDate(p.OccurredAt) <= asOfDate)
+                .Where(p => p.Date >= monthStart && p.Date <= asOfDate)
                 .Sum(p => p.PaidAmount);
 
             return MonthlyForecastMLService.BuildForecast(new MonthlyForecastRequest

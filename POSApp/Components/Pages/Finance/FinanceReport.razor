@@ -1,6 +1,7 @@
 @page "/finance/report"
 @page "/finance/month-range"
 @attribute [Authorize(Policy = AppPolicies.ViewFinancialReports)]
+@attribute [StreamRendering]
 @inject ClosingService Closings
 @inject IConfiguration Configuration
 @using System.ComponentModel.DataAnnotations
@@ -95,6 +96,10 @@
 @if (Error is not null)
 {
     <div role="alert" class="error-panel mb-5">@Error</div>
+}
+else if (Data is null)
+{
+    <LoadingPanel Message="Generating multi-month finance report…" />
 }
 else if (Data is { } range)
 {

@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.ComponentModel.DataAnnotations;
 using System.Data;
 using System.Globalization;
@@ -36,8 +37,8 @@ public sealed class AppSettingsService(
 
     public const string DefaultInvoiceFooter = "There is no return, exchange or refund policy. Goods must be checked for official defects here.";
 
-    public static readonly HashSet<string> ConfigOverrideKeys = new(StringComparer.OrdinalIgnoreCase)
-    {
+    public static readonly FrozenSet<string> ConfigOverrideKeys = FrozenSet.ToFrozenSet(
+    [
         OnlineDeliveryEnabledKey,
         ShowPaymentBreakdownOnBillKey,
         DefaultDeliveryChargeKey,
@@ -51,7 +52,9 @@ public sealed class AppSettingsService(
         InvoiceFooterKey,
         CurrencyCodeKey,
         BusinessTimeZoneKey
-    };
+    ], StringComparer.OrdinalIgnoreCase);
+
+    private static readonly string[] ConfigOverrideKeyList = [.. ConfigOverrideKeys];
 
     public static readonly IReadOnlyList<(string Id, string Label)> CommonTimeZones =
     [
@@ -77,9 +80,16 @@ public sealed class AppSettingsService(
             return _cached;
         }
 
+        if (configProvider?.TryGetCachedSettings() is { } shared)
+        {
+            _cached = shared;
+            return shared;
+        }
+
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         _cached = await ReadAsync(db, configuration, ct);
+        configProvider?.SetCachedSettings(_cached);
         return _cached;
     }
 
@@ -147,7 +157,7 @@ public sealed class AppSettingsService(
             await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
 
             var existing = await db.AppSettings
-                .Where(s => ConfigOverrideKeys.Contains(s.Key))
+                .Where(s => ConfigOverrideKeyList.Contains(s.Key))
                 .ToDictionaryAsync(s => s.Key, StringComparer.OrdinalIgnoreCase, ct);
 
             var before = MapSettings(
@@ -194,6 +204,7 @@ public sealed class AppSettingsService(
         }, ct);
 
         configProvider?.Apply(liveRows);
+        configProvider?.SetCachedSettings(saved);
         _cached = saved;
         return saved;
     }
@@ -209,7 +220,7 @@ public sealed class AppSettingsService(
             await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
 
             var existing = await db.AppSettings
-                .Where(s => ConfigOverrideKeys.Contains(s.Key))
+                .Where(s => ConfigOverrideKeyList.Contains(s.Key))
                 .ToListAsync(ct);
 
             var before = MapSettings(

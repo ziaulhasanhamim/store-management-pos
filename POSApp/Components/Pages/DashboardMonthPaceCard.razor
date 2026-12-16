@@ -1,0 +1,129 @@
+@attribute [StreamRendering]
+@inject InventoryService Inventory
+@inject IConfiguration Configuration
+
+@if (Loading)
+{
+    <section class="mt-5 rounded-xl border border-slate-200 bg-white p-4 shadow-sm" aria-busy="true">
+        <div class="flex items-center justify-between gap-3">
+            <div class="flex items-center gap-2.5">
+                <span class="inline-block size-4 animate-spin rounded-full border-2 border-indigo-600 border-r-transparent"></span>
+                <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">This Month at a Glance</span>
+                <span class="text-xs text-slate-500">Analyzing monthly sales pace &amp; ML forecast…</span>
+            </div>
+        </div>
+    </section>
+}
+else if (Result?.MonthPace is { } pace)
+{
+    var pacePillClass = pace.HealthStatus switch
+    {
+        "Ahead" => "bg-emerald-50 text-emerald-700 border-emerald-200",
+        "SlightlyBehind" or "Behind" => "bg-amber-50 text-amber-800 border-amber-200",
+        "NeedsAttention" => "bg-rose-50 text-rose-700 border-rose-200",
+        "Completed" or "Early" => "bg-slate-100 text-slate-700 border-slate-200",
+        _ => "bg-blue-50 text-blue-700 border-blue-200"
+    };
+
+    <section class="mt-5 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+        <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+            <div class="flex flex-wrap items-center gap-2.5">
+                <h2 class="text-xs font-semibold uppercase tracking-wider text-slate-500">This Month at a Glance &mdash; @pace.MonthStart.ToString("MMMM yyyy")</h2>
+                <span class="inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold @pacePillClass">@pace.HealthLabel</span>
+                <span class="text-xs text-slate-500">Day @pace.ElapsedCalendarDays of @pace.TotalCalendarDays</span>
+            </div>
+            <a href="/finance/month?tab=forecast" class="text-xs font-semibold text-blue-700 hover:underline">Full ML forecast &rarr;</a>
+        </div>
+        <div class="mt-3 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <div>
+                <div class="text-xs text-slate-500">Sales Month-to-Date</div>
+                <div class="mt-0.5 text-base font-bold text-slate-900 tabular-nums">@Money(pace.MtdSales)</div>
+                <div class="text-xs text-slate-500 tabular-nums">
+                    @if (pace.SalesVsLastMonthMtdPercent is { } mtdDiff)
+                    {
+                        <span class="font-semibold @(mtdDiff >= 0 ? "text-emerald-700" : "text-rose-700")">@($"{(mtdDiff >= 0 ? "+" : "")}{mtdDiff:0.#}%")</span>
+                        <span> vs last month (@Money(pace.LastMonthMtdSales))</span>
+                    }
+                    else
+                    {
+                        <span>Avg @Money(pace.AverageDailySales)/day</span>
+                    }
+                </div>
+            </div>
+            <div>
+                <div class="text-xs text-slate-500">Projected Month-End Sales</div>
+                <div class="mt-0.5 text-base font-bold text-slate-900 tabular-nums">@Money(pace.ProjectedSales)</div>
+                <div class="text-xs text-slate-500 tabular-nums">MTD Net Profit: <span class="font-semibold @(pace.MtdNetProfit >= 0 ? "text-emerald-700" : "text-rose-700")">@Money(pace.MtdNetProfit)</span></div>
+            </div>
+            <div>
+                <div class="text-xs text-slate-500">Projected Month-End Profit</div>
+                <div class="mt-0.5 text-base font-bold @(pace.ProjectedNetProfit >= 0 ? "text-emerald-700" : "text-rose-700") tabular-nums">@Money(pace.ProjectedNetProfit)</div>
+                <div class="text-xs text-slate-500">Includes expenses &amp; scheduled salaries</div>
+            </div>
+            <div>
+                <div class="text-xs text-slate-500">Break-Even Progress</div>
+                <div class="mt-0.5 flex items-baseline gap-2">
+                    <span class="text-base font-bold @(pace.BreakEvenReached ? "text-emerald-700" : "text-blue-700") tabular-nums">@pace.BreakEvenCoveragePercent.ToString("0.#")%</span>
+                    <span class="text-xs text-slate-500">@(pace.BreakEvenReached ? "Break-even reached" : "of fixed costs covered")</span>
+                </div>
+                <div class="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
+                    <div class="h-full rounded-full @(pace.BreakEvenReached ? "bg-emerald-600" : "bg-blue-600")" style="width: @(Math.Min(100m, pace.BreakEvenCoveragePercent).ToString("0.#", System.Globalization.CultureInfo.InvariantCulture))%"></div>
+                </div>
+            </div>
+        </div>
+        <div class="mt-3 pt-3 border-t border-slate-100 grid gap-3 sm:grid-cols-2 text-xs">
+            <div class="flex items-center justify-between sm:block">
+                <span class="text-slate-500">Projected Sales Gross Profit</span>
+                <div class="font-semibold text-slate-900 tabular-nums sm:mt-0.5">@Money(pace.ProjectedGrossProfit) <span class="text-slate-500 font-normal">(@pace.ProjectedGrossMarginPercent.ToString("0.#")%)</span></div>
+            </div>
+            <div class="flex items-center justify-between sm:block">
+                <span class="text-slate-500">Projected Total Expenses</span>
+                <div class="font-semibold text-slate-900 tabular-nums sm:mt-0.5">@Money(pace.ProjectedTotalExpenses)</div>
+            </div>
+        </div>
+        @if (Result.Alerts.Count > 0)
+        {
+            <div class="mt-3 pt-3 border-t border-slate-100 flex flex-wrap gap-2">
+                @foreach (var alert in Result.Alerts)
+                {
+                    <a href="@alert.ActionHref"
+                       class="inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs @(alert.Severity == "warning" ? "border-amber-200 bg-amber-50/80 text-amber-900" : "border-blue-200 bg-blue-50/70 text-slate-900") hover:bg-white transition-colors">
+                        <span class="font-semibold">@alert.Title:</span>
+                        <span class="text-slate-600">@alert.Detail</span>
+                        <span class="font-semibold text-blue-700">@alert.ActionLabel &rarr;</span>
+                    </a>
+                }
+            </div>
+        }
+    </section>
+}
+
+@code {
+    [CascadingParameter]
+    private HttpContext HttpContext { get; set; } = default!;
+
+    private bool Loading = true;
+    private DashboardMonthPaceResult? Result;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        try
+        {
+            Loading = true;
+            Result = await Inventory.LoadDashboardMonthPaceAsync(HttpContext.User, HttpContext.RequestAborted);
+        }
+        catch (OperationCanceledException) when (HttpContext.RequestAborted.IsCancellationRequested)
+        {
+        }
+        catch
+        {
+            Result = null;
+        }
+        finally
+        {
+            Loading = false;
+        }
+    }
+
+    private string Money(decimal value) => $"{Configuration["CurrencyCode"] ?? "BDT"} {value:N2}";
+}

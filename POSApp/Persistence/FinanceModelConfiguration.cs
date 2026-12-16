@@ -93,13 +93,14 @@ internal static class FinanceModelConfiguration
         {
             entity.HasIndex(session => session.RequestId).IsUnique();
             entity.HasIndex(session => new { session.CashDrawerId, session.OpenedAt });
+            entity.HasIndex(session => new { session.BusinessDate, session.ClosedAt });
+            entity.HasIndex(session => session.ClosedAt);
             entity.Property(session => session.ClosingNotes).HasMaxLength(2000);
         });
         builder.Entity<CashMovement>(entity =>
         {
             entity.HasIndex(move => move.RequestId).IsUnique();
             entity.HasIndex(move => move.OccurredAt);
-            entity.HasIndex(move => new { move.CashDrawerId, move.OccurredAt });
             entity.HasIndex(move => new { move.CashDrawerId, move.OccurredAt, move.Id })
                 .IncludeProperties(move => new { move.Amount, move.Kind });
             entity.HasIndex(move => new { move.CashSessionId, move.Id });

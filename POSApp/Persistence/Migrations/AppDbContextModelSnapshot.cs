@@ -581,8 +581,6 @@ namespace POSApp.Persistence.Migrations
 
                     b.HasIndex("SupplierPaymentId");
 
-                    b.HasIndex("CashDrawerId", "OccurredAt");
-
                     b.HasIndex("CashSessionId", "Id");
 
                     b.HasIndex("CashDrawerId", "OccurredAt", "Id");
@@ -656,10 +654,14 @@ namespace POSApp.Persistence.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("ClosedAt");
+
                     b.HasIndex("RequestId")
                         .IsUnique();
 
                     b.HasIndex("StockLocationId");
+
+                    b.HasIndex("BusinessDate", "ClosedAt");
 
                     b.HasIndex("CashDrawerId", "OpenedAt");
 
@@ -929,8 +931,6 @@ namespace POSApp.Persistence.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("CustomerBalanceId");
-
                     b.HasIndex("PaymentId")
                         .IsUnique();
 
@@ -939,6 +939,8 @@ namespace POSApp.Persistence.Migrations
 
                     b.HasIndex("SaleId")
                         .IsUnique();
+
+                    b.HasIndex("CustomerBalanceId", "OccurredAt");
 
                     b.ToTable("CustomerBalanceEntries");
                 });
@@ -1446,7 +1448,7 @@ namespace POSApp.Persistence.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("ProductId");
+                    b.HasIndex("OccurredAt");
 
                     b.HasIndex("PurchaseItemId");
 
@@ -1459,6 +1461,10 @@ namespace POSApp.Persistence.Migrations
                         .IsUnique();
 
                     b.HasIndex("StockTransferId");
+
+                    b.HasIndex("ProductId", "OccurredAt");
+
+                    b.HasIndex("StockLocationId", "OccurredAt");
 
                     b.HasIndex("StockLocationId", "ProductId", "OccurredAt");
 
@@ -1728,6 +1734,8 @@ namespace POSApp.Persistence.Migrations
                         .HasColumnType("integer");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("PaidAt");
 
                     b.HasIndex("Reference")
                         .IsUnique();
@@ -2391,6 +2399,8 @@ namespace POSApp.Persistence.Migrations
 
                     b.HasIndex("SupplierId", "SupplierInvoiceNumber");
 
+                    b.HasIndex("SupplierId", "Status", "ReceivedAt");
+
                     b.ToTable("Purchases");
                 });
 
@@ -2680,6 +2690,9 @@ namespace POSApp.Persistence.Migrations
                         .IsUnique();
 
                     b.HasIndex("SoldAt");
+
+                    b.HasIndex("Status", "SoldAt")
+                        .HasFilter("\"IsDeleted\" = false");
 
                     b.HasIndex("StockLocationId", "SoldAt");
 
@@ -3356,10 +3369,10 @@ namespace POSApp.Persistence.Migrations
                     b.HasIndex("RequestId")
                         .IsUnique();
 
-                    b.HasIndex("SupplierBalanceId");
-
                     b.HasIndex("SupplierPaymentId")
                         .IsUnique();
+
+                    b.HasIndex("SupplierBalanceId", "OccurredAt");
 
                     b.ToTable("SupplierBalanceEntries");
                 });
@@ -3426,6 +3439,8 @@ namespace POSApp.Persistence.Migrations
                         .HasColumnType("integer");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("PaidAt");
 
                     b.HasIndex("Reference")
                         .IsUnique();

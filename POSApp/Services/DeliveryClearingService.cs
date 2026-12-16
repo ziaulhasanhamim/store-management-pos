@@ -34,6 +34,7 @@ public sealed class DeliveryClearingService(IServiceScopeFactory scopes, IConfig
         var locationFilter = locationId is > 0 ? locationId.Value : (int?)null;
 
         var pendingEntities = await db.Sales.AsNoTracking()
+            .AsSplitQuery()
             .Include(s => s.Customer)
             .Include(s => s.StockLocation)
             .Include(s => s.Items)
@@ -261,6 +262,7 @@ public sealed class DeliveryClearingService(IServiceScopeFactory scopes, IConfig
             await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
 
             var sale = await db.Sales
+                .AsSplitQuery()
                 .Include(s => s.Items)
                 .Include(s => s.Payments)
                 .SingleOrDefaultAsync(s => s.Id == input.SaleId, ct)
@@ -446,6 +448,7 @@ public sealed class DeliveryClearingService(IServiceScopeFactory scopes, IConfig
             await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
 
             var sale = await db.Sales
+                .AsSplitQuery()
                 .Include(s => s.Items)
                 .Include(s => s.Payments)
                 .SingleOrDefaultAsync(s => s.Id == input.SaleId, ct)

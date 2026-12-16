@@ -60,6 +60,10 @@ public sealed record BusinessAlertItem(
     string ActionHref,
     string ActionLabel);
 
+public sealed record DashboardMonthPaceResult(
+    DashboardMonthPace? MonthPace,
+    IReadOnlyList<BusinessAlertItem> Alerts);
+
 public sealed record RecentSaleRow(
     int Id,
     string ReceiptNumber,

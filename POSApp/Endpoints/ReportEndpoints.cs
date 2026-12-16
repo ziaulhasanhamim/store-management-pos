@@ -331,6 +331,62 @@ public static class ReportEndpoints
                 Number(i.LeadTimeSamples), Number(i.TargetStock)
             }));
         }
+        else if (kind == "order-intelligence")
+        {
+            var intelligence = context.RequestServices.GetRequiredService<StockIntelligenceService>();
+            var coverage = context.Request.Query.TryGetValue("coverage", out var cVal) && int.TryParse(cVal, out var cInt) ? cInt : 0;
+            var showAll = context.Request.Query.TryGetValue("showAll", out var sVal) && bool.TryParse(sVal, out var bVal) && bVal;
+            var orderData = await intelligence.GetSupplierOrderIntelligenceAsync(
+                context.User, supplierId, locationId, coverage, showAll, false, context.RequestAborted);
+            var tokens = ReportSearch.Parse(search);
+            var filteredItems = orderData.Items.Where(x =>
+            {
+                foreach (var token in tokens)
+                {
+                    var id = ReportSearch.TryParseId(token.Value);
+                    var matched = token.Field switch
+                    {
+                        "id" => x.ProductId == id,
+                        "category" => ReportSearch.Contains(x.CategoryName, token.Value),
+                        "barcode" => ReportSearch.Contains(x.Barcode, token.Value),
+                        "product" => ReportSearch.Contains(x.ProductName, token.Value),
+                        _ => x.ProductId == id
+                            || ReportSearch.Contains(x.ProductName, token.Value)
+                            || ReportSearch.Contains(x.Barcode, token.Value)
+                            || ReportSearch.Contains(x.CategoryName, token.Value)
+                    };
+                    if (!matched) return false;
+                }
+                return true;
+            }).ToList();
+            count = filteredItems.Count;
+            rows.Add([
+                "Product ID", "Product Name", "Barcode", "Category", "Unit",
+                "Supplier", "Supplier Receipts", "Units Purchased From Supplier", "Units Returned To Supplier",
+                "Return Rate %", "Last Purchased Date", "Typical Order Qty", "Supplier Share %",
+                "Last Supplier Unit Cost", "Avg Supplier Unit Cost", "Cheaper Alternate Supplier", "Cheaper Unit Cost",
+                "Sold Last 30 Days", "Sold Last 90 Days", "Daily Velocity", "Current Stock", "Days of Supply",
+                "Target Stock", "Recommended Order Qty", "Estimated Line Cost", "Expected Profit Return",
+                "Priority", "Reason"
+            ]);
+            rows.AddRange(filteredItems.Take(limit).Select(i => new[]
+            {
+                Number(i.ProductId), i.ProductName, i.Barcode ?? "", i.CategoryName, i.Unit,
+                orderData.SupplierName ?? "", Number(i.SupplierReceiptCount), Number(i.TotalUnitsPurchasedFromSupplier),
+                Number(i.UnitsReturnedToSupplier), Number(i.SupplierReturnRatePercent), i.LastPurchasedDate.ToString("yyyy-MM-dd"),
+                Number(i.MedianOrderQtyFromSupplier), Number(i.SupplierSharePercent),
+                orderData.CanSeeCost ? Number(i.LastUnitCostFromSupplier) : "",
+                orderData.CanSeeCost ? Number(i.AvgUnitCostFromSupplier) : "",
+                i.CheaperAlternateSupplierName ?? "",
+                orderData.CanSeeCost && i.CheaperAlternateUnitCost.HasValue ? Number(i.CheaperAlternateUnitCost.Value) : "",
+                Number(i.UnitsSoldLast30Days), Number(i.UnitsSoldLast90Days), Number(i.DailyVelocity),
+                Number(i.CurrentStock), Number(i.DaysOfSupply), Number(i.TargetStock),
+                Number(i.RecommendedOrderQty),
+                orderData.CanSeeCost ? Number(i.EstimatedLineCost) : "",
+                orderData.CanSeeCost ? Number(i.ExpectedProfitReturn) : "",
+                i.Priority.ToString(), i.RecommendationReason
+            }));
+        }
         else if (kind == "customer-ledger")
         {
             var ledgerService = context.RequestServices.GetRequiredService<LedgerService>();

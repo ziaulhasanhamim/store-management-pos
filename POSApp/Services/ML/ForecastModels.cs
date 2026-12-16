@@ -1,9 +1,11 @@
+using System.Buffers;
+using System.Numerics.Tensors;
+
 namespace POSApp.Services.ML;
 
 /// <summary>
 /// Small gradient-boosted regression tree ensemble (histogram split search, Huber-clipped residuals,
-/// row and column subsampling). Written in-process so the forecast needs no native runtime or extra package,
-/// and trains in tens of milliseconds on store trading histories.
+/// row and column subsampling). Written in-process with zero per-node heap allocations inside tree building.
 /// </summary>
 internal sealed class GradientBoostedTrees
 {
@@ -72,13 +74,13 @@ internal sealed class GradientBoostedTrees
 
         var edges = new float[featureCount][];
         var binned = new byte[featureCount][];
+        var columnScratch = new float[n];
         for (var j = 0; j < featureCount; j++)
         {
-            var column = new float[n];
-            for (var i = 0; i < n; i++) column[i] = x[i][j];
-            edges[j] = BinEdges(column, maxBins);
+            for (var i = 0; i < n; i++) columnScratch[i] = x[i][j];
+            edges[j] = BinEdges(columnScratch, maxBins);
             var bins = new byte[n];
-            for (var i = 0; i < n; i++) bins[i] = BinOf(column[i], edges[j]);
+            for (var i = 0; i < n; i++) bins[i] = BinOf(columnScratch[i], edges[j]);
             binned[j] = bins;
         }
 
@@ -86,8 +88,14 @@ internal sealed class GradientBoostedTrees
         Array.Fill(prediction, model.baseScore);
         var gradient = new float[n];
         var random = new Random(seed);
-        var rows = new List<int>(n);
+        var rowIndices = new int[n];
         var featureMask = new bool[featureCount];
+
+        // Reusable histogram scratch buffers sized strictly to maxBins + 1 (eliminates per-node heap allocations)
+        var histLen = Math.Max(maxBins + 1, 2);
+        var histGradient = new double[histLen];
+        var histWeight = new double[histLen];
+        var histCount = new int[histLen];
 
         for (var t = 0; t < treeCount; t++)
         {
@@ -101,12 +109,12 @@ internal sealed class GradientBoostedTrees
             }
             if (maxRes < 1e-6f) break;
 
-            rows.Clear();
+            var rowCount = 0;
             for (var i = 0; i < n; i++)
             {
-                if (rowSample >= 1f || random.NextDouble() < rowSample) rows.Add(i);
+                if (rowSample >= 1f || random.NextDouble() < rowSample) rowIndices[rowCount++] = i;
             }
-            if (rows.Count < effectiveMinLeaf * 2) break;
+            if (rowCount < effectiveMinLeaf * 2) break;
 
             var activeCols = 0;
             for (var j = 0; j < featureCount; j++)
@@ -121,7 +129,8 @@ internal sealed class GradientBoostedTrees
             }
 
             var tree = new Tree();
-            BuildNode(tree, rows.ToArray(), 0, binned, edges, featureMask, gradient, weight, maxDepth, effectiveMinLeaf, learningRate);
+            BuildNode(tree, rowIndices.AsSpan(0, rowCount), 0, binned, edges, featureMask,
+                gradient, weight, maxDepth, effectiveMinLeaf, learningRate, histGradient, histWeight, histCount);
             if (tree.Feature.Count == 1 && MathF.Abs(tree.Value[0]) < 1e-7f)
             {
                 continue;
@@ -143,8 +152,9 @@ internal sealed class GradientBoostedTrees
         return score;
     }
 
-    private static int BuildNode(Tree tree, int[] rows, int depth, byte[][] binned, float[][] edges, bool[] featureMask,
-        float[] gradient, float[] weight, int maxDepth, int minLeaf, float learningRate)
+    private static int BuildNode(Tree tree, Span<int> rows, int depth, byte[][] binned, float[][] edges, bool[] featureMask,
+        float[] gradient, float[] weight, int maxDepth, int minLeaf, float learningRate,
+        double[] histGradient, double[] histWeight, int[] histCount)
     {
         var nodeId = tree.Feature.Count;
         tree.Feature.Add(-1);
@@ -169,9 +179,6 @@ internal sealed class GradientBoostedTrees
         var bestFeature = -1;
         var bestBin = -1;
         var parentScore = totalGradient * totalGradient / (totalWeight + Lambda);
-        var histGradient = new double[256];
-        var histWeight = new double[256];
-        var histCount = new int[256];
 
         for (var j = 0; j < binned.Length; j++)
         {
@@ -217,18 +224,29 @@ internal sealed class GradientBoostedTrees
             return nodeId;
         }
 
-        var leftRows = new List<int>(rows.Length);
-        var rightRows = new List<int>(rows.Length);
+        // In-place Hoare partition of rows Span by bestFeature <= bestBin (zero heap allocations)
         var splitColumn = binned[bestFeature];
-        foreach (var i in rows)
+        var leftPtr = 0;
+        var rightPtr = rows.Length - 1;
+        while (leftPtr <= rightPtr)
         {
-            if (splitColumn[i] <= bestBin) leftRows.Add(i); else rightRows.Add(i);
+            if (splitColumn[rows[leftPtr]] <= bestBin)
+            {
+                leftPtr++;
+            }
+            else
+            {
+                (rows[leftPtr], rows[rightPtr]) = (rows[rightPtr], rows[leftPtr]);
+                rightPtr--;
+            }
         }
 
         tree.Feature[nodeId] = bestFeature;
         tree.Threshold[nodeId] = edges[bestFeature][bestBin];
-        var left = BuildNode(tree, leftRows.ToArray(), depth + 1, binned, edges, featureMask, gradient, weight, maxDepth, minLeaf, learningRate);
-        var right = BuildNode(tree, rightRows.ToArray(), depth + 1, binned, edges, featureMask, gradient, weight, maxDepth, minLeaf, learningRate);
+        var left = BuildNode(tree, rows[..leftPtr], depth + 1, binned, edges, featureMask,
+            gradient, weight, maxDepth, minLeaf, learningRate, histGradient, histWeight, histCount);
+        var right = BuildNode(tree, rows[leftPtr..], depth + 1, binned, edges, featureMask,
+            gradient, weight, maxDepth, minLeaf, learningRate, histGradient, histWeight, histCount);
         tree.Left[nodeId] = left;
         tree.Right[nodeId] = right;
         return nodeId;
@@ -279,7 +297,7 @@ internal sealed class GradientBoostedTrees
 /// <summary>
 /// Two-hidden-layer Deep Residual MLP (Input -&gt; Dense(16, SiLU) -&gt; Dense(8, Tanh) -&gt; Output +
 /// linear residual skip connection from Input -&gt; Output) trained with AdamW, cosine LR decay,
-/// target standardization, and Huber loss.
+/// target standardization, Huber loss, and SIMD TensorPrimitives dot products.
 /// </summary>
 internal sealed class TinyNeuralNet
 {
@@ -293,16 +311,12 @@ internal sealed class TinyNeuralNet
     private int h1Size;
     private int h2Size;
 
-    // Layer 1: h1 x inputs
     private float[] w1 = [];
     private float[] b1 = [];
-    // Layer 2: h2 x h1
     private float[] w2 = [];
     private float[] b2 = [];
-    // Output head: h2 weights + bias
     private float[] w3 = [];
     private float b3;
-    // Linear skip connection: inputs weights
     private float[] wSkip = [];
 
     public static TinyNeuralNet Fit(float[][] x, float[] y, float[] weight, int seed,
@@ -390,8 +404,6 @@ internal sealed class TinyNeuralNet
         for (var j = 0; j < inputs; j++) net.wSkip[j] = (float)((random.NextDouble() * 2 - 1) * limitSkip);
         net.b3 = 0f;
 
-        // Parameter packing layout:
-        // [w1] [b1] [w2] [b2] [w3] [b3] [wSkip]
         var oW1 = 0;
         var oB1 = oW1 + net.w1.Length;
         var oW2 = oB1 + hidden1;
@@ -404,7 +416,9 @@ internal sealed class TinyNeuralNet
         var m1 = new float[paramCount];
         var v1 = new float[paramCount];
         var grad = new float[paramCount];
-        var order = Enumerable.Range(0, n).ToArray();
+        var order = new int[n];
+        for (var i = 0; i < n; i++) order[i] = i;
+
         var z1 = new float[hidden1];
         var sig1 = new float[hidden1];
         var a1 = new float[hidden1];
@@ -415,6 +429,7 @@ internal sealed class TinyNeuralNet
         var batchSize = Math.Clamp(n / 4, 8, 32);
         var step = 0;
         const float beta1 = 0.9f, beta2 = 0.999f, epsilon = 1e-8f;
+        ReadOnlySpan<float> wSkipSpan = net.wSkip;
 
         for (var epoch = 0; epoch < epochs; epoch++)
         {
@@ -436,14 +451,11 @@ internal sealed class TinyNeuralNet
                 for (var pos = start; pos < end; pos++)
                 {
                     var i = order[pos];
-                    var input = standardizedX[i];
+                    var input = standardizedX[i].AsSpan();
 
-                    // Forward: Layer 1 (SiLU)
                     for (var h = 0; h < hidden1; h++)
                     {
-                        var sum = net.b1[h];
-                        var offset = h * inputs;
-                        for (var j = 0; j < inputs; j++) sum += net.w1[offset + j] * input[j];
+                        var sum = net.b1[h] + TensorPrimitives.Dot(net.w1.AsSpan(h * inputs, inputs), input);
                         sum = Math.Clamp(sum, -20f, 20f);
                         z1[h] = sum;
                         var sig = 1f / (1f + MathF.Exp(-sum));
@@ -451,28 +463,20 @@ internal sealed class TinyNeuralNet
                         a1[h] = sum * sig;
                     }
 
-                    // Forward: Layer 2 (Tanh)
-                    float output = net.b3;
+                    var a1Span = a1.AsSpan();
                     for (var h2 = 0; h2 < hidden2; h2++)
                     {
-                        var sum = net.b2[h2];
-                        var offset = h2 * hidden1;
-                        for (var h1 = 0; h1 < hidden1; h1++) sum += net.w2[offset + h1] * a1[h1];
-                        var act = MathF.Tanh(sum);
-                        a2[h2] = act;
-                        output += net.w3[h2] * act;
+                        var sum = net.b2[h2] + TensorPrimitives.Dot(net.w2.AsSpan(h2 * hidden1, hidden1), a1Span);
+                        a2[h2] = MathF.Tanh(sum);
                     }
 
-                    // Linear residual skip
-                    for (var j = 0; j < inputs; j++)
-                    {
-                        output += net.wSkip[j] * input[j];
-                    }
+                    var output = net.b3
+                        + TensorPrimitives.Dot(net.w3.AsSpan(), a2.AsSpan())
+                        + TensorPrimitives.Dot(wSkipSpan, input);
 
                     var error = Math.Clamp(output - standardizedY[i], -huber, huber) * weight[i];
                     batchWeight += weight[i];
 
-                    // Backward: Output & Skip
                     grad[oB3] += error;
                     for (var j = 0; j < inputs; j++) grad[oWSkip + j] += error * input[j];
                     for (var h2 = 0; h2 < hidden2; h2++)
@@ -483,7 +487,6 @@ internal sealed class TinyNeuralNet
                         grad[oB2 + h2] += d2;
                     }
 
-                    // Backward: Layer 2 -> Layer 1
                     Array.Clear(delta1);
                     for (var h2 = 0; h2 < hidden2; h2++)
                     {
@@ -496,7 +499,6 @@ internal sealed class TinyNeuralNet
                         }
                     }
 
-                    // Backward: Layer 1 (SiLU derivative: sig * (1 + z * (1 - sig)))
                     for (var h1 = 0; h1 < hidden1; h1++)
                     {
                         var siluDeriv = sig1[h1] * (1f + z1[h1] * (1f - sig1[h1]));
@@ -545,34 +547,41 @@ internal sealed class TinyNeuralNet
             return yMean;
         }
 
-        var zIn = new float[inputs];
-        for (var j = 0; j < inputs; j++) zIn[j] = (x[j] - mean[j]) / scale[j];
+        float[]? rentedIn = null;
+        Span<float> zIn = inputs <= 64
+            ? stackalloc float[inputs]
+            : (rentedIn = ArrayPool<float>.Shared.Rent(inputs)).AsSpan(0, inputs);
 
-        var a1 = new float[h1Size];
-        for (var h1 = 0; h1 < h1Size; h1++)
+        float[]? rentedA1 = null;
+        Span<float> a1 = h1Size <= 64
+            ? stackalloc float[h1Size]
+            : (rentedA1 = ArrayPool<float>.Shared.Rent(h1Size)).AsSpan(0, h1Size);
+
+        try
         {
-            var sum = b1[h1];
-            var offset = h1 * inputs;
-            for (var j = 0; j < inputs; j++) sum += w1[offset + j] * zIn[j];
-            sum = Math.Clamp(sum, -20f, 20f);
-            a1[h1] = sum / (1f + MathF.Exp(-sum));
-        }
+            for (var j = 0; j < inputs; j++) zIn[j] = (x[j] - mean[j]) / scale[j];
 
-        var output = b3;
-        for (var h2 = 0; h2 < h2Size; h2++)
+            for (var h1 = 0; h1 < h1Size; h1++)
+            {
+                var sum = b1[h1] + TensorPrimitives.Dot(w1.AsSpan(h1 * inputs, inputs), zIn);
+                sum = Math.Clamp(sum, -20f, 20f);
+                a1[h1] = sum / (1f + MathF.Exp(-sum));
+            }
+
+            var output = b3 + TensorPrimitives.Dot(wSkip, zIn);
+            for (var h2 = 0; h2 < h2Size; h2++)
+            {
+                var sum = b2[h2] + TensorPrimitives.Dot(w2.AsSpan(h2 * h1Size, h1Size), a1);
+                output += w3[h2] * MathF.Tanh(sum);
+            }
+
+            return yMean + output * yScale;
+        }
+        finally
         {
-            var sum = b2[h2];
-            var offset = h2 * h1Size;
-            for (var h1 = 0; h1 < h1Size; h1++) sum += w2[offset + h1] * a1[h1];
-            output += w3[h2] * MathF.Tanh(sum);
+            if (rentedIn is not null) ArrayPool<float>.Shared.Return(rentedIn);
+            if (rentedA1 is not null) ArrayPool<float>.Shared.Return(rentedA1);
         }
-
-        for (var j = 0; j < inputs; j++)
-        {
-            output += wSkip[j] * zIn[j];
-        }
-
-        return yMean + output * yScale;
     }
 
     private float GetParam(int p, int oB1, int oW2, int oB2, int oW3, int oB3, int oWSkip)
@@ -613,7 +622,13 @@ internal sealed class NeuralNetBag
         return bag;
     }
 
-    public float Predict(float[] x) => members.Count == 0 ? 0f : members.Average(member => member.Predict(x));
+    public float Predict(float[] x)
+    {
+        if (members.Count == 0) return 0f;
+        float total = 0f;
+        for (var i = 0; i < members.Count; i++) total += members[i].Predict(x);
+        return total / members.Count;
+    }
 }
 
 /// <summary>
@@ -678,7 +693,6 @@ internal sealed class RidgeLinearModel
             model.scale[j] = v > 1e-10 ? Math.Sqrt(v) : 1d;
         }
 
-        // Scale alpha proportionally to total sample weight so regularization strength stays consistent
         var avgWeight = wSum / n;
         var effAlpha = alpha * Math.Max(0.25, avgWeight);
 

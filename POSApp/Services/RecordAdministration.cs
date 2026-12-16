@@ -272,7 +272,7 @@ public sealed class RecordAdministration(IServiceScopeFactory scopes, IConfigura
             switch (kind)
             {
                 case "sale":
-                    var sale = await db.Sales.Include(item => item.Items).Include(item => item.Payments)
+                    var sale = await db.Sales.AsSplitQuery().Include(item => item.Items).Include(item => item.Payments)
                         .SingleOrDefaultAsync(item => item.Id == id, ct) ?? throw new ValidationException("Sale not found.");
                     entity = sale;
                     if (delete && (sale.IsDeleted || sale.Status == SaleStatus.Voided))
@@ -374,7 +374,7 @@ public sealed class RecordAdministration(IServiceScopeFactory scopes, IConfigura
                     break;
 
                 case "purchase":
-                    var purchase = await db.Purchases.Include(item => item.Items).Include(item => item.Payments)
+                    var purchase = await db.Purchases.AsSplitQuery().Include(item => item.Items).Include(item => item.Payments)
                         .SingleOrDefaultAsync(item => item.Id == id, ct) ?? throw new ValidationException("Receiving not found.");
                     entity = purchase;
                     if (delete && (purchase.IsDeleted || purchase.Status == PurchaseStatus.Cancelled))

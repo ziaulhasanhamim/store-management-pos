@@ -229,12 +229,6 @@ public sealed class StatementService(IServiceScopeFactory scopes, IConfiguration
             var range = ReportService.ResolveRange(period, start, end, AccountingCalendar.Zone(configuration), DateTimeOffset.UtcNow);
 
             var query = db.InventoryMovements.AsNoTracking()
-                .Include(m => m.StockLocation)
-                .Include(m => m.PurchaseItem).ThenInclude(pi => pi!.Purchase)
-                .Include(m => m.SaleItem).ThenInclude(si => si!.Sale)
-                .Include(m => m.StockAdjustmentItem).ThenInclude(ai => ai!.StockAdjustment)
-                .Include(m => m.StockTakeItem).ThenInclude(ti => ti!.StockTake)
-                .Include(m => m.StockTransfer)
                 .Where(m => m.ProductId == productId.Value
                     && (locationId == null || m.StockLocationId == locationId.Value)
                     && (m.PurchaseItem == null || !m.PurchaseItem.Purchase!.IsDeleted)

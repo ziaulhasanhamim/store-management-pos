@@ -2,12 +2,13 @@ using System.ComponentModel.DataAnnotations;
 using System.Data;
 using System.Security.Claims;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Hybrid;
 using POSApp.Persistence;
 using POSApp.Persistence.Entities;
 
 namespace POSApp.Services;
 
-public sealed class SalesService(IServiceScopeFactory scopes, IConfiguration? configuration = null)
+public sealed class SalesService(IServiceScopeFactory scopes, IConfiguration? configuration = null, HybridCache? cache = null)
 {
     public async Task<SalesOptions> OptionsAsync(ClaimsPrincipal actor, CancellationToken ct = default)
     {
@@ -60,17 +61,28 @@ public sealed class SalesService(IServiceScopeFactory scopes, IConfiguration? co
         var query = db.Products.AsNoTracking().Where(product => !product.IsDeleted);
         if (term.Length > 0)
         {
+            var termLower = term.ToLower();
             int.TryParse(term, out var productId);
             query = query.Where(product => product.Barcode == term
                 || product.NormalizedName.Contains(normalizedTerm)
-                || (product.Barcode != null && product.Barcode.ToLower().Contains(term.ToLower()))
+                || (product.Barcode != null && product.Barcode.ToLower().Contains(termLower))
                 || product.Id == productId);
+            var products = await query.OrderByDescending(product => product.Barcode == term || (product.Barcode != null && product.Barcode.ToLower() == termLower))
+                .ThenBy(product => product.Name).Take(30)
+                .Select(product => new SalesProduct(product.Id, product.Name, product.Barcode, product.Unit, product.SellingPrice,
+                    product.InventoryBalances.Where(balance => balance.StockLocationId == locationId)
+                        .Select(balance => (decimal?)balance.QuantityOnHand).Sum() ?? 0, product.AllowFractionUnit, product.IsNonStocked)).ToListAsync(ct);
+            return await EnrichSearchAttributesAsync(db, products, ct);
         }
-        var products = await query.OrderByDescending(product => product.Barcode != null && product.Barcode.ToLower() == term.ToLower())
-            .ThenBy(product => product.Name).Take(30)
+        var defaultProducts = await query.OrderBy(product => product.Name).Take(30)
             .Select(product => new SalesProduct(product.Id, product.Name, product.Barcode, product.Unit, product.SellingPrice,
                 product.InventoryBalances.Where(balance => balance.StockLocationId == locationId)
                     .Select(balance => (decimal?)balance.QuantityOnHand).Sum() ?? 0, product.AllowFractionUnit, product.IsNonStocked)).ToListAsync(ct);
+        return await EnrichSearchAttributesAsync(db, defaultProducts, ct);
+    }
+
+    private static async Task<IReadOnlyList<SalesProduct>> EnrichSearchAttributesAsync(AppDbContext db, List<SalesProduct> products, CancellationToken ct)
+    {
         var productIds = products.Select(product => product.Id).ToArray();
         var attributes = await db.ProductAttributeValues.AsNoTracking()
             .Where(value => productIds.Contains(value.ProductId) && !value.Definition!.IsDeleted && value.Definition.ShowInSales)
@@ -220,7 +232,7 @@ public sealed class SalesService(IServiceScopeFactory scopes, IConfiguration? co
                 TrackingNumber = trackingNumber
             });
             var number = $"SAL-{command.RequestId:N}";
-            var sale = await db.Sales.Include(item => item.Items).Include(item => item.Payments).Include(item => item.DraftPayments)
+            var sale = await db.Sales.AsSplitQuery().Include(item => item.Items).Include(item => item.Payments).Include(item => item.DraftPayments)
                 .SingleOrDefaultAsync(item => item.ReceiptNumber == number, ct);
             if (sale?.IsDeleted == true)
             {
@@ -351,7 +363,7 @@ public sealed class SalesService(IServiceScopeFactory scopes, IConfiguration? co
                 }
             }
             var ids = command.Lines.Select(line => line.ProductId).Distinct().ToArray();
-            var products = await db.Products.Where(product => ids.Contains(product.Id) && !product.IsDeleted).ToDictionaryAsync(product => product.Id, ct);
+            var products = await db.Products.AsNoTracking().Where(product => ids.Contains(product.Id) && !product.IsDeleted).ToDictionaryAsync(product => product.Id, ct);
             if (products.Count != ids.Length)
             {
                 throw new ValidationException("An item is no longer available.");
@@ -543,6 +555,12 @@ public sealed class SalesService(IServiceScopeFactory scopes, IConfiguration? co
             }
             await db.SaveChangesAsync(ct);
             await transaction.CommitAsync(ct);
+            if (complete && cache is not null)
+            {
+                await cache.RemoveByTagAsync("monthly-forecast", ct);
+                await cache.RemoveByTagAsync("stock-intelligence", ct);
+                await cache.RemoveByTagAsync("supplier-order-intel", ct);
+            }
             var collectedPaid = complete ? (isPendingDelivery ? paidAmount - codAmount : paidAmount) : 0m;
             var due = complete ? (total < 0 ? total - paidAmount : Math.Max(0m, (total + Math.Max(0m, customerDue)) - paidAmount)) : (total + Math.Max(0m, customerDue));
             return new(sale.Id, number, complete, total, collectedPaid, due)
@@ -559,7 +577,7 @@ public sealed class SalesService(IServiceScopeFactory scopes, IConfiguration? co
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         var actorId = await StoreAccess.RequireAsync(db, actor, AppRoles.SalesAssociate, ct);
         var number = $"SAL-{requestId:N}";
-        var sale = await db.Sales.AsNoTracking().Include(item => item.DraftPayments).Include(item => item.Items).ThenInclude(item => item.Product)
+        var sale = await db.Sales.AsNoTracking().AsSplitQuery().Include(item => item.DraftPayments).Include(item => item.Items).ThenInclude(item => item.Product)
             .SingleOrDefaultAsync(item => !item.IsDeleted && item.ReceiptNumber == number && item.CashierId == actorId && item.Status == SaleStatus.Draft, ct);
         if (sale is null)
         {
@@ -618,6 +636,7 @@ public sealed class SalesService(IServiceScopeFactory scopes, IConfiguration? co
             await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
             var number = $"SAL-{requestId:N}";
             var sale = await db.Sales
+                .AsSplitQuery()
                 .Include(item => item.DraftPayments)
                 .Include(item => item.Items)
                 .SingleOrDefaultAsync(item => item.ReceiptNumber == number, ct);
@@ -649,6 +668,7 @@ public sealed class SalesService(IServiceScopeFactory scopes, IConfiguration? co
         var canViewOthers = await db.UserRoles.AnyAsync(membership => membership.UserId == actorId && db.Roles.Any(role =>
             role.Id == membership.RoleId && (role.Name == AppRoles.Admin || role.Name == AppRoles.InventoryManager)), ct);
         var sale = await db.Sales.AsNoTracking()
+            .AsSplitQuery()
             .Include(item => item.Items)
             .Include(item => item.Payments)
             .Include(item => item.Customer).ThenInclude(customer => customer!.Balance)

@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
+using POSApp.Client.DTOs;
 using POSApp.Persistence;
 
 namespace POSApp.Services;
@@ -16,6 +17,11 @@ public sealed class AppSettingsConfigurationSource(AppSettingsConfigurationProvi
 public sealed class AppSettingsConfigurationProvider : ConfigurationProvider
 {
     private readonly Lock _sync = new();
+    private volatile AppCustomizationSettings? _cachedSettings;
+
+    public AppCustomizationSettings? TryGetCachedSettings() => _cachedSettings;
+
+    public void SetCachedSettings(AppCustomizationSettings? settings) => _cachedSettings = settings;
 
     public override void Load()
     {
@@ -36,6 +42,7 @@ public sealed class AppSettingsConfigurationProvider : ConfigurationProvider
         lock (_sync)
         {
             Data = next;
+            _cachedSettings = null;
         }
         OnReload();
     }
@@ -45,6 +52,7 @@ public sealed class AppSettingsConfigurationProvider : ConfigurationProvider
         lock (_sync)
         {
             Data = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+            _cachedSettings = null;
         }
         OnReload();
     }

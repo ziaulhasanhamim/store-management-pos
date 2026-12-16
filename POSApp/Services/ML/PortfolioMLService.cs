@@ -1,4 +1,3 @@
-using Microsoft.Extensions.Caching.Memory;
 using Microsoft.ML;
 using Microsoft.ML.Data;
 using POSApp.Client.DTOs;
@@ -64,12 +63,10 @@ public sealed class ProductClusterPrediction
 /// </summary>
 public sealed class PortfolioMLService
 {
-    private readonly IMemoryCache? _cache;
     private const int MinimumProductsForClustering = 10;
 
-    public PortfolioMLService(IMemoryCache? cache = null)
+    public PortfolioMLService()
     {
-        _cache = cache;
     }
 
     /// <summary>
@@ -139,16 +136,28 @@ public sealed class PortfolioMLService
             .ThenByDescending(x => x.TotalProfit)
             .ToList();
 
+            int stars = 0, cashCows = 0, opportunities = 0, laggards = 0;
+            foreach (var item in fallbackItems)
+            {
+                switch (item.Quadrant)
+                {
+                    case MarginQuadrant.Star: stars++; break;
+                    case MarginQuadrant.CashCow: cashCows++; break;
+                    case MarginQuadrant.Opportunity: opportunities++; break;
+                    case MarginQuadrant.Laggard: laggards++; break;
+                }
+            }
+
             return new MarginMatrixReportData(
                 startDate,
                 endDate,
                 locationId,
                 thresholdVol,
                 thresholdMargin,
-                fallbackItems.Count(x => x.Quadrant == MarginQuadrant.Star),
-                fallbackItems.Count(x => x.Quadrant == MarginQuadrant.CashCow),
-                fallbackItems.Count(x => x.Quadrant == MarginQuadrant.Opportunity),
-                fallbackItems.Count(x => x.Quadrant == MarginQuadrant.Laggard),
+                stars,
+                cashCows,
+                opportunities,
+                laggards,
                 locations,
                 fallbackItems,
                 IsMlPowered: false,
@@ -161,6 +170,17 @@ public sealed class PortfolioMLService
         try
         {
             var mlItems = ExecuteKMeansClustering(stats, thresholdVol, thresholdMargin, thresholdProfit, medianOrders);
+            int stars = 0, cashCows = 0, opportunities = 0, laggards = 0;
+            foreach (var item in mlItems)
+            {
+                switch (item.Quadrant)
+                {
+                    case MarginQuadrant.Star: stars++; break;
+                    case MarginQuadrant.CashCow: cashCows++; break;
+                    case MarginQuadrant.Opportunity: opportunities++; break;
+                    case MarginQuadrant.Laggard: laggards++; break;
+                }
+            }
 
             return new MarginMatrixReportData(
                 startDate,
@@ -168,10 +188,10 @@ public sealed class PortfolioMLService
                 locationId,
                 thresholdVol,
                 thresholdMargin,
-                mlItems.Count(x => x.Quadrant == MarginQuadrant.Star),
-                mlItems.Count(x => x.Quadrant == MarginQuadrant.CashCow),
-                mlItems.Count(x => x.Quadrant == MarginQuadrant.Opportunity),
-                mlItems.Count(x => x.Quadrant == MarginQuadrant.Laggard),
+                stars,
+                cashCows,
+                opportunities,
+                laggards,
                 locations,
                 mlItems,
                 IsMlPowered: true,
@@ -224,13 +244,13 @@ public sealed class PortfolioMLService
 
         var model = pipeline.Fit(dataView);
         var predictionsData = model.Transform(dataView);
-        var predictions = mlContext.Data.CreateEnumerable<ProductClusterPrediction>(predictionsData, reuseRowObject: false).ToList();
+        using var predEnum = mlContext.Data.CreateEnumerable<ProductClusterPrediction>(predictionsData, reuseRowObject: true).GetEnumerator();
 
         var rows = new List<MarginMatrixRow>(stats.Count);
-        for (var i = 0; i < stats.Count; i++)
+        for (var i = 0; i < stats.Count && predEnum.MoveNext(); i++)
         {
             var p = stats[i];
-            var pred = predictions[i];
+            var pred = predEnum.Current;
             var quadrant = ComputeQuadrant(p, thresholdVol, thresholdMargin, thresholdProfit, medianOrders);
             var (forecastVol, forecastMargin, trend, forecastQuad) = ComputeTrend(p, thresholdVol, thresholdMargin, thresholdProfit, medianOrders);
 

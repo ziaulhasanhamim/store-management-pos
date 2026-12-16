@@ -9,7 +9,7 @@ namespace POSApp.Security;
 
 public sealed record DynamicPolicyRequirement(string PolicyName) : IAuthorizationRequirement;
 
-public sealed class DynamicPolicyAuthorizationHandler(IServiceScopeFactory scopes)
+public sealed class DynamicPolicyAuthorizationHandler(IServiceScopeFactory scopes, IHttpContextAccessor? httpContextAccessor = null)
     : AuthorizationHandler<DynamicPolicyRequirement>
 {
     protected override async Task HandleRequirementAsync(
@@ -21,13 +21,48 @@ public sealed class DynamicPolicyAuthorizationHandler(IServiceScopeFactory scope
             return;
         }
 
-        // Resolve current membership for every authorization decision; cookie role
-        // claims can outlive an administrator's role change or account deletion.
+        // Resolve current membership for every HTTP request; cookie role claims
+        // can outlive an administrator's role change or account deletion, while
+        // memoizing within HttpContext.Items avoids repeating the same DB query
+        // across dozens of policy checks in a single request.
         if (int.TryParse(context.User.FindFirstValue(ClaimTypes.NameIdentifier), out var userId))
         {
+            var httpContext = httpContextAccessor?.HttpContext;
+            var cacheKey = $"__auth_roles_{userId}";
+            if (httpContext is not null && httpContext.Items.TryGetValue(cacheKey, out var cached) && cached is string[] cachedRoles)
+            {
+                if (RolePermissionService.TryCheckCached(cachedRoles, requirement.PolicyName, out var granted))
+                {
+                    if (granted)
+                    {
+                        context.Succeed(requirement);
+                    }
+                    return;
+                }
+
+                await using var cachedScope = scopes.CreateAsyncScope();
+                var cachedDb = cachedScope.ServiceProvider.GetRequiredService<AppDbContext>();
+                if (await RolePermissionService.HasPolicyForRolesAsync(cachedDb, cachedRoles, requirement.PolicyName, CancellationToken.None))
+                {
+                    context.Succeed(requirement);
+                }
+                return;
+            }
+
             await using var scope = scopes.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-            if (await RolePermissionService.HasPolicyAsync(db, userId, requirement.PolicyName, CancellationToken.None))
+            var userRoles = await db.UserRoles
+                .Where(ur => ur.UserId == userId)
+                .Join(db.Roles, ur => ur.RoleId, r => r.Id, (ur, r) => r.Name!)
+                .Where(name => name != null)
+                .ToArrayAsync(CancellationToken.None);
+
+            if (httpContext is not null)
+            {
+                httpContext.Items[cacheKey] = userRoles;
+            }
+
+            if (userRoles.Length > 0 && await RolePermissionService.HasPolicyForRolesAsync(db, userRoles, requirement.PolicyName, CancellationToken.None))
             {
                 context.Succeed(requirement);
             }

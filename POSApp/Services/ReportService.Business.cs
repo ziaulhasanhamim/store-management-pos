@@ -48,10 +48,11 @@ public sealed partial class ReportService
         await StoreAccess.RequireAsync(db, actor, AppPolicies.ViewFinancialReports, ct);
 
         var term = NameNormalization.Normalize((search ?? "").Trim());
+        var hasTerm = term.Length > 0;
         var balances = suppliers
-            ? db.Suppliers.AsNoTracking().Where(row => !row.IsDeleted && row.Balance != null && row.NormalizedName.Contains(term))
+            ? db.Suppliers.AsNoTracking().Where(row => !row.IsDeleted && row.Balance != null && (!hasTerm || row.NormalizedName.Contains(term)))
                 .Select(row => new { row.Id, row.Name, Balance = row.Balance!.CurrentBalance })
-            : db.Customers.AsNoTracking().Where(row => !row.IsDeleted && row.Balance != null && row.NormalizedName.Contains(term))
+            : db.Customers.AsNoTracking().Where(row => !row.IsDeleted && row.Balance != null && (!hasTerm || row.NormalizedName.Contains(term)))
                 .Select(row => new { row.Id, row.Name, Balance = row.Balance!.CurrentBalance });
         var totals = await balances.GroupBy(_ => 1).Select(group => new
         {

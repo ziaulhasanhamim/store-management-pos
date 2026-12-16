@@ -40,21 +40,22 @@ public sealed class ExpenseReportService(IServiceScopeFactory scopes, IConfigura
         foreach (var token in ReportSearch.Parse(search))
         {
             var termLower = token.Value.ToLowerInvariant();
+            var termUpper = NameNormalization.Normalize(token.Value);
             var expenseId = ReportSearch.TryParseId(token.Value);
             var methods = ReportSearch.MatchPaymentMethods(token.Value);
             query = token.Field switch
             {
                 "id" => query.Where(e => e.Id == expenseId),
-                "category" => query.Where(e => e.CategoryDefinition != null && e.CategoryDefinition.Name.ToLower().Contains(termLower)),
-                "location" => query.Where(e => e.StockLocation != null && e.StockLocation.Name.ToLower().Contains(termLower)),
+                "category" => query.Where(e => e.CategoryDefinition != null && e.CategoryDefinition.NormalizedName.Contains(termUpper)),
+                "location" => query.Where(e => e.StockLocation != null && e.StockLocation.NormalizedName.Contains(termUpper)),
                 "reference" => query.Where(e => e.ReceiptReference != null && e.ReceiptReference.ToLower().Contains(termLower)),
                 "notes" => query.Where(e => e.Notes.ToLower().Contains(termLower)),
                 "method" => query.Where(e => methods.Contains(e.Method)),
                 _ => query.Where(e => e.Id == expenseId
                     || e.Notes.ToLower().Contains(termLower)
                     || (e.ReceiptReference != null && e.ReceiptReference.ToLower().Contains(termLower))
-                    || (e.CategoryDefinition != null && e.CategoryDefinition.Name.ToLower().Contains(termLower))
-                    || (e.StockLocation != null && e.StockLocation.Name.ToLower().Contains(termLower))
+                    || (e.CategoryDefinition != null && e.CategoryDefinition.NormalizedName.Contains(termUpper))
+                    || (e.StockLocation != null && e.StockLocation.NormalizedName.Contains(termUpper))
                     || methods.Contains(e.Method))
             };
         }

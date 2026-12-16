@@ -39,16 +39,24 @@ public sealed class ImportProcessor(IServiceScopeFactory scopes, IConfiguration 
         return $"Added {result.ItemCount:N0} products. Stock adjustment #{result.Id}.";
     }
 
+    private static readonly JsonSerializerOptions ProductImportJsonOptions = new(JsonSerializerDefaults.Web)
+    {
+        MaxDepth = 12,
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
+    };
+
+    private static readonly JsonSerializerOptions SupplierImportJsonOptions = new(JsonSerializerDefaults.Web)
+    {
+        MaxDepth = 8,
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
+    };
+
     private async Task<string> ProductsAsync(Guid jobId, ClaimsPrincipal actor, ImportInput input, CancellationToken ct)
     {
         ProductImportRow[] rows;
         try
         {
-            rows = JsonSerializer.Deserialize<ProductImportRow[]>(input.Json.TrimStart('\uFEFF'), new JsonSerializerOptions(JsonSerializerDefaults.Web)
-            {
-                MaxDepth = 12,
-                UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
-            }) ?? [];
+            rows = JsonSerializer.Deserialize<ProductImportRow[]>(input.Json.TrimStart('\uFEFF'), ProductImportJsonOptions) ?? [];
         }
         catch (JsonException)
         {
@@ -379,11 +387,7 @@ public sealed class ImportProcessor(IServiceScopeFactory scopes, IConfiguration 
         SupplierImportRow[] rows;
         try
         {
-            rows = JsonSerializer.Deserialize<SupplierImportRow[]>(input.Json.TrimStart('\uFEFF'), new JsonSerializerOptions(JsonSerializerDefaults.Web)
-            {
-                MaxDepth = 8,
-                UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
-            }) ?? [];
+            rows = JsonSerializer.Deserialize<SupplierImportRow[]>(input.Json.TrimStart('\uFEFF'), SupplierImportJsonOptions) ?? [];
         }
         catch (JsonException)
         {

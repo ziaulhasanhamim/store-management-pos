@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using Microsoft.Extensions.Caching.Hybrid;
 using Microsoft.Extensions.DependencyInjection;
 using POSApp.Client.Security;
 using POSApp.Services;
@@ -41,5 +42,12 @@ public abstract class PosIntegrationTestBase
     {
         await PostgreSqlTestDatabase.ResetAsync();
         Services.GetService<AppSettingsConfigurationProvider>()?.Reset();
+        if (Services.GetService<HybridCache>() is { } cache)
+        {
+            await cache.RemoveByTagAsync("monthly-forecast");
+            await cache.RemoveByTagAsync("stock-intelligence");
+            await cache.RemoveByTagAsync("supplier-order-intel");
+            await cache.RemoveByTagAsync("user-locations");
+        }
     }
 }

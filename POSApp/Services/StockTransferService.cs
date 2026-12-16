@@ -106,7 +106,7 @@ public sealed class StockTransferService(IServiceScopeFactory scopes, IConfigura
                 throw new ValidationException("Choose active source and destination locations.");
             }
             var ids = input.Lines.Select(line => line.ProductId).ToArray();
-            var products = await db.Products.Where(product => ids.Contains(product.Id) && !product.IsDeleted)
+            var products = await db.Products.AsNoTracking().Where(product => ids.Contains(product.Id) && !product.IsDeleted)
                 .ToDictionaryAsync(product => product.Id, ct);
             if (products.Count != ids.Length)
             {

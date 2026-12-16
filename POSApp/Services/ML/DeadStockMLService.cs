@@ -58,8 +58,11 @@ public sealed class DeadStockMLService
             return results;
         }
 
-        var medianUnitProfit = GetMedian(catalog.Select(x => x.RealizedUnitProfit).ToList());
-        var highUnitProfit = GetPercentile(catalog.Select(x => x.RealizedUnitProfit).ToList(), 0.75m);
+        var profits = new decimal[catalog.Count];
+        for (var i = 0; i < catalog.Count; i++) profits[i] = catalog[i].RealizedUnitProfit;
+        Array.Sort(profits);
+        var medianUnitProfit = profits[profits.Length / 2];
+        var highUnitProfit = GetPercentileFromSorted(profits, 0.75m);
 
         // Build labeled samples for supervised / semi-supervised learning
         var trainingInputs = new List<DeadStockFeatureInput>();
@@ -146,15 +149,16 @@ public sealed class DeadStockMLService
 
             var model = pipeline.Fit(trainData);
 
-            var allInputs = catalog.Select(p => ToFeatureInput(p, false)).ToList();
+            var allInputs = new DeadStockFeatureInput[catalog.Count];
+            for (var i = 0; i < catalog.Count; i++) allInputs[i] = ToFeatureInput(catalog[i], false);
             var allDataView = mlContext.Data.LoadFromEnumerable(allInputs);
             var predictionsData = model.Transform(allDataView);
-            var predictions = mlContext.Data.CreateEnumerable<DeadStockPrediction>(predictionsData, reuseRowObject: false).ToList();
+            using var predEnum = mlContext.Data.CreateEnumerable<DeadStockPrediction>(predictionsData, reuseRowObject: true).GetEnumerator();
 
-            for (var i = 0; i < catalog.Count; i++)
+            for (var i = 0; i < catalog.Count && predEnum.MoveNext(); i++)
             {
                 var p = catalog[i];
-                var pred = predictions[i];
+                var pred = predEnum.Current;
 
                 if (p.UserOverride.HasValue)
                 {
@@ -213,18 +217,10 @@ public sealed class DeadStockMLService
         };
     }
 
-    private static decimal GetMedian(List<decimal> list)
+    private static decimal GetPercentileFromSorted(decimal[] sorted, decimal percentile)
     {
-        if (list.Count == 0) return 0m;
-        var sorted = list.OrderBy(x => x).ToList();
-        return sorted[sorted.Count / 2];
-    }
-
-    private static decimal GetPercentile(List<decimal> list, decimal percentile)
-    {
-        if (list.Count == 0) return 0m;
-        var sorted = list.OrderBy(x => x).ToList();
-        var index = (int)Math.Clamp(Math.Floor((sorted.Count - 1) * (double)percentile), 0, sorted.Count - 1);
+        if (sorted.Length == 0) return 0m;
+        var index = (int)Math.Clamp(Math.Floor((sorted.Length - 1) * (double)percentile), 0, sorted.Length - 1);
         return sorted[index];
     }
 }

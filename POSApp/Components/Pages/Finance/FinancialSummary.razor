@@ -149,5 +149,5 @@ else
         }
     }
 
-    private Task<ClosingTotals> LoadAsync() => Closings.ReadAsync(HttpContext.User, Selected, Kind, HttpContext.RequestAborted, LocationId);
+    private Task<ClosingTotals> LoadAsync() => Closings.ReadAsync(HttpContext.User, Selected, Kind, HttpContext.RequestAborted, LocationId, includeForecast: false);
 }

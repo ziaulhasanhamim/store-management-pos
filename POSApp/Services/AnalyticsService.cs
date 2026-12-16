@@ -215,12 +215,13 @@ public sealed class AnalyticsService(IServiceScopeFactory scopes, IConfiguration
             .Where(s => allSupplierIds.Contains(s.Id))
             .ToDictionaryAsync(s => s.Id, s => s.Name, ct);
 
+        var itemsBySupplier = saleItems.ToLookup(x => x.SupplierId);
         var tokens = ReportSearch.Parse(search);
         var suppliers = allSupplierIds
             .Select(supId =>
             {
                 var name = supplierNames.GetValueOrDefault(supId, "Supplier #" + supId);
-                var items = saleItems.Where(x => x.SupplierId == supId).ToList();
+                var items = itemsBySupplier[supId].ToList();
                 var rev = items.Sum(x => x.TotalAmount);
                 var cost = canSeeCost ? items.Sum(x => decimal.Round(x.UnitCost * x.Quantity, 2, MidpointRounding.AwayFromZero)) : 0m;
                 var profit = canSeeCost ? rev - cost : 0m;
@@ -330,44 +331,52 @@ public sealed class AnalyticsService(IServiceScopeFactory scopes, IConfiguration
             .ToListAsync(ct);
 
         // Active products with stock
-        var stockQuery = db.InventoryBalances.AsNoTracking()
-            .Include(b => b.Product)
-            .ThenInclude(p => p!.Category)
-            .Include(b => b.Product)
-            .ThenInclude(p => p!.Supplier)
+        var balances = await db.InventoryBalances.AsNoTracking()
             .Where(b => b.Product != null && !b.Product.IsDeleted
                 && b.QuantityOnHand > 0
                 && (locationId == null || b.StockLocationId == locationId.Value)
                 && (categoryId == null || b.Product.CategoryId == categoryId.Value)
-                && (supplierId == null || b.Product.SupplierId == supplierId.Value));
-
-        var balances = await stockQuery.ToListAsync(ct);
+                && (supplierId == null || b.Product.SupplierId == supplierId.Value))
+            .Select(b => new
+            {
+                b.ProductId,
+                b.QuantityOnHand,
+                Name = b.Product!.Name,
+                Barcode = b.Product.Barcode,
+                CategoryName = b.Product.Category != null ? b.Product.Category.Name : "Uncategorized",
+                SupplierName = b.Product.Supplier != null ? b.Product.Supplier.Name : "Default",
+                CostPrice = b.Product.CostPrice,
+                SellingPrice = b.Product.SellingPrice,
+                CreatedAt = b.Product.CreatedAt
+            })
+            .ToListAsync(ct);
 
         var productIds = balances.Select(b => b.ProductId).Distinct().ToList();
 
         // Get last sale date and recent sales for these products
-        var salesHistory = await db.SaleItems.AsNoTracking()
-            .Where(i => productIds.Contains(i.ProductId)
-                && !i.Sale!.IsDeleted && i.Sale.Status == SaleStatus.Completed)
-            .GroupBy(i => i.ProductId)
-            .Select(g => new
-            {
-                ProductId = g.Key,
-                LastSoldAt = g.Max(i => (DateTimeOffset?)i.Sale!.SoldAt),
-                RecentQuantity = g.Where(i => i.Sale!.SoldAt >= cutoff).Sum(i => (decimal?)i.Quantity) ?? 0m
-            })
-            .ToDictionaryAsync(x => x.ProductId, ct);
+        var salesHistory = productIds.Count == 0
+            ? []
+            : await db.SaleItems.AsNoTracking()
+                .Where(i => productIds.Contains(i.ProductId)
+                    && !i.Sale!.IsDeleted && i.Sale.Status == SaleStatus.Completed)
+                .GroupBy(i => i.ProductId)
+                .Select(g => new
+                {
+                    ProductId = g.Key,
+                    LastSoldAt = g.Max(i => (DateTimeOffset?)i.Sale!.SoldAt),
+                    RecentQuantity = g.Where(i => i.Sale!.SoldAt >= cutoff).Sum(i => (decimal?)i.Quantity) ?? 0m
+                })
+                .ToDictionaryAsync(x => x.ProductId, ct);
 
         // Group by product
         var items = balances
             .GroupBy(b => b.ProductId)
             .Select(g =>
             {
-                var first = g.First();
-                var p = first.Product!;
+                var p = g.First();
                 var totalQty = g.Sum(x => x.QuantityOnHand);
                 var tiedUp = totalQty * p.CostPrice;
-                var history = salesHistory.GetValueOrDefault(p.Id);
+                var history = salesHistory.GetValueOrDefault(p.ProductId);
 
                 int daysSinceSale;
                 DateOnly? lastSoldDate = null;
@@ -406,11 +415,11 @@ public sealed class AnalyticsService(IServiceScopeFactory scopes, IConfiguration
                 }
 
                 return new InventoryVelocityRow(
-                    p.Id,
+                    p.ProductId,
                     p.Name,
                     p.Barcode,
-                    p.Category?.Name ?? "Uncategorized",
-                    p.Supplier?.Name ?? "Default",
+                    p.CategoryName,
+                    p.SupplierName,
                     totalQty,
                     p.CostPrice,
                     p.SellingPrice,
@@ -651,20 +660,23 @@ public sealed class AnalyticsService(IServiceScopeFactory scopes, IConfiguration
             })
             .ToListAsync(ct);
 
-        var saleIds = sales.Select(s => s.Id).ToList();
+        Dictionary<int, decimal> costBySale = [];
+        if (canSeeCost && sales.Count > 0)
+        {
+            var saleIds = sales.Select(s => s.Id).ToList();
+            var itemCosts = await db.SaleItems.AsNoTracking()
+                .Where(i => saleIds.Contains(i.SaleId))
+                .Select(i => new
+                {
+                    i.SaleId,
+                    Cost = decimal.Round(i.UnitCost * i.Quantity, 2, MidpointRounding.AwayFromZero)
+                })
+                .ToListAsync(ct);
 
-        var itemCosts = await db.SaleItems.AsNoTracking()
-            .Where(i => saleIds.Contains(i.SaleId))
-            .Select(i => new
-            {
-                i.SaleId,
-                Cost = decimal.Round(i.UnitCost * i.Quantity, 2, MidpointRounding.AwayFromZero)
-            })
-            .ToListAsync(ct);
-
-        var costBySale = itemCosts
-            .GroupBy(i => i.SaleId)
-            .ToDictionary(g => g.Key, g => g.Sum(x => x.Cost));
+            costBySale = itemCosts
+                .GroupBy(i => i.SaleId)
+                .ToDictionary(g => g.Key, g => g.Sum(x => x.Cost));
+        }
 
         var pointsByDate = sales
             .GroupBy(s => DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(s.SoldAt, zone).DateTime))

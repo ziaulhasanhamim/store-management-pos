@@ -1,3 +1,4 @@
+using System.Buffers;
 using Microsoft.ML;
 using Microsoft.ML.Data;
 using POSApp.Client.DTOs;
@@ -86,12 +87,12 @@ public static class MonthlyForecastMLService
 {
     private const int MinimumTrainingDays = 14;
 
-    private static readonly string[] RecurringBillKeywords =
+    private static readonly SearchValues<string> RecurringBillKeywords = SearchValues.Create(
     [
         "rent", "electric", "electricity", "power", "internet", "wifi",
         "water", "gas", "utility", "utilities", "bill", "security",
         "software", "subscription", "lease", "service charge", "maintenance"
-    ];
+    ], StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Scores how much importance a prior month carries when predicting the target month:
@@ -777,7 +778,8 @@ public static class MonthlyForecastMLService
         float[] LogTargets,
         float[] Weights,
         decimal ClampMax,
-        DateOnly FirstDate);
+        DateOnly FirstDate,
+        Dictionary<(int Year, int Month), (decimal Sum, int Count)> CausalMonthlyTotals);
 
     private static (Dictionary<DateOnly, decimal>? Predictions, ForecastValidation? Validation, string? Method) SelectAndRefitBestForecast(
         List<DateOnly> training,
@@ -797,11 +799,6 @@ public static class MonthlyForecastMLService
         DateOnly backtestCutoff,
         DateOnly trainingThrough)
     {
-        var fullOffWeekdays = fullEffectiveClosedDates
-            .Where(d => !explicitClosedDates.Contains(d))
-            .Select(d => d.DayOfWeek)
-            .ToHashSet();
-
         var backtestClosed = new HashSet<DateOnly>(explicitClosedDates);
         foreach (var d in heldOut)
         {
@@ -824,6 +821,7 @@ public static class MonthlyForecastMLService
             List<DateOnly> predDates,
             HashSet<DateOnly> closedSet,
             DateOnly cutoff,
+            RichTrainingSet? preparedRich,
             out bool ok)
         {
             switch (kind)
@@ -835,7 +833,8 @@ public static class MonthlyForecastMLService
                 case ForecastCandidateKind.RidgeTimeSeries:
                 case ForecastCandidateKind.GradientBoostedTrees:
                 case ForecastCandidateKind.DeepResidualNeuralNet:
-                    var richRes = PredictRemainingWithRichModel(kind, trainDates, predDates, historyByDate, closedSet, monthStart, cutoff);
+                    var richRes = PredictRemainingWithPreparedRichModel(
+                        kind, preparedRich, predDates, closedSet, cutoff);
                     ok = richRes.Succeeded;
                     return richRes.Predictions;
                 default:
@@ -852,10 +851,13 @@ public static class MonthlyForecastMLService
             ForecastCandidateKind.MlNetSdca
         ];
 
+        // Hoist feature extraction ONCE per fold so Ridge, GBDT, and DeepMLP share the same feature matrix
+        var preparedFold1 = PrepareRichTrainingSet(training, historyByDate, backtestClosed, monthStart, backtestCutoff);
+
         var evaluated = new List<(ForecastCandidateKind Kind, string Label, Dictionary<DateOnly, decimal> Pred, ForecastValidation Score, decimal StabilityError)>();
         foreach (var kind in mlKinds)
         {
-            var pred = PredictCandidate(kind, training, validationOpen, backtestClosed, backtestCutoff, out var ok);
+            var pred = PredictCandidate(kind, training, validationOpen, backtestClosed, backtestCutoff, preparedFold1, out var ok);
             if (!ok || pred.Count == 0) continue;
             var score = Score(heldOut, pred, historyByDate);
             evaluated.Add((kind, CandidateDisplayName(kind), pred, score, score.WeeklyMeanAbsoluteError));
@@ -885,11 +887,12 @@ public static class MonthlyForecastMLService
                     {
                         if (off2.Contains(d.DayOfWeek)) closed2.Add(d);
                     }
+                    var preparedFold2 = PrepareRichTrainingSet(train2, historyByDate, closed2, monthStart, cutoff2);
                     for (var idx = 0; idx < evaluated.Count; idx++)
                     {
                         var item = evaluated[idx];
                         if (item.Score.WeeklyMeanAbsoluteError > baselineScore.WeeklyMeanAbsoluteError * 1.25m) continue;
-                        var p2 = PredictCandidate(item.Kind, train2, open2, closed2, cutoff2, out var ok2);
+                        var p2 = PredictCandidate(item.Kind, train2, open2, closed2, cutoff2, preparedFold2, out var ok2);
                         if (ok2 && p2.Count > 0)
                         {
                             var s2 = Score(earlierHeldOut, p2, historyByDate);
@@ -996,6 +999,7 @@ public static class MonthlyForecastMLService
         foreach (var d in remainingOpenDates) refitted[d] = 0m;
 
         Dictionary<DateOnly, decimal>? fullBaseline = null;
+        RichTrainingSet? preparedFull = null;
         decimal weightUsed = 0m;
         foreach (var (kind, weight) in winnerWeights)
         {
@@ -1011,7 +1015,12 @@ public static class MonthlyForecastMLService
                 continue;
             }
 
-            var fullPred = PredictCandidate(kind, fullTrainingDates, remainingOpenDates, fullEffectiveClosedDates, trainingThrough, out var refitOk);
+            if (kind is ForecastCandidateKind.RidgeTimeSeries or ForecastCandidateKind.GradientBoostedTrees or ForecastCandidateKind.DeepResidualNeuralNet)
+            {
+                preparedFull ??= PrepareRichTrainingSet(fullTrainingDates, historyByDate, fullEffectiveClosedDates, monthStart, trainingThrough);
+            }
+
+            var fullPred = PredictCandidate(kind, fullTrainingDates, remainingOpenDates, fullEffectiveClosedDates, trainingThrough, preparedFull, out var refitOk);
             if (!refitOk || fullPred.Count == 0)
             {
                 return (null, null, null);
@@ -1055,19 +1064,16 @@ public static class MonthlyForecastMLService
         return "ML + Deep Learning Ensemble";
     }
 
-    private static (Dictionary<DateOnly, decimal> Predictions, bool Succeeded) PredictRemainingWithRichModel(
+    private static (Dictionary<DateOnly, decimal> Predictions, bool Succeeded) PredictRemainingWithPreparedRichModel(
         ForecastCandidateKind kind,
-        List<DateOnly> trainingDates,
+        RichTrainingSet? preparedTraining,
         List<DateOnly> remainingOpenDates,
-        Dictionary<DateOnly, HistoricalDayMetric> historyByDate,
         IReadOnlySet<DateOnly> closedDates,
-        DateOnly targetMonthStart,
         DateOnly cutoffDate)
     {
         try
         {
-            var training = PrepareRichTrainingSet(trainingDates, historyByDate, closedDates, targetMonthStart, cutoffDate);
-            if (training.OrderedDates.Count < MinimumTrainingDays || remainingOpenDates.Count == 0)
+            if (preparedTraining is not { } training || training.OrderedDates.Count < MinimumTrainingDays || remainingOpenDates.Count == 0)
             {
                 return ([], false);
             }
@@ -1083,7 +1089,7 @@ public static class MonthlyForecastMLService
                 _ => throw new ArgumentOutOfRangeException(nameof(kind))
             };
 
-            var predictions = RolloutRichModel(predictLog, training, remainingOpenDates, historyByDate, closedDates, cutoffDate);
+            var predictions = RolloutRichModel(predictLog, training, remainingOpenDates, closedDates, cutoffDate);
             return (predictions, true);
         }
         catch
@@ -1104,6 +1110,16 @@ public static class MonthlyForecastMLService
         var salesHistory = ordered
             .Select(d => historyByDate.TryGetValue(d, out var m) ? Math.Max(0m, m.Sales) : 0m)
             .ToList();
+
+        // Pre-index history <= cutoffDate by (Year, Month) once so YoY lookups are O(1) instead of O(N^2)
+        var monthlyTotals = new Dictionary<(int Year, int Month), (decimal Sum, int Count)>();
+        foreach (var kv in historyByDate)
+        {
+            if (kv.Key > cutoffDate || kv.Value.Sales <= 0m) continue;
+            var ym = (kv.Key.Year, kv.Key.Month);
+            var existing = monthlyTotals.GetValueOrDefault(ym);
+            monthlyTotals[ym] = (existing.Sum + kv.Value.Sales, existing.Count + 1);
+        }
 
         var features = new float[n][];
         var targets = new float[n];
@@ -1131,7 +1147,7 @@ public static class MonthlyForecastMLService
                 ewma21,
                 dowQueues[(int)date.DayOfWeek],
                 lastSalesWindow14,
-                historyByDate,
+                monthlyTotals,
                 closedDates,
                 cutoffDate);
 
@@ -1163,14 +1179,13 @@ public static class MonthlyForecastMLService
         var mean = salesHistory.Count > 0 ? salesHistory.Average() : 0m;
         var clampMax = Math.Max(p95 * 2.2m, mean * 3m);
 
-        return new RichTrainingSet(ordered, salesHistory, features, targets, weights, clampMax, firstDate);
+        return new RichTrainingSet(ordered, salesHistory, features, targets, weights, clampMax, firstDate, monthlyTotals);
     }
 
     private static Dictionary<DateOnly, decimal> RolloutRichModel(
         Func<float[], float> predictLog,
         RichTrainingSet training,
         List<DateOnly> remainingOpenDates,
-        Dictionary<DateOnly, HistoricalDayMetric> historyByDate,
         IReadOnlySet<DateOnly> closedDates,
         DateOnly cutoffDate)
     {
@@ -1217,7 +1232,7 @@ public static class MonthlyForecastMLService
                 ewma21,
                 dowQueues[(int)futureDate.DayOfWeek],
                 lastSalesWindow14,
-                historyByDate,
+                training.CausalMonthlyTotals,
                 closedDates,
                 cutoffDate);
 
@@ -1252,7 +1267,7 @@ public static class MonthlyForecastMLService
         double ewma21,
         Queue<decimal> sameDowRecent,
         Queue<decimal> window14,
-        Dictionary<DateOnly, HistoricalDayMetric> historyByDate,
+        Dictionary<(int Year, int Month), (decimal Sum, int Count)> causalMonthlyTotals,
         IReadOnlySet<DateOnly> closedDates,
         DateOnly cutoffDate)
     {
@@ -1292,39 +1307,29 @@ public static class MonthlyForecastMLService
             }
         }
 
-        // Strict causal YoY ratio: only reads history strictly on/before cutoffDate
+        // Strict causal YoY ratio: O(1) lookup from pre-indexed monthly totals strictly <= cutoffDate
         var yoyRatio = 0f;
         var lyStart = new DateOnly(date.Year - 1, date.Month, 1);
         var lyEnd = lyStart.AddMonths(1);
         if (lyEnd.AddDays(-1) <= cutoffDate)
         {
-            decimal lySum = 0m;
-            int lyCount = 0;
-            decimal adjSum = 0m;
-            int adjCount = 0;
-            var adjFloor = lyStart.AddMonths(-1);
-            var adjCeil = lyEnd.AddMonths(1);
-            foreach (var kv in historyByDate)
+            var lyStats = causalMonthlyTotals.GetValueOrDefault((lyStart.Year, lyStart.Month));
+            if (lyStats.Count >= 10)
             {
-                if (kv.Key > cutoffDate || kv.Key < adjFloor || kv.Key >= adjCeil || kv.Value.Sales <= 0m) continue;
-                if (kv.Key >= lyStart && kv.Key < lyEnd)
+                var prevMonth = lyStart.AddMonths(-1);
+                var nextMonth = lyEnd;
+                var prevStats = causalMonthlyTotals.GetValueOrDefault((prevMonth.Year, prevMonth.Month));
+                var nextStats = causalMonthlyTotals.GetValueOrDefault((nextMonth.Year, nextMonth.Month));
+                var adjSum = prevStats.Sum + nextStats.Sum;
+                var adjCount = prevStats.Count + nextStats.Count;
+                if (adjCount >= 10)
                 {
-                    lySum += kv.Value.Sales;
-                    lyCount++;
-                }
-                else
-                {
-                    adjSum += kv.Value.Sales;
-                    adjCount++;
-                }
-            }
-            if (lyCount >= 10 && adjCount >= 10)
-            {
-                var lyAvg = lySum / lyCount;
-                var adjAvg = adjSum / adjCount;
-                if (adjAvg > 0m)
-                {
-                    yoyRatio = (float)(Math.Clamp(lyAvg / adjAvg, 0.5m, 1.6m) - 1m);
+                    var lyAvg = lyStats.Sum / lyStats.Count;
+                    var adjAvg = adjSum / adjCount;
+                    if (adjAvg > 0m)
+                    {
+                        yoyRatio = (float)(Math.Clamp(lyAvg / adjAvg, 0.5m, 1.6m) - 1m);
+                    }
                 }
             }
         }
@@ -1417,7 +1422,7 @@ public static class MonthlyForecastMLService
                     maximumNumberOfIterations: 120));
 
             var model = pipeline.Fit(dataView);
-            var predEngine = mlContext.Model.CreatePredictionEngine<DailySalesRegressionInput, DailySalesRegressionPrediction>(model);
+            using var predEngine = mlContext.Model.CreatePredictionEngine<DailySalesRegressionInput, DailySalesRegressionPrediction>(model);
 
             var sortedSales = salesHistory.OrderBy(s => s).ToList();
             var p95 = sortedSales.Count > 0 ? sortedSales[(int)Math.Min(sortedSales.Count - 1, Math.Floor((sortedSales.Count - 1) * 0.95))] : 0m;
@@ -1616,8 +1621,7 @@ public static class MonthlyForecastMLService
             return true;
         }
 
-        var lowerName = (cat.CategoryName ?? "").Trim().ToLowerInvariant();
-        if (RecurringBillKeywords.Any(lowerName.Contains))
+        if (!string.IsNullOrWhiteSpace(cat.CategoryName) && cat.CategoryName.AsSpan().ContainsAny(RecurringBillKeywords))
         {
             return true;
         }

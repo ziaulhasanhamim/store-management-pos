@@ -1,5 +1,6 @@
 @page "/reports/expenses"
 @attribute [Authorize(Policy = AppPolicies.ViewFinancialReports)]
+@attribute [StreamRendering]
 @using System.Security.Claims
 @using POSApp.Client.DTOs
 @using POSApp.Client.Enums

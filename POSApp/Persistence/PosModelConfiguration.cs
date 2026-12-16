@@ -147,6 +147,9 @@ internal static class PosModelConfiguration
         builder.Entity<InventoryMovement>(entity =>
         {
             entity.HasIndex(x => new { x.StockLocationId, x.ProductId, x.OccurredAt });
+            entity.HasIndex(x => new { x.ProductId, x.OccurredAt });
+            entity.HasIndex(x => new { x.StockLocationId, x.OccurredAt });
+            entity.HasIndex(x => x.OccurredAt);
             entity.Property(x => x.Quantity).HasPrecision(18, 3);
         });
         builder.Entity<Sale>(entity =>
@@ -157,6 +160,7 @@ internal static class PosModelConfiguration
             entity.Property(x => x.DeliveryReturnNotes).HasMaxLength(500);
             entity.HasIndex(x => x.ReceiptNumber).IsUnique();
             entity.HasIndex(x => x.SoldAt);
+            entity.HasIndex(x => new { x.Status, x.SoldAt }).HasFilter("\"IsDeleted\" = false");
             entity.HasIndex(x => new { x.StockLocationId, x.SoldAt });
             entity.HasIndex(x => x.OriginalSaleId);
             entity.HasOne(x => x.OriginalSale).WithMany().HasForeignKey(x => x.OriginalSaleId).OnDelete(DeleteBehavior.Restrict);
@@ -167,6 +171,7 @@ internal static class PosModelConfiguration
             entity.Property(x => x.SupplierInvoiceNumber).HasMaxLength(64);
             entity.HasIndex(x => x.PurchaseNumber).IsUnique();
             entity.HasIndex(x => new { x.SupplierId, x.SupplierInvoiceNumber });
+            entity.HasIndex(x => new { x.SupplierId, x.Status, x.ReceivedAt });
             entity.HasIndex(x => new { x.StockLocationId, x.OrderedAt });
             entity.HasIndex(x => x.ReceivedAt);
             entity.HasIndex(x => new { x.StockLocationId, x.ReceivedAt });
@@ -183,6 +188,7 @@ internal static class PosModelConfiguration
 
         builder.Entity<Payment>(entity =>
         {
+            entity.HasIndex(x => x.PaidAt);
             entity.HasIndex(x => new { x.SaleId, x.PaidAt });
             entity.HasIndex(x => new { x.CustomerBalanceId, x.PaidAt });
             entity.Property(x => x.Reference).HasMaxLength(128);
@@ -192,6 +198,7 @@ internal static class PosModelConfiguration
         });
         builder.Entity<SupplierPayment>(entity =>
         {
+            entity.HasIndex(x => x.PaidAt);
             entity.HasIndex(x => new { x.PurchaseId, x.PaidAt });
             entity.HasIndex(x => new { x.SupplierBalanceId, x.PaidAt });
             entity.Property(x => x.Reference).HasMaxLength(128);
@@ -207,6 +214,7 @@ internal static class PosModelConfiguration
             entity.HasIndex(x => x.RequestId).IsUnique();
             entity.HasIndex(x => x.SaleId).IsUnique();
             entity.HasIndex(x => x.PaymentId).IsUnique();
+            entity.HasIndex(x => new { x.CustomerBalanceId, x.OccurredAt });
             entity.Property(x => x.Notes).HasMaxLength(2000);
         });
         builder.Entity<SupplierBalanceEntry>(entity =>
@@ -214,6 +222,7 @@ internal static class PosModelConfiguration
             entity.HasIndex(x => x.RequestId).IsUnique();
             entity.HasIndex(x => x.PurchaseId).IsUnique();
             entity.HasIndex(x => x.SupplierPaymentId).IsUnique();
+            entity.HasIndex(x => new { x.SupplierBalanceId, x.OccurredAt });
             entity.Property(x => x.Notes).HasMaxLength(2000);
         });
 

@@ -2,6 +2,7 @@ using System.ComponentModel.DataAnnotations;
 using System.Data;
 using System.Security.Claims;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Hybrid;
 using POSApp.Client.DTOs;
 using POSApp.Client.Enums;
 using POSApp.Persistence;
@@ -9,7 +10,7 @@ using POSApp.Persistence.Entities;
 
 namespace POSApp.Services;
 
-public sealed class CashDrawerService(IServiceScopeFactory scopes, IConfiguration? configuration = null)
+public sealed class CashDrawerService(IServiceScopeFactory scopes, IConfiguration? configuration = null, HybridCache? cache = null)
 {
     public async Task<CashDrawerPage> ReadAsync(ClaimsPrincipal actor, int? sessionId = null, CancellationToken ct = default,
         int movementPage = 1, int sessionPage = 1, int pageSize = 30, int countsPage = 1, DateOnly? countsFrom = null, DateOnly? countsTo = null)
@@ -137,33 +138,48 @@ public sealed class CashDrawerService(IServiceScopeFactory scopes, IConfiguratio
             .Take(countsPageSize)
             .ToListAsync(ct);
 
-        var countHistoryList = new List<CashCountRow>();
-        foreach (var c in countHistoryEntities)
+        var countHistoryList = new List<CashCountRow>(countHistoryEntities.Count);
+        if (countHistoryEntities.Count > 0)
         {
-            var drw = c.CashDrawer ?? (selectedDrawer?.Id == c.CashDrawerId ? selectedDrawer : drawers.FirstOrDefault(d => d.Id == c.CashDrawerId));
-            var liveExp = drw is not null ? await CalculateLiveBalanceAsync(db, drw, c.CountedAt, ct, configuration, excludeCountId: c.Id) : c.ExpectedCash;
-            var liveVar = c.CountedCash - liveExp;
-
-            countHistoryList.Add(new CashCountRow(
-                c.Id,
-                c.StockLocationId,
-                c.StockLocation?.Name ?? "Drawer",
-                c.CountedByUser?.UserName ?? "Staff",
-                c.CountedAt,
-                c.CountedCash,
-                c.ExpectedCash,
-                c.Difference,
-                c.Status,
-                c.Notes,
-                c.CompletedAt,
-                c.VarianceAcceptedAt,
-                c.IsVoided)
+            var resolvedDrawers = new Dictionary<int, CashDrawer>(countHistoryEntities.Count);
+            foreach (var c in countHistoryEntities)
             {
-                RecordedAt = c.RecordedAt,
-                AcceptedVariance = c.AcceptedVariance,
-                LiveExpectedCash = liveExp,
-                LiveVariance = liveVar
-            });
+                var drw = c.CashDrawer ?? (selectedDrawer?.Id == c.CashDrawerId ? selectedDrawer : drawers.FirstOrDefault(d => d.Id == c.CashDrawerId));
+                if (drw is not null)
+                {
+                    resolvedDrawers[c.Id] = drw;
+                }
+            }
+
+            var liveByCountId = await CalculateLiveBalancesForCountsAsync(
+                db, countHistoryEntities, resolvedDrawers, ct, configuration);
+
+            foreach (var c in countHistoryEntities)
+            {
+                var liveExp = liveByCountId.TryGetValue(c.Id, out var computed) ? computed : c.ExpectedCash;
+                var liveVar = c.CountedCash - liveExp;
+
+                countHistoryList.Add(new CashCountRow(
+                    c.Id,
+                    c.StockLocationId,
+                    c.StockLocation?.Name ?? "Drawer",
+                    c.CountedByUser?.UserName ?? "Staff",
+                    c.CountedAt,
+                    c.CountedCash,
+                    c.ExpectedCash,
+                    c.Difference,
+                    c.Status,
+                    c.Notes,
+                    c.CompletedAt,
+                    c.VarianceAcceptedAt,
+                    c.IsVoided)
+                {
+                    RecordedAt = c.RecordedAt,
+                    AcceptedVariance = c.AcceptedVariance,
+                    LiveExpectedCash = liveExp,
+                    LiveVariance = liveVar
+                });
+            }
         }
         var countHistory = countHistoryList.ToArray();
         var countsPagination = new PageInfo(countsEffectivePage, countsPageSize, countsTotal);
@@ -732,6 +748,355 @@ public sealed class CashDrawerService(IServiceScopeFactory scopes, IConfiguratio
         return baseBalance + delta;
     }
 
+    private sealed record CountAnchorInfo(int Id, int CashDrawerId, DateTimeOffset CountedAt, decimal CountedCash);
+
+    private static CountAnchorInfo? FindAnchor(
+        IReadOnlyList<CountAnchorInfo> sortedDesc,
+        DateTimeOffset effectiveAsOf,
+        int? excludeCountId)
+    {
+        for (var i = 0; i < sortedDesc.Count; i++)
+        {
+            var c = sortedDesc[i];
+            if (c.CountedAt > effectiveAsOf)
+            {
+                continue;
+            }
+            if (excludeCountId.HasValue && (c.Id == excludeCountId.Value || (c.CountedAt == effectiveAsOf && c.Id > excludeCountId.Value)))
+            {
+                continue;
+            }
+            return c;
+        }
+        return null;
+    }
+
+    private static decimal SumMovementsInRange(
+        (DateTimeOffset[] Times, decimal[] PrefixSums) series,
+        DateTimeOffset? afterExclusive,
+        DateTimeOffset upToInclusive)
+    {
+        var times = series.Times;
+        if (times.Length == 0)
+        {
+            return 0m;
+        }
+
+        int lo = 0, hi = times.Length;
+        while (lo < hi)
+        {
+            var mid = lo + ((hi - lo) >> 1);
+            if (times[mid] <= upToInclusive) lo = mid + 1;
+            else hi = mid;
+        }
+        var upperIdx = lo;
+        if (upperIdx == 0)
+        {
+            return 0m;
+        }
+
+        if (afterExclusive is null)
+        {
+            return series.PrefixSums[upperIdx];
+        }
+
+        lo = 0;
+        hi = upperIdx;
+        var cut = afterExclusive.Value;
+        while (lo < hi)
+        {
+            var mid = lo + ((hi - lo) >> 1);
+            if (times[mid] <= cut) lo = mid + 1;
+            else hi = mid;
+        }
+        return series.PrefixSums[upperIdx] - series.PrefixSums[lo];
+    }
+
+    private static async Task<Dictionary<int, (DateTimeOffset[] Times, decimal[] PrefixSums)>> BuildDrawerMovementSeriesAsync(
+        AppDbContext db,
+        IReadOnlyList<int> drawerIds,
+        DateTimeOffset? afterMinExclusive,
+        DateTimeOffset upToInclusive,
+        CancellationToken ct)
+    {
+        var query = db.CashMovements.AsNoTracking()
+            .Where(m => (drawerIds.Contains(m.CashDrawerId) || (m.CashSession != null && drawerIds.Contains(m.CashSession.CashDrawerId)))
+                && m.OccurredAt <= upToInclusive
+                && m.Kind != CashMovementKind.Variance);
+
+        if (afterMinExclusive.HasValue)
+        {
+            var minAt = afterMinExclusive.Value;
+            query = query.Where(m => m.OccurredAt > minAt);
+        }
+
+        var raw = await query
+            .OrderBy(m => m.OccurredAt)
+            .ThenBy(m => m.Id)
+            .Select(m => new
+            {
+                m.CashDrawerId,
+                SessionDrawerId = m.CashSession != null ? (int?)m.CashSession.CashDrawerId : null,
+                m.OccurredAt,
+                m.Amount
+            })
+            .ToArrayAsync(ct);
+
+        var buckets = new Dictionary<int, List<(DateTimeOffset At, decimal Amount)>>(drawerIds.Count);
+        foreach (var id in drawerIds)
+        {
+            buckets[id] = [];
+        }
+
+        foreach (var row in raw)
+        {
+            if (buckets.TryGetValue(row.CashDrawerId, out var list1))
+            {
+                list1.Add((row.OccurredAt, row.Amount));
+            }
+            if (row.SessionDrawerId is int sid && sid != row.CashDrawerId && buckets.TryGetValue(sid, out var list2))
+            {
+                list2.Add((row.OccurredAt, row.Amount));
+            }
+        }
+
+        var result = new Dictionary<int, (DateTimeOffset[] Times, decimal[] PrefixSums)>(drawerIds.Count);
+        foreach (var (drawerId, list) in buckets)
+        {
+            var times = new DateTimeOffset[list.Count];
+            var prefix = new decimal[list.Count + 1];
+            for (var i = 0; i < list.Count; i++)
+            {
+                times[i] = list[i].At;
+                prefix[i + 1] = prefix[i] + list[i].Amount;
+            }
+            result[drawerId] = (times, prefix);
+        }
+
+        return result;
+    }
+
+    private static async Task<Dictionary<int, decimal>> CalculateLiveBalancesForCountsAsync(
+        AppDbContext db,
+        IReadOnlyList<CashCount> counts,
+        IReadOnlyDictionary<int, CashDrawer> drawersByCountId,
+        CancellationToken ct,
+        IConfiguration? configuration)
+    {
+        var results = new Dictionary<int, decimal>(counts.Count);
+        var drawerIds = drawersByCountId.Values.Select(d => d.Id).Distinct().ToArray();
+        if (drawerIds.Length == 0)
+        {
+            return results;
+        }
+
+        var maxAsOf = counts.Where(c => drawersByCountId.ContainsKey(c.Id)).Max(c => c.CountedAt);
+        var allAnchors = await db.CashCounts.AsNoTracking()
+            .Where(c => drawerIds.Contains(c.CashDrawerId)
+                && (c.Status == CashCountStatus.Completed || c.Status == CashCountStatus.VarianceAccepted || c.Status == CashCountStatus.Accepted)
+                && !c.IsDeleted
+                && c.CountedAt <= maxAsOf)
+            .OrderByDescending(c => c.CountedAt)
+            .ThenByDescending(c => c.Id)
+            .Select(c => new CountAnchorInfo(c.Id, c.CashDrawerId, c.CountedAt, c.CountedCash))
+            .ToArrayAsync(ct);
+
+        var anchorsByDrawer = allAnchors
+            .GroupBy(a => a.CashDrawerId)
+            .ToDictionary(g => g.Key, g => (IReadOnlyList<CountAnchorInfo>)g.ToArray());
+
+        var resolvedAnchors = new Dictionary<int, CountAnchorInfo?>(counts.Count);
+        var legacyOpeningCache = new Dictionary<int, decimal>();
+        DateTimeOffset? minAnchorAt = null;
+        var allHaveAnchors = true;
+
+        foreach (var count in counts)
+        {
+            if (!drawersByCountId.TryGetValue(count.Id, out var drawer))
+            {
+                continue;
+            }
+
+            CountAnchorInfo? anchor = anchorsByDrawer.TryGetValue(drawer.Id, out var list)
+                ? FindAnchor(list, count.CountedAt, count.Id)
+                : null;
+            resolvedAnchors[count.Id] = anchor;
+
+            if (anchor is not null)
+            {
+                if (minAnchorAt is null || anchor.CountedAt < minAnchorAt.Value)
+                {
+                    minAnchorAt = anchor.CountedAt;
+                }
+            }
+            else
+            {
+                allHaveAnchors = false;
+                if (!legacyOpeningCache.ContainsKey(drawer.Id))
+                {
+                    var openingCash = drawer.OpeningBalance;
+                    if (openingCash == 0m && drawer.CurrentCash != 0m)
+                    {
+                        var movesSum = await db.CashMovements.AsNoTracking()
+                            .Where(m => m.CashDrawerId == drawer.Id || (m.CashSession != null && m.CashSession.CashDrawerId == drawer.Id))
+                            .SumAsync(m => (decimal?)m.Amount, ct) ?? 0m;
+                        var countsSum = await db.CashSessions.AsNoTracking()
+                            .Where(s => s.CashDrawerId == drawer.Id && s.ClosedAt != null && s.Difference != null && s.Difference != 0
+                                && !db.CashMovements.Any(m => (m.CashDrawerId == drawer.Id || (m.CashSession != null && m.CashSession.CashDrawerId == drawer.Id)) && m.Kind == CashMovementKind.Variance && m.OccurredAt == s.ClosedAt))
+                            .SumAsync(s => s.Difference, ct) ?? 0m;
+                        openingCash = drawer.CurrentCash - movesSum - countsSum;
+                    }
+                    legacyOpeningCache[drawer.Id] = openingCash;
+                }
+            }
+        }
+
+        var seriesByDrawer = await BuildDrawerMovementSeriesAsync(
+            db, drawerIds, allHaveAnchors ? minAnchorAt : null, maxAsOf, ct);
+
+        foreach (var count in counts)
+        {
+            if (!drawersByCountId.TryGetValue(count.Id, out var drawer))
+            {
+                continue;
+            }
+
+            var anchor = resolvedAnchors[count.Id];
+            decimal baseBalance = 0m;
+            if (anchor is not null)
+            {
+                baseBalance = anchor.CountedCash;
+            }
+            else
+            {
+                var openingCash = legacyOpeningCache.GetValueOrDefault(drawer.Id);
+                var openingAt = drawer.OpeningDate != null
+                    ? AccountingCalendar.At(drawer.OpeningDate.Value, TimeOnly.MinValue, configuration)
+                    : (drawer.CreatedAt != default ? drawer.CreatedAt : DateTimeOffset.MinValue);
+                if (openingCash != 0m && openingAt <= count.CountedAt)
+                {
+                    baseBalance = openingCash;
+                }
+            }
+
+            var delta = SumMovementsInRange(seriesByDrawer[drawer.Id], anchor?.CountedAt, count.CountedAt);
+            results[count.Id] = baseBalance + delta;
+        }
+
+        return results;
+    }
+
+    internal static async Task<decimal> CalculateTotalLiveBalanceAsync(
+        AppDbContext db,
+        IReadOnlyList<CashDrawer> drawers,
+        DateTimeOffset? asOf = null,
+        CancellationToken ct = default,
+        IConfiguration? configuration = null)
+    {
+        if (drawers.Count == 0)
+        {
+            return 0m;
+        }
+
+        if (drawers.Count == 1)
+        {
+            return await CalculateLiveBalanceAsync(db, drawers[0], asOf, ct, configuration);
+        }
+
+        var effectiveAsOf = asOf ?? DateTimeOffset.UtcNow;
+        var drawerIds = drawers.Select(d => d.Id).ToArray();
+
+        var dbAnchors = await db.CashCounts.AsNoTracking()
+            .Where(c => drawerIds.Contains(c.CashDrawerId)
+                && (c.Status == CashCountStatus.Completed || c.Status == CashCountStatus.VarianceAccepted || c.Status == CashCountStatus.Accepted)
+                && !c.IsDeleted
+                && c.CountedAt <= effectiveAsOf)
+            .OrderByDescending(c => c.CountedAt)
+            .ThenByDescending(c => c.Id)
+            .Select(c => new CountAnchorInfo(c.Id, c.CashDrawerId, c.CountedAt, c.CountedCash))
+            .ToArrayAsync(ct);
+
+        var anchorsByDrawer = dbAnchors
+            .GroupBy(a => a.CashDrawerId)
+            .ToDictionary(g => g.Key, g => g.First());
+
+        var localAnchors = db.CashCounts.Local
+            .Where(c => drawerIds.Contains(c.CashDrawerId)
+                && (c.Status == CashCountStatus.Completed || c.Status == CashCountStatus.VarianceAccepted || c.Status == CashCountStatus.Accepted)
+                && !c.IsDeleted
+                && c.CountedAt <= effectiveAsOf)
+            .GroupBy(c => c.CashDrawerId)
+            .ToDictionary(
+                g => g.Key,
+                g => g.OrderByDescending(c => c.CountedAt).ThenByDescending(c => c.Id)
+                    .Select(c => new CountAnchorInfo(c.Id, c.CashDrawerId, c.CountedAt, c.CountedCash))
+                    .First());
+
+        var effectiveAnchors = new Dictionary<int, CountAnchorInfo?>(drawers.Count);
+        DateTimeOffset? minAnchorAt = null;
+        var allHaveAnchors = true;
+        var legacyFallbacks = new Dictionary<int, decimal>();
+
+        foreach (var drawer in drawers)
+        {
+            CountAnchorInfo? anchor = localAnchors.TryGetValue(drawer.Id, out var la)
+                ? la
+                : anchorsByDrawer.GetValueOrDefault(drawer.Id);
+            effectiveAnchors[drawer.Id] = anchor;
+            if (anchor is not null)
+            {
+                if (minAnchorAt is null || anchor.CountedAt < minAnchorAt.Value)
+                {
+                    minAnchorAt = anchor.CountedAt;
+                }
+            }
+            else
+            {
+                allHaveAnchors = false;
+                if (drawer.OpeningBalance == 0m && drawer.CurrentCash != 0m)
+                {
+                    legacyFallbacks[drawer.Id] = await CalculateLiveBalanceAsync(db, drawer, effectiveAsOf, ct, configuration);
+                }
+            }
+        }
+
+        var remainingIds = drawerIds.Where(id => !legacyFallbacks.ContainsKey(id)).ToArray();
+        var seriesByDrawer = remainingIds.Length > 0
+            ? await BuildDrawerMovementSeriesAsync(db, remainingIds, allHaveAnchors ? minAnchorAt : null, effectiveAsOf, ct)
+            : [];
+
+        decimal total = 0m;
+        foreach (var drawer in drawers)
+        {
+            if (legacyFallbacks.TryGetValue(drawer.Id, out var fallbackBalance))
+            {
+                total += fallbackBalance;
+                continue;
+            }
+
+            var anchor = effectiveAnchors[drawer.Id];
+            decimal baseBalance = 0m;
+            if (anchor is not null)
+            {
+                baseBalance = anchor.CountedCash;
+            }
+            else
+            {
+                var openingAt = drawer.OpeningDate != null
+                    ? AccountingCalendar.At(drawer.OpeningDate.Value, TimeOnly.MinValue, configuration)
+                    : (drawer.CreatedAt != default ? drawer.CreatedAt : DateTimeOffset.MinValue);
+                if (drawer.OpeningBalance != 0m && openingAt <= effectiveAsOf)
+                {
+                    baseBalance = drawer.OpeningBalance;
+                }
+            }
+
+            total += baseBalance + SumMovementsInRange(seriesByDrawer[drawer.Id], anchor?.CountedAt, effectiveAsOf);
+        }
+
+        return total;
+    }
+
     public async Task<decimal> GetExpectedAtAsync(ClaimsPrincipal actor, int locationId, DateTimeOffset asOf, CancellationToken ct = default)
     {
         await using var scope = scopes.CreateAsyncScope();
@@ -780,6 +1145,10 @@ public sealed class CashDrawerService(IServiceScopeFactory scopes, IConfiguratio
         var user = await db.Users.SingleAsync(user => user.Id == actorId, ct);
         user.CashLocationId = locationId;
         await db.SaveChangesAsync(ct);
+        if (cache is not null)
+        {
+            await cache.RemoveByTagAsync("user-locations", ct);
+        }
     }
 
     public async Task<string?> SelectedLocationNameAsync(ClaimsPrincipal actor, CancellationToken ct = default)
@@ -847,6 +1216,10 @@ public sealed class CashDrawerService(IServiceScopeFactory scopes, IConfiguratio
             (await db.Users.SingleAsync(user => user.Id == actorId, ct)).CashLocationId = locationId;
             await db.SaveChangesAsync(ct);
             await transaction.CommitAsync(ct);
+            if (cache is not null)
+            {
+                await cache.RemoveByTagAsync("user-locations", ct);
+            }
             return session.Id;
         }, ct);
     }

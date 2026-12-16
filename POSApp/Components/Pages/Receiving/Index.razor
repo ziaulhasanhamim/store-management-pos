@@ -4,6 +4,7 @@
 @inject InventoryService Inventory
 @inject StockTransferService Transfers
 @inject ClosingService Closings
+@inject StockIntelligenceService Intelligence
 @inject ILogger<Index> Logger
 
 <PageTitle>Purchases & transfers · @(Configuration["StoreName"] ?? "RetailPOS")</PageTitle>
@@ -41,6 +42,7 @@ else
     {
         <ReceivingEditor InitialOptions="Options!"
                          InitialCategories="Categories"
+                         InitialPrefill="Prefill"
                          Currency="@(Configuration["CurrencyCode"] ?? "BDT")"
                          @rendermode="InteractiveAuto" />
 
@@ -112,6 +114,17 @@ else
     [SupplyParameterFromQuery]
     public int PageSize { get; set; } = 30;
 
+    [SupplyParameterFromQuery]
+    public int? OrderSupplierId { get; set; }
+
+    [SupplyParameterFromQuery]
+    public int? OrderLocationId { get; set; }
+
+    [SupplyParameterFromQuery]
+    public int? OrderCoverage { get; set; }
+
+    private ReceivingEditorState? Prefill;
+
     private PageInfo? HistoryPagination;
     private IReadOnlyList<TransferRow> History = [];
     private ReceivingOptions? Options;
@@ -139,6 +152,14 @@ else
             Options = await Inventory.OptionsAsync(HttpContext.User, HttpContext.RequestAborted);
             Categories = (await Inventory.CategoriesAsync(HttpContext.User, HttpContext.RequestAborted)).ToArray();
             Receipts = await Inventory.ReceiptsAsync(HttpContext.User, HttpContext.RequestAborted);
+            Prefill = OrderSupplierId.HasValue
+                ? await Intelligence.BuildReceivingPrefillAsync(
+                    HttpContext.User,
+                    OrderSupplierId.Value,
+                    OrderLocationId,
+                    OrderCoverage ?? 0,
+                    HttpContext.RequestAborted)
+                : null;
         }
         catch (OperationCanceledException) when (HttpContext.RequestAborted.IsCancellationRequested)
         {

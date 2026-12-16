@@ -1,5 +1,6 @@
 @page "/reports/margin-matrix"
 @attribute [Authorize(Policy = AppPolicies.MakeSales)]
+@attribute [StreamRendering]
 @using System.ComponentModel.DataAnnotations
 @using System.Text.Json
 @using POSApp.Client.DTOs
@@ -8,7 +9,6 @@
 @inject AnalyticsService Analytics
 @inject IConfiguration Configuration
 @inject NavigationManager Navigation
-@inject IJSRuntime JS
 
 <PageTitle>Profit Margin Matrix · @(Configuration["StoreName"] ?? "JAS International")</PageTitle>
 
@@ -553,18 +553,6 @@ else
         catch (Exception ex)
         {
             Error = "Failed to load margin matrix: " + ex.Message;
-        }
-    }
-
-    protected override async Task OnAfterRenderAsync(bool firstRender)
-    {
-        try
-        {
-            await JS.InvokeVoidAsync("JASCharts.initDeclarativeCharts");
-        }
-        catch
-        {
-            // Ignore if JS interop is unavailable during SSR
         }
     }
 

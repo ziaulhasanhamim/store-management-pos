@@ -82,3 +82,77 @@ public sealed record StockIntelligenceReportData(
 {
     public IReadOnlyList<Lookup> Suppliers { get; init; } = [];
 }
+
+public enum SupplierOrderPriority
+{
+    MustOrder = 1,
+    Recommended = 2,
+    Watchlist = 3,
+    Healthy = 4,
+    AvoidDeadStock = 5
+}
+
+public sealed record SupplierOrderOption(
+    int SupplierId,
+    string SupplierName,
+    int ProductCount,
+    int ReceiptCount,
+    DateOnly? LastReceivedDate,
+    decimal CurrentPayable);
+
+public sealed record SupplierOrderItemRow(
+    int ProductId,
+    string ProductName,
+    string? Barcode,
+    string CategoryName,
+    string Unit,
+    bool AllowFractionUnit,
+    int SupplierReceiptCount,
+    decimal TotalUnitsPurchasedFromSupplier,
+    decimal UnitsReturnedToSupplier,
+    decimal SupplierReturnRatePercent,
+    DateOnly LastPurchasedDate,
+    int DaysSinceLastPurchase,
+    decimal MedianOrderQtyFromSupplier,
+    decimal LastUnitCostFromSupplier,
+    decimal AvgUnitCostFromSupplier,
+    decimal SupplierSharePercent,
+    string? CheaperAlternateSupplierName,
+    decimal? CheaperAlternateUnitCost,
+    decimal UnitsSoldLast30Days,
+    decimal UnitsSoldLast90Days,
+    decimal TotalUnitsSold,
+    decimal DailyVelocity,
+    decimal RealizedAvgPrice,
+    decimal RealizedMarginPercent,
+    decimal RealizedUnitProfit,
+    decimal Gmroi,
+    StockIntelligenceSegment Segment,
+    bool IsDeadStock,
+    decimal CurrentStock,
+    decimal UnitsOnOrder,
+    decimal DaysOfSupply,
+    decimal TargetStock,
+    decimal RecommendedOrderQty,
+    decimal EstimatedLineCost,
+    decimal ExpectedProfitReturn,
+    SupplierOrderPriority Priority,
+    string RecommendationReason);
+
+public sealed record SupplierOrderIntelligenceData(
+    int? SupplierId,
+    string? SupplierName,
+    decimal CurrentPayable,
+    int CoverageDays,
+    int InferredCadenceDays,
+    int TotalReceiptsWithSupplier,
+    DateOnly? LastOrderDate,
+    int TotalHistoricalSkus,
+    int RecommendedSkuCount,
+    int UrgentSkuCount,
+    decimal EstimatedOrderTotal,
+    decimal ExpectedProfitTotal,
+    bool CanSeeCost,
+    IReadOnlyList<SupplierOrderItemRow> Items,
+    IReadOnlyList<SupplierOrderOption> AvailableSuppliers,
+    IReadOnlyList<StockLocationOption> Locations);

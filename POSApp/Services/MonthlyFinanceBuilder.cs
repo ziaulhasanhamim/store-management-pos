@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Hybrid;
 using POSApp.Persistence;
 
 namespace POSApp.Services;
@@ -8,7 +9,7 @@ internal static class MonthlyFinanceBuilder
     public const int AssetCalculationVersion = 2;
 
     public static async Task<MonthlyFinanceDetails> BuildAsync(
-        AppDbContext db, IConfiguration configuration, ClosingTotals totals, CancellationToken ct, int? locationId = null, bool includeDelivery = true, bool includeForecast = true)
+        AppDbContext db, IConfiguration configuration, ClosingTotals totals, CancellationToken ct, int? locationId = null, bool includeDelivery = true, bool includeForecast = true, HybridCache? cache = null)
     {
         var zone = AccountingCalendar.Zone(configuration);
         DateTimeOffset Utc(DateOnly date) => new(TimeZoneInfo.ConvertTimeToUtc(
@@ -107,7 +108,7 @@ internal static class MonthlyFinanceBuilder
         var purchases = await db.Purchases.AsNoTracking()
             .Where(purchase => !purchase.IsDeleted && purchase.ReceivedAt >= from && purchase.ReceivedAt < through
                 && (locationId == null || purchase.StockLocationId == locationId.Value))
-            .Select(purchase => new { ReceivedAt = purchase.ReceivedAt!.Value, purchase.TotalAmount })
+            .Select(purchase => new { purchase.SupplierId, ReceivedAt = purchase.ReceivedAt!.Value, purchase.TotalAmount })
             .ToArrayAsync(ct);
 
         var dailyStockReceived = purchases.GroupBy(purchase => Date(purchase.ReceivedAt))
@@ -184,12 +185,9 @@ internal static class MonthlyFinanceBuilder
                 group.Sum(entry => entry.AdvanceCreated))).ToArray();
 
         // Purchases by supplier in this month
-        var purchasesBySupplier = await db.Purchases.AsNoTracking()
-            .Where(p => !p.IsDeleted && p.ReceivedAt >= from && p.ReceivedAt < through
-                && (locationId == null || p.StockLocationId == locationId.Value))
+        var purchasesBySupplier = purchases
             .GroupBy(p => p.SupplierId)
-            .Select(g => new { SupplierId = g.Key, StockTotal = g.Sum(p => p.TotalAmount) })
-            .ToDictionaryAsync(x => x.SupplierId, x => x.StockTotal, ct);
+            .ToDictionary(g => g.Key, g => g.Sum(p => p.TotalAmount));
 
         var paymentsBySupplier = supplierPayments.Where(row => row.SupplierId.HasValue)
             .GroupBy(row => row.SupplierId!.Value)
@@ -239,16 +237,18 @@ internal static class MonthlyFinanceBuilder
         var closingInTransit = includeDelivery ? await FinancePositionReader.InTransitStockAtAsync(db, through, ct, locationId) : 0m;
         var closingAwaitingClearing = await FinancePositionReader.AwaitingClearingAtAsync(db, through, ct, locationId, includeCod: includeDelivery);
         var closingPendingAdvances = includeDelivery ? await FinancePositionReader.PendingAdvancesAtAsync(db, through, ct, locationId) : 0m;
+        var today = AccountingCalendar.Today(configuration);
         var forecast = !includeForecast ? null : await MonthlyForecastLoader.LoadAsync(
             db,
             configuration,
             totals.Start,
-            AccountingCalendar.Today(configuration),
+            today,
             locationId,
             includeDelivery,
             ct,
-            stockVariance: days.Where(d => d.Date <= AccountingCalendar.Today(configuration)).Sum(d => d.StockVariance),
-            cashVariance: days.Where(d => d.Date <= AccountingCalendar.Today(configuration)).Sum(d => d.CashVariance));
+            stockVariance: days.Where(d => d.Date <= today).Sum(d => d.StockVariance),
+            cashVariance: days.Where(d => d.Date <= today).Sum(d => d.CashVariance),
+            cache: cache);
         return new(days, categories, employees,
             new(openingStock, openingCash, openingBank, openingSupplierDue, openingCustomerDue)
             {

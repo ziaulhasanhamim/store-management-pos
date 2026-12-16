@@ -2,6 +2,7 @@ using System.Data;
 using System.Security.Claims;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Hybrid;
 using POSApp.Client.DTOs;
 using POSApp.Persistence;
 using POSApp.Persistence.Entities;
@@ -9,7 +10,7 @@ using POSApp.Security;
 
 namespace POSApp.Services;
 
-public sealed class UserAdministration(AppDbContext db, UserManager<User> users, PasswordChangeTracker? passwordTracker = null)
+public sealed class UserAdministration(AppDbContext db, UserManager<User> users, PasswordChangeTracker? passwordTracker = null, HybridCache? cache = null)
 {
     public async Task<IReadOnlyList<UserListItem>> ListAsync(ClaimsPrincipal actor, CancellationToken cancellationToken = default)
     {
@@ -184,6 +185,10 @@ public sealed class UserAdministration(AppDbContext db, UserManager<User> users,
         result = await users.UpdateSecurityStampAsync(user);
         if (!result.Succeeded) return result;
         await transaction.CommitAsync();
+        if (cache is not null)
+        {
+            await cache.RemoveByTagAsync("user-locations");
+        }
         return IdentityResult.Success;
 
     }

@@ -218,9 +218,9 @@ public sealed partial class ReportService(IServiceScopeFactory scopes, IConfigur
                 var ids = result.Select(row => row.Id).ToArray();
                 if (ids.Length > 0)
                 {
-                    var detailQuery = saleQuery.Where(sale => ids.Contains(sale.Id));
+                    var detailQuery = db.Sales.AsNoTracking().Where(sale => ids.Contains(sale.Id));
                     var snapshots = await ReadLinesAsync(detailQuery, ct);
-                    details = snapshots.Where(row => ids.Contains(row.SaleId)).GroupBy(row => row.SaleId)
+                    details = snapshots.GroupBy(row => row.SaleId)
                         .ToDictionary(group => group.Key, group => group.Select(row => row.Line(canViewCosts)).ToArray());
                 }
             }
@@ -246,7 +246,7 @@ public sealed partial class ReportService(IServiceScopeFactory scopes, IConfigur
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         await StoreAccess.RequireAsync(db, actor, AppRoles.InventoryManager, ct);
-        var purchase = await db.Purchases.AsNoTracking().Include(item => item.Items).Include(item => item.Payments)
+        var purchase = await db.Purchases.AsNoTracking().AsSplitQuery().Include(item => item.Items).Include(item => item.Payments)
             .Include(item => item.Supplier).Include(item => item.StockLocation)
             .SingleOrDefaultAsync(item => !item.IsDeleted && item.Id == id && item.Status == PurchaseStatus.Received, ct);
         return purchase is null ? null : new(new ReportRow(purchase.Id, purchase.PurchaseNumber, purchase.Supplier!.Name,
@@ -309,11 +309,9 @@ public sealed partial class ReportService(IServiceScopeFactory scopes, IConfigur
                 };
             }
 
-            var totalQuantity = await movementsQuery.SumAsync(m => (decimal?)-m.Quantity, ct) ?? 0m;
-            var totalFinancialLoss = await movementsQuery.SumAsync(m => (decimal?)(-m.Quantity * m.UnitCost), ct) ?? 0m;
-
             var rawRows = await movementsQuery
                 .OrderByDescending(m => m.OccurredAt)
+                .ThenByDescending(m => m.Id)
                 .Select(m => new
                 {
                     m.OccurredAt,
@@ -330,6 +328,9 @@ public sealed partial class ReportService(IServiceScopeFactory scopes, IConfigur
                     IsStockTake = m.StockTakeItemId != null
                 })
                 .ToListAsync(ct);
+
+            var totalQuantity = rawRows.Sum(r => -r.Quantity);
+            var totalFinancialLoss = rawRows.Sum(r => -r.Quantity * r.UnitCost);
 
             var reasons = rawRows.GroupBy(r => DetermineReason(r.IsStockTake, r.Notes))
                 .Select(g => new StockLossReasonTotal(

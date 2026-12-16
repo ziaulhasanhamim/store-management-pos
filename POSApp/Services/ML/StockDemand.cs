@@ -20,13 +20,24 @@ internal sealed record StockDemand(
         if (locations.Count == 0)
             return new(0, 0, 0, 0, 0, 0, "Insufficient history", null);
 
-        var days = new Day[HistoryDays];
-        var stock = locations.Select(location => location.CurrentStock).ToArray();
+        Span<Day> days = stackalloc Day[HistoryDays];
+        Span<decimal> stock = locations.Count <= 32
+            ? stackalloc decimal[locations.Count]
+            : new decimal[locations.Count];
 
         // Work backward from current stock, including the partial current day and
         // any future-dated postings already reflected in the stored balance.
+        var allOut = true;
         for (var i = 0; i < locations.Count; i++)
-            stock[i] -= locations[i].Movements.Where(m => m.Key >= today).Sum(m => m.Value);
+        {
+            var cur = locations[i].CurrentStock;
+            if (cur > 0) allOut = false;
+            foreach (var kv in locations[i].Movements)
+            {
+                if (kv.Key >= today) cur -= kv.Value;
+            }
+            stock[i] = cur;
+        }
 
         for (var index = days.Length - 1; index >= 0; index--)
         {
@@ -49,33 +60,42 @@ internal sealed record StockDemand(
             days[index] = new(observed, available, exposed, sold);
         }
 
-        var observedDays = days.Count(day => day.Observed);
-        var stockoutDays = days.Count(day => day.Observed && !day.Available);
-        var currentStockoutDays = 0;
-        if (locations.All(location => location.CurrentStock <= 0))
+        int observedDays = 0, stockoutDays = 0, eligible = 0, salesDays = 0;
+        decimal sold90 = 0m, sold30 = 0m;
+        for (var i = 0; i < days.Length; i++)
         {
-            foreach (var day in days.Reverse())
+            ref readonly var day = ref days[i];
+            if (day.Observed)
             {
-                if (!day.Observed) continue;
-                if (day.Available) break;
+                observedDays++;
+                if (!day.Available) stockoutDays++;
+            }
+            if (day.Exposed) eligible++;
+            if (day.Sold > 0) salesDays++;
+            sold90 += day.Sold;
+            if (i >= days.Length - 30) sold30 += day.Sold;
+        }
+
+        var currentStockoutDays = 0;
+        if (allOut)
+        {
+            for (var i = days.Length - 1; i >= 0; i--)
+            {
+                if (!days[i].Observed) continue;
+                if (days[i].Available) break;
                 currentStockoutDays++;
             }
         }
 
-        var sold90 = days.Sum(day => day.Sold);
-        var sold30 = days.TakeLast(30).Sum(day => day.Sold);
-        var eligible = days.Count(day => day.Exposed);
         if (eligible < 7)
         {
-            var salesDays = days.Count(day => day.Sold > 0);
             var rate = salesDays == 0 ? 0m : sold90 / HistoryDays;
             return new(observedDays, stockoutDays, currentStockoutDays, sold30, sold90, rate,
                 salesDays == 0 ? "Insufficient history" : "Limited history · observed sales", null);
         }
 
-        // Compare models on forward 7-day blocks. Score volume error on days with
-        // stock exposure so intermittent sales and genuine zero-sales days count.
-        var windows = new[] { 90, 28, 14 };
+        // Compare models on forward 7-day blocks with zero-allocation Span<Day> slices.
+        ReadOnlySpan<int> windows = [90, 28, 14];
         var bestWindow = windows[0];
         decimal? bestError = null;
         foreach (var window in windows)
@@ -84,10 +104,30 @@ internal sealed record StockDemand(
             var blocks = 0;
             for (var split = 34; split <= days.Length - 7; split += 7)
             {
-                var training = days[Math.Max(0, split - window)..split];
-                var validation = days[split..(split + 7)].Where(day => day.Exposed).ToArray();
-                if (training.Count(day => day.Exposed) < 7 || validation.Length < 3) continue;
-                error += Math.Abs(validation.Sum(day => day.Sold) - Rate(training) * validation.Length);
+                var start = Math.Max(0, split - window);
+                var training = days.Slice(start, split - start);
+                var valSlice = days.Slice(split, 7);
+
+                var trainExposed = 0;
+                for (var t = 0; t < training.Length; t++)
+                {
+                    if (training[t].Exposed) trainExposed++;
+                }
+                if (trainExposed < 7) continue;
+
+                var valExposed = 0;
+                decimal valSold = 0m;
+                for (var v = 0; v < valSlice.Length; v++)
+                {
+                    if (valSlice[v].Exposed)
+                    {
+                        valExposed++;
+                        valSold += valSlice[v].Sold;
+                    }
+                }
+                if (valExposed < 3) continue;
+
+                error += Math.Abs(valSold - Rate(training) * valExposed);
                 blocks++;
             }
             if (blocks >= 3 && (bestError is null || error / blocks < bestError))
@@ -97,8 +137,13 @@ internal sealed record StockDemand(
             }
         }
 
-        var recent = days.TakeLast(bestWindow).ToArray();
-        if (recent.Count(day => day.Exposed) < 7)
+        var recent = days.Slice(Math.Max(0, days.Length - bestWindow));
+        var recentExposed = 0;
+        for (var i = 0; i < recent.Length; i++)
+        {
+            if (recent[i].Exposed) recentExposed++;
+        }
+        if (recentExposed < 7)
         {
             recent = days;
             bestWindow = 90;
@@ -108,10 +153,19 @@ internal sealed record StockDemand(
             $"{bestWindow}-day in-stock average", bestError);
     }
 
-    private static decimal Rate(IEnumerable<Day> days)
+    private static decimal Rate(ReadOnlySpan<Day> days)
     {
-        var eligible = days.Where(day => day.Exposed).ToArray();
-        return eligible.Length == 0 ? 0 : eligible.Sum(day => day.Sold) / eligible.Length;
+        var count = 0;
+        decimal sum = 0m;
+        for (var i = 0; i < days.Length; i++)
+        {
+            if (days[i].Exposed)
+            {
+                count++;
+                sum += days[i].Sold;
+            }
+        }
+        return count == 0 ? 0m : sum / count;
     }
 
     private readonly record struct Day(bool Observed, bool Available, bool Exposed, decimal Sold);

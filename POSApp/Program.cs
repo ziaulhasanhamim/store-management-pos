@@ -1,6 +1,7 @@
 using POSApp.Endpoints;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.ResponseCompression;
 using Microsoft.EntityFrameworkCore;
 using POSApp.Components;
 using POSApp.Persistence;
@@ -84,6 +85,14 @@ builder.Services.AddIdentityCore<User>(o =>
     .AddSignInManager()
     .AddDefaultTokenProviders();
 
+builder.Services.AddHttpContextAccessor();
+builder.Services.AddResponseCompression(options =>
+{
+    options.EnableForHttps = true;
+    options.Providers.Add<BrotliCompressionProvider>();
+    options.Providers.Add<GzipCompressionProvider>();
+});
+
 builder.Services.AddPosAuthorization();
 builder.Services.AddCascadingAuthenticationState();
 builder.Services.AddPosIdentityValidation();
@@ -103,6 +112,7 @@ app.UseForwardedHeaders(new ForwardedHeadersOptions
 {
     ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto
 });
+app.UseResponseCompression();
 
 if (!app.Environment.IsDevelopment())
 {

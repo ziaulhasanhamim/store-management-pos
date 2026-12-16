@@ -88,10 +88,18 @@ public sealed class LedgerService(IServiceScopeFactory scopes, IConfiguration co
             return clean.Length > 22 ? clean[..22] + "…" : clean;
         }
 
-        var parts = trimmed.Split('-', StringSplitOptions.RemoveEmptyEntries);
-        var hexPart = parts.FirstOrDefault(p => p.Length >= 20 && p.All(Uri.IsHexDigit))
-                      ?? parts.LastOrDefault()
-                      ?? trimmed;
+        string hexPart = trimmed;
+        foreach (var range in trimmed.AsSpan().Split('-'))
+        {
+            var segment = trimmed.AsSpan()[range];
+            if (segment.IsEmpty) continue;
+            if (IsHexSegment(segment))
+            {
+                hexPart = segment.ToString();
+                break;
+            }
+            hexPart = segment.ToString();
+        }
         var last4 = hexPart.Length >= 4 ? hexPart[^4..].ToUpperInvariant() : hexPart.ToUpperInvariant();
 
         return id.HasValue ? $"#{id.Value}-{last4}" : $"#{last4}";
@@ -108,30 +116,21 @@ public sealed class LedgerService(IServiceScopeFactory scopes, IConfiguration co
         return cleaned.Length <= maxLength ? cleaned : cleaned[..maxLength].TrimEnd() + "…";
     }
 
+    private static bool IsHexSegment(ReadOnlySpan<char> segment)
+    {
+        if (segment.Length < 20) return false;
+        foreach (var ch in segment)
+        {
+            if (!Uri.IsHexDigit(ch)) return false;
+        }
+        return true;
+    }
+
     private static bool HasLongHexSegment(string value)
     {
-        var parts = value.Split('-', StringSplitOptions.RemoveEmptyEntries);
-        return parts.Any(p => p.Length >= 20 && p.All(Uri.IsHexDigit));
-    }
-
-    private static bool IsVoidedCustomerEntry(CustomerBalanceEntry entry)
-    {
-        if (entry.Sale is not null && (entry.Sale.IsDeleted || entry.Sale.Status == SaleStatus.Voided))
+        foreach (var range in value.AsSpan().Split('-'))
         {
-            return true;
-        }
-        if (entry.Payment is not null && entry.Payment.IsVoided)
-        {
-            return true;
-        }
-        if (entry.Type == BalanceEntryType.Adjustment && !string.IsNullOrWhiteSpace(entry.Notes))
-        {
-            var note = entry.Notes;
-            if (note.StartsWith("Void ", StringComparison.OrdinalIgnoreCase) ||
-                note.StartsWith("Sale void", StringComparison.OrdinalIgnoreCase) ||
-                note.Contains(" void #", StringComparison.OrdinalIgnoreCase) ||
-                note.Contains("voided", StringComparison.OrdinalIgnoreCase) ||
-                note.Contains("Reversal", StringComparison.OrdinalIgnoreCase))
+            if (IsHexSegment(value.AsSpan()[range]))
             {
                 return true;
             }
@@ -139,29 +138,19 @@ public sealed class LedgerService(IServiceScopeFactory scopes, IConfiguration co
         return false;
     }
 
-    private static bool IsVoidedSupplierEntry(SupplierBalanceEntry entry)
+    private static bool HasAdjustmentVoidNote(BalanceEntryType type, string? notes)
     {
-        if (entry.Purchase is not null && (entry.Purchase.IsDeleted || entry.Purchase.Status == PurchaseStatus.Cancelled))
+        if (type != BalanceEntryType.Adjustment || string.IsNullOrWhiteSpace(notes))
         {
-            return true;
+            return false;
         }
-        if (entry.SupplierPayment is not null && entry.SupplierPayment.IsVoided)
-        {
-            return true;
-        }
-        if (entry.Type == BalanceEntryType.Adjustment && !string.IsNullOrWhiteSpace(entry.Notes))
-        {
-            var note = entry.Notes;
-            if (note.StartsWith("Void ", StringComparison.OrdinalIgnoreCase) ||
-                note.StartsWith("Purchase void", StringComparison.OrdinalIgnoreCase) ||
-                note.Contains(" void #", StringComparison.OrdinalIgnoreCase) ||
-                note.Contains("voided", StringComparison.OrdinalIgnoreCase) ||
-                note.Contains("Reversal", StringComparison.OrdinalIgnoreCase))
-            {
-                return true;
-            }
-        }
-        return false;
+
+        return notes.StartsWith("Void ", StringComparison.OrdinalIgnoreCase)
+            || notes.StartsWith("Sale void", StringComparison.OrdinalIgnoreCase)
+            || notes.StartsWith("Purchase void", StringComparison.OrdinalIgnoreCase)
+            || notes.Contains(" void #", StringComparison.OrdinalIgnoreCase)
+            || notes.Contains("voided", StringComparison.OrdinalIgnoreCase)
+            || notes.Contains("Reversal", StringComparison.OrdinalIgnoreCase);
     }
 
     public async Task<PartyLedgerReport> ReadCustomerLedgerAsync(
@@ -201,18 +190,33 @@ public sealed class LedgerService(IServiceScopeFactory scopes, IConfiguration co
             .SingleOrDefaultAsync(ct);
 
         var periodEntries = await db.CustomerBalanceEntries.AsNoTracking()
-            .Include(e => e.Sale)
-            .Include(e => e.Payment)
             .Where(e => e.CustomerBalance!.CustomerId == customerId && e.OccurredAt >= fromUtc && e.OccurredAt < throughUtc)
             .OrderBy(e => e.OccurredAt)
             .ThenBy(e => e.Id)
+            .Select(e => new
+            {
+                e.Id,
+                e.OccurredAt,
+                e.Type,
+                e.Amount,
+                e.Notes,
+                e.SaleId,
+                e.PaymentId,
+                SaleIsDeleted = e.Sale != null && e.Sale.IsDeleted,
+                SaleStatus = e.Sale != null ? (SaleStatus?)e.Sale.Status : null,
+                SaleReceiptNumber = e.Sale != null ? e.Sale.ReceiptNumber : null,
+                PaymentIsVoided = e.Payment != null && e.Payment.IsVoided,
+                PaymentMethod = e.Payment != null ? (PaymentMethod?)e.Payment.Method : null,
+                PaymentReference = e.Payment != null ? e.Payment.Reference : null,
+                PaymentNotes = e.Payment != null ? e.Payment.Notes : null
+            })
             .ToListAsync(ct);
 
         var displayStart = resolvedPeriod == "all" && periodEntries.Count > 0
             ? DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(periodEntries[0].OccurredAt, zone).DateTime)
             : (resolvedPeriod == "all" ? effectiveEnd : effectiveStart);
 
-        var rows = new List<PartyLedgerRow>();
+        var rows = new List<PartyLedgerRow>(periodEntries.Count);
         decimal runningBalance = openingBalance;
         decimal totalDebit = 0m;
         decimal totalCredit = 0m;
@@ -226,7 +230,10 @@ public sealed class LedgerService(IServiceScopeFactory scopes, IConfiguration co
                 continue;
             }
 
-            var isVoided = IsVoidedCustomerEntry(entry);
+            var isVoided = entry.SaleIsDeleted
+                || entry.SaleStatus == SaleStatus.Voided
+                || entry.PaymentIsVoided
+                || HasAdjustmentVoidNote(entry.Type, entry.Notes);
             if (isVoided)
             {
                 voidedCount++;
@@ -261,14 +268,14 @@ public sealed class LedgerService(IServiceScopeFactory scopes, IConfiguration co
             switch (entry.Type)
             {
                 case BalanceEntryType.Invoice:
-                    var saleCode = FormatShortReference(entry.Sale?.ReceiptNumber, entry.SaleId ?? entry.Id);
+                    var saleCode = FormatShortReference(entry.SaleReceiptNumber, entry.SaleId ?? entry.Id);
                     subject = $"Sale invoice {saleCode}";
                     reference = saleCode;
                     break;
 
                 case BalanceEntryType.Payment:
-                    var method = entry.Payment?.Method.ToString() ?? "Cash";
-                    var payCode = FormatShortReference(entry.Payment?.Reference, entry.PaymentId ?? entry.Id);
+                    var method = entry.PaymentMethod?.ToString() ?? "Cash";
+                    var payCode = FormatShortReference(entry.PaymentReference, entry.PaymentId ?? entry.Id);
                     subject = !string.IsNullOrEmpty(payCode)
                         ? $"Payment ({method}) · {payCode}"
                         : $"Payment ({method})";
@@ -290,7 +297,7 @@ public sealed class LedgerService(IServiceScopeFactory scopes, IConfiguration co
 
             var rawNote = !string.IsNullOrWhiteSpace(entry.Notes)
                 ? entry.Notes
-                : (!string.IsNullOrWhiteSpace(entry.Payment?.Notes) ? entry.Payment.Notes : null);
+                : (!string.IsNullOrWhiteSpace(entry.PaymentNotes) ? entry.PaymentNotes : null);
 
             rows.Add(new PartyLedgerRow(
                 Date: entry.OccurredAt,
@@ -360,18 +367,35 @@ public sealed class LedgerService(IServiceScopeFactory scopes, IConfiguration co
             .SingleOrDefaultAsync(ct);
 
         var periodEntries = await db.SupplierBalanceEntries.AsNoTracking()
-            .Include(e => e.Purchase)
-            .Include(e => e.SupplierPayment)
             .Where(e => e.SupplierBalance!.SupplierId == supplierId && e.OccurredAt >= fromUtc && e.OccurredAt < throughUtc)
             .OrderBy(e => e.OccurredAt)
             .ThenBy(e => e.Id)
+            .Select(e => new
+            {
+                e.Id,
+                e.OccurredAt,
+                e.Type,
+                e.Amount,
+                e.Notes,
+                e.PurchaseId,
+                e.SupplierPaymentId,
+                PurchaseIsDeleted = e.Purchase != null && e.Purchase.IsDeleted,
+                PurchaseStatus = e.Purchase != null ? (PurchaseStatus?)e.Purchase.Status : null,
+                PurchaseNumber = e.Purchase != null ? e.Purchase.PurchaseNumber : null,
+                SupplierInvoiceNumber = e.Purchase != null ? e.Purchase.SupplierInvoiceNumber : null,
+                PurchaseNotes = e.Purchase != null ? e.Purchase.Notes : null,
+                PaymentIsVoided = e.SupplierPayment != null && e.SupplierPayment.IsVoided,
+                PaymentMethod = e.SupplierPayment != null ? (PaymentMethod?)e.SupplierPayment.Method : null,
+                PaymentReference = e.SupplierPayment != null ? e.SupplierPayment.Reference : null,
+                PaymentNotes = e.SupplierPayment != null ? e.SupplierPayment.Notes : null
+            })
             .ToListAsync(ct);
 
         var displayStart = resolvedPeriod == "all" && periodEntries.Count > 0
             ? DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(periodEntries[0].OccurredAt, zone).DateTime)
             : (resolvedPeriod == "all" ? effectiveEnd : effectiveStart);
 
-        var rows = new List<PartyLedgerRow>();
+        var rows = new List<PartyLedgerRow>(periodEntries.Count);
         decimal runningBalance = openingBalance;
         decimal totalDebit = 0m;
         decimal totalCredit = 0m;
@@ -385,7 +409,10 @@ public sealed class LedgerService(IServiceScopeFactory scopes, IConfiguration co
                 continue;
             }
 
-            var isVoided = IsVoidedSupplierEntry(entry);
+            var isVoided = entry.PurchaseIsDeleted
+                || entry.PurchaseStatus == PurchaseStatus.Cancelled
+                || entry.PaymentIsVoided
+                || HasAdjustmentVoidNote(entry.Type, entry.Notes);
             if (isVoided)
             {
                 voidedCount++;
@@ -420,15 +447,15 @@ public sealed class LedgerService(IServiceScopeFactory scopes, IConfiguration co
             switch (entry.Type)
             {
                 case BalanceEntryType.Invoice:
-                    var purchaseCode = FormatShortReference(entry.Purchase?.PurchaseNumber, entry.PurchaseId ?? entry.Id);
-                    var billNo = entry.Purchase?.SupplierInvoiceNumber?.Trim();
+                    var purchaseCode = FormatShortReference(entry.PurchaseNumber, entry.PurchaseId ?? entry.Id);
+                    var billNo = entry.SupplierInvoiceNumber?.Trim();
                     subject = $"Purchase {purchaseCode}" + (!string.IsNullOrWhiteSpace(billNo) ? $" (Bill: {billNo})" : "");
                     reference = billNo ?? purchaseCode;
                     break;
 
                 case BalanceEntryType.Payment:
-                    var method = entry.SupplierPayment?.Method.ToString() ?? "Cash";
-                    var payCode = FormatShortReference(entry.SupplierPayment?.Reference, entry.SupplierPaymentId ?? entry.Id);
+                    var method = entry.PaymentMethod?.ToString() ?? "Cash";
+                    var payCode = FormatShortReference(entry.PaymentReference, entry.SupplierPaymentId ?? entry.Id);
                     subject = !string.IsNullOrEmpty(payCode)
                         ? $"Payment ({method}) · {payCode}"
                         : $"Payment ({method})";
@@ -450,9 +477,9 @@ public sealed class LedgerService(IServiceScopeFactory scopes, IConfiguration co
 
             var rawNote = !string.IsNullOrWhiteSpace(entry.Notes)
                 ? entry.Notes
-                : (!string.IsNullOrWhiteSpace(entry.SupplierPayment?.Notes)
-                    ? entry.SupplierPayment.Notes
-                    : (!string.IsNullOrWhiteSpace(entry.Purchase?.Notes) ? entry.Purchase.Notes : null));
+                : (!string.IsNullOrWhiteSpace(entry.PaymentNotes)
+                    ? entry.PaymentNotes
+                    : (!string.IsNullOrWhiteSpace(entry.PurchaseNotes) ? entry.PurchaseNotes : null));
 
             rows.Add(new PartyLedgerRow(
                 Date: entry.OccurredAt,
