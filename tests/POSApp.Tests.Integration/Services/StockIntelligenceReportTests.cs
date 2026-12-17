@@ -183,7 +183,7 @@ public class StockIntelligenceReportTests : PosIntegrationTestBase
 
         var service = scope.ServiceProvider.GetRequiredService<StockIntelligenceService>();
         var orderReport = await service.GetSupplierOrderIntelligenceAsync(
-            AdminUser, supplierId: supplierAlpha.Id, coverageDays: 30, includeAllPurchased: true);
+            AdminUser, supplierId: supplierAlpha.Id, includeAllPurchased: true);
 
         // Supplier list comes from purchase history
         await Assert.That(orderReport.AvailableSuppliers.Any(s => s.SupplierId == supplierAlpha.Id)).IsTrue();
@@ -200,22 +200,26 @@ public class StockIntelligenceReportTests : PosIntegrationTestBase
         await Assert.That(row.LastUnitCostFromSupplier).IsEqualTo(100m);
         await Assert.That(row.CheaperAlternateSupplierName).IsEqualTo("Beta Cheaper Vendor");
         await Assert.That(row.CheaperAlternateUnitCost).IsEqualTo(80m);
+        await Assert.That(row.PredictedCoverDays).IsGreaterThan(0);
         await Assert.That(row.RecommendedOrderQty).IsGreaterThan(0m);
 
-        // HTTP page, CSV export, and Receiving prefill handoff
+        // HTTP page, CSV export, and Receiving prefill handoff (no manual coverage input)
         var pageRes = await AdminClient.GetAsync($"/reports/stock-intelligence?mode=order&supplierId={supplierAlpha.Id}&locationId=");
         await pageRes.StatusCode.Should().BeEqualTo(HttpStatusCode.OK);
         var html = await pageRes.Content.ReadAsStringAsync();
         await html.Contains("Order Intelligence", StringComparison.Ordinal).Should().BeTrue();
+        await html.Contains("Auto-predicted cover", StringComparison.Ordinal).Should().BeTrue();
+        await html.Contains("Target stock cover:", StringComparison.Ordinal).Should().BeFalse();
         await html.Contains("Beta Cheaper Vendor", StringComparison.Ordinal).Should().BeTrue();
 
-        var csvRes = await AdminClient.GetAsync($"/api/reports/export/order-intelligence?supplierId={supplierAlpha.Id}&coverage=30");
+        var csvRes = await AdminClient.GetAsync($"/api/reports/export/order-intelligence?supplierId={supplierAlpha.Id}");
         await csvRes.StatusCode.Should().BeEqualTo(HttpStatusCode.OK);
         var csv = await csvRes.Content.ReadAsStringAsync();
+        await csv.Contains("Predicted Cover Days", StringComparison.Ordinal).Should().BeTrue();
         await csv.Contains("Recommended Order Qty", StringComparison.Ordinal).Should().BeTrue();
         await csv.Contains("Alpha Vendor", StringComparison.Ordinal).Should().BeTrue();
 
-        var receivingRes = await AdminClient.GetAsync($"/receiving?orderSupplierId={supplierAlpha.Id}&orderCoverage=30");
+        var receivingRes = await AdminClient.GetAsync($"/receiving?orderSupplierId={supplierAlpha.Id}");
         await receivingRes.StatusCode.Should().BeEqualTo(HttpStatusCode.OK);
     }
 }

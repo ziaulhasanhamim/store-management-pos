@@ -120,9 +120,6 @@ else
     [SupplyParameterFromQuery]
     public int? OrderLocationId { get; set; }
 
-    [SupplyParameterFromQuery]
-    public int? OrderCoverage { get; set; }
-
     private ReceivingEditorState? Prefill;
 
     private PageInfo? HistoryPagination;
@@ -157,7 +154,6 @@ else
                     HttpContext.User,
                     OrderSupplierId.Value,
                     OrderLocationId,
-                    OrderCoverage ?? 0,
                     HttpContext.RequestAborted)
                 : null;
         }

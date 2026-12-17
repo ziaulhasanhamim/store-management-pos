@@ -1,4 +1,5 @@
 using POSApp.Client.DTOs;
+using POSApp.Services;
 using POSApp.Services.ML;
 
 namespace POSApp.Tests.Unit.Reports;
@@ -182,5 +183,82 @@ public class StockIntelligenceTests
         await gPred1.Should().BeEqualTo(gPred2);
         await float.IsFinite(nPred1).Should().BeTrue();
         await nPred1.Should().BeEqualTo(nPred2);
+    }
+
+    [Test]
+    public async Task PredictOrderCoverageDays_UsesSalesPerformanceAndOrderFrequency()
+    {
+        var anchor = new DateOnly(2026, 12, 1);
+
+        // Frequently ordered (10d apart x 5 receipts), CashFlowAnchor, accelerating demand
+        DateOnly[] frequentReceipts = [anchor.AddDays(-40), anchor.AddDays(-30), anchor.AddDays(-20), anchor.AddDays(-10), anchor];
+        // Infrequently ordered (40d apart x 4 receipts), StandardActive, steady demand
+        DateOnly[] slowOrderReceipts = [anchor.AddDays(-120), anchor.AddDays(-80), anchor.AddDays(-40), anchor];
+
+        var fastCover = StockIntelligenceService.PredictOrderCoverageDays(
+            supplierCadenceDays: 30,
+            productReceiptDates: frequentReceipts,
+            estimatedLeadDays: 2,
+            dailyVelocity: 3m,
+            sold30: 110m,
+            sold90: 210m,
+            segment: StockIntelligenceSegment.CashFlowAnchor,
+            isDeadStock: false,
+            receiptCount: 5,
+            supplierSharePercent: 100m);
+
+        var infreqCover = StockIntelligenceService.PredictOrderCoverageDays(
+            supplierCadenceDays: 30,
+            productReceiptDates: slowOrderReceipts,
+            estimatedLeadDays: 2,
+            dailyVelocity: 0.5m,
+            sold30: 15m,
+            sold90: 45m,
+            segment: StockIntelligenceSegment.StandardActive,
+            isDeadStock: false,
+            receiptCount: 4,
+            supplierSharePercent: 100m);
+
+        var coolingCover = StockIntelligenceService.PredictOrderCoverageDays(
+            supplierCadenceDays: 30,
+            productReceiptDates: [],
+            estimatedLeadDays: 2,
+            dailyVelocity: 0.5m,
+            sold30: 5m,
+            sold90: 65m,
+            segment: StockIntelligenceSegment.StandardActive,
+            isDeadStock: false,
+            receiptCount: 2,
+            supplierSharePercent: 80m);
+
+        var rareGemCover = StockIntelligenceService.PredictOrderCoverageDays(
+            supplierCadenceDays: 45,
+            productReceiptDates: [],
+            estimatedLeadDays: 5,
+            dailyVelocity: 0.1m,
+            sold30: 3m,
+            sold90: 9m,
+            segment: StockIntelligenceSegment.RareGem,
+            isDeadStock: false,
+            receiptCount: 2,
+            supplierSharePercent: 100m);
+
+        var deadCover = StockIntelligenceService.PredictOrderCoverageDays(
+            supplierCadenceDays: 30,
+            productReceiptDates: frequentReceipts,
+            estimatedLeadDays: 2,
+            dailyVelocity: 0.2m,
+            sold30: 0m,
+            sold90: 2m,
+            segment: StockIntelligenceSegment.DeadStockTrap,
+            isDeadStock: true,
+            receiptCount: 3,
+            supplierSharePercent: 100m);
+
+        await fastCover.Should().BeGreaterThanOrEqualTo(14);
+        await infreqCover.Should().BeGreaterThan(fastCover);
+        await coolingCover.Should().BeLessThan(infreqCover);
+        await rareGemCover.Should().BeLessThanOrEqualTo(30);
+        await deadCover.Should().BeEqualTo(0);
     }
 }

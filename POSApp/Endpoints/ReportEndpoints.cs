@@ -334,10 +334,9 @@ public static class ReportEndpoints
         else if (kind == "order-intelligence")
         {
             var intelligence = context.RequestServices.GetRequiredService<StockIntelligenceService>();
-            var coverage = context.Request.Query.TryGetValue("coverage", out var cVal) && int.TryParse(cVal, out var cInt) ? cInt : 0;
             var showAll = context.Request.Query.TryGetValue("showAll", out var sVal) && bool.TryParse(sVal, out var bVal) && bVal;
             var orderData = await intelligence.GetSupplierOrderIntelligenceAsync(
-                context.User, supplierId, locationId, coverage, showAll, false, context.RequestAborted);
+                context.User, supplierId, locationId, showAll, false, context.RequestAborted);
             var tokens = ReportSearch.Parse(search);
             var filteredItems = orderData.Items.Where(x =>
             {
@@ -366,7 +365,7 @@ public static class ReportEndpoints
                 "Return Rate %", "Last Purchased Date", "Typical Order Qty", "Supplier Share %",
                 "Last Supplier Unit Cost", "Avg Supplier Unit Cost", "Cheaper Alternate Supplier", "Cheaper Unit Cost",
                 "Sold Last 30 Days", "Sold Last 90 Days", "Daily Velocity", "Current Stock", "Days of Supply",
-                "Target Stock", "Recommended Order Qty", "Estimated Line Cost", "Expected Profit Return",
+                "Predicted Cover Days", "Target Stock", "Recommended Order Qty", "Estimated Line Cost", "Expected Profit Return",
                 "Priority", "Reason"
             ]);
             rows.AddRange(filteredItems.Take(limit).Select(i => new[]
@@ -380,7 +379,7 @@ public static class ReportEndpoints
                 i.CheaperAlternateSupplierName ?? "",
                 orderData.CanSeeCost && i.CheaperAlternateUnitCost.HasValue ? Number(i.CheaperAlternateUnitCost.Value) : "",
                 Number(i.UnitsSoldLast30Days), Number(i.UnitsSoldLast90Days), Number(i.DailyVelocity),
-                Number(i.CurrentStock), Number(i.DaysOfSupply), Number(i.TargetStock),
+                Number(i.CurrentStock), Number(i.DaysOfSupply), Number(i.PredictedCoverDays), Number(i.TargetStock),
                 Number(i.RecommendedOrderQty),
                 orderData.CanSeeCost ? Number(i.EstimatedLineCost) : "",
                 orderData.CanSeeCost ? Number(i.ExpectedProfitReturn) : "",

@@ -75,7 +75,6 @@ public sealed class StockIntelligenceService
         ClaimsPrincipal actor,
         int? supplierId,
         int? locationId = null,
-        int coverageDays = 0,
         bool includeAllPurchased = false,
         bool forceRefresh = false,
         CancellationToken ct = default)
@@ -87,7 +86,7 @@ public sealed class StockIntelligenceService
         var today = AccountingCalendar.Today(_configuration);
 
         var catalogReport = await GetStockIntelligenceAsync(actor, locationId, forceRefresh, ct);
-        var cacheKey = $"SupplierOrderIntel_v1_{today:yyyyMMdd}_{supplierId?.ToString() ?? "none"}_{locationId?.ToString() ?? "all"}_{coverageDays}_{includeAllPurchased}_{canSeeCost}";
+        var cacheKey = $"SupplierOrderIntel_v2_{today:yyyyMMdd}_{supplierId?.ToString() ?? "none"}_{locationId?.ToString() ?? "all"}_{includeAllPurchased}_{canSeeCost}";
 
         if (forceRefresh)
         {
@@ -104,7 +103,7 @@ public sealed class StockIntelligenceService
         return await _cache.GetOrCreateAsync(
             cacheKey,
             async token => await ComputeSupplierOrderIntelligenceAsync(
-                catalogReport, supplierId, locationId, coverageDays, includeAllPurchased, canSeeCost, today, token),
+                catalogReport, supplierId, locationId, includeAllPurchased, canSeeCost, today, token),
             entryOptions,
             tags,
             ct);
@@ -114,11 +113,10 @@ public sealed class StockIntelligenceService
         ClaimsPrincipal actor,
         int supplierId,
         int? locationId,
-        int coverageDays,
         CancellationToken ct = default)
     {
         var orderData = await GetSupplierOrderIntelligenceAsync(
-            actor, supplierId, locationId, coverageDays, includeAllPurchased: false, forceRefresh: false, ct);
+            actor, supplierId, locationId, includeAllPurchased: false, forceRefresh: false, ct);
 
         var selectedItems = orderData.Items
             .Where(i => i.RecommendedOrderQty > 0m)
@@ -200,7 +198,7 @@ public sealed class StockIntelligenceService
             WorkingDate: null,
             Invoice: null,
             AllowDuplicateInvoice: false,
-            Notes: $"Order Intelligence · {orderData.SupplierName} ({orderData.CoverageDays}d cover)",
+            Notes: $"Order Intelligence · {orderData.SupplierName} (model {orderData.CoverageDays}d avg cover)",
             Payments: [],
             Lines: [.. lines]);
     }
@@ -209,7 +207,6 @@ public sealed class StockIntelligenceService
         StockIntelligenceReportData catalogReport,
         int? supplierId,
         int? locationId,
-        int coverageDays,
         bool includeAllPurchased,
         bool canSeeCost,
         DateOnly today,
@@ -235,6 +232,7 @@ public sealed class StockIntelligenceService
                 pi.PurchaseId,
                 pi.Purchase!.SupplierId,
                 SupplierName = pi.Purchase.Supplier!.Name,
+                pi.Purchase.OrderedAt,
                 ReceivedAt = pi.Purchase.ReceivedAt!.Value,
                 pi.ProductId,
                 ProductName = pi.Product!.Name,
@@ -278,7 +276,7 @@ public sealed class StockIntelligenceService
                 null,
                 null,
                 0m,
-                coverageDays > 0 ? Math.Clamp(coverageDays, 7, 180) : 30,
+                30,
                 30,
                 0,
                 null,
@@ -293,31 +291,28 @@ public sealed class StockIntelligenceService
                 catalogReport.Locations);
         }
 
-        // Compute supplier ordering cadence from distinct positive receipt dates
-        var receiptDates = purchaseRows
+        // Compute supplier overall ordering cadence & lead time from actual historical receipts
+        var supplierPositiveRows = purchaseRows
             .Where(r => r.SupplierId == selectedSupplier.SupplierId && r.Quantity > 0m)
+            .ToList();
+
+        var receiptDates = supplierPositiveRows
             .Select(r => LocalDate(r.ReceivedAt))
             .Distinct()
             .Order()
             .ToList();
 
-        int inferredCadenceDays = 30;
-        if (receiptDates.Count >= 2)
-        {
-            var gaps = new List<int>(receiptDates.Count - 1);
-            for (var i = 1; i < receiptDates.Count; i++)
-            {
-                var diff = receiptDates[i].DayNumber - receiptDates[i - 1].DayNumber;
-                if (diff > 0) gaps.Add(diff);
-            }
-            if (gaps.Count > 0)
-            {
-                gaps.Sort();
-                inferredCadenceDays = Math.Clamp(gaps[gaps.Count / 2], 14, 45);
-            }
-        }
+        int inferredCadenceDays = ComputeMedianCadenceDays(receiptDates, defaultDays: 30, minDays: 7, maxDays: 60);
 
-        var effectiveCoverageDays = coverageDays > 0 ? Math.Clamp(coverageDays, 7, 180) : inferredCadenceDays;
+        var supplierLeadSamples = supplierPositiveRows
+            .DistinctBy(r => r.PurchaseId)
+            .Select(r => (decimal)(r.ReceivedAt - r.OrderedAt).TotalDays)
+            .Where(d => d > 0m && d <= 365m)
+            .Order()
+            .ToArray();
+        var supplierLeadDays = supplierLeadSamples.Length > 0
+            ? (int)Math.Ceiling(supplierLeadSamples[supplierLeadSamples.Length / 2])
+            : 3;
 
         // Recent trading fraction across selected selling locations
         var historyStart = today.AddDays(-30);
@@ -331,8 +326,7 @@ public sealed class StockIntelligenceService
             .ToListAsync(ct))
             .Select(d => (d.Date, d.StockLocationId))
             .ToHashSet();
-        var recentTradingFraction = ComputeRecentTradingFraction(today, closures, activeLocIds);
-        var tradingDaysHorizon = effectiveCoverageDays * Math.Clamp(recentTradingFraction, 0.1m, 1m);
+        var recentTradingFraction = Math.Clamp(ComputeRecentTradingFraction(today, closures, activeLocIds), 0.1m, 1m);
 
         var catalogByProduct = catalogReport.Items.ToDictionary(i => i.ProductId);
 
@@ -349,6 +343,8 @@ public sealed class StockIntelligenceService
         var alternateCutoff = now.AddDays(-180);
         var resultRows = new List<SupplierOrderItemRow>(supplierRowsByProduct.Count);
         int totalHistoricalSkus = 0;
+        long totalActiveCoverDays = 0;
+        int activeCoverCount = 0;
 
         foreach (var group in supplierRowsByProduct)
         {
@@ -380,6 +376,19 @@ public sealed class StockIntelligenceService
             var latestLine = posLines.OrderByDescending(x => x.ReceivedAt).ThenByDescending(x => x.PurchaseId).First();
             var lastDate = LocalDate(latestLine.ReceivedAt);
             var daysSinceLast = Math.Max(0, today.DayNumber - lastDate.DayNumber);
+
+            var prodReceiptDates = posLines
+                .Select(x => LocalDate(x.ReceivedAt))
+                .Distinct()
+                .Order()
+                .ToList();
+
+            var prodLeadSamples = posLines
+                .DistinctBy(x => x.PurchaseId)
+                .Select(x => (decimal)(x.ReceivedAt - x.OrderedAt).TotalDays)
+                .Where(d => d > 0m && d <= 365m)
+                .Order()
+                .ToArray();
 
             var sortedQtys = posLines.Select(x => x.Quantity).Order().ToList();
             var medianQty = sortedQtys[sortedQtys.Count / 2];
@@ -431,16 +440,41 @@ public sealed class StockIntelligenceService
             var segment = catItem?.Segment ?? StockIntelligenceSegment.StandardActive;
             var isDeadStock = catItem?.IsDeadStock ?? false;
 
-            var safetyStock = (catItem?.ForecastWeeklyError ?? 0m) * Math.Clamp(effectiveCoverageDays / 7m, 1m, 4m) * 0.5m;
-            var targetStock = isDeadStock || dailyVelocity <= 0m
+            var estLeadDays = prodLeadSamples.Length > 0
+                ? (int)Math.Ceiling(prodLeadSamples[prodLeadSamples.Length / 2])
+                : (catItem is not null && catItem.LeadTimeSamples > 0 ? catItem.LeadTimeDays : supplierLeadDays);
+
+            var predictedCoverDays = PredictOrderCoverageDays(
+                inferredCadenceDays,
+                prodReceiptDates,
+                estLeadDays,
+                dailyVelocity,
+                sold30,
+                sold90,
+                segment,
+                isDeadStock,
+                receiptCount,
+                sharePct);
+
+            if (predictedCoverDays > 0)
+            {
+                totalActiveCoverDays += predictedCoverDays;
+                activeCoverCount++;
+            }
+
+            var tradingDaysHorizon = predictedCoverDays * recentTradingFraction;
+            var safetyStock = predictedCoverDays > 0
+                ? (catItem?.ForecastWeeklyError ?? 0m) * Math.Clamp(predictedCoverDays / 7m, 1m, 4m) * 0.5m
+                : 0m;
+            var targetStock = predictedCoverDays == 0 || isDeadStock || dailyVelocity <= 0m
                 ? 0m
                 : RoundOrder(dailyVelocity * tradingDaysHorizon + safetyStock, meta.AllowFractionUnit);
             var recommendedQty = RoundOrder(Math.Max(0m, targetStock - currentStock - unitsOnOrder), meta.AllowFractionUnit);
 
             var priority = isDeadStock ? SupplierOrderPriority.AvoidDeadStock
-                : recommendedQty > 0m && (currentStock <= 0m || daysOfSupply <= 7m) ? SupplierOrderPriority.MustOrder
+                : recommendedQty > 0m && (currentStock <= 0m || daysOfSupply <= Math.Max(7m, estLeadDays + 3m)) ? SupplierOrderPriority.MustOrder
                 : recommendedQty > 0m ? SupplierOrderPriority.Recommended
-                : dailyVelocity > 0m && daysOfSupply <= effectiveCoverageDays * 1.25m ? SupplierOrderPriority.Watchlist
+                : dailyVelocity > 0m && predictedCoverDays > 0 && daysOfSupply <= predictedCoverDays * 1.25m ? SupplierOrderPriority.Watchlist
                 : SupplierOrderPriority.Healthy;
 
             if (!includeAllPurchased && priority is not (SupplierOrderPriority.MustOrder or SupplierOrderPriority.Recommended or SupplierOrderPriority.Watchlist))
@@ -457,18 +491,18 @@ public sealed class StockIntelligenceService
             var reason = priority switch
             {
                 SupplierOrderPriority.MustOrder when currentStock <= 0m
-                    => $"Out of stock · sells {dailyVelocity:0.##}/day",
+                    => $"Out of stock · sells {dailyVelocity:0.##}/day · {predictedCoverDays}d model cover",
                 SupplierOrderPriority.MustOrder
-                    => $"Low cover ({daysOfSupply:0.#}d left) · sells {dailyVelocity:0.##}/day",
+                    => $"Low cover ({daysOfSupply:0.#}d left) · {predictedCoverDays}d model cover",
                 SupplierOrderPriority.Recommended
-                    => $"Restock for {effectiveCoverageDays}d cover (target {targetStock:0.###})",
+                    => $"Order for {predictedCoverDays}d model cover (target {targetStock:0.###})",
                 SupplierOrderPriority.Watchlist
-                    => $"Approaching reorder ({daysOfSupply:0.#}d cover left)",
+                    => $"Approaching reorder ({daysOfSupply:0.#}d vs {predictedCoverDays}d cover)",
                 SupplierOrderPriority.AvoidDeadStock
                     => "Slow / dead stock — hold reorder",
                 _ when dailyVelocity <= 0m
                     => "No recent sales at selected location",
-                _ => $"Stocked for {daysOfSupply:0.#}d cover"
+                _ => $"Stocked for {daysOfSupply:0.#}d ({predictedCoverDays}d cover)"
             };
 
             resultRows.Add(new SupplierOrderItemRow(
@@ -508,7 +542,8 @@ public sealed class StockIntelligenceService
                 estLineCost,
                 expProfitReturn,
                 priority,
-                reason));
+                reason,
+                predictedCoverDays));
         }
 
         var orderedRows = resultRows
@@ -522,12 +557,15 @@ public sealed class StockIntelligenceService
         var urgentCount = orderedRows.Count(r => r.Priority == SupplierOrderPriority.MustOrder);
         var estTotal = canSeeCost ? orderedRows.Sum(r => r.EstimatedLineCost) : 0m;
         var expProfit = canSeeCost ? orderedRows.Sum(r => r.ExpectedProfitReturn) : 0m;
+        var avgPredictedCoverDays = activeCoverCount > 0
+            ? (int)decimal.Round((decimal)totalActiveCoverDays / activeCoverCount, 0, MidpointRounding.AwayFromZero)
+            : inferredCadenceDays;
 
         return new SupplierOrderIntelligenceData(
             selectedSupplier.SupplierId,
             selectedSupplier.SupplierName,
             selectedSupplier.CurrentPayable,
-            effectiveCoverageDays,
+            avgPredictedCoverDays,
             inferredCadenceDays,
             selectedSupplier.ReceiptCount,
             selectedSupplier.LastReceivedDate,
@@ -540,6 +578,110 @@ public sealed class StockIntelligenceService
             orderedRows,
             availableSuppliers,
             catalogReport.Locations);
+    }
+
+    internal static int ComputeMedianCadenceDays(
+        IReadOnlyList<DateOnly> ascendingDates,
+        int defaultDays,
+        int minDays,
+        int maxDays)
+    {
+        if (ascendingDates.Count < 2)
+        {
+            return defaultDays;
+        }
+
+        var gaps = new List<int>(ascendingDates.Count - 1);
+        for (var i = 1; i < ascendingDates.Count; i++)
+        {
+            var diff = ascendingDates[i].DayNumber - ascendingDates[i - 1].DayNumber;
+            if (diff > 0) gaps.Add(diff);
+        }
+
+        if (gaps.Count == 0)
+        {
+            return defaultDays;
+        }
+
+        gaps.Sort();
+        var mid = gaps.Count / 2;
+        var median = (gaps.Count & 1) == 1
+            ? gaps[mid]
+            : (gaps[mid - 1] + gaps[mid]) / 2.0;
+
+        return Math.Clamp((int)Math.Round(median, MidpointRounding.AwayFromZero), minDays, maxDays);
+    }
+
+    internal static int PredictOrderCoverageDays(
+        int supplierCadenceDays,
+        IReadOnlyList<DateOnly> productReceiptDates,
+        int estimatedLeadDays,
+        decimal dailyVelocity,
+        decimal sold30,
+        decimal sold90,
+        StockIntelligenceSegment segment,
+        bool isDeadStock,
+        int receiptCount,
+        decimal supplierSharePercent)
+    {
+        if (isDeadStock || dailyVelocity <= 0m)
+        {
+            return 0;
+        }
+
+        // 1. Per-product order cycle blended smoothly toward supplier overall cadence
+        decimal baseCycleDays = Math.Clamp(supplierCadenceDays, 7, 60);
+        if (productReceiptDates.Count >= 2)
+        {
+            var prodMedianGap = ComputeMedianCadenceDays(productReceiptDates, supplierCadenceDays, minDays: 7, maxDays: 90);
+            var gapCount = productReceiptDates.Count - 1;
+            var productWeight = gapCount / (gapCount + 2.0m);
+            baseCycleDays = prodMedianGap * productWeight + baseCycleDays * (1m - productWeight);
+        }
+
+        // 2. Sales quality & capital segment factor (faster staples get fuller stockout protection; slow rare gems stay lean)
+        var (segmentFactor, leadBufferDays) = segment switch
+        {
+            StockIntelligenceSegment.CashFlowAnchor => (1.15m, 5m),
+            StockIntelligenceSegment.CapitalCompounder => (1.05m, 4m),
+            StockIntelligenceSegment.RareGem => (0.70m, 2m),
+            _ => (0.95m, 3m)
+        };
+
+        // 3. Demand momentum factor (30d run-rate vs prior 60d run-rate)
+        var prior60 = Math.Max(0m, sold90 - sold30);
+        var rate30 = sold30 / 30m;
+        var ratePrior60 = prior60 / 60m;
+        decimal momentumFactor;
+        if (ratePrior60 > 0.001m)
+        {
+            var ratio = rate30 / ratePrior60;
+            momentumFactor = ratio >= 1.15m
+                ? Math.Clamp(0.92m + 0.08m * ratio, 1.00m, 1.15m)
+                : ratio <= 0.80m
+                    ? Math.Clamp(0.65m + 0.4375m * ratio, 0.75m, 1.00m)
+                    : 1.00m;
+        }
+        else
+        {
+            momentumFactor = sold30 > 0m ? 1.05m : 0.80m;
+        }
+
+        // 4. Purchase history confidence (repeat orders or primary vendor vs occasional one-off purchase)
+        decimal confidenceFactor = receiptCount >= 3 || supplierSharePercent >= 75m
+            ? 1.00m
+            : receiptCount <= 1 && supplierSharePercent < 50m
+                ? 0.85m
+                : 0.95m;
+
+        var clampedLead = Math.Clamp(estimatedLeadDays, 0, 14);
+        var rawHorizon = baseCycleDays * segmentFactor * momentumFactor * confidenceFactor + clampedLead + leadBufferDays;
+        if (segment == StockIntelligenceSegment.RareGem)
+        {
+            rawHorizon = Math.Min(rawHorizon, 30m);
+        }
+
+        return Math.Clamp((int)decimal.Round(rawHorizon, 0, MidpointRounding.AwayFromZero), 7, 90);
     }
 
     private sealed record ProductCatalogProjection(

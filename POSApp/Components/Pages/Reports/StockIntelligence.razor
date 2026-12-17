@@ -99,10 +99,6 @@
         <section class="panel no-print mb-6 p-4 sm:p-5">
             <form method="get" action="/reports/stock-intelligence" class="grid items-end gap-3 sm:grid-cols-2 lg:grid-cols-12" data-enhance>
                 <input type="hidden" name="mode" value="order" />
-                @if (Coverage.HasValue && Coverage.Value > 0)
-                {
-                    <input type="hidden" name="coverage" value="@Coverage.Value" />
-                }
                 <div class="lg:col-span-4">
                     <label class="field-label" for="oi-supplier">Supplier (by actual purchase history)</label>
                     <select id="oi-supplier" name="supplierId" class="field">
@@ -134,17 +130,9 @@
                     <button type="submit" class="btn-primary w-full">Analyze</button>
                 </div>
                 <div class="sm:col-span-2 lg:col-span-12 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3">
-                    <div class="flex flex-wrap items-center gap-1.5">
-                        <span class="text-xs font-semibold text-slate-500 mr-1">Target stock cover:</span>
-                        <a href="@OrderLink(SupplierId, 0, ShowAll)" class="@((Coverage ?? 0) == 0 ? "px-2.5 py-1 rounded-full text-xs font-semibold bg-indigo-600 text-white" : "px-2.5 py-1 rounded-full text-xs font-semibold border border-slate-200 bg-white text-slate-600 hover:bg-slate-50")">
-                            Auto (@OrderData.InferredCadenceDays d cadence)
-                        </a>
-                        @foreach (var days in new[] { 14, 30, 45, 60 })
-                        {
-                            <a href="@OrderLink(SupplierId, days, ShowAll)" class="@(Coverage == days ? "px-2.5 py-1 rounded-full text-xs font-semibold bg-indigo-600 text-white" : "px-2.5 py-1 rounded-full text-xs font-semibold border border-slate-200 bg-white text-slate-600 hover:bg-slate-50")">
-                                @days days
-                            </a>
-                        }
+                    <div class="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                        <span class="inline-flex items-center rounded-full bg-indigo-50 px-2.5 py-0.5 font-semibold text-indigo-700 border border-indigo-200/80">Auto-predicted cover</span>
+                        <span>Model predicts each product's stock cover from its sales performance &amp; how frequently it is ordered.</span>
                     </div>
                     <label class="inline-flex items-center gap-2 text-xs text-slate-600 cursor-pointer">
                         <input type="checkbox" name="showAll" value="true" checked="@ShowAll" class="rounded border-slate-300 text-indigo-600" />
@@ -166,7 +154,7 @@
                     <div class="mt-5 flex flex-wrap justify-center gap-2">
                         @foreach (var sup in OrderData.AvailableSuppliers.Take(8))
                         {
-                            <a href="@OrderLink(sup.SupplierId, Coverage ?? 0, ShowAll)"
+                            <a href="@OrderLink(sup.SupplierId, ShowAll)"
                                class="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-800 transition">
                                 @sup.SupplierName
                                 <span class="ml-1 text-slate-400">(@sup.ProductCount)</span>
@@ -209,10 +197,10 @@
                     <div class="mt-1 text-xs text-slate-500">Current business-wide balance</div>
                 </div>
                 <div class="rounded-xl border border-slate-200 border-l-4 border-l-slate-600 bg-white p-4 shadow-xs">
-                    <div class="text-xs font-semibold uppercase tracking-wide text-slate-500">Reorder Cycle</div>
-                    <div class="mt-1.5 text-2xl font-bold text-slate-900 tabular-nums">@OrderData.CoverageDays days</div>
+                    <div class="text-xs font-semibold uppercase tracking-wide text-slate-500">Model Horizon</div>
+                    <div class="mt-1.5 text-2xl font-bold text-slate-900 tabular-nums">@OrderData.CoverageDays days avg</div>
                     <div class="mt-1 text-xs text-slate-500">
-                        @OrderData.TotalReceiptsWithSupplier receipts@(OrderData.LastOrderDate.HasValue ? $" · last {OrderData.LastOrderDate.Value:dd MMM yyyy}" : "")
+                        ~@OrderData.InferredCadenceDays d cadence · @OrderData.TotalReceiptsWithSupplier receipts@(OrderData.LastOrderDate.HasValue ? $" · last {OrderData.LastOrderDate.Value:dd MMM yyyy}" : "")
                     </div>
                 </div>
             </div>
@@ -222,7 +210,7 @@
                 <div class="panel-heading">
                     <div>
                         <h2>Recommended Order Plan · @OrderData.SupplierName</h2>
-                        <p class="mt-0.5 text-xs text-slate-500">Based strictly on historical purchases from @OrderData.SupplierName, location sales velocity, and @OrderData.CoverageDays-day cover target.</p>
+                        <p class="mt-0.5 text-xs text-slate-500">Predicted per item from historical purchases with @OrderData.SupplierName, order frequency, and sales performance.</p>
                     </div>
                     <span class="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-700 tabular-nums">@filteredOrderItems.Count items</span>
                 </div>
@@ -300,7 +288,9 @@
                                         <span class="inline-flex items-center rounded-lg px-2.5 py-1 text-xs font-bold @(item.RecommendedOrderQty > 0m ? "bg-indigo-50 text-indigo-800 ring-1 ring-inset ring-indigo-200" : "text-slate-400")">
                                             @item.RecommendedOrderQty.ToString("0.###") @item.Unit
                                         </span>
-                                        <div class="mt-0.5 text-[11px] text-slate-400">Typical: @item.MedianOrderQtyFromSupplier.ToString("0.###")</div>
+                                        <div class="mt-0.5 text-[11px] text-slate-400">
+                                            @(item.PredictedCoverDays > 0 ? $"{item.PredictedCoverDays}d model · typical {item.MedianOrderQtyFromSupplier:0.###}" : $"Typical: {item.MedianOrderQtyFromSupplier:0.###}")
+                                        </div>
                                     </td>
                                     @if (OrderData.CanSeeCost)
                                     {
@@ -704,9 +694,6 @@ else
     [SupplyParameterFromQuery(Name = "mode")]
     public string? Mode { get; set; }
 
-    [SupplyParameterFromQuery(Name = "coverage")]
-    public int? Coverage { get; set; }
-
     [SupplyParameterFromQuery(Name = "showAll")]
     public bool ShowAll { get; set; }
 
@@ -729,10 +716,10 @@ else
         $"/api/reports/export/stock-intelligence?locationId={LocationId}&categoryId={CategoryId}&supplierId={SupplierId}&search={Uri.EscapeDataString(Search ?? "")}";
 
     private string OrderExportCsvUrl =>
-        $"/api/reports/export/order-intelligence?supplierId={SupplierId}&locationId={LocationId}&coverage={Coverage ?? 0}&showAll={ShowAll}&search={Uri.EscapeDataString(Search ?? "")}";
+        $"/api/reports/export/order-intelligence?supplierId={SupplierId}&locationId={LocationId}&showAll={ShowAll}&search={Uri.EscapeDataString(Search ?? "")}";
 
     private string ReceivingPrefillUrl =>
-        $"/receiving?orderSupplierId={SupplierId}&orderLocationId={LocationId}&orderCoverage={OrderData?.CoverageDays ?? Coverage ?? 0}";
+        $"/receiving?orderSupplierId={SupplierId}&orderLocationId={LocationId}";
 
     protected override async Task OnInitializedAsync()
     {
@@ -751,7 +738,6 @@ else
                     HttpContext.User,
                     SupplierId,
                     LocationId,
-                    Coverage ?? 0,
                     ShowAll,
                     forceRefresh,
                     HttpContext.RequestAborted);
@@ -818,12 +804,11 @@ else
         return query.Count > 0 ? $"/reports/stock-intelligence?{string.Join("&", query)}" : "/reports/stock-intelligence";
     }
 
-    private string OrderLink(int? supplierId, int coverage, bool showAll)
+    private string OrderLink(int? supplierId, bool showAll)
     {
         var query = new List<string> { "mode=order" };
         if (supplierId.HasValue) query.Add($"supplierId={supplierId.Value}");
         if (LocationId.HasValue) query.Add($"locationId={LocationId.Value}");
-        if (coverage > 0) query.Add($"coverage={coverage}");
         if (showAll) query.Add("showAll=true");
         if (!string.IsNullOrWhiteSpace(Search)) query.Add($"search={Uri.EscapeDataString(Search)}");
         return $"/reports/stock-intelligence?{string.Join("&", query)}";

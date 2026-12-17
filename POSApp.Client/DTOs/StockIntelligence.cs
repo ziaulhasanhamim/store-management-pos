@@ -137,7 +137,8 @@ public sealed record SupplierOrderItemRow(
     decimal EstimatedLineCost,
     decimal ExpectedProfitReturn,
     SupplierOrderPriority Priority,
-    string RecommendationReason);
+    string RecommendationReason,
+    int PredictedCoverDays = 0);
 
 public sealed record SupplierOrderIntelligenceData(
     int? SupplierId,
