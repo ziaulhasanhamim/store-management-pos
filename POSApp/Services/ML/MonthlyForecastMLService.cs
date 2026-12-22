@@ -94,6 +94,11 @@ public static class MonthlyForecastMLService
         "software", "subscription", "lease", "service charge", "maintenance"
     ], StringComparison.OrdinalIgnoreCase);
 
+    private static readonly SearchValues<string> StepFixedRentKeywords = SearchValues.Create(
+    [
+        "rent", "lease"
+    ], StringComparison.OrdinalIgnoreCase);
+
     /// <summary>
     /// Scores how much importance a prior month carries when predicting the target month:
     /// recent months receive stronger weights than distant months (e.g. Sept &gt; July when
@@ -539,6 +544,7 @@ public static class MonthlyForecastMLService
             : 0m;
 
         // Fixed vs Variable Expenses & Payroll
+        var hasRentCategory = request.CategoryPaces.Any(IsStepFixedRentExpense);
         var (projectedExpenses, projectedFixedExpenses, projectedVariableExpenses) = projectsMonth
             ? ProjectExpensesDetailed(monthStart, baselineMonth, request.ActualExpensesToDate, request.CategoryPaces,
                 elapsedTradingDays, remainingTradingDays, allPriorMonths.ToDictionary(p => p.Month.MonthStart, p => p.TradingDays))
@@ -688,7 +694,8 @@ public static class MonthlyForecastMLService
             remainingTradingDays,
             elapsedOffDays,
             remainingOffDays,
-            forecastMethod);
+            forecastMethod,
+            hasRentCategory);
 
         return new MonthlyProjectionSummary
         {
@@ -1561,12 +1568,15 @@ public static class MonthlyForecastMLService
 
         foreach (var cat in categoryPaces)
         {
-            var weightedAvg = ComputeWeightedMonthlySpend(cat.MonthlyHistory, targetMonthStart, cat.Trailing3MonthMonthlyAverage);
-            var isFixedMonthly = IsRecurringFixedExpense(cat, baselineMonth, recent3Cutoff);
+            var isRentFixed = IsStepFixedRentExpense(cat);
+            var expectedMonthly = isRentFixed
+                ? EstimateStepFixedMonthlyAmount(cat.MonthlyHistory, targetMonthStart, cat.Trailing3MonthMonthlyAverage)
+                : ComputeWeightedMonthlySpend(cat.MonthlyHistory, targetMonthStart, cat.Trailing3MonthMonthlyAverage);
+            var isFixedMonthly = isRentFixed || IsRecurringFixedExpense(cat, baselineMonth, recent3Cutoff);
 
             if (isFixedMonthly)
             {
-                fixedProjected += Math.Max(cat.MtdAmount, weightedAvg);
+                fixedProjected += Math.Max(cat.MtdAmount, expectedMonthly);
             }
             else
             {
@@ -1574,7 +1584,7 @@ public static class MonthlyForecastMLService
                 var recordedSpend = cat.MonthlyHistory?.Where(entry => entry.MonthStart >= recent3Cutoff
                     && entry.MonthStart < baselineMonth).Sum(entry => entry.Amount) ?? 0m;
                 var priorPace = recentTradingDays > 0 && cat.MonthlyHistory is not null
-                    ? recordedSpend / recentTradingDays : weightedAvg / 26m;
+                    ? recordedSpend / recentTradingDays : expectedMonthly / 26m;
                 var mtdWeight = elapsedTradingDays > 0
                     ? (priorPace > 0m ? Math.Min(0.85m, elapsedTradingDays / 14m) : 1m) : 0m;
                 variableProjected += cat.MtdAmount + Math.Max(0m, dailyPace * mtdWeight + priorPace * (1m - mtdWeight)) * remainingTradingDays;
@@ -1612,6 +1622,66 @@ public static class MonthlyForecastMLService
         return weightTotal > 0m
             ? decimal.Round(weightedSum / weightTotal, 2, MidpointRounding.AwayFromZero)
             : Math.Max(0m, fallbackAverage);
+    }
+
+    internal static bool IsStepFixedRentExpense(ExpenseCategoryPaceInput cat) =>
+        cat.CategoryKind == ExpenseCategory.Rent
+        || (!string.IsNullOrWhiteSpace(cat.CategoryName) && cat.CategoryName.AsSpan().ContainsAny(StepFixedRentKeywords));
+
+    /// <summary>
+    /// Models step-fixed expenses such as rent: carries forward the latest persistent monthly rate
+    /// unchanged until a rate change occurs, ignoring older pre-change rates and catch-up double payments
+    /// after a skipped month.
+    /// </summary>
+    internal static decimal EstimateStepFixedMonthlyAmount(
+        IReadOnlyList<MonthlyCategorySpend>? history,
+        DateOnly targetMonthStart,
+        decimal fallbackAverage)
+    {
+        if (history is null || history.Count == 0)
+        {
+            return Math.Max(0m, fallbackAverage);
+        }
+
+        var ordered = history
+            .Where(h => h.MonthStart < targetMonthStart && h.Amount > 0m)
+            .OrderBy(h => h.MonthStart)
+            .ToList();
+
+        if (ordered.Count == 0)
+        {
+            return Math.Max(0m, fallbackAverage);
+        }
+
+        var anchorIdx = ordered.Count - 1;
+        if (ordered.Count >= 2)
+        {
+            var latest = ordered[anchorIdx];
+            var prev = ordered[anchorIdx - 1];
+            if (MonthsBetween(prev.MonthStart, latest.MonthStart) == 2
+                && prev.Amount > 0m
+                && latest.Amount >= prev.Amount * 1.85m
+                && latest.Amount <= prev.Amount * 2.15m)
+            {
+                anchorIdx--;
+            }
+        }
+
+        var anchor = ordered[anchorIdx].Amount;
+        var sum = anchor;
+        var count = 1;
+        for (var i = anchorIdx - 1; i >= 0; i--)
+        {
+            var amt = ordered[i].Amount;
+            if (Math.Abs(amt - anchor) > anchor * 0.08m)
+            {
+                break;
+            }
+            sum += amt;
+            count++;
+        }
+
+        return decimal.Round(sum / count, 2, MidpointRounding.AwayFromZero);
     }
 
     private static bool IsRecurringFixedExpense(ExpenseCategoryPaceInput cat, DateOnly targetMonthStart, DateOnly recent3Cutoff)
@@ -1761,7 +1831,8 @@ public static class MonthlyForecastMLService
         int remainingTradingDays,
         int elapsedOffDays,
         int remainingOffDays,
-        string forecastMethod)
+        string forecastMethod,
+        bool hasRentCategory)
     {
         var list = new List<string>();
 
@@ -1789,7 +1860,8 @@ public static class MonthlyForecastMLService
             }
             if (projectedExpenses > 0)
             {
-                list.Add($"Projected total operating expenses: {projectedExpenses:N0} (recurring/fixed bills: {projectedFixedExpenses:N0}; variable: {projectedVariableExpenses:N0}).");
+                var fixedLabel = hasRentCategory ? "rent & fixed bills" : "recurring/fixed bills";
+                list.Add($"Projected total operating expenses: {projectedExpenses:N0} ({fixedLabel}: {projectedFixedExpenses:N0}; variable: {projectedVariableExpenses:N0}).");
             }
             if (projectedVs3MoPct.HasValue)
             {

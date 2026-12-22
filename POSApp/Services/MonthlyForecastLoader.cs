@@ -19,7 +19,7 @@ internal static class MonthlyForecastLoader
         var month = new DateOnly(monthStart.Year, monthStart.Month, 1);
         if (cache is not null)
         {
-            var cacheKey = $"monthly-forecast:v2:{month:yyyy-MM}:{locationId?.ToString() ?? "all"}:{includeDelivery}:{today:yyyy-MM-dd}:{stockVariance:0.00}:{cashVariance:0.00}";
+            var cacheKey = $"monthly-forecast:v3:{month:yyyy-MM}:{locationId?.ToString() ?? "all"}:{includeDelivery}:{today:yyyy-MM-dd}:{stockVariance:0.00}:{cashVariance:0.00}";
             var options = new HybridCacheEntryOptions
             {
                 Expiration = ForecastCacheDuration,
@@ -245,17 +245,44 @@ internal static class MonthlyForecastLoader
                 });
 
             var allCatIds = mtdCatGroups.Keys.Concat(priorCatTotals.Keys).Distinct();
-            var categoryPaces = allCatIds.Select(catId =>
+            var isFutureProjection = monthStart > currentMonthStart;
+            var currentMonthRentByCat = isFutureProjection
+                ? expenses
+                    .Where(e => e.MonthStart == currentMonthStart && e.Date <= asOfDate)
+                    .GroupBy(e => e.CategoryDefinitionId ?? -(int)e.Category)
+                    .Select(g => new { CatId = g.Key, First = g.First(), Amount = g.Sum(x => x.Amount) })
+                    .Where(x => x.Amount > 0m && MonthlyForecastMLService.IsStepFixedRentExpense(
+                        new ExpenseCategoryPaceInput(CatName(x.First.Category, x.First.Name), x.First.Category, x.Amount, 1, 0m)))
+                    .ToDictionary(x => x.CatId, x => (Name: CatName(x.First.Category, x.First.Name), Kind: x.First.Category, Amount: x.Amount))
+                : [];
+
+            var categoryPaces = allCatIds.Concat(currentMonthRentByCat.Keys).Distinct().Select(catId =>
             {
                 var hasMtd = mtdCatGroups.TryGetValue(catId, out var mtd);
                 var hasPrior = priorCatTotals.TryGetValue(catId, out var prior);
+                var name = hasMtd ? mtd.Name : (hasPrior ? prior.Name : currentMonthRentByCat[catId].Name);
+                var kind = hasMtd ? mtd.Kind : (hasPrior ? prior.Kind : currentMonthRentByCat[catId].Kind);
+                var history = hasPrior ? prior.History : null;
+                if (isFutureProjection && currentMonthRentByCat.TryGetValue(catId, out var curRent))
+                {
+                    var priorLatest = history is { Count: > 0 } ? history[^1].Amount : 0m;
+                    if (priorLatest <= 0m || curRent.Amount >= priorLatest * 0.70m)
+                    {
+                        var augmented = history is not null
+                            ? new List<MonthlyCategorySpend>(history.Count + 1)
+                            : new List<MonthlyCategorySpend>(1);
+                        if (history is not null) augmented.AddRange(history);
+                        augmented.Add(new MonthlyCategorySpend(currentMonthStart, curRent.Amount));
+                        history = augmented;
+                    }
+                }
                 return new ExpenseCategoryPaceInput(
-                    hasMtd ? mtd.Name : prior.Name,
-                    hasMtd ? mtd.Kind : prior.Kind,
+                    name,
+                    kind,
                     hasMtd ? mtd.Amount : 0m,
                     hasMtd ? mtd.Count : 0,
                     hasPrior ? prior.Avg : 0m,
-                    hasPrior ? prior.History : null);
+                    history);
             }).ToList();
 
             var priorMonths = new List<PriorMonthTotal>(14);

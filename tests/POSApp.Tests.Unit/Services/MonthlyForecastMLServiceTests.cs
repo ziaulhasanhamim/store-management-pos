@@ -486,4 +486,73 @@ public class MonthlyForecastMLServiceTests
         await mlpMae.Should().BeLessThan(0.25f);
         await ridgeMae.Should().BeLessThan(0.25f);
     }
+
+    [Test]
+    public async Task BuildForecast_RentUsesLatestPersistentRateAfterChange_AndIgnoresCatchupDoublePayments()
+    {
+        var today = new DateOnly(2026, 12, 5);
+        var monthStart = new DateOnly(2026, 12, 1);
+
+        // Rent was 20,000 for 6 months, then changed to 25,000 in Nov 2026 (unpaid so far in Dec).
+        var rentIncreased = MonthlyForecastMLService.BuildForecast(new MonthlyForecastRequest
+        {
+            MonthStart = monthStart,
+            Today = today,
+            HistoryDays = Enumerable.Range(1, 5)
+                .Select(d => new HistoricalDayMetric(new DateOnly(2026, 12, d), 8000m, 5600m))
+                .ToList(),
+            ClosedDates = new HashSet<DateOnly>(),
+            CategoryPaces =
+            [
+                new("Shop Rent", ExpenseCategory.Rent, 0m, 0, 21666.67m,
+                [
+                    new(new DateOnly(2026, 5, 1), 20000m),
+                    new(new DateOnly(2026, 6, 1), 20000m),
+                    new(new DateOnly(2026, 7, 1), 20000m),
+                    new(new DateOnly(2026, 8, 1), 20000m),
+                    new(new DateOnly(2026, 9, 1), 20000m),
+                    new(new DateOnly(2026, 10, 1), 20000m),
+                    new(new DateOnly(2026, 11, 1), 25000m)
+                ])
+            ],
+            PriorMonths = [],
+            ActualExpensesToDate = 0m
+        });
+
+        await rentIncreased.ProjectedFixedExpenses.Should().BeEqualTo(25000m);
+
+        // Rent decreased from 25,000 to 18,000 in Nov -> immediately projects 18,000 in Dec.
+        var rentDecreased = MonthlyForecastMLService.BuildForecast(new MonthlyForecastRequest
+        {
+            MonthStart = monthStart,
+            Today = today,
+            HistoryDays = [],
+            ClosedDates = new HashSet<DateOnly>(),
+            CategoryPaces =
+            [
+                new("Shop Rent", ExpenseCategory.Rent, 0m, 0, 22666.67m,
+                [
+                    new(new DateOnly(2026, 6, 1), 25000m),
+                    new(new DateOnly(2026, 7, 1), 25000m),
+                    new(new DateOnly(2026, 8, 1), 25000m),
+                    new(new DateOnly(2026, 9, 1), 25000m),
+                    new(new DateOnly(2026, 10, 1), 25000m),
+                    new(new DateOnly(2026, 11, 1), 18000m)
+                ])
+            ],
+            PriorMonths = []
+        });
+
+        await rentDecreased.ProjectedFixedExpenses.Should().BeEqualTo(18000m);
+
+        // Missed Oct (0) and paid double catch-up 40,000 in Nov after steady 20,000 months -> keeps projecting 20,000.
+        var catchUpRent = MonthlyForecastMLService.EstimateStepFixedMonthlyAmount(
+        [
+            new(new DateOnly(2026, 8, 1), 20000m),
+            new(new DateOnly(2026, 9, 1), 20000m),
+            new(new DateOnly(2026, 11, 1), 40000m)
+        ], monthStart, 20000m);
+
+        await catchUpRent.Should().BeEqualTo(20000m);
+    }
 }
