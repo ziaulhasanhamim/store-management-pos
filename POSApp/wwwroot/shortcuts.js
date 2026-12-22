@@ -115,15 +115,17 @@ window.addEventListener('keydown', event => {
     }
 }, true); // Use capture phase so event.preventDefault() stops character insertion into inputs on Mac
 
-function updateBulkEditLinkHref() {
-    const link = document.getElementById('bulk-edit-selected-btn');
-    if (!link) return;
-    const checked = Array.from(document.querySelectorAll('input[type="checkbox"][name="Input.ProductIds"]:checked, input[type="checkbox"][name="productIds"]:checked, input[type="checkbox"][name="ProductIds"]:checked'))
-        .map(cb => cb.value)
-        .filter(val => val && parseInt(val, 10) > 0);
-    const targetUrl = checked.length > 0 ? ('/items/bulk-edit?ids=' + checked.join(',')) : '/items/bulk-edit';
-    link.setAttribute('href', targetUrl);
-    link.href = targetUrl;
+function updateSelectedItemLinks() {
+    const editLink = document.getElementById('bulk-edit-selected-btn');
+    const archiveLink = document.getElementById('bulk-archive-selected-btn');
+    if (!editLink && !archiveLink) return;
+
+    const ids = Array.from(document.querySelectorAll('input[form="bulk-labels-form"][name="Input.ProductIds"]:checked'))
+        .map(checkbox => checkbox.value)
+        .filter(value => /^[0-9]+$/.test(value));
+    const query = ids.length ? '?ids=' + ids.join(',') : '';
+    if (editLink) editLink.href = '/items/bulk-edit' + query;
+    if (archiveLink) archiveLink.href = '/items/bulk-archive' + query;
 }
 
 // Master checkbox helper: toggle all row checkboxes in a table
@@ -133,14 +135,14 @@ document.addEventListener('change', event => {
         const checkboxes = document.querySelectorAll('input[type="checkbox"][name="Input.ProductIds"], input[type="checkbox"][name="productIds"], input[type="checkbox"][name="ProductIds"]');
         checkboxes.forEach(cb => { cb.checked = checked; });
     }
-    updateBulkEditLinkHref();
+    updateSelectedItemLinks();
 });
 
-// Bulk edit selected button click handler: ensures href is set in capture phase so Blazor enhanced navigation handles it smoothly
+// Set selection URLs before Blazor enhanced navigation handles the click.
 document.addEventListener('click', event => {
-    const link = event.target?.closest?.('#bulk-edit-selected-btn');
+    const link = event.target?.closest?.('#bulk-edit-selected-btn, #bulk-archive-selected-btn');
     if (!link) return;
-    updateBulkEditLinkHref();
+    updateSelectedItemLinks();
 }, true);
 
 // Sidebar Single-Open Accordion: when a group is opened, close sibling groups

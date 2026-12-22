@@ -110,6 +110,55 @@ public sealed class ArchiveTests : PosIntegrationTestBase
         await descending.Rows.First().Name.Should().BeEqualTo("Zulu sort item");
     }
 
+
+    [Test]
+    public async Task BulkProductArchive_ReviewsSelectionAndAppliesChangesAtomically()
+    {
+        await using var scope = CreateScope();
+        var inventory = scope.ServiceProvider.GetRequiredService<InventoryService>();
+        var records = scope.ServiceProvider.GetRequiredService<RecordAdministration>();
+        var inStock = await inventory.SaveProductAsync(InventoryUser, null, ProductInputFor("Batch item with stock"));
+        var empty = await inventory.SaveProductAsync(InventoryUser, null, ProductInputFor("Batch empty item"));
+        await inventory.ReceiveAsync(InventoryUser, Receipt(inStock, 1m));
+        var url = $"/items/bulk-archive?ids={inStock},{empty}";
+
+        var selection = await AdminClient.GetStringAsync(url);
+        await selection.Should().Contain("Batch item with stock");
+        await selection.Should().Contain("Batch empty item");
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            records.SetProductArchivesAsync(InventoryUser, [empty], "archive"));
+
+        var blocked = await SubmitAsync(url, "archive");
+        await blocked.Should().Contain($"#{inStock}");
+        await blocked.Should().Contain("Set stock to zero");
+        await (await records.ReadProductArchiveSelectionAsync(AdminUser, [inStock, empty]))
+            .All(product => !product.IsArchived).Should().BeTrue();
+
+        var paused = await SubmitAsync(url, "pause");
+        await paused.Should().Contain("Updated 2 products");
+        await (await records.ReadProductArchiveSelectionAsync(AdminUser, [inStock, empty]))
+            .All(product => product.ReceivingArchived && !product.IsArchived).Should().BeTrue();
+
+        await inventory.ReceiveAsync(InventoryUser, Receipt(inStock, -1m));
+        var archived = await SubmitAsync(url, "archive");
+        await archived.Should().Contain("Updated 2 products");
+        await (await records.ReadProductArchiveSelectionAsync(AdminUser, [inStock, empty]))
+            .All(product => product.IsArchived).Should().BeTrue();
+
+        var restored = await SubmitAsync(url, "restore");
+        await restored.Should().Contain("Updated 2 products");
+        await (await records.ReadProductArchiveSelectionAsync(AdminUser, [inStock, empty]))
+            .All(product => !product.IsArchived && !product.ReceivingArchived).Should().BeTrue();
+
+        async Task<string> SubmitAsync(string path, string change)
+        {
+            var response = await AdminClient.PostAsync(path, new FormUrlEncodedContent(
+                new Dictionary<string, string> { ["_handler"] = "bulk-product-archive", ["ArchiveAction"] = change }));
+            response.EnsureSuccessStatusCode();
+            return await response.Content.ReadAsStringAsync();
+        }
+    }
+
     private static ProductInput ProductInputFor(string name, int supplierId = 1) => new()
     {
         Name = name, Unit = "piece", CostPrice = 10m, SellingPrice = 20m, SupplierId = supplierId, CategoryId = 1

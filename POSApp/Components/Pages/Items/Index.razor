@@ -158,7 +158,7 @@
                             </HeaderTemplate>
                             <ChildContent Context="item">
                                 <input type="checkbox" form="bulk-labels-form" name="Input.ProductIds" value="@item.Id"
-                                       aria-label="@($"Select {item.Name} for labels")"
+                                       aria-label="@($"Select {item.Name}")"
                                        class="rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer" />
                             </ChildContent>
                         </TemplateColumn>
@@ -403,6 +403,11 @@
                                         <Icon Name="edit" />
                                         Bulk edit selected
                                     </a>
+                                    <AuthorizeView Policy="@AppPolicies.ManageUsers">
+                                        <a href="/items/bulk-archive" id="bulk-archive-selected-btn" class="btn-secondary">
+                                            Bulk archive selected
+                                        </a>
+                                    </AuthorizeView>
                                 </div>
                                 <span class="text-xs text-slate-400">Missing barcodes will be generated from product IDs.</span>
                             </div>
