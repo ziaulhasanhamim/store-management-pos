@@ -75,6 +75,11 @@ public sealed class InventoryValuation(IServiceScopeFactory scopes)
             {
                 "id" => query.OrderBy(row => row.Id),
                 "id-desc" => query.OrderByDescending(row => row.Id),
+                "name" => query.OrderBy(row => row.Name),
+                "category" => query.OrderBy(row => row.Category),
+                "category-desc" => query.OrderByDescending(row => row.Category),
+                "barcode" => query.OrderBy(row => row.Barcode),
+                "barcode-desc" => query.OrderByDescending(row => row.Barcode),
                 "name-desc" => query.OrderByDescending(row => row.Name),
                 "supplier" => query.OrderBy(row => row.Supplier),
                 "supplier-desc" => query.OrderByDescending(row => row.Supplier),

@@ -69,7 +69,11 @@ public sealed class InventoryService(IServiceScopeFactory scopes, IConfiguration
             product.SupplierId,
             product.Supplier!.Name,
             product.IsNonStocked,
-            product.ReorderLevel));
+            product.ReorderLevel)
+        {
+            IsArchived = product.IsDeleted,
+            ReceivingArchived = product.ReceivingArchived
+        });
 
     public async Task<ItemLocationOptions> ItemLocationsAsync(ClaimsPrincipal actor, CancellationToken ct = default)
     {
@@ -108,12 +112,18 @@ public sealed class InventoryService(IServiceScopeFactory scopes, IConfiguration
         decimal? minStock = null,
         decimal? maxStock = null,
         string? category = null,
-        string? supplier = null)
+        string? supplier = null,
+        string? archive = null,
+        bool receivableOnly = false)
     {
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         var (id, costs) = await RequireActorWithPermissions(db, actor, false, ct);
-        var query = db.Products.AsNoTracking().TagWith("Inventory.List").Where(p => !p.IsDeleted);
+        var query = FilterProductArchive(db.Products.AsNoTracking().TagWith("Inventory.List"), archive);
+        if (receivableOnly)
+        {
+            query = query.Where(product => !product.ReceivingArchived);
+        }
         if (stockedOnly)
         {
             query = query.Where(product => !product.IsNonStocked);
@@ -200,12 +210,13 @@ public sealed class InventoryService(IServiceScopeFactory scopes, IConfiguration
         decimal? minStock = null,
         decimal? maxStock = null,
         string? category = null,
-        string? supplier = null)
+        string? supplier = null,
+        string? archive = null)
     {
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         await RequireActor(db, actor, false, ct);
-        var query = db.Products.AsNoTracking().Where(product => !product.IsDeleted);
+        var query = FilterProductArchive(db.Products.AsNoTracking(), archive);
         if (stockedOnly)
         {
             query = query.Where(product => !product.IsNonStocked);
@@ -251,6 +262,13 @@ public sealed class InventoryService(IServiceScopeFactory scopes, IConfiguration
         return await query.CountAsync(ct);
     }
 
+    private static IQueryable<Product> FilterProductArchive(IQueryable<Product> products, string? archive) => archive switch
+    {
+        "archived" => products.Where(product => product.IsDeleted),
+        "partial" => products.Where(product => !product.IsDeleted && product.ReceivingArchived),
+        _ => products.Where(product => !product.IsDeleted)
+    };
+
     public Task<ItemDetail?> FindAsync(ClaimsPrincipal actor, int productId, CancellationToken ct = default)
     {
         return FindCoreAsync(actor, productId, false, null, ct);
@@ -278,7 +296,7 @@ public sealed class InventoryService(IServiceScopeFactory scopes, IConfiguration
         var item = await ItemQuery(
                 db.Products.AsNoTracking()
                     .TagWith("Inventory.Find")
-                    .Where(product => !product.IsDeleted && product.Id == productId), costs)
+                    .Where(product => product.Id == productId && (filterHistoryByLocation || !product.IsDeleted)), costs)
             .SingleOrDefaultAsync(ct);
         if (item is null)
         {
@@ -691,7 +709,8 @@ public sealed class InventoryService(IServiceScopeFactory scopes, IConfiguration
                 throw new ValidationException("This barcode already belongs to an item.");
             }
 
-            if (!await db.Suppliers.AnyAsync(supplier => supplier.Id == input.SupplierId && !supplier.IsDeleted, ct))
+            if (!await db.Suppliers.AnyAsync(supplier => supplier.Id == input.SupplierId && (!supplier.IsDeleted ||
+                db.Products.Any(item => item.Id == productId && item.SupplierId == supplier.Id)), ct))
             {
                 throw new ValidationException("Choose an active default supplier.");
             }
@@ -1656,6 +1675,10 @@ public sealed class InventoryService(IServiceScopeFactory scopes, IConfiguration
             foreach (var line in command.Lines)
             {
                 var product = products[line.ProductId];
+                if (product.ReceivingArchived && line.Quantity > 0)
+                {
+                    throw new ValidationException($"Receiving is paused for {product.Name}. Resume receiving before adding stock.");
+                }
                 if (product.IsNonStocked)
                 {
                     throw new ValidationException($"{product.Name} is non-stocked and cannot be received or returned to a supplier.");

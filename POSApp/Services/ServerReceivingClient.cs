@@ -36,9 +36,9 @@ public sealed class ServerReceivingClient : IReceivingClient, IDisposable
         authentication.AuthenticationStateChanged -= OnAuthenticationStateChanged;
     }
 
-    public async Task<IReadOnlyList<ItemRow>> SearchAsync(string search, CancellationToken cancellationToken = default, int? locationId = null)
+    public async Task<IReadOnlyList<ItemRow>> SearchAsync(string search, CancellationToken cancellationToken = default, int? locationId = null, bool receivableOnly = false)
     {
-        return await inventory.ListAsync(await ActorAsync(), search, ct: cancellationToken, locationId: locationId, stockedOnly: true);
+        return await inventory.ListAsync(await ActorAsync(), search, ct: cancellationToken, locationId: locationId, stockedOnly: true, receivableOnly: receivableOnly);
     }
 
     public async Task<TransferResult> TransferAsync(TransferCommand command)

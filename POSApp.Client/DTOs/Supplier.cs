@@ -19,7 +19,10 @@ public sealed record SupplierRow(
     string? Phone,
     decimal OpeningBalance,
     decimal Balance,
-    decimal StockValue = 0);
+    decimal StockValue = 0)
+{
+    public bool IsArchived { get; init; }
+}
 
 public sealed record SupplierPaymentRow(
     int Id,

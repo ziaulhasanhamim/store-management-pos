@@ -666,30 +666,11 @@ public sealed class RecordAdministration(IServiceScopeFactory scopes, IConfigura
                         return;
                     }
                     ValidateRevision(product, product.IsDeleted, input);
-                    before = new { product.Name, product.IsDeleted };
-                    var productReferenced = await db.SaleItems.AnyAsync(i => i.ProductId == id, ct)
-                        || await db.PurchaseItems.AnyAsync(i => i.ProductId == id, ct)
-                        || await db.StockTransferItems.AnyAsync(i => i.ProductId == id, ct)
-                        || await db.StockAdjustmentItems.AnyAsync(i => i.ProductId == id, ct)
-                        || await db.StockTakeItems.AnyAsync(i => i.ProductId == id, ct)
-                        || await db.InventoryMovements.AnyAsync(m => m.ProductId == id, ct)
-                        || await db.InventoryBalances.AnyAsync(b => b.ProductId == id && b.QuantityOnHand != 0, ct);
-                    if (!productReferenced)
-                    {
-                        db.InventoryBalances.RemoveRange(await db.InventoryBalances.Where(b => b.ProductId == id).ToListAsync(ct));
-                        db.ProductAttributeValues.RemoveRange(await db.ProductAttributeValues.Where(v => v.ProductId == id).ToListAsync(ct));
-                        db.ProductCostHistories.RemoveRange(await db.ProductCostHistories.Where(h => h.ProductId == id).ToListAsync(ct));
-                        db.Products.Remove(product);
-                        physicallyRemoved = true;
-                        action = "Delete";
-                        after = new { Deleted = true };
-                    }
-                    else
-                    {
-                        product.IsDeleted = true;
-                        product.DeletedAt = now;
-                        after = new { product.Name, IsDeleted = true };
-                    }
+                    before = new { product.Name, product.IsDeleted, product.ReceivingArchived };
+                    await EnsureProductHasNoStockAsync(db, id, ct);
+                    product.IsDeleted = true;
+                    product.DeletedAt = now;
+                    after = new { product.Name, product.IsDeleted, product.ReceivingArchived };
                     break;
 
                 case "category" when delete:
@@ -773,29 +754,9 @@ public sealed class RecordAdministration(IServiceScopeFactory scopes, IConfigura
                         throw new ValidationException("Settle or adjust this supplier's remaining balance to zero before archiving.");
                     }
                     before = new { supplier.Name, supplier.IsDeleted };
-                    var supplierReferenced = await db.Purchases.AnyAsync(p => p.SupplierId == id, ct)
-                        || await db.Products.AnyAsync(p => p.SupplierId == id, ct)
-                        || (supplier.Balance != null && (supplier.Balance.OpeningBalance != 0
-                            || await db.SupplierPayments.AnyAsync(p => p.SupplierBalanceId == supplier.Balance.Id, ct)
-                            || await db.SupplierBalanceEntries.AnyAsync(e => e.SupplierBalanceId == supplier.Balance.Id && e.Type != BalanceEntryType.OpeningBalance, ct)));
-                    if (!supplierReferenced)
-                    {
-                        if (supplier.Balance != null)
-                        {
-                            db.SupplierBalanceEntries.RemoveRange(await db.SupplierBalanceEntries.Where(e => e.SupplierBalanceId == supplier.Balance.Id).ToListAsync(ct));
-                            db.SupplierBalances.Remove(supplier.Balance);
-                        }
-                        db.Suppliers.Remove(supplier);
-                        physicallyRemoved = true;
-                        action = "Delete";
-                        after = new { Deleted = true };
-                    }
-                    else
-                    {
-                        supplier.IsDeleted = true;
-                        supplier.DeletedAt = now;
-                        after = new { supplier.Name, IsDeleted = true };
-                    }
+                    supplier.IsDeleted = true;
+                    supplier.DeletedAt = now;
+                    after = new { supplier.Name, supplier.IsDeleted };
                     break;
 
                 case "employee" when delete:
@@ -898,6 +859,99 @@ public sealed class RecordAdministration(IServiceScopeFactory scopes, IConfigura
             await db.SaveChangesAsync(ct);
             await transaction.CommitAsync(ct);
         }, ct);
+    }
+
+    public Task SetArchiveAsync(ClaimsPrincipal actor, string kind, int id, string? change, CancellationToken ct = default)
+    {
+        return StoreOperation.RunAsync(async () =>
+        {
+            await using var scope = scopes.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var actorId = await StoreAccess.RequireAsync(db, actor, AppRoles.Admin, ct);
+            await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+            var now = DateTimeOffset.UtcNow;
+            SoftDeletableEntity record;
+            bool previousReceivingArchive;
+            bool receivingArchived;
+            bool archived;
+            if (kind == "supplier" && change is "archive" or "restore")
+            {
+                var supplier = await db.Suppliers.Include(item => item.Balance).SingleOrDefaultAsync(item => item.Id == id, ct)
+                    ?? throw new ValidationException("Supplier not found.");
+                archived = change == "archive";
+                if (archived && (supplier.Balance?.CurrentBalance ?? 0m) != 0m)
+                {
+                    throw new ValidationException("Settle the supplier balance to zero before archiving.");
+                }
+                record = supplier;
+                previousReceivingArchive = receivingArchived = false;
+            }
+            else if (kind == "product" && change is "archive" or "restore" or "pause" or "resume")
+            {
+                var product = await db.Products.SingleOrDefaultAsync(item => item.Id == id, ct)
+                    ?? throw new ValidationException("Product not found.");
+                if (product.IsDeleted && change is "pause" or "resume")
+                {
+                    throw new ValidationException("Unarchive the product before changing whether it can be received.");
+                }
+                archived = change == "archive";
+                if (archived && !product.IsDeleted)
+                {
+                    await EnsureProductHasNoStockAsync(db, id, ct);
+                }
+                previousReceivingArchive = product.ReceivingArchived;
+                receivingArchived = change == "pause" || (archived && previousReceivingArchive);
+                product.ReceivingArchived = receivingArchived;
+                record = product;
+            }
+            else
+            {
+                throw new ValidationException("Choose a valid archive action.");
+            }
+
+            if (record.IsDeleted == archived && previousReceivingArchive == receivingArchived)
+            {
+                return;
+            }
+            var before = new { IsArchived = record.IsDeleted, ReceivingArchived = previousReceivingArchive };
+            record.IsDeleted = archived;
+            record.DeletedAt = archived ? now : null;
+            record.UpdatedAt = now;
+            record.UpdatedByUserId = actorId;
+            db.RecordChanges.Add(new RecordChange
+            {
+                RecordType = kind,
+                RecordId = id,
+                Action = change switch
+                {
+                    "archive" => "Archive",
+                    "pause" => "Pause receiving",
+                    "resume" => "Resume receiving",
+                    _ => "Unarchive"
+                },
+                Reason = "Archive status changed from the record details page.",
+                Before = JsonSerializer.Serialize(before),
+                After = JsonSerializer.Serialize(new { IsArchived = archived, ReceivingArchived = receivingArchived }),
+                CreatedAt = now,
+                CreatedByUserId = actorId
+            });
+            await db.SaveChangesAsync(ct);
+            await transaction.CommitAsync(ct);
+        }, ct);
+    }
+
+    private static async Task EnsureProductHasNoStockAsync(AppDbContext db, int productId, CancellationToken ct)
+    {
+        if (await db.InventoryBalances.AnyAsync(balance => balance.ProductId == productId && balance.QuantityOnHand != 0m, ct))
+        {
+            throw new ValidationException("Set stock to zero at every location before fully archiving this product.");
+        }
+        if (await db.InventoryMovements.AnyAsync(move => move.ProductId == productId && move.Quantity < 0
+            && move.Type == InventoryMovementType.Sale && move.SaleItem != null && move.SaleItem.Sale != null
+            && !move.SaleItem.Sale.IsDeleted && move.SaleItem.Sale.Status == SaleStatus.PendingDelivery, ct))
+        {
+            throw new ValidationException("Complete or return pending deliveries for this product before fully archiving it.");
+        }
     }
 
     private static void ValidateRevision(AuditableEntity entity, bool alreadyDeletedOrVoided, RecordCorrectionInput input)

@@ -198,7 +198,7 @@ public partial class ReceivingEditor
             return;
         }
 
-        var cacheKey = $"{LocationId}:{term}";
+        var cacheKey = $"{LocationId}:{ReturnMode}:{term}";
         if (SearchCache.TryGetValue(cacheKey, out var cached))
         {
             Results = cached;
@@ -210,7 +210,7 @@ public partial class ReceivingEditor
         try
         {
             await Task.Delay(200, cancellationToken);
-            var found = (await Inventory.SearchAsync(term, cancellationToken)).Where(product => !product.IsNonStocked).ToArray();
+            var found = (await Inventory.SearchAsync(term, cancellationToken, receivableOnly: !ReturnMode)).Where(product => !product.IsNonStocked).ToArray();
             if (!cancellationToken.IsCancellationRequested)
             {
                 if (SearchCache.Count > 100)
@@ -284,7 +284,12 @@ public partial class ReceivingEditor
             Error = "Non-stocked items cannot be received.";
             return;
         }
-        if (SupplierId == 0)
+        if (item.ReceivingArchived && !ReturnMode)
+        {
+            Error = $"Receiving is paused for {item.Name}.";
+            return;
+        }
+        if (SupplierId == 0 && Options.Suppliers.Any(supplier => supplier.Id == item.SupplierId))
         {
             SupplierId = item.SupplierId;
         }
@@ -698,7 +703,8 @@ public partial class ReceivingEditor
         public bool QuantityValid { get; set; } = true;
         public bool CostValid { get; set; } = true;
 
-        public bool IsValid => QuantityValid && CostValid && Quantity != 0 && Quantity >= -999999999999999.999m && Quantity <= 999999999999999.999m
+        public bool IsValid => QuantityValid && CostValid && Quantity != 0
+            && (!Product.ReceivingArchived || Quantity < 0) && Quantity >= -999999999999999.999m && Quantity <= 999999999999999.999m
             && (Product.AllowFractionUnit || decimal.Truncate(Quantity) == Quantity)
             && decimal.Round(Quantity, 3) == Quantity && Cost >= 0 && Cost <= 9999999999999999.99m
             && decimal.Round(Cost, 2) == Cost && (Cost == 0 || Math.Abs(Quantity) <= 9999999999999999.99m / Cost);

@@ -9,12 +9,12 @@ namespace POSApp.Services;
 
 public sealed class SupplierService(IServiceScopeFactory scopes, IConfiguration? configuration = null)
 {
-    public async Task<IReadOnlyList<SupplierRow>> ListAsync(ClaimsPrincipal actor, string? search = null, CancellationToken ct = default)
+    public async Task<IReadOnlyList<SupplierRow>> ListAsync(ClaimsPrincipal actor, string? search = null, CancellationToken ct = default, bool archived = false)
     {
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         await StoreAccess.RequireAsync(db, actor, AppRoles.InventoryManager, ct);
-        return await DirectoryQuery(db, search).Take(10001).ToArrayAsync(ct);
+        return await DirectoryQuery(db, search, archived).Take(10001).ToArrayAsync(ct);
     }
 
     public async Task<PagedResult<SupplierRow>> PageAsync(ClaimsPrincipal actor, string? search = null,
@@ -26,9 +26,9 @@ public sealed class SupplierService(IServiceScopeFactory scopes, IConfiguration?
         return await DirectoryQuery(db, search).ToPageAsync(page, pageSize, ct);
     }
 
-    private static IQueryable<SupplierRow> DirectoryQuery(AppDbContext db, string? search)
+    private static IQueryable<SupplierRow> DirectoryQuery(AppDbContext db, string? search, bool archived = false)
     {
-        var query = db.Suppliers.AsNoTracking().Where(supplier => !supplier.IsDeleted);
+        var query = db.Suppliers.AsNoTracking().Where(supplier => supplier.IsDeleted == archived);
         if (!string.IsNullOrWhiteSpace(search))
         {
             var term = NameNormalization.Normalize(search);
@@ -39,7 +39,7 @@ public sealed class SupplierService(IServiceScopeFactory scopes, IConfiguration?
                 supplier.Balance == null ? 0 : supplier.Balance.OpeningBalance,
                 supplier.Balance == null ? 0 : supplier.Balance.CurrentBalance,
                 db.Products.Where(product => product.SupplierId == supplier.Id)
-                    .Select(product => (decimal?)(product.CostPrice * (product.InventoryBalances.Select(stock => (decimal?)stock.QuantityOnHand).Sum() ?? 0))).Sum() ?? 0));
+                    .Select(product => (decimal?)(product.CostPrice * (product.InventoryBalances.Select(stock => (decimal?)stock.QuantityOnHand).Sum() ?? 0))).Sum() ?? 0) { IsArchived = supplier.IsDeleted });
     }
 
     public async Task<SupplierDetail?> DetailAsync(ClaimsPrincipal actor, int id, CancellationToken ct = default, int page = 1, int pageSize = 30)
@@ -48,12 +48,12 @@ public sealed class SupplierService(IServiceScopeFactory scopes, IConfiguration?
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         await StoreAccess.RequireAsync(db, actor, AppRoles.InventoryManager, ct);
         var supplier = await db.Suppliers.AsNoTracking()
-            .Where(item => item.Id == id && !item.IsDeleted)
+            .Where(item => item.Id == id)
             .Select(item => new SupplierRow(item.Id, item.Name, item.Phone,
                 item.Balance == null ? 0 : item.Balance.OpeningBalance,
                 item.Balance == null ? 0 : item.Balance.CurrentBalance,
                 db.Products.Where(product => product.SupplierId == item.Id)
-                    .Select(product => (decimal?)(product.CostPrice * (product.InventoryBalances.Select(stock => (decimal?)stock.QuantityOnHand).Sum() ?? 0))).Sum() ?? 0))
+                    .Select(product => (decimal?)(product.CostPrice * (product.InventoryBalances.Select(stock => (decimal?)stock.QuantityOnHand).Sum() ?? 0))).Sum() ?? 0) { IsArchived = item.IsDeleted })
             .SingleOrDefaultAsync(ct);
         if (supplier is null)
         {

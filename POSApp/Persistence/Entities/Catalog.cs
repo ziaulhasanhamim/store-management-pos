@@ -53,6 +53,7 @@ public sealed class ProductAttributeValue : Entity
 
 public sealed class Product : SoftDeletableEntity
 {
+    public bool ReceivingArchived { get; set; }
     public string? Barcode { get; set; }
     public required string Name { get; set; }
     public string NormalizedName { get; set; } = string.Empty;

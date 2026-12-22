@@ -7,6 +7,7 @@
     {
         <input type="hidden" name="sort" value="@Sort" />
     }
+    <input type="hidden" name="archive" value="@Archive" />
     <label for="items-location" class="field-label">Stock location</label>
     <select id="items-location" name="locationId" class="field" onchange="this.form.requestSubmit()">
         @foreach (var location in Locations)
@@ -30,4 +31,7 @@
 
     [Parameter]
     public string? Sort { get; set; }
+
+    [Parameter]
+    public string? Archive { get; set; }
 }

@@ -196,7 +196,7 @@ internal static class MonthlyFinanceBuilder
         var allSupplierIds = purchasesBySupplier.Keys.Concat(paymentsBySupplier.Keys).Distinct().ToList();
 
         var supplierList = await db.Suppliers.AsNoTracking()
-            .Where(s => !s.IsDeleted && (allSupplierIds.Contains(s.Id) || (s.Balance != null && s.Balance.CurrentBalance != 0)))
+            .Where(s => allSupplierIds.Contains(s.Id) || (!s.IsDeleted && s.Balance != null && s.Balance.CurrentBalance != 0))
             .Select(s => new
             {
                 s.Id,

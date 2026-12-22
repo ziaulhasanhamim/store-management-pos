@@ -1,6 +1,8 @@
 @page "/items/{Id:int}"
 @attribute [Authorize]
 @attribute [StreamRendering]
+@inject RecordAdministration Records
+@using System.ComponentModel.DataAnnotations
 @inject InventoryService Inventory
 @inject ILogger<Details> Logger
 
@@ -8,22 +10,22 @@
 
 <div class="page-heading">
     <div>
-        <a href="/items" class="mb-3 inline-flex items-center gap-2 text-xs text-slate-500">
+        <a href="@(Detail?.Item.IsArchived == true ? "/items?archive=archived" : "/items")" class="mb-3 inline-flex items-center gap-2 text-xs text-slate-500">
             <Icon Name="back" />
             Items
         </a>
         <h1>@(Detail?.Item.Name ?? "Item details")</h1>
     </div>
 
+    @if (Detail is { Item.IsArchived: false })
+    {
     <AuthorizeView Policy="@AppPolicies.ManageInventory">
         <a href="@($"/items/{Id}/edit")" class="btn-secondary">
             <Icon Name="edit" />
             Edit item
         </a>
     </AuthorizeView>
-    <AuthorizeView Policy="@AppPolicies.ManageUsers" Context="admin">
-        <a href="@($"/admin/records/product/{Id}/edit")" class="btn-danger">Archive product</a>
-    </AuthorizeView>
+    }
 </div>
 
 @if (Loading)
@@ -44,6 +46,40 @@ else if (Detail is null)
 else
 {
     var item = Detail.Item;
+
+    @if (item.IsArchived)
+    {
+        <p class="mb-3 text-sm font-semibold text-slate-700">@(item.IsArchived ? "Archived product" : item.ReceivingArchived ? "Receiving paused" : "Active product")</p>
+    }
+    else if (item.ReceivingArchived)
+    {
+        <p class="mb-3 text-sm font-semibold text-slate-700">Receiving paused. Sales and transfers are available.</p>
+    }
+    @if (ArchiveError is not null)
+    {
+        <p class="error-panel mb-3" role="alert">@ArchiveError</p>
+    }
+    <AuthorizeView Policy="@AppPolicies.ManageUsers" Context="archive">
+        <form method="post" @formname="product-archive" @onsubmit="ChangeArchiveAsync" class="mb-4 flex flex-wrap gap-2" data-enhance>
+            <AntiforgeryToken />
+            @if (item.IsArchived)
+            {
+                <button type="submit" name="ArchiveAction" value="restore" class="btn-secondary">Unarchive product</button>
+            }
+            else
+            {
+                @if (item.ReceivingArchived)
+                {
+                    <button type="submit" name="ArchiveAction" value="resume" class="btn-secondary">Resume receiving</button>
+                }
+                else
+                {
+                    <button type="submit" name="ArchiveAction" value="pause" class="btn-secondary">Pause receiving</button>
+                }
+                <button type="submit" name="ArchiveAction" value="archive" class="btn-secondary">Fully archive product</button>
+            }
+        </form>
+    </AuthorizeView>
 
     @if (Saved)
     {
@@ -281,6 +317,24 @@ else
         finally
         {
             Loading = false;
+        }
+    }
+
+    [SupplyParameterFromForm(FormName = "product-archive")]
+    private string? ArchiveAction { get; set; }
+
+    private string? ArchiveError;
+
+    private async Task ChangeArchiveAsync()
+    {
+        try
+        {
+            await Records.SetArchiveAsync(HttpContext.User, "product", Id, ArchiveAction, HttpContext.RequestAborted);
+            await OnParametersSetAsync();
+        }
+        catch (ValidationException exception)
+        {
+            ArchiveError = exception.Message;
         }
     }
 

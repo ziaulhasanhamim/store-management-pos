@@ -2060,6 +2060,9 @@ namespace POSApp.Persistence.Migrations
                         .HasMaxLength(256)
                         .HasColumnType("character varying(256)");
 
+                    b.Property<bool>("ReceivingArchived")
+                        .HasColumnType("boolean");
+
                     b.Property<int>("ReorderLevel")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("integer")

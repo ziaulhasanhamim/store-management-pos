@@ -339,7 +339,7 @@ public sealed class LedgerService(IServiceScopeFactory scopes, IConfiguration co
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
 
         var supplier = await db.Suppliers.AsNoTracking()
-            .Where(s => s.Id == supplierId && !s.IsDeleted)
+            .Where(s => s.Id == supplierId)
             .Select(s => new { s.Id, s.Name, s.Phone, s.Address })
             .SingleOrDefaultAsync(ct);
 

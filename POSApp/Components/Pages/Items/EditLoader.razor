@@ -57,6 +57,10 @@ else
                 }
 
                 Input.SupplierId = detail.Item.SupplierId;
+                if (!SupplierOptions.Any(option => option.Id == detail.Item.SupplierId))
+                {
+                    SupplierOptions = [..SupplierOptions, new Lookup(detail.Item.SupplierId, $"{detail.Item.Supplier} (archived)")];
+                }
                 Input.Name = detail.Item.Name;
                 Input.Barcode = detail.Item.Barcode;
                 Input.Unit = detail.Item.Unit;

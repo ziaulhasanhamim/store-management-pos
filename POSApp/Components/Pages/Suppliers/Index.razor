@@ -17,15 +17,25 @@
     </div>
 </div>
 
+<nav aria-label="Supplier status" class="mb-4 flex gap-2">
+    <a href="@Navigation.GetUriWithQueryParameters(new Dictionary<string, object?> { ["archived"] = null, ["page"] = null })"
+       class="@(!Archived ? "btn-primary" : "btn-secondary")" aria-current="@(!Archived ? "page" : null)">Active suppliers</a>
+    <a href="@Navigation.GetUriWithQueryParameters(new Dictionary<string, object?> { ["archived"] = true, ["page"] = null })"
+       class="@(Archived ? "btn-primary" : "btn-secondary")" aria-current="@(Archived ? "page" : null)">Archived suppliers</a>
+</nav>
+
 <form method="get" action="/suppliers" class="mb-5 flex max-w-lg items-center gap-2" data-enhance data-auto-search="true">
+    <input type="hidden" name="archived" value="@(Archived ? "true" : "false")" />
     <Icon Name="search" Class="text-slate-400" />
     <input id="suppliers-search" name="search" value="@Search" class="field flex-1" placeholder="Search suppliers" aria-label="Search suppliers" data-auto-search="true" autocomplete="off" data-permanent />
     @if (!string.IsNullOrWhiteSpace(Search))
     {
-        <a href="/suppliers" data-enhance class="text-xs text-slate-400 hover:text-slate-600 px-1 font-bold" title="Clear search">✕</a>
+        <a href="@(Archived ? "/suppliers?archived=true" : "/suppliers")" data-enhance class="text-xs text-slate-400 hover:text-slate-600 px-1 font-bold" title="Clear search">✕</a>
     }
 </form>
 
+@if (!Archived)
+{
 <details class="mb-5 rounded-xl border border-slate-200 bg-white p-4">
     <summary class="cursor-pointer font-semibold text-indigo-700">Export suppliers · choose columns</summary>
     <form method="get" action="/api/reports/export/suppliers" class="mt-3" data-enhance="false">
@@ -42,6 +52,7 @@
         <button type="submit" class="btn-secondary">Download CSV</button>
     </form>
 </details>
+}
 
 <section class="panel w-full min-w-0">
     <div class="table-scroll">
@@ -82,11 +93,14 @@
                     <a href="@($"/reports/inventory?supplierId={context.Id}")" class="text-blue-700 hover:underline text-xs font-medium">@Money(context.StockValue)</a>
                 </TemplateColumn>
 
+                @if (!Archived)
+                {
                 <TemplateColumn Title="Payment" Align="Align.Center" Class="w-16 pr-5 sm:pr-6 text-center">
                     <a href="@($"/suppliers/payments?supplierId={context.Id}")" class="icon-button size-7" aria-label="@($"Pay {context.Name}")">
                         <Icon Name="wallet" Class="size-3.5" />
                     </a>
                 </TemplateColumn>
+                }
             </QuickGrid>
         }
     </div>
@@ -102,6 +116,9 @@
 
     [SupplyParameterFromQuery]
     public string? Search { get; set; }
+
+    [SupplyParameterFromQuery]
+    public bool Archived { get; set; }
 
     [SupplyParameterFromQuery(Name = "page")]
     public int Page { get; set; } = 1;
@@ -128,7 +145,7 @@
         Rows = null;
         pagination.ItemsPerPage = PageSize > 0 ? PageSize : 30;
 
-        var allRows = await Suppliers.ListAsync(HttpContext.User, Search, HttpContext.RequestAborted);
+        var allRows = await Suppliers.ListAsync(HttpContext.User, Search, HttpContext.RequestAborted, Archived);
         TotalCount = allRows.Count;
         Rows = allRows;
 

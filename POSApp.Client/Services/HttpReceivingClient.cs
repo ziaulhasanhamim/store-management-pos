@@ -8,12 +8,16 @@ namespace POSApp.Client.Services;
 public sealed class HttpReceivingClient(HttpClient http) : IReceivingClient
 {
     private string? _cachedToken;
-    public Task<IReadOnlyList<ItemRow>> SearchAsync(string search, CancellationToken cancellationToken = default, int? locationId = null)
+    public Task<IReadOnlyList<ItemRow>> SearchAsync(string search, CancellationToken cancellationToken = default, int? locationId = null, bool receivableOnly = false)
     {
         var path = $"api/inventory/items?search={Uri.EscapeDataString(search)}";
         if (locationId is not null)
         {
             path += $"&locationId={locationId}";
+        }
+        if (receivableOnly)
+        {
+            path += "&receivableOnly=true";
         }
         return ReadAsync<IReadOnlyList<ItemRow>>(path, cancellationToken);
     }

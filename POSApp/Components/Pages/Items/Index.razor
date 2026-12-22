@@ -35,7 +35,7 @@
 
     <div class="mb-4 sm:mb-6 w-full max-w-xs">
         <ItemLocationSelector Locations="@Locations.ToArray()" SelectedLocationId="@LocationId" Search="@Search"
-                              Sort="@Sort" />
+                              Sort="@Sort" Archive="@Archive" />
     </div>
 
     <AuthorizeView Policy="@AppPolicies.MakeSales">
@@ -63,6 +63,14 @@
         <div class="panel-heading p-3 sm:px-5 sm:py-4">
             <form action="/items" method="get" class="flex w-full flex-wrap items-end gap-3" data-enhance
                   data-auto-search="true">
+                <div>
+                    <label for="items-archive" class="field-label">Product status</label>
+                    <select id="items-archive" name="archive" class="field" onchange="this.form.requestSubmit()">
+                        <option value="" selected="@(Archive is not ("archived" or "partial"))">Active products</option>
+                        <option value="partial" selected="@(Archive == "partial")">Receiving paused</option>
+                        <option value="archived" selected="@(Archive == "archived")">Archived products</option>
+                    </select>
+                </div>
                 <input type="hidden" name="sort" value="@Sort" />
                 <input type="hidden" name="direction" value="@Direction" />
                 <input type="hidden" name="locationId" value="@LocationId" />
@@ -214,6 +222,10 @@
                                class="font-medium text-slate-900 hover:text-blue-600 block text-xs">@item.Name</a>
                             <div class="mt-0.5 text-[11px] text-slate-400">
                                 <span>@(item.Category ?? "Uncategorized")</span>
+                                @if (item.IsArchived || item.ReceivingArchived)
+                                {
+                                    <span> · @(item.IsArchived ? "Archived" : "Receiving paused")</span>
+                                }
                             </div>
                         </ChildContent>
                     </TemplateColumn>
@@ -420,6 +432,9 @@
     public string Sort { get; set; } = "id";
 
     [SupplyParameterFromQuery]
+    public string? Archive { get; set; }
+
+    [SupplyParameterFromQuery]
     public string? Direction { get; set; }
 
     [SupplyParameterFromQuery]
@@ -505,7 +520,7 @@ HttpContext.User.IsInRole(AppRoles.SalesAssociate) || HttpContext.User.IsInRole(
                 locationId: LocationId,
                 category: Category,
                 supplier: Supplier,
-                minStock: MinStock);
+                minStock: MinStock, archive: Archive);
             TotalCount = count;
 
             var maxPageIndex = Math.Max(0, (TotalCount - 1) / pagination.ItemsPerPage);
@@ -527,7 +542,7 @@ HttpContext.User.IsInRole(AppRoles.SalesAssociate) || HttpContext.User.IsInRole(
                 pageSize: size,
                 category: Category,
                 supplier: Supplier,
-                minStock: MinStock);
+                minStock: MinStock, archive: Archive);
 
             itemsProvider = req => ValueTask.FromResult(GridItemsProviderResult.From(Items?.ToList() ?? new List<ItemRow>(), TotalCount));
         }

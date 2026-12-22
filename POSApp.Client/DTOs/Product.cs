@@ -128,6 +128,8 @@ public sealed record ItemRow(
     bool IsNonStocked = false,
     int ReorderLevel = 0)
 {
+    public bool IsArchived { get; init; }
+    public bool ReceivingArchived { get; init; }
     public IReadOnlyList<ItemAttributeDisplay> Attributes { get; init; } = [];
 }
 

@@ -80,7 +80,7 @@
 
                     <div class="border-b border-slate-100 p-5">
                         <label class="mb-3 flex items-center gap-2 text-sm text-slate-600">
-                            <input type="checkbox" @bind="ReturnMode" />
+                            <input type="checkbox" @bind="ReturnMode" @bind:after="SearchChanged" />
                             Add searched items as returns
                         </label>
                         <div class="flex items-center gap-3">

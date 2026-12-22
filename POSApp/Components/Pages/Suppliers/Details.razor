@@ -1,16 +1,21 @@
 @page "/suppliers/{Id:int}"
 @attribute [Authorize(Policy = AppPolicies.ManageInventory)]
 @attribute [StreamRendering]
+@inject RecordAdministration Records
+@using System.ComponentModel.DataAnnotations
 @inject SupplierService Suppliers
 
 <PageTitle>Supplier account · @(Configuration["StoreName"] ?? "RetailPOS")</PageTitle>
 
+@if (Detail is { Supplier.IsArchived: false })
+{
 <AuthorizeView Policy="@AppPolicies.ManageUsers">
     <a href="@($"/accounts/suppliers/adjust?partyId={Id}")" class="btn-secondary mb-4">Opening balance / due adjustment</a>
 </AuthorizeView>
+}
 <div class="page-heading">
     <div>
-        <a href="/suppliers" class="text-sm text-slate-500">Suppliers</a>
+        <a href="@(Detail?.Supplier.IsArchived == true ? "/suppliers?archived=true" : "/suppliers")" class="text-sm text-slate-500">Suppliers</a>
         <h1>@(Detail?.Supplier.Name ?? "Supplier account")</h1>
     </div>
     <div class="flex flex-wrap items-center gap-2">
@@ -18,7 +23,10 @@
             <Icon Name="history" />
             Statement / Ledger
         </a>
-        <a href="@($"/suppliers/payments?supplierId={Id}")" class="btn-primary">Make payment</a>
+        @if (Detail is { Supplier.IsArchived: false })
+        {
+            <a href="@($"/suppliers/payments?supplierId={Id}")" class="btn-primary">Make payment</a>
+        }
     </div>
 </div>
 
@@ -32,6 +40,28 @@ else if (Detail is null)
 }
 else
 {
+    @if (Detail.Supplier.IsArchived)
+    {
+        <p class="mb-3 text-sm font-semibold text-slate-700">@(Detail.Supplier.IsArchived ? "Archived supplier" : "Active supplier")</p>
+    }
+    @if (ArchiveError is not null)
+    {
+        <p class="error-panel mb-3" role="alert">@ArchiveError</p>
+    }
+    <AuthorizeView Policy="@AppPolicies.ManageUsers" Context="archive">
+        <form method="post" @formname="supplier-archive" @onsubmit="ChangeArchiveAsync" class="mb-4 flex flex-wrap gap-2" data-enhance>
+            <AntiforgeryToken />
+            @if (Detail.Supplier.IsArchived)
+            {
+                <button type="submit" name="ArchiveAction" value="restore" class="btn-secondary">Unarchive supplier</button>
+            }
+            else
+            {
+                <button type="submit" name="ArchiveAction" value="archive" class="btn-secondary">Archive supplier</button>
+            }
+        </form>
+    </AuthorizeView>
+
     <div class="metric mb-6">
         <p>Current balance</p>
         <strong>@Money(Detail.Supplier.Balance)</strong>
@@ -105,6 +135,24 @@ else
     {
         Detail = await Suppliers.DetailAsync(HttpContext.User, Id, HttpContext.RequestAborted, Page, PageSize);
         Loading = false;
+    }
+
+    [SupplyParameterFromForm(FormName = "supplier-archive")]
+    private string? ArchiveAction { get; set; }
+
+    private string? ArchiveError;
+
+    private async Task ChangeArchiveAsync()
+    {
+        try
+        {
+            await Records.SetArchiveAsync(HttpContext.User, "supplier", Id, ArchiveAction, HttpContext.RequestAborted);
+            await OnParametersSetAsync();
+        }
+        catch (ValidationException exception)
+        {
+            ArchiveError = exception.Message;
+        }
     }
 
     private string Money(decimal amount) => $"{amount:N2} {Configuration["CurrencyCode"] ?? "BDT"}";

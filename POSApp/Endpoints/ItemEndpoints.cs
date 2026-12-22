@@ -17,10 +17,11 @@ public static class ItemEndpoints
     public static Task<IReadOnlyList<ItemRow>> SearchAsync(
         string? search,
         int? locationId,
+        bool? receivableOnly,
         HttpContext context,
         InventoryService inventory)
     {
-        return inventory.ListAsync(context.User, search, ct: context.RequestAborted, locationId: locationId, stockedOnly: true);
+        return inventory.ListAsync(context.User, search, ct: context.RequestAborted, locationId: locationId, stockedOnly: true, receivableOnly: receivableOnly == true);
     }
 
     public static async Task<ItemRow> CreateAsync(

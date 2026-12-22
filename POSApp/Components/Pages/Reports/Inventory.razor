@@ -53,7 +53,15 @@
         <label for="value-search" class="field-label">Search</label>
         <input id="value-search" class="field" name="search" value="@Search" placeholder="Name, category, supplier, barcode or ID" data-auto-search="true" autocomplete="off" data-permanent />
     </div>
-    <input type="hidden" name="sort" value="@Sort" />
+    <div>
+        <label for="value-sort" class="field-label">Sort by</label>
+        <select id="value-sort" class="field" name="sort">
+            @foreach (var (value, label) in SortOptions)
+            {
+                <option value="@value" selected="@(Sort == value)">@label</option>
+            }
+        </select>
+    </div>
     <input type="hidden" name="pageSize" value="@PageSize" />
     <button class="btn-primary">Search</button>
     @if (SupplierId is not null || CategoryId is not null || LocationId is not null || !string.IsNullOrWhiteSpace(Search))
@@ -243,6 +251,10 @@
         ["supplier-desc"] = "Supplier · Z–A",
         ["name"] = "Name · A–Z",
         ["name-desc"] = "Name · Z–A",
+        ["category"] = "Category · A–Z",
+        ["category-desc"] = "Category · Z–A",
+        ["barcode"] = "Barcode · ascending",
+        ["barcode-desc"] = "Barcode · descending",
         ["quantity-desc"] = "Quantity · high to low",
         ["quantity"] = "Quantity · low to high",
         ["cost-desc"] = "Cost · high to low",
