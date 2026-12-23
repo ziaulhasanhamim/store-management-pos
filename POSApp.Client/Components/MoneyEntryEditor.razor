@@ -129,11 +129,23 @@
                                             }
                                         </select>
                                     }
+                                    else if (IsSupplier)
+                                    {
+                                        <SearchableSelect Items="@SupplierOptions"
+                                                          Value="line.Input.PartyId"
+                                                          ValueChanged="id => line.Input.PartyId = id"
+                                                          Disabled="@line.FixedParty"
+                                                          AriaLabel="Supplier"
+                                                          Placeholder="Search supplier…"
+                                                          EmptyMessage="No matching suppliers."
+                                                          ClearLabel="Clear selected supplier"
+                                                          @key="@($"supplier-select-{line.Input.RequestId}")" />
+                                    }
                                     else
                                     {
-                                        <select class="field" @bind="line.Input.PartyId" disabled="@line.FixedParty" aria-label="@(IsSupplier ? "Supplier" : "Customer")"
+                                        <select class="field" @bind="line.Input.PartyId" disabled="@line.FixedParty" aria-label="Customer"
                                                 @key="@($"party-select-{line.Input.RequestId}")">
-                                            <option @key="0" value="0">Select @(IsSupplier ? "supplier" : "customer")</option>
+                                            <option @key="0" value="0">Select customer</option>
                                             @foreach (var party in Data.Parties)
                                             {
                                                 <option @key="party.Id" value="@party.Id">@party.Name · @Money(party.Balance)</option>

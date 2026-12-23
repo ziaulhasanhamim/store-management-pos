@@ -33,7 +33,10 @@ else
                 <AntiforgeryToken />
                 <input type="hidden" name="Adjustment.RequestId" value="@Adjustment!.RequestId" />
                 <label class="field-label" for="account-party">Account</label>
-                <select id="account-party" name="Adjustment.PartyId" class="field" required>
+                <select id="account-party" name="Adjustment.PartyId" class="field" required
+                        data-searchable-select="@(Suppliers ? "true" : null)"
+                        data-search-placeholder="Search supplier…"
+                        data-clear-label="Clear selected supplier">
                     <option value="">Select account</option>
                     @foreach (var party in Data!.Parties)
                     {

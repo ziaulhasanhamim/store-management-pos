@@ -70,7 +70,8 @@
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-5 mb-6">
                 <div>
                     <label class="field-label" for="batch-target-supplier">Set default supplier</label>
-                    <select id="batch-target-supplier" name="SelectedInput.TargetSupplierId" class="field">
+                    <select id="batch-target-supplier" name="SelectedInput.TargetSupplierId" class="field"
+                            data-searchable-select="true" data-search-placeholder="Search supplier…" data-clear-label="Clear selected supplier">
                         <option value="">— Keep existing supplier —</option>
                         @foreach (var s in Suppliers)
                         {

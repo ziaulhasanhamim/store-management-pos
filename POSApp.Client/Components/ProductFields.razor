@@ -123,13 +123,28 @@
 
         <div>
             <label class="field-label" for="item-supplier">Default supplier</label>
-            <InputSelect id="item-supplier" class="field" @bind-Value="Input.SupplierId">
-                <option value="0">Select supplier</option>
-                @foreach (var supplier in Suppliers)
-                {
-                    <option value="@supplier.Id">@supplier.Name</option>
-                }
-            </InputSelect>
+            @if (Live)
+            {
+                <SearchableSelect Id="item-supplier"
+                                  Items="@SupplierItems"
+                                  Value="Input.SupplierId"
+                                  ValueChanged="SetSupplierId"
+                                  AriaLabel="Default supplier"
+                                  Placeholder="Search supplier…"
+                                  EmptyMessage="No matching suppliers."
+                                  ClearLabel="Clear selected supplier" />
+            }
+            else
+            {
+                <InputSelect id="item-supplier" class="field" @bind-Value="Input.SupplierId"
+                             data-searchable-select="true" data-search-placeholder="Search supplier…" data-clear-label="Clear selected supplier">
+                    <option value="0">Select supplier</option>
+                    @foreach (var supplier in Suppliers)
+                    {
+                        <option value="@supplier.Id">@supplier.Name</option>
+                    }
+                </InputSelect>
+            }
             <ValidationMessage For="() => Input.SupplierId" />
         </div>
     </div>
@@ -316,6 +331,16 @@
     protected override void OnParametersSet()
     {
         Input.Attributes ??= [];
+    }
+
+    private IReadOnlyList<SearchableSelect.Option> SupplierItems => Suppliers
+        .Select(s => new SearchableSelect.Option(s.Id, s.Name))
+        .ToArray();
+
+    private void SetSupplierId(int supplierId)
+    {
+        Input.SupplierId = supplierId;
+        Notify(nameof(Input.SupplierId));
     }
 
     private void Notify(string property)

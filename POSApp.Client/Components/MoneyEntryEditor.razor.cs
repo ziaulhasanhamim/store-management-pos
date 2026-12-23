@@ -60,6 +60,9 @@ public partial class MoneyEntryEditor
 
     private bool IsExpense => Data.Kind == "expenses";
     private bool IsSupplier => Data.Kind == "supplier-payments";
+    private IReadOnlyList<SearchableSelect.Option> SupplierOptions => IsSupplier
+        ? Data.Parties.Select(p => new SearchableSelect.Option(p.Id, p.Name, Money(p.Balance))).ToArray()
+        : [];
     private string Label => IsExpense ? "Expenses" : IsSupplier ? "Supplier payments" : "Customer collections";
     private bool SaveDisabled => Lines.Count is 0 or > 100 || Lines.Any(line => !line.ValidAmount
         || line.Input.Amount <= 0 || (IsExpense ? line.Input.CategoryId == 0 : line.Input.PartyId == 0));

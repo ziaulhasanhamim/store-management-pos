@@ -1,0 +1,265 @@
+@inject IJSRuntime JS
+
+<div class="relative w-full min-w-0">
+    @if (IsOpen)
+    {
+        <div class="fixed inset-0 z-40" @onclick="Close"></div>
+    }
+    <div class="relative @(IsOpen ? "z-50" : "z-10") flex w-full min-w-0 gap-2" id="@AnchorId">
+        @if (SelectedOption is not null && !IsOpen)
+        {
+            <div class="field flex min-w-0 flex-1 items-center justify-between gap-2 py-2! @(Disabled ? "bg-slate-50 opacity-75" : "")">
+                <button type="button"
+                        id="@InputId"
+                        disabled="@Disabled"
+                        aria-label="@AriaLabel"
+                        class="min-w-0 flex-1 truncate text-left font-medium text-slate-900 disabled:cursor-not-allowed"
+                        @onclick="() => OpenAsync(true)">
+                    @SelectedOption.Label
+                </button>
+                @if (AllowClear && !Disabled)
+                {
+                    <button type="button"
+                            class="shrink-0 rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                            aria-label="@ClearLabel"
+                            @onclick="ClearAsync">
+                        <Icon Name="close" Class="size-3.5" />
+                    </button>
+                }
+            </div>
+        }
+        else
+        {
+            <div class="relative min-w-0 flex-1">
+                <input id="@InputId"
+                       @ref="SearchInput"
+                       class="field"
+                       disabled="@Disabled"
+                       placeholder="@(SelectedOption is not null ? SelectedOption.Label : Placeholder)"
+                       aria-label="@AriaLabel"
+                       autocomplete="off"
+                       data-auto-search="false"
+                       data-searchable-combobox="true"
+                       role="combobox"
+                       aria-expanded="@(IsOpen ? "true" : "false")"
+                       aria-controls="@ListboxId"
+                       @bind="SearchTerm"
+                       @bind:event="oninput"
+                       @bind:after="OnSearchChanged"
+                       @onfocus="() => OpenAsync(false)"
+                       @onkeydown="OnKeyDownAsync" />
+            </div>
+        }
+    </div>
+
+    @if (IsOpen && !Disabled)
+    {
+        var matches = FilteredItems;
+        <div id="@ListboxId"
+             role="listbox"
+             class="fixed z-50 max-h-60 overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-lg"
+             style="min-width: 220px;">
+            @if (matches.Count == 0)
+            {
+                <div class="p-3 text-xs text-slate-500">
+                    <p>@EmptyMessage</p>
+                </div>
+            }
+            else
+            {
+                @for (var i = 0; i < matches.Count; i++)
+                {
+                    var option = matches[i];
+                    var highlighted = i == HighlightIndex;
+                    var selected = option.Id == Value;
+                    <button type="button"
+                            role="option"
+                            aria-selected="@(selected ? "true" : "false")"
+                            id="@($"{ListboxId}-option-{i}")"
+                            data-search-selected="@(highlighted ? "true" : "false")"
+                            class="flex w-full items-center justify-between gap-2 border-b border-slate-100 px-3 py-2 text-left text-sm transition-colors last:border-b-0 @(highlighted ? "bg-blue-50 text-blue-950" : selected ? "bg-slate-50 font-medium" : "hover:bg-slate-50")"
+                            @onmousedown:preventDefault
+                            @onclick="() => SelectAsync(option)">
+                        <span class="min-w-0 truncate font-medium text-slate-900">@option.Label</span>
+                        @if (!string.IsNullOrWhiteSpace(option.Subtext))
+                        {
+                            <span class="shrink-0 text-[11px] text-slate-500 tabular-nums">@option.Subtext</span>
+                        }
+                    </button>
+                }
+            }
+        </div>
+    }
+</div>
+
+@code {
+    public sealed record Option(int Id, string Label, string? Subtext = null);
+
+    [Parameter] public string? Id { get; set; }
+    [Parameter] public string? AriaLabel { get; set; }
+    [Parameter] public string Placeholder { get; set; } = "Search supplier…";
+    [Parameter] public string EmptyMessage { get; set; } = "No matching suppliers.";
+    [Parameter] public string ClearLabel { get; set; } = "Clear selected supplier";
+    [Parameter] public bool Disabled { get; set; }
+    [Parameter] public bool AllowClear { get; set; } = true;
+    [Parameter] public int Value { get; set; }
+    [Parameter] public EventCallback<int> ValueChanged { get; set; }
+    [Parameter] public IReadOnlyList<Option> Items { get; set; } = [];
+
+    private readonly string InstanceId = Guid.NewGuid().ToString("N")[..8];
+    private string InputId => string.IsNullOrWhiteSpace(Id) ? $"ss-{InstanceId}" : Id;
+    private string AnchorId => $"ss-anchor-{InstanceId}";
+    private string ListboxId => $"ss-listbox-{InstanceId}";
+
+    private bool IsOpen;
+    private bool FocusSearch;
+    private bool RepositionListbox;
+    private string SearchTerm = "";
+    private int HighlightIndex = -1;
+    private ElementReference SearchInput;
+
+    private Option? SelectedOption => Items.FirstOrDefault(item => item.Id == Value);
+
+    private IReadOnlyList<Option> FilteredItems
+    {
+        get
+        {
+            var term = SearchTerm.Trim();
+            IEnumerable<Option> matches = Items;
+            if (!string.IsNullOrEmpty(term))
+            {
+                matches = matches.Where(item =>
+                    item.Label.Contains(term, StringComparison.OrdinalIgnoreCase)
+                    || (!string.IsNullOrWhiteSpace(item.Subtext) && item.Subtext.Contains(term, StringComparison.OrdinalIgnoreCase))
+                    || item.Id.ToString().Equals(term, StringComparison.OrdinalIgnoreCase));
+            }
+            return matches.Take(50).ToArray();
+        }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (FocusSearch && IsOpen)
+        {
+            FocusSearch = false;
+            try
+            {
+                await SearchInput.FocusAsync();
+            }
+            catch
+            {
+            }
+        }
+        if (RepositionListbox && IsOpen)
+        {
+            RepositionListbox = false;
+            try
+            {
+                await JS.InvokeVoidAsync("positionSearchableListbox", AnchorId, ListboxId);
+            }
+            catch
+            {
+            }
+        }
+    }
+
+    private Task OpenAsync(bool requestFocus)
+    {
+        if (Disabled)
+        {
+            return Task.CompletedTask;
+        }
+        if (!IsOpen)
+        {
+            IsOpen = true;
+            SearchTerm = "";
+            var matches = FilteredItems;
+            HighlightIndex = matches.Count > 0 ? 0 : -1;
+            RepositionListbox = true;
+        }
+        if (requestFocus)
+        {
+            FocusSearch = true;
+        }
+        return Task.CompletedTask;
+    }
+
+    private void Close()
+    {
+        IsOpen = false;
+        SearchTerm = "";
+        HighlightIndex = -1;
+    }
+
+    private void OnSearchChanged()
+    {
+        IsOpen = true;
+        var matches = FilteredItems;
+        HighlightIndex = matches.Count > 0 ? 0 : -1;
+        RepositionListbox = true;
+    }
+
+    private async Task SelectAsync(Option option)
+    {
+        Close();
+        if (Value != option.Id)
+        {
+            Value = option.Id;
+            await ValueChanged.InvokeAsync(option.Id);
+        }
+    }
+
+    private async Task ClearAsync()
+    {
+        if (Disabled)
+        {
+            return;
+        }
+        Close();
+        Value = 0;
+        await ValueChanged.InvokeAsync(0);
+        FocusSearch = true;
+        IsOpen = true;
+        HighlightIndex = FilteredItems.Count > 0 ? 0 : -1;
+        RepositionListbox = true;
+    }
+
+    private async Task OnKeyDownAsync(KeyboardEventArgs args)
+    {
+        if (Disabled)
+        {
+            return;
+        }
+        var matches = FilteredItems;
+        if (args.Key == "ArrowDown")
+        {
+            IsOpen = true;
+            if (matches.Count > 0)
+            {
+                HighlightIndex = Math.Min(HighlightIndex + 1, matches.Count - 1);
+                RepositionListbox = true;
+                try { await JS.InvokeVoidAsync("scrollSelectedIntoView", $"#{ListboxId}-option-{HighlightIndex}"); } catch { }
+            }
+            return;
+        }
+        if (args.Key == "ArrowUp")
+        {
+            if (matches.Count > 0)
+            {
+                HighlightIndex = Math.Max(HighlightIndex - 1, 0);
+                try { await JS.InvokeVoidAsync("scrollSelectedIntoView", $"#{ListboxId}-option-{HighlightIndex}"); } catch { }
+            }
+            return;
+        }
+        if (args.Key == "Escape")
+        {
+            Close();
+            return;
+        }
+        if (args.Key == "Enter" && IsOpen && matches.Count > 0)
+        {
+            var index = HighlightIndex >= 0 && HighlightIndex < matches.Count ? HighlightIndex : 0;
+            await SelectAsync(matches[index]);
+        }
+    }
+}

@@ -101,7 +101,8 @@
                 <input type="hidden" name="mode" value="order" />
                 <div class="lg:col-span-4">
                     <label class="field-label" for="oi-supplier">Supplier (by actual purchase history)</label>
-                    <select id="oi-supplier" name="supplierId" class="field">
+                    <select id="oi-supplier" name="supplierId" class="field"
+                            data-searchable-select="true" data-search-placeholder="Search supplier…" data-clear-label="Clear selected supplier">
                         <option value="">Choose a supplier with past purchases…</option>
                         @foreach (var sup in OrderData.AvailableSuppliers)
                         {
@@ -452,7 +453,8 @@ else
             </div>
             <div>
                 <label class="field-label" for="si-supplier">Supplier</label>
-                <select id="si-supplier" name="supplierId" class="field">
+                <select id="si-supplier" name="supplierId" class="field"
+                        data-searchable-select="true" data-search-placeholder="Search supplier…" data-clear-label="Clear selected supplier">
                     <option value="">All suppliers</option>
                     @foreach (var sup in Data.Suppliers)
                     {

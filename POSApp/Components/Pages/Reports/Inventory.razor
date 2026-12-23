@@ -19,9 +19,10 @@
     <p role="alert" class="error-panel">@Error</p>
 }
 <form method="get" action="/reports/inventory" class="no-print mb-6 flex flex-wrap items-end gap-3" data-enhance data-auto-search="true">
-    <div>
+    <div class="min-w-48 sm:min-w-56">
         <label for="value-supplier" class="field-label">Default supplier</label>
-        <select id="value-supplier" class="field" name="supplierId">
+        <select id="value-supplier" class="field" name="supplierId"
+                data-searchable-select="true" data-search-placeholder="Search supplier…" data-clear-label="Clear selected supplier">
             <option value="">All suppliers</option>
             @foreach (var supplier in Data?.Suppliers ?? [])
             {

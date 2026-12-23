@@ -77,7 +77,8 @@ else
 
             <div>
                 <label class="field-label" for="filter-supplier">Supplier</label>
-                <select id="filter-supplier" name="supplierId" class="field">
+                <select id="filter-supplier" name="supplierId" class="field"
+                        data-searchable-select="true" data-search-placeholder="Search supplier…" data-clear-label="Clear selected supplier">
                     <option value="">All suppliers</option>
                     @foreach (var sup in Data.Suppliers)
                     {
