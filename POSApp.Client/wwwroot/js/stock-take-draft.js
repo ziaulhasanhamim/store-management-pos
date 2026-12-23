@@ -23,3 +23,17 @@ export function tabId() {
     }
     return id;
 }
+
+export function focusNextCountInput(currentProductId) {
+    const inputs = Array.from(document.querySelectorAll('input[data-st-count-input]:not(:disabled)'));
+    const idx = inputs.findIndex(el => el.dataset.productId === String(currentProductId));
+    if (idx >= 0 && idx + 1 < inputs.length) {
+        const next = inputs[idx + 1];
+        next.focus();
+        if (typeof next.select === 'function') {
+            next.select();
+        }
+        return true;
+    }
+    return false;
+}

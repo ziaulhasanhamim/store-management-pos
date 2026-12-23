@@ -70,26 +70,41 @@ public sealed partial class StockTakeService
         {
             query = query.Where(row => row.CategoryId == categoryId);
         }
-        query = status switch
-        {
-            "added" => query.Where(row => row.Added),
-            "differences" => query.Where(row => row.Counted != null && row.Counted != row.Expected),
-            "counted" => query.Where(row => row.Counted != null),
-            "uncounted" => query.Where(row => row.Counted == null),
-            "recount" => query.Where(row => row.Added && row.Counted == null),
-            "shortage" => query.Where(row => row.Counted < row.Expected),
-            "extra" => query.Where(row => row.Counted > row.Expected),
-            "matched" => query.Where(row => row.Counted != null && row.Counted == row.Expected),
-            _ => query
-        };
+        var hasScoped = await saved.AnyAsync(ct);
         var summary = await query.GroupBy(row => 1).Select(group => new
         {
-            Count = group.Count(),
+            TotalCatalog = group.Count(),
+            TotalScoped = group.Count(row => row.Added),
             Counted = group.Count(row => row.Counted != null),
-            Shortages = group.Count(row => row.Counted < row.Expected),
-            Extras = group.Count(row => row.Counted > row.Expected)
+            Uncounted = group.Count(row => row.Added && row.Counted == null),
+            Shortages = group.Count(row => row.Counted != null && row.Counted < row.Expected),
+            Extras = group.Count(row => row.Counted != null && row.Counted > row.Expected),
+            Matched = group.Count(row => row.Counted != null && row.Counted == row.Expected)
         }).SingleOrDefaultAsync(ct);
-        var total = summary?.Count ?? 0;
+        var normalizedStatus = (status ?? "").Trim().ToLowerInvariant();
+        query = normalizedStatus switch
+        {
+            "added" => query.Where(row => row.Added),
+            "not-added" => query.Where(row => !row.Added),
+            "differences" => query.Where(row => row.Counted != null && row.Counted != row.Expected),
+            "counted" => query.Where(row => row.Counted != null),
+            "uncounted" => hasScoped
+                ? query.Where(row => row.Added && row.Counted == null)
+                : query.Where(row => !row.Added && row.Counted == null),
+            "recount" => query.Where(row => row.Added && row.Counted == null),
+            "shortage" => query.Where(row => row.Counted != null && row.Counted < row.Expected),
+            "extra" => query.Where(row => row.Counted != null && row.Counted > row.Expected),
+            "matched" => query.Where(row => row.Counted != null && row.Counted == row.Expected),
+            "catalog" => query,
+            "all" or "" => hasScoped ? query.Where(row => row.Added) : query,
+            _ => hasScoped ? query.Where(row => row.Added) : query
+        };
+        var total = normalizedStatus switch
+        {
+            "all" or "" => hasScoped ? (summary?.TotalScoped ?? 0) : (summary?.TotalCatalog ?? 0),
+            "catalog" => summary?.TotalCatalog ?? 0,
+            _ => await query.CountAsync(ct)
+        };
         var size = pageSize is 30 or 50 or 100 ? pageSize : 30;
         var current = Math.Clamp(page, 1, Math.Max(1, (total + size - 1) / size));
         var ordered = sort switch
@@ -118,9 +133,17 @@ public sealed partial class StockTakeService
             rows.Select(row => new StockTakeListRow(new(row.Id, row.Name, row.Barcode, row.Unit,
                 row.AllowFraction, row.Expected, row.Counted, row.Cost)
                 {
-                    LastMovementId = row.MovementId
+                    LastMovementId = row.MovementId,
+                    CategoryId = row.CategoryId,
+                    Category = row.Category
                 }, row.Category, row.Added)).ToArray(),
-            categories, total, summary?.Counted ?? 0, summary?.Shortages ?? 0, summary?.Extras ?? 0, current, size);
+            categories, total, summary?.Counted ?? 0, summary?.Shortages ?? 0, summary?.Extras ?? 0, current, size)
+        {
+            TotalScoped = summary?.TotalScoped ?? 0,
+            Uncounted = summary?.Uncounted ?? 0,
+            Matched = summary?.Matched ?? 0,
+            TotalCatalog = summary?.TotalCatalog ?? 0
+        };
     }
 
     private sealed class BrowseLine

@@ -4,6 +4,7 @@
 @using System.ComponentModel.DataAnnotations
 @inject StockTakeService TakesService
 @inject StockTransferService LocationsService
+@inject InventoryService Inventory
 @inject NavigationManager Navigation
 @inject ILogger<Takes> Logger
 
@@ -17,81 +18,226 @@
 </div>
 @if (Error is not null)
 {
-    <p class="error-panel" role="alert">@Error</p>
+    <p class="error-panel mb-5" role="alert">@Error</p>
 }
-<section class="panel mb-6 p-5">
-    <h2 class="mb-2 font-semibold">Start a physical count</h2>
-    <p class="mb-4 text-sm text-slate-500">Count a store or warehouse, review shortages and extras, then adjust stock. Saved drafts do not change inventory.</p>
-    <form method="post" @formname="stock-take-start" @onsubmit="StartAsync" data-enhance data-submit-indication="true" class="flex flex-wrap items-end gap-3">
+
+@{
+    var activeDrafts = Rows?.Where(r => r.CompletedAt is null).ToArray() ?? [];
+    var completedRows = Rows?.Where(r => r.CompletedAt is not null).ToArray() ?? [];
+}
+
+@if (activeDrafts.Length > 0)
+{
+    <section class="mb-6">
+        <div class="mb-3 flex items-center justify-between gap-3">
+            <h2 class="text-sm font-semibold text-slate-900">Active drafts <span class="ml-1 inline-flex items-center rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800">@activeDrafts.Length</span></h2>
+            <span class="text-xs text-slate-500">Inventory changes only after you review &amp; apply</span>
+        </div>
+        <div class="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+            @foreach (var draft in activeDrafts)
+            {
+                var pct = draft.Items > 0 ? Math.Min(100, (int)Math.Round(draft.Counted * 100.0 / draft.Items)) : 0;
+                <article class="panel flex flex-col justify-between gap-4 border-amber-200/80 bg-white p-5">
+                    <div>
+                        <div class="flex items-start justify-between gap-3">
+                            <div>
+                                <div class="flex items-center gap-2">
+                                    <a href="@($"/stock/takes/{draft.Id}")" class="text-base font-semibold text-slate-900 hover:text-blue-700">Stock take #@draft.Id</a>
+                                    <span class="inline-flex items-center rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800 ring-1 ring-inset ring-amber-200">In progress</span>
+                                </div>
+                                <p class="mt-1 text-xs text-slate-500">@draft.Location · @draft.Date.ToString("dd MMM yyyy")</p>
+                            </div>
+                            <span class="text-right font-mono text-xs font-semibold @(draft.VarianceValue < 0 ? "text-rose-700" : draft.VarianceValue > 0 ? "text-emerald-700" : "text-slate-500")">
+                                @(draft.VarianceValue == 0 ? "No variance" : $"{(draft.VarianceValue > 0 ? "+" : "")}{Money(draft.VarianceValue)}")
+                            </span>
+                        </div>
+                        <div class="mt-4">
+                            <div class="mb-1.5 flex items-center justify-between text-xs">
+                                <span class="font-medium text-slate-700">
+                                    @(draft.Items > 0 ? $"{draft.Counted} of {draft.Items} items counted" : $"{draft.Counted} items counted (quick count)")
+                                </span>
+                                @if (draft.Items > 0)
+                                {
+                                    <span class="font-mono font-semibold text-slate-600">@pct%</span>
+                                }
+                            </div>
+                            @if (draft.Items > 0)
+                            {
+                                <div class="h-2 w-full overflow-hidden rounded-full bg-slate-100">
+                                    <div class="h-full rounded-full bg-blue-600 transition-all" style="@($"width: {pct}%")"></div>
+                                </div>
+                            }
+                        </div>
+                    </div>
+                    <div class="flex items-center justify-end">
+                        <a href="@($"/stock/takes/{draft.Id}")" class="btn-primary text-xs sm:text-sm">
+                            Resume counting
+                            <Icon Name="arrow" Class="size-4" />
+                        </a>
+                    </div>
+                </article>
+            }
+        </div>
+    </section>
+}
+
+<section class="panel mb-6 p-5 sm:p-6">
+    <div class="mb-4">
+        <h2 class="font-semibold text-slate-900">Start a physical count</h2>
+        <p class="mt-1 text-xs text-slate-500">Choose a location and count scope. Saved drafts never change inventory until you review and confirm.</p>
+    </div>
+    <form method="post" @formname="stock-take-start" @onsubmit="StartAsync" data-enhance data-submit-indication="true" class="space-y-5">
         <AntiforgeryToken />
         <input type="hidden" name="Input.RequestId" value="@Input!.RequestId" />
-        <div class="min-w-64">
+
+        <div class="max-w-xs">
             <label class="field-label" for="take-location">Stock location</label>
             <select id="take-location" name="Input.LocationId" class="field" required>
-                <option value="">Select location</option>
+                @if (Locations.Count != 1)
+                {
+                    <option value="">Select location</option>
+                }
                 @foreach (var location in Locations)
                 {
-                    <option value="@location.Id" selected="@(Input.LocationId == location.Id)">@location.Name</option>
+                    <option value="@location.Id" selected="@(Input.LocationId == location.Id || (Input.LocationId == 0 && Locations.Count == 1))">@location.Name</option>
                 }
             </select>
         </div>
-        <button type="submit" class="btn-primary" data-pending-text="Preparing count…" disabled="@(Locations.Count == 0)">
-            <Icon Name="plus" />
-            Start stock take
-        </button>
+
+        <fieldset>
+            <legend class="field-label mb-2.5">Count scope</legend>
+            <div class="grid gap-3 md:grid-cols-3">
+                <label class="flex cursor-pointer items-start gap-3 rounded-xl border border-slate-200 bg-white p-4 transition-colors hover:border-slate-300 has-[:checked]:border-blue-500 has-[:checked]:bg-blue-50/40 has-[:checked]:ring-1 has-[:checked]:ring-blue-500">
+                    <input type="radio" name="Input.Scope" value="full" checked="@(Input.Scope == "full" || string.IsNullOrEmpty(Input.Scope))"
+                           onchange="document.getElementById('partial-scope-filters')?.classList.add('hidden')"
+                           class="mt-0.5 text-blue-600 focus:ring-blue-500" />
+                    <span>
+                        <span class="block text-sm font-semibold text-slate-900">Full store count</span>
+                        <span class="mt-0.5 block text-xs text-slate-500">Include every active stocked product at this location.</span>
+                    </span>
+                </label>
+
+                <label class="flex cursor-pointer items-start gap-3 rounded-xl border border-slate-200 bg-white p-4 transition-colors hover:border-slate-300 has-[:checked]:border-blue-500 has-[:checked]:bg-blue-50/40 has-[:checked]:ring-1 has-[:checked]:ring-blue-500">
+                    <input type="radio" name="Input.Scope" value="partial" checked="@(Input.Scope == "partial")"
+                           onchange="document.getElementById('partial-scope-filters')?.classList.remove('hidden')"
+                           class="mt-0.5 text-blue-600 focus:ring-blue-500" />
+                    <span>
+                        <span class="block text-sm font-semibold text-slate-900">Partial / cycle count</span>
+                        <span class="mt-0.5 block text-xs text-slate-500">Count only a specific category, supplier, or in-stock items.</span>
+                    </span>
+                </label>
+
+                <label class="flex cursor-pointer items-start gap-3 rounded-xl border border-slate-200 bg-white p-4 transition-colors hover:border-slate-300 has-[:checked]:border-blue-500 has-[:checked]:bg-blue-50/40 has-[:checked]:ring-1 has-[:checked]:ring-blue-500">
+                    <input type="radio" name="Input.Scope" value="quick" checked="@(Input.Scope == "quick")"
+                           onchange="document.getElementById('partial-scope-filters')?.classList.add('hidden')"
+                           class="mt-0.5 text-blue-600 focus:ring-blue-500" />
+                    <span>
+                        <span class="block text-sm font-semibold text-slate-900">Quick / scan-only</span>
+                        <span class="mt-0.5 block text-xs text-slate-500">Start empty and add only the items you scan or search.</span>
+                    </span>
+                </label>
+            </div>
+        </fieldset>
+
+        <div id="partial-scope-filters" class="rounded-xl border border-slate-200 bg-slate-50/70 p-4 @(Input.Scope == "partial" ? "" : "hidden")">
+            <p class="mb-3 text-xs font-medium text-slate-700">Choose at least one filter for this partial count:</p>
+            <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                <div>
+                    <label class="field-label" for="scope-category">Category</label>
+                    <select id="scope-category" name="Input.CategoryId" class="field">
+                        <option value="">All categories</option>
+                        @foreach (var category in Categories)
+                        {
+                            <option value="@category.Id" selected="@(Input.CategoryId == category.Id)">@category.Name</option>
+                        }
+                    </select>
+                </div>
+                <div>
+                    <label class="field-label" for="scope-supplier">Default supplier</label>
+                    <select id="scope-supplier" name="Input.SupplierId" class="field"
+                            data-searchable-select="true" data-search-placeholder="Search supplier…" data-clear-label="Clear selected supplier">
+                        <option value="">All suppliers</option>
+                        @foreach (var supplier in Suppliers)
+                        {
+                            <option value="@supplier.Id" selected="@(Input.SupplierId == supplier.Id)">@supplier.Name</option>
+                        }
+                    </select>
+                </div>
+                <div class="flex items-end pb-1">
+                    <label class="flex cursor-pointer items-center gap-2.5 text-sm text-slate-700">
+                        <input type="checkbox" name="Input.OnlyInStock" value="true" checked="@Input.OnlyInStock"
+                               class="rounded border-slate-300 text-blue-600 focus:ring-blue-500" />
+                        <span>Only items with stock ≠ 0</span>
+                    </label>
+                </div>
+            </div>
+        </div>
+
+        <div class="flex justify-end">
+            <button type="submit" class="btn-primary" data-pending-text="Preparing count…" disabled="@(Locations.Count == 0)">
+                <Icon Name="plus" />
+                Start stock take
+            </button>
+        </div>
     </form>
 </section>
-    <section class="panel table-scroll">
-        <div class="panel-heading">
-            <h2>Recent stock takes</h2>
-            <span class="text-xs text-slate-500">Open a draft to continue counting</span>
-        </div>
-        <table class="data-table">
-            <thead>
-                <tr>
-                    <th>Reference</th>
-                    <th>Working date</th>
-                    <th>Location</th>
-                    <th>Status</th>
-                    <th class="text-right">Counted items</th>
-                    <th class="text-right">Value change</th>
-                </tr>
-            </thead>
-            <tbody>
-                @if (Rows is null)
-                {
-                    <TableStatusRow Columns="6" Message="Loading stock takes…" Loading="true" />
-                }
-                else
-                {
 
-                @foreach (var take in Rows)
+<section class="panel table-scroll">
+    <div class="panel-heading">
+        <h2>@(activeDrafts.Length > 0 ? "Completed stock takes" : "Stock take history")</h2>
+        <span class="text-xs text-slate-500">Click any record to view its count sheet</span>
+    </div>
+    <table class="data-table">
+        <thead>
+            <tr>
+                <th>Reference</th>
+                <th>Working date</th>
+                <th>Location</th>
+                <th>Status</th>
+                <th class="text-right">Counted items</th>
+                <th class="text-right">Net value change</th>
+            </tr>
+        </thead>
+        <tbody>
+            @if (Rows is null)
+            {
+                <TableStatusRow Columns="6" Message="Loading stock takes…" Loading="true" />
+            }
+            else if (completedRows.Length == 0 && activeDrafts.Length == 0)
+            {
+                <TableStatusRow Columns="6" Message="No stock takes yet. Start your first physical count above." />
+            }
+            else if (completedRows.Length == 0)
+            {
+                <TableStatusRow Columns="6" Message="No completed stock takes yet." />
+            }
+            else
+            {
+                @foreach (var take in completedRows)
                 {
                     <tr>
                         <td>
-                            <a href="@($"/stock/takes/{take.Id}")" class="font-semibold text-blue-700">Stock take #@take.Id</a>
+                            <a href="@($"/stock/takes/{take.Id}")" class="font-semibold text-blue-700 hover:underline">Stock take #@take.Id</a>
                         </td>
                         <td>@take.Date.ToString("dd MMM yyyy")</td>
                         <td>@take.Location</td>
                         <td>
-                            <span class="badge">@(take.CompletedAt is null ? "Draft" : "Applied")</span>
+                            <span class="inline-flex items-center rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-200">Applied</span>
                         </td>
-                        <td class="text-right">@take.Counted / @take.Items</td>
-                        <td class="text-right">@Money(take.VarianceValue)</td>
+                        <td class="text-right font-mono text-xs">@take.Counted / @take.Items</td>
+                        <td class="text-right font-mono text-xs font-semibold @(take.VarianceValue < 0 ? "text-rose-700" : take.VarianceValue > 0 ? "text-emerald-700" : "text-slate-600")">
+                            @(take.VarianceValue > 0 ? "+" : "")@Money(take.VarianceValue)
+                        </td>
                     </tr>
                 }
-                            }
-            </tbody>
-        </table>
-        @if (Pagination is not null)
-        {
-            <PageNavigation Info="Pagination" Label="stock takes" />
-        }
-        @if (Rows?.Count == 0)
-        {
-            <p class="p-5 text-sm text-slate-500">No stock takes yet.</p>
-        }
-    </section>
+            }
+        </tbody>
+    </table>
+    @if (Pagination is not null)
+    {
+        <PageNavigation Info="Pagination" Label="stock takes" />
+    }
+</section>
 
 @code {
     [CascadingParameter]
@@ -101,6 +247,9 @@
     private StockTakeStartInput? Input { get; set; }
 
     private IReadOnlyList<LocationRow> Locations = [];
+    private IReadOnlyList<Lookup> Categories = [];
+    private IReadOnlyList<Lookup> Suppliers = [];
+
     [SupplyParameterFromQuery]
     public int Page { get; set; } = 1;
 
@@ -117,8 +266,16 @@
         Input ??= new();
         try
         {
-            Locations = await LocationsService.LocationsAsync(HttpContext.User, HttpContext.RequestAborted);
-            var result = await TakesService.HistoryPageAsync(HttpContext.User, Page, PageSize, HttpContext.RequestAborted);
+            var locationsTask = LocationsService.LocationsAsync(HttpContext.User, HttpContext.RequestAborted);
+            var categoriesTask = Inventory.CategoriesAsync(HttpContext.User, HttpContext.RequestAborted);
+            var optionsTask = Inventory.OptionsAsync(HttpContext.User, HttpContext.RequestAborted);
+            var historyTask = TakesService.HistoryPageAsync(HttpContext.User, Page, PageSize, HttpContext.RequestAborted);
+            await Task.WhenAll(locationsTask, categoriesTask, optionsTask, historyTask);
+
+            Locations = await locationsTask;
+            Categories = await categoriesTask;
+            Suppliers = (await optionsTask).Suppliers.Select(s => new Lookup(s.Id, s.Name)).ToArray();
+            var result = await historyTask;
             Rows = result.Items;
             Pagination = result.Pagination;
         }

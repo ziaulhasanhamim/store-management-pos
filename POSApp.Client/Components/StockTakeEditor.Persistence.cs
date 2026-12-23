@@ -1,5 +1,4 @@
 using System.ComponentModel.DataAnnotations;
-using System.Globalization;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Routing;
 using Microsoft.JSInterop;
@@ -20,6 +19,7 @@ public partial class StockTakeEditor
     private readonly string SessionId = Guid.NewGuid().ToString("N");
     private long ChangeVersion;
     private long SavedVersion;
+    private long BackupVersion;
     private CancellationTokenSource? SaveCancellation;
     private IJSObjectReference? DraftModule;
     private StockTakeLocalDraft? Recovery;
@@ -30,12 +30,11 @@ public partial class StockTakeEditor
     private bool Saving;
     private string? StorageWarning;
     private bool CountsDirty => ChangeVersion != SavedVersion || HasInvalid;
-    private bool Unsaved => CountsDirty || BatchRows.Count > 0;
+    private bool Unsaved => CountsDirty;
     private string DraftKey => $"pos:stock-take:{DraftOwner}:{Data.Id}";
     private string DraftVersion => $"{SessionId}:{BackupVersion}";
-    private string SaveStatus => Saving ? "Saving changes…" : HasInvalid ? "Fix invalid counts · draft kept on this browser"
-        : CountsDirty ? Error is null ? "Changes pending…" : "Not saved · retry saving"
-        : BatchRows.Count > 0 ? $"Batch draft · {BatchRows.Count} items queued on this browser" : "All changes saved";
+    private string SaveStatus => Saving ? "Saving…" : HasInvalid ? "Fix invalid counts"
+        : CountsDirty ? Error is null ? "Unsaved changes…" : "Save failed · retry" : "All changes saved";
 
     private async Task InitializeRecoveryAsync()
     {
@@ -55,11 +54,11 @@ public partial class StockTakeEditor
             {
                 return;
             }
-            if (MatchesSaved(draft) && draft.Batch.Count == 0)
+            if (MatchesSaved(draft))
             {
                 await DraftModule.InvokeVoidAsync("clear", DraftKey, draft.Version);
             }
-            else if (draft.Revision == Data.Revision || MatchesSaved(draft))
+            else if (draft.Revision == Data.Revision)
             {
                 await RestoreDraftAsync(draft);
             }
@@ -108,14 +107,6 @@ public partial class StockTakeEditor
         {
             SetList(ListData);
         }
-        BatchMode = draft.BatchMode || draft.Batch.Count > 0;
-        BatchRows = draft.Batch.Select(row => new CountRow
-        {
-            Item = row.Item,
-            Count = row.Count,
-            Text = row.Text,
-            Valid = row.Valid
-        }).ToList();
         Recovery = null;
         Notice = "Recovered your unsaved draft. Check any invalid quantities before continuing.";
         await ChangedAsync(immediate: true);
@@ -140,17 +131,12 @@ public partial class StockTakeEditor
     }
 
     private StockTakeLocalDraft ServerRecoveryState => new(DraftVersion, Data.Revision, Reason,
-        Rows.Select(row => new StockTakeLocalRow(row.Item, row.Text, row.Count, row.Valid)).ToArray())
-    {
-        BatchMode = BatchMode,
-        Batch = BatchRows.Select(row => new StockTakeLocalRow(row.Item, row.Text, row.Count, row.Valid)).ToArray()
-    };
+        Rows.Select(row => new StockTakeLocalRow(row.Item, row.Text, row.Count, row.Valid)).ToArray());
 
     private async Task RestoreServerRecoveryAsync(StockTakeLocalDraft draft)
     {
-        if (draft.Reason is null || draft.Rows is null || draft.Batch is null
-            || draft.Rows.Any(row => row is null || row.Item is null)
-            || draft.Batch.Any(row => row is null || row.Item is null))
+        if (draft.Reason is null || draft.Rows is null
+            || draft.Rows.Any(row => row is null || row.Item is null))
         {
             throw new InvalidOperationException("This saved count draft is incompatible. Your copy has been kept.");
         }
@@ -169,7 +155,6 @@ public partial class StockTakeEditor
         try
         {
             Load(await Takes.ReadAsync(Data.Id));
-            BatchRows = [];
             Recovery = null;
             SavedVersion = ChangeVersion;
             await BackupAsync();
@@ -190,11 +175,7 @@ public partial class StockTakeEditor
         try
         {
             await DraftModule.InvokeVoidAsync("save", DraftKey, new StockTakeLocalDraft(DraftVersion, Data.Revision,
-                Reason, Rows.Select(row => new StockTakeLocalRow(row.Item, row.Text, row.Count, row.Valid)).ToArray())
-            {
-                BatchMode = BatchMode,
-                Batch = BatchRows.Select(row => new StockTakeLocalRow(row.Item, row.Text, row.Count, row.Valid)).ToArray()
-            });
+                Reason, Rows.Select(row => new StockTakeLocalRow(row.Item, row.Text, row.Count, row.Valid)).ToArray()));
         }
         catch (JSException)
         {
@@ -266,7 +247,7 @@ public partial class StockTakeEditor
                 ?? result).ToList();
             SavedVersion = version;
             Error = null;
-            if (version == ChangeVersion && backupVersion == DraftVersion && BatchRows.Count == 0)
+            if (version == ChangeVersion && backupVersion == DraftVersion)
             {
                 if (DraftModule is not null)
                 {
@@ -284,7 +265,7 @@ public partial class StockTakeEditor
             {
                 await BackupAsync();
             }
-            if (!CountsDirty && EditingId is null)
+            if (!CountsDirty && EditingId is null && !Review && !IsApplied)
             {
                 await LoadListAsync();
             }

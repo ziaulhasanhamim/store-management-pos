@@ -1,6 +1,8 @@
+using System.ComponentModel.DataAnnotations;
 using System.Globalization;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Web;
+using Microsoft.JSInterop;
 using POSApp.Client.DTOs;
 using POSApp.Client.Services;
 
@@ -14,16 +16,34 @@ public partial class StockTakeEditor : IAsyncDisposable
     [Parameter]
     public string Currency { get; set; } = "BDT";
 
+    private static readonly string[] ReasonPresets =
+    [
+        "Monthly audit",
+        "Weekly cycle count",
+        "Shelf reconciliation",
+        "Opening stock check"
+    ];
+
     private StockTakePage Data = default!;
     private List<CountRow> Rows = [];
+    private readonly HashSet<int> RecountNeededIds = [];
+    private readonly HashSet<int> InitialScopedIds = [];
     private string Reason = "";
     private string Search = "";
-    private string View = "";
+    private string View = "uncounted";
     private string ProductSearch = "";
     private int? SelectedId;
     private int? EditingId;
     private decimal FoundQuantity = 1;
     private bool FoundQuantityValid = true;
+    private bool QuickScanMode;
+    private bool AddToCurrentMode; // false = Set total (default, prevents double-counting), true = + Add
+    private bool BlindCount; // off by default
+    private bool MoreActionsOpen;
+    private string? BulkFillMode; // null | "expected" | "zero"
+    private bool BulkFillCategoryOnly;
+    private UndoScanState? LastQuickScan;
+    private int SearchHighlightIndex = -1;
     private ElementReference ProductSearchField;
     private DecimalField? FoundQuantityField;
     private bool FocusSearch = true;
@@ -37,16 +57,46 @@ public partial class StockTakeEditor : IAsyncDisposable
     private string? Error;
     private string? Notice;
     private readonly Guid CompletionId = Guid.NewGuid();
-    private bool ReadOnly => !Data.CanEdit || Review || ConfirmRefresh || ConfirmDiscard;
-    private bool HasInvalid => Rows.Any(row => !row.Valid);
-    private CountRow? Selected => Rows.FirstOrDefault(row => row.Item.ProductId == SelectedId) ?? PendingSelection;
-    private bool CanAdd => !ReadOnly && !Busy && Selected is { Valid: true } && FoundQuantityValid && FoundQuantity > 0;
     private List<CountRow> SearchResults = [];
     private CountRow? PendingSelection;
     private CancellationTokenSource? SearchCancellation;
+    private CancellationTokenSource? FilterCancellation;
     private bool Searching;
     private long SearchVersion;
     private Task SearchTask = Task.CompletedTask;
+
+    private bool IsApplied => Data.CompletedAt is not null;
+    private bool ReadOnly => !Data.CanEdit || Review || ConfirmRefresh || ConfirmDiscard || BulkFillMode is not null;
+    private bool ShowExpected => !BlindCount || Review || IsApplied;
+    private bool HasInvalid => Rows.Any(row => !row.Valid);
+    private CountRow? Selected => Rows.FirstOrDefault(row => row.Item.ProductId == SelectedId) ?? PendingSelection;
+    private bool CanAdd => !ReadOnly && !Busy && Selected is { Valid: true } && FoundQuantityValid && FoundQuantity >= (AddToCurrentMode ? 0.001m : 0m);
+
+    // Live global metrics derived from in-memory Rows (exact across all pages!)
+    private int TotalScopedCount => Rows.Count;
+    private int CountedCount => Rows.Count(row => row.Count.HasValue);
+    private int UncountedCount => Rows.Count(row => !row.Count.HasValue);
+    private int MatchedCount => Rows.Count(row => row.Difference == 0);
+    private int ShortageCount => Rows.Count(row => row.Difference < 0);
+    private int ExtraCount => Rows.Count(row => row.Difference > 0);
+    private int DiscrepancyCount => ShortageCount + ExtraCount;
+    private decimal ShortageValue => -Rows.Where(row => row.Difference < 0).Sum(row => row.Value);
+    private decimal ExtraValue => Rows.Where(row => row.Difference > 0).Sum(row => row.Value);
+    private decimal NetValue => Rows.Sum(row => row.Value);
+    private int ProgressPercent => TotalScopedCount > 0 ? Math.Min(100, (int)Math.Round(CountedCount * 100.0 / TotalScopedCount)) : 0;
+    private bool HasCatalogExtras => (ListData?.TotalCatalog ?? 0) > TotalScopedCount;
+
+    private List<CountRow> LargeVariances => Rows
+        .Where(row => row.Count.HasValue && (Math.Abs(row.Difference!.Value) >= 10m || Math.Abs(row.Value) >= 5000m))
+        .OrderByDescending(row => Math.Abs(row.Value))
+        .ToList();
+
+    private List<CountRow> BulkFillTargets => Rows
+        .Where(row => !row.Count.HasValue && (!BulkFillCategoryOnly || CategoryId is null || row.Item.CategoryId == CategoryId))
+        .ToList();
+
+    private decimal BulkFillZeroLoss => BulkFillTargets.Sum(row => decimal.Round(row.Item.Expected * row.Item.UnitCost, 2, MidpointRounding.AwayFromZero));
+
     private List<CountRow> Filtered => Rows.Where(row => row.Item.ProductId == EditingId || (
         (View != "differences" || !row.Valid || (row.Difference is not null && row.Difference.Value != 0))
         && (string.IsNullOrWhiteSpace(Search) || row.Item.Name.Contains(Search.Trim(), StringComparison.OrdinalIgnoreCase)
@@ -61,6 +111,14 @@ public partial class StockTakeEditor : IAsyncDisposable
             if (InitialList is not null)
             {
                 SetList(InitialList);
+            }
+            if (!IsApplied)
+            {
+                View = UncountedCount > 0 ? "uncounted" : TotalScopedCount > 0 ? "all" : "counted";
+            }
+            else
+            {
+                View = DiscrepancyCount > 0 ? "differences" : "counted";
             }
         }
     }
@@ -83,8 +141,55 @@ public partial class StockTakeEditor : IAsyncDisposable
         else if (FocusSearch)
         {
             FocusSearch = false;
-            await ProductSearchField.FocusAsync(preventScroll: true);
+            try
+            {
+                await ProductSearchField.FocusAsync(preventScroll: true);
+            }
+            catch
+            {
+            }
         }
+    }
+
+    private void CompleteSelection()
+    {
+        SelectedId = null;
+        PendingSelection = null;
+        SearchResults = [];
+        SearchHighlightIndex = -1;
+        ProductSearch = "";
+        FocusQuantity = false;
+        FoundQuantity = 1;
+        FoundQuantityValid = true;
+        FocusSearch = true;
+    }
+
+    private void ToggleBlindCount()
+    {
+        BlindCount = !BlindCount;
+        if (BlindCount && View is "differences" or "matched" or "shortage" or "extra")
+        {
+            View = "counted";
+            _ = FilterListAsync();
+        }
+    }
+
+    private void SetQuickScanMode(bool quickScan)
+    {
+        QuickScanMode = quickScan;
+        LastQuickScan = null;
+        ClearSelectionSilently();
+        FocusSearch = true;
+    }
+
+    private void ClearSelectionSilently()
+    {
+        SelectedId = null;
+        PendingSelection = null;
+        SearchHighlightIndex = -1;
+        AddToCurrentMode = false;
+        FoundQuantity = 1;
+        FoundQuantityValid = true;
     }
 
     private Task ProductSearchChanged() => SearchTask = SearchProductsAsync();
@@ -102,6 +207,7 @@ public partial class StockTakeEditor : IAsyncDisposable
         FoundQuantity = 1;
         FoundQuantityValid = true;
         SearchResults = [];
+        SearchHighlightIndex = -1;
         Searching = !string.IsNullOrWhiteSpace(ProductSearch);
         if (!Searching)
         {
@@ -109,8 +215,7 @@ public partial class StockTakeEditor : IAsyncDisposable
         }
         try
         {
-            await RememberFiltersAsync();
-            await Task.Delay(250, token);
+            await Task.Delay(180, token);
             var matches = await Takes.SearchAsync(Data.Id, ProductSearch.Trim(), token);
             if (version != SearchVersion || token.IsCancellationRequested)
             {
@@ -118,6 +223,7 @@ public partial class StockTakeEditor : IAsyncDisposable
             }
             SearchResults = matches.Select(item => Rows.FirstOrDefault(row => row.Item.ProductId == item.ProductId)
                 ?? new CountRow { Item = item }).ToList();
+            SearchHighlightIndex = SearchResults.Count > 0 ? 0 : -1;
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
@@ -143,6 +249,8 @@ public partial class StockTakeEditor : IAsyncDisposable
         Disposed = true;
         SaveCancellation?.Cancel();
         SaveCancellation?.Dispose();
+        FilterCancellation?.Cancel();
+        FilterCancellation?.Dispose();
         SearchVersion++;
         SearchCancellation?.Cancel();
         SearchCancellation?.Dispose();
@@ -152,29 +260,114 @@ public partial class StockTakeEditor : IAsyncDisposable
             {
                 await DraftModule.DisposeAsync();
             }
-            catch (Microsoft.JSInterop.JSDisconnectedException)
+            catch (JSDisconnectedException)
             {
             }
         }
     }
 
-    private void SelectProduct(int productId)
+    private async Task SelectProductAsync(int productId)
     {
         if (ReadOnly || Busy || (Rows.Concat(SearchResults).FirstOrDefault(row => row.Item.ProductId == productId)) is not { } row)
         {
             return;
         }
+        if (QuickScanMode)
+        {
+            await QuickIncrementAsync(row);
+            return;
+        }
         PendingSelection = row;
         SelectedId = productId;
-        FoundQuantity = 1;
+        AddToCurrentMode = false;
+        FoundQuantity = row.Count ?? 1;
         FoundQuantityValid = true;
         FocusQuantity = true;
         FocusSearch = false;
+        SearchHighlightIndex = -1;
+    }
+
+    private async Task QuickIncrementAsync(CountRow row)
+    {
+        var previous = row.Count;
+        var next = (previous ?? 0m) + 1m;
+        if (!ValidCount(row, next))
+        {
+            Error = "The counted total exceeds the supported quantity or value for this item.";
+            return;
+        }
+        var wasInRows = Rows.Contains(row);
+        IncludeRow(row);
+        SetTotal(row, next);
+        RecountNeededIds.Remove(row.Item.ProductId);
+        LastQuickScan = new(row.Item.ProductId, row.Item.Name, row.Item.Unit, previous, next, wasInRows);
+        Notice = null;
+        Error = null;
+        CompleteSelection();
+        await ChangedAsync(immediate: true);
+    }
+
+    private async Task UndoQuickScanAsync()
+    {
+        if (LastQuickScan is not { } last || ReadOnly || Busy)
+        {
+            return;
+        }
+        var row = Rows.FirstOrDefault(r => r.Item.ProductId == last.ProductId);
+        if (row is not null)
+        {
+            if (last.PreviousCount.HasValue)
+            {
+                SetTotal(row, last.PreviousCount.Value);
+            }
+            else if (last.WasInRows)
+            {
+                row.Count = null;
+                row.Text = "";
+                row.Valid = true;
+            }
+            else
+            {
+                Rows.Remove(row);
+                ListRows.Remove(row);
+            }
+            await ChangedAsync(immediate: true);
+        }
+        LastQuickScan = null;
+        Notice = $"Undid scan for {last.Name}.";
+        FocusSearch = true;
     }
 
     private async Task SearchKeyDown(KeyboardEventArgs args)
     {
-        if (args.Key != "Enter" || args.Repeat || ReadOnly || Busy)
+        if (ReadOnly || Busy)
+        {
+            return;
+        }
+        if (args.Key == "ArrowDown")
+        {
+            if (SearchResults.Count > 0)
+            {
+                SearchHighlightIndex = Math.Min(SearchHighlightIndex + 1, SearchResults.Count - 1);
+                try { await JS.InvokeVoidAsync("scrollSelectedIntoView", $"#take-search-result-{SearchHighlightIndex}"); } catch { }
+            }
+            return;
+        }
+        if (args.Key == "ArrowUp")
+        {
+            if (SearchResults.Count > 0)
+            {
+                SearchHighlightIndex = Math.Max(SearchHighlightIndex - 1, 0);
+                try { await JS.InvokeVoidAsync("scrollSelectedIntoView", $"#take-search-result-{SearchHighlightIndex}"); } catch { }
+            }
+            return;
+        }
+        if (args.Key == "Escape")
+        {
+            await ClearSelection();
+            return;
+        }
+        if (args.Key != "Enter" || args.Repeat)
         {
             return;
         }
@@ -184,13 +377,18 @@ public partial class StockTakeEditor : IAsyncDisposable
         {
             return;
         }
+        var trimmed = ProductSearch.Trim();
         var exact = SearchResults.Where(row =>
-            string.Equals(row.Item.Barcode, ProductSearch.Trim(), StringComparison.OrdinalIgnoreCase)
-            || row.Item.ProductId.ToString(CultureInfo.InvariantCulture) == ProductSearch.Trim().TrimStart('#')).ToArray();
-        var match = exact.Length == 1 ? exact[0] : SearchResults.Count == 1 ? SearchResults[0] : null;
+            string.Equals(row.Item.Barcode, trimmed, StringComparison.OrdinalIgnoreCase)
+            || row.Item.ProductId.ToString(CultureInfo.InvariantCulture) == trimmed.TrimStart('#')).ToArray();
+        CountRow? match = exact.Length == 1
+            ? exact[0]
+            : (SearchHighlightIndex >= 0 && SearchHighlightIndex < SearchResults.Count
+                ? SearchResults[SearchHighlightIndex]
+                : (SearchResults.Count == 1 ? SearchResults[0] : null));
         if (match is not null)
         {
-            SelectProduct(match.Item.ProductId);
+            await SelectProductAsync(match.Item.ProductId);
         }
     }
 
@@ -199,6 +397,33 @@ public partial class StockTakeEditor : IAsyncDisposable
         if (args.Key == "Enter" && !args.Repeat)
         {
             await AddSelected();
+        }
+        else if (args.Key == "Escape")
+        {
+            await ClearSelection();
+        }
+    }
+
+    private async Task InlineCountKeyDownAsync(CountRow row, KeyboardEventArgs args)
+    {
+        if (args.Key != "Enter" || args.Repeat)
+        {
+            return;
+        }
+        EditingId = null;
+        if (!HasInvalid && DraftModule is not null)
+        {
+            try
+            {
+                await DraftModule.InvokeVoidAsync("focusNextCountInput", row.Item.ProductId);
+            }
+            catch
+            {
+            }
+        }
+        if (!HasInvalid && Unsaved)
+        {
+            await PersistCountsAsync();
         }
     }
 
@@ -210,8 +435,10 @@ public partial class StockTakeEditor : IAsyncDisposable
         SearchVersion++;
         Searching = false;
         SearchResults = [];
+        SearchHighlightIndex = -1;
         FocusQuantity = false;
         ProductSearch = "";
+        AddToCurrentMode = false;
         FoundQuantity = 1;
         FoundQuantityValid = true;
         FocusSearch = true;
@@ -224,12 +451,7 @@ public partial class StockTakeEditor : IAsyncDisposable
         {
             return;
         }
-        if (BatchMode)
-        {
-            await StageAsync(row, FoundQuantity);
-            return;
-        }
-        var total = (row.Count ?? 0) + FoundQuantity;
+        var total = AddToCurrentMode ? (row.Count ?? 0m) + FoundQuantity : FoundQuantity;
         if (!ValidCount(row, total))
         {
             Error = "The counted total exceeds the supported quantity or value for this item.";
@@ -237,24 +459,46 @@ public partial class StockTakeEditor : IAsyncDisposable
         }
         IncludeRow(row);
         SetTotal(row, total);
-        Notice = $"{row.Item.Name}: added {FoundQuantity:0.###}. Total counted: {total:0.###} {row.Item.Unit}.";
+        RecountNeededIds.Remove(row.Item.ProductId);
+        Notice = AddToCurrentMode
+            ? $"{row.Item.Name}: added {FoundQuantity:0.###}. Total counted: {total:0.###} {row.Item.Unit}."
+            : $"{row.Item.Name}: counted total set to {total:0.###} {row.Item.Unit}.";
         Error = null;
+        LastQuickScan = null;
         CompleteSelection();
         await ChangedAsync(immediate: true);
     }
 
-    private async Task MarkAllUncountedAsExpectedAsync()
+    private async Task SetExpectedAsync(CountRow row)
     {
-        if (ReadOnly || Busy) return;
-        var uncounted = Rows.Where(r => !r.Count.HasValue).ToList();
-        if (uncounted.Count == 0) return;
-
-        foreach (var row in uncounted)
+        if (ReadOnly || Busy)
         {
-            SetTotal(row, row.Item.Expected);
-            row.Valid = true;
+            return;
         }
-        Notice = $"{uncounted.Count} items marked with their expected quantities.";
+        if (!ValidCount(row, row.Item.Expected))
+        {
+            Error = $"Expected quantity for {row.Item.Name} exceeds the supported range.";
+            return;
+        }
+        IncludeRow(row);
+        SetTotal(row, row.Item.Expected);
+        RecountNeededIds.Remove(row.Item.ProductId);
+        Notice = $"{row.Item.Name}: marked as expected ({row.Item.Expected:0.###} {row.Item.Unit}).";
+        Error = null;
+        await ChangedAsync(immediate: true);
+    }
+
+    private async Task SetZeroAsync(CountRow row)
+    {
+        if (ReadOnly || Busy)
+        {
+            return;
+        }
+        IncludeRow(row);
+        SetTotal(row, 0);
+        RecountNeededIds.Remove(row.Item.ProductId);
+        Notice = $"{row.Item.Name}: counted total set to 0 {row.Item.Unit}.";
+        Error = null;
         await ChangedAsync(immediate: true);
     }
 
@@ -264,40 +508,99 @@ public partial class StockTakeEditor : IAsyncDisposable
         {
             return;
         }
-        if (BatchMode)
+        await SetZeroAsync(row);
+        CompleteSelection();
+    }
+
+    private async Task MatchSelectedExpected()
+    {
+        if (ReadOnly || Busy || Selected is not { } row)
         {
-            await StageAsync(row, null);
             return;
         }
-        IncludeRow(row);
-        SetTotal(row, 0);
-        Notice = $"{row.Item.Name}: counted total set to 0.";
-        Error = null;
+        await SetExpectedAsync(row);
         CompleteSelection();
+    }
+
+    private void OpenBulkFill(string mode)
+    {
+        if (ReadOnly || Busy)
+        {
+            return;
+        }
+        BulkFillCategoryOnly = CategoryId is not null;
+        BulkFillMode = mode;
+    }
+
+    private async Task ConfirmBulkFillAsync()
+    {
+        if (Busy || BulkFillMode is null)
+        {
+            return;
+        }
+        var targets = BulkFillTargets;
+        if (targets.Count == 0)
+        {
+            BulkFillMode = null;
+            return;
+        }
+        var mode = BulkFillMode;
+        var applied = 0;
+        foreach (var row in targets)
+        {
+            var value = mode == "expected" ? row.Item.Expected : 0m;
+            if (!ValidCount(row, value))
+            {
+                continue;
+            }
+            SetTotal(row, value);
+            RecountNeededIds.Remove(row.Item.ProductId);
+            applied++;
+        }
+        BulkFillMode = null;
+        Notice = mode == "expected"
+            ? $"Filled {applied} uncounted {(applied == 1 ? "item" : "items")} with their expected quantities."
+            : $"Set {applied} uncounted {(applied == 1 ? "item" : "items")} to 0.";
+        Error = null;
         await ChangedAsync(immediate: true);
     }
 
-    private async Task RemoveCount(int productId)
+    private async Task ClearOrRemoveCountAsync(CountRow row)
     {
-        if (ReadOnly || Busy || Rows.FirstOrDefault(row => row.Item.ProductId == productId) is not { } row)
+        if (ReadOnly || Busy)
         {
             return;
         }
-        row.Count = null;
-        row.Text = "";
-        row.Valid = true;
-        Rows.Remove(row);
-        Notice = $"{row.Item.Name} removed from the counted list. Its stock will stay unchanged.";
+        var target = Rows.FirstOrDefault(r => r.Item.ProductId == row.Item.ProductId);
+        if (target is null)
+        {
+            return;
+        }
+        if (InitialScopedIds.Contains(target.Item.ProductId))
+        {
+            // Keep item in scope as "Not counted" so it moves cleanly back to Uncounted tab
+            target.Count = null;
+            target.Text = "";
+            target.Valid = true;
+            Notice = $"{target.Item.Name} cleared and moved back to Not counted.";
+        }
+        else
+        {
+            Rows.Remove(target);
+            ListRows.Remove(target);
+            Notice = $"{target.Item.Name} removed from this count. Its stock will stay unchanged.";
+        }
+        RecountNeededIds.Remove(target.Item.ProductId);
         Error = null;
         await ChangedAsync(immediate: true);
     }
 
     private void IncludeRow(CountRow row)
     {
-        Rows.Remove(row);
-        Rows.Insert(0, row);
-        ListRows.Remove(row);
-        ListRows.Insert(0, row);
+        if (!Rows.Contains(row))
+        {
+            Rows.Insert(0, row);
+        }
     }
 
     private static void SetTotal(CountRow row, decimal total)
@@ -322,12 +625,24 @@ public partial class StockTakeEditor : IAsyncDisposable
             Count = item.Counted,
             Text = item.Counted?.ToString("0.###", CultureInfo.InvariantCulture) ?? ""
         }).ToList();
+        InitialScopedIds.Clear();
+        foreach (var item in data.Items)
+        {
+            InitialScopedIds.Add(item.ProductId);
+        }
+        if (data.RecountProductIds.Count > 0)
+        {
+            foreach (var id in data.RecountProductIds)
+            {
+                RecountNeededIds.Add(id);
+            }
+        }
         Page = Math.Clamp(Page, 1, Math.Max(1, (Filtered.Count + 29) / 30));
     }
 
     private async Task SetCount(CountRow row, ChangeEventArgs args)
     {
-        if (ReadOnly || Busy || Queued(row.Item.ProductId))
+        if (ReadOnly || Busy)
         {
             return;
         }
@@ -339,27 +654,41 @@ public partial class StockTakeEditor : IAsyncDisposable
         {
             row.Valid = true;
             row.Count = count;
+            RecountNeededIds.Remove(row.Item.ProductId);
         }
-        IncludeRow(row);
+        if (row.Count.HasValue || row.Text.Length > 0)
+        {
+            IncludeRow(row);
+        }
         Notice = null;
         await ChangedAsync();
     }
 
-    private void ResetPage() => Page = 1;
-
     private async Task FinishEditing()
     {
         EditingId = null;
-        if (!HasInvalid && await PersistCountsAsync())
+        if (!HasInvalid && Unsaved && await PersistCountsAsync())
         {
             await LoadListAsync();
         }
     }
+
+    private async Task JumpToItemInCountAsync(string itemName)
+    {
+        Review = false;
+        Confirmed = false;
+        Search = itemName;
+        View = "all";
+        CategoryId = null;
+        Page = 1;
+        await LoadListAsync();
+    }
+
     private async Task BackToCounting()
     {
         Review = false;
         Confirmed = false;
-        View = "added";
+        View = UncountedCount > 0 ? "uncounted" : "all";
         Page = 1;
         await LoadListAsync();
     }
@@ -367,18 +696,13 @@ public partial class StockTakeEditor : IAsyncDisposable
     private Task SaveDraftAsync() => RunAsync(async () =>
     {
         await SaveCountsAsync();
-        Notice = BatchRows.Count == 0 ? "Draft saved. Inventory has not changed."
-            : "Counts saved. The queued batch is kept on this browser until you add it.";
+        Notice = "Draft saved. Inventory has not changed.";
     });
 
     private Task ReviewAsync() => RunAsync(async () =>
     {
-        if (BatchRows.Count > 0)
-        {
-            throw new System.ComponentModel.DataAnnotations.ValidationException("Add or remove the queued batch before reviewing adjustments.");
-        }
         await SaveCountsAsync();
-        View = "differences";
+        View = DiscrepancyCount > 0 ? "differences" : "counted";
         Search = "";
         CategoryId = null;
         Page = 1;
@@ -390,16 +714,26 @@ public partial class StockTakeEditor : IAsyncDisposable
     private Task RefreshAsync() => RunAsync(async () =>
     {
         await SaveCountsAsync();
-        Load(await Takes.RefreshAsync(Data.Id, new(Data.Revision)));
+        var refreshed = await Takes.RefreshAsync(Data.Id, new(Data.Revision));
+        Load(refreshed);
         ConfirmRefresh = false;
         await LoadListAsync();
-        Notice = "Expected stock refreshed. Recount any cleared quantities before reviewing.";
+        Notice = refreshed.RecountProductIds.Count > 0
+            ? $"Expected stock refreshed. {refreshed.RecountProductIds.Count} {(refreshed.RecountProductIds.Count == 1 ? "item had" : "items had")} live stock movement and {(refreshed.RecountProductIds.Count == 1 ? "was" : "were")} cleared for recounting."
+            : "Expected stock refreshed. No counted items were affected by live stock changes.";
     });
 
     private Task ApplyAsync() => RunAsync(async () =>
     {
+        if (string.IsNullOrWhiteSpace(Reason))
+        {
+            throw new ValidationException("Enter a reason or pick a preset note before applying adjustments.");
+        }
+        await SaveCountsAsync();
         Load(await Takes.ApplyAsync(Data.Id, new(CompletionId, Data.Revision, Confirmed)));
         Review = false;
+        RecountNeededIds.Clear();
+        View = DiscrepancyCount > 0 ? "differences" : "counted";
         await LoadListAsync();
         Notice = "Stock take applied. Every adjustment is recorded in the item's stock history.";
     });
@@ -410,11 +744,17 @@ public partial class StockTakeEditor : IAsyncDisposable
         Navigation.NavigateTo("/stock/takes");
     });
 
+    private void ApplyReasonPreset(string preset)
+    {
+        Reason = preset;
+        _ = ChangedAsync();
+    }
+
     private async Task SaveCountsAsync()
     {
         if (!await PersistCountsAsync(force: true))
         {
-            throw new System.ComponentModel.DataAnnotations.ValidationException(Error ?? "Correct the draft before continuing.");
+            throw new ValidationException(Error ?? "Correct the draft before continuing.");
         }
     }
 
@@ -433,7 +773,7 @@ public partial class StockTakeEditor : IAsyncDisposable
         }
         catch (Exception exception)
         {
-            Error = exception is InventoryRequestException or System.ComponentModel.DataAnnotations.ValidationException
+            Error = exception is InventoryRequestException or ValidationException
                 ? exception.Message : "Unable to save. Your counts are kept; retry the same action safely.";
         }
         finally
@@ -443,6 +783,8 @@ public partial class StockTakeEditor : IAsyncDisposable
     }
 
     private string Money(decimal amount) => $"{amount:N2} {Currency}";
+
+    private sealed record UndoScanState(int ProductId, string Name, string Unit, decimal? PreviousCount, decimal NewCount, bool WasInRows);
 
     private sealed class CountRow
     {

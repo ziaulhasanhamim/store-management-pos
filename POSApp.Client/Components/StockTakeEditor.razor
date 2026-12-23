@@ -9,59 +9,214 @@
 }
 
 <NavigationLock OnBeforeInternalNavigation="BeforeNavigationAsync" ConfirmExternalNavigation="@Unsaved" />
-<div class="mb-4 flex flex-wrap items-center gap-3 text-sm" role="status" aria-live="polite">
-    <span class="@(Unsaved && !Saving ? "text-amber-700" : "text-emerald-700")">@SaveStatus</span>
-    <span class="text-xs text-slate-500">Counts save automatically. Inventory changes only after confirmation.</span>
-</div>
+
 @if (StorageWarning is not null)
 {
-    <p class="error-panel" role="alert">@StorageWarning</p>
+    <p class="error-panel mb-4" role="alert">@StorageWarning</p>
 }
+
 @if (Recovery is not null)
 {
-    <section class="panel mb-5 p-5">
-        <h2 class="mb-2 font-semibold">An unsaved draft was found</h2>
-        <p class="mb-4 text-sm text-slate-600">This stock take was also changed on the server. Restore your browser draft to review it, or keep the saved version. Changed stock will need recounting.</p>
-        <div class="flex gap-3">
-            <button type="button" class="btn-primary" @onclick="RestoreRecoveryAsync">Restore browser draft</button>
-            <button type="button" class="btn-secondary" @onclick="DiscardRecoveryAsync">Keep saved version</button>
+    <section class="panel mb-5 border-amber-200 bg-amber-50/40 p-5">
+        <h2 class="mb-1 text-sm font-semibold text-slate-900">Unsaved browser draft found</h2>
+        <p class="mb-4 text-xs text-slate-600">This stock take was also updated on the server. Restore your browser draft to review it, or keep the saved version.</p>
+        <div class="flex flex-wrap gap-2">
+            <button type="button" class="btn-primary text-xs sm:text-sm" @onclick="RestoreRecoveryAsync">Restore browser draft</button>
+            <button type="button" class="btn-secondary text-xs sm:text-sm" @onclick="DiscardRecoveryAsync">Keep saved version</button>
         </div>
     </section>
 }
 
-<div class="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-    <div class="metric">
-        <p>Counted items</p>
-        <strong>@Rows.Count(row => row.Count.HasValue)</strong>
-        <span class="metric-note">@Rows.Count items added to this count</span>
+@* Top Stepper & Action Bar *@
+<section class="panel mb-5 overflow-visible! p-4">
+    <div class="flex flex-wrap items-center justify-between gap-3">
+        <div class="flex flex-wrap items-center gap-3">
+            <ol class="flex items-center gap-2 text-xs" aria-label="Stock take steps">
+                <li class="@(!Review && !IsApplied ? "font-semibold text-blue-700" : "text-slate-500") flex items-center gap-1.5">
+                    <span class="inline-flex size-5 items-center justify-center rounded-full text-[11px] font-bold @(!Review && !IsApplied ? "bg-blue-600 text-white" : "bg-emerald-100 text-emerald-700")">
+                        @if (Review || IsApplied) { <text>✓</text> } else { <text>1</text> }
+                    </span>
+                    <span>Count items</span>
+                </li>
+                <li class="text-slate-300" aria-hidden="true">→</li>
+                <li class="@(Review || IsApplied ? "font-semibold text-blue-700" : "text-slate-500") flex items-center gap-1.5">
+                    <span class="inline-flex size-5 items-center justify-center rounded-full text-[11px] font-bold @(IsApplied ? "bg-emerald-100 text-emerald-700" : Review ? "bg-blue-600 text-white" : "bg-slate-100 text-slate-500")">
+                        @if (IsApplied) { <text>✓</text> } else { <text>2</text> }
+                    </span>
+                    <span>@(IsApplied ? "Applied" : "Review & apply")</span>
+                </li>
+            </ol>
+
+            @if (Data.CanEdit)
+            {
+                <span class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium @(Saving ? "border-blue-200 bg-blue-50 text-blue-700" : HasInvalid || (CountsDirty && Error is not null) ? "border-rose-200 bg-rose-50 text-rose-700" : CountsDirty ? "border-amber-200 bg-amber-50 text-amber-800" : "border-emerald-200 bg-emerald-50 text-emerald-700")" role="status" aria-live="polite">
+                    <span class="size-1.5 rounded-full @(Saving ? "bg-blue-500 animate-pulse" : HasInvalid || (CountsDirty && Error is not null) ? "bg-rose-500" : CountsDirty ? "bg-amber-500" : "bg-emerald-500")"></span>
+                    @SaveStatus
+                </span>
+            }
+        </div>
+
+        @if (Data.CanEdit && !IsApplied)
+        {
+            <div class="flex flex-wrap items-center gap-2">
+                @if (!Review)
+                {
+                    <button type="button"
+                            class="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors @(BlindCount ? "border-indigo-300 bg-indigo-50 text-indigo-800" : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50")"
+                            aria-pressed="@(BlindCount ? "true" : "false")"
+                            title="Hide expected stock and variances while counting"
+                            @onclick="ToggleBlindCount">
+                        <Icon Name="@(BlindCount ? "eye-off" : "eye")" Class="size-3.5" />
+                        <span>Blind count@(BlindCount ? ": On" : "")</span>
+                    </button>
+
+                    <div class="relative">
+                        @if (MoreActionsOpen)
+                        {
+                            <div class="fixed inset-0 z-20" @onclick="() => MoreActionsOpen = false"></div>
+                        }
+                        <button type="button"
+                                class="btn-secondary relative z-30 px-3! py-1.5! text-xs!"
+                                aria-expanded="@(MoreActionsOpen ? "true" : "false")"
+                                @onclick="() => MoreActionsOpen = !MoreActionsOpen">
+                            More actions ▾
+                        </button>
+                        @if (MoreActionsOpen)
+                        {
+                            <div class="absolute right-0 top-full z-30 mt-1.5 w-64 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg">
+                                <button type="button"
+                                        class="flex w-full items-center rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                                        disabled="@(!RendererInfo.IsInteractive || !RecoveryReady || !ServerRecoveryReady || Recovery is not null || Busy)"
+                                        @onclick="() => { MoreActionsOpen = false; ConfirmRefresh = true; }">
+                                    Refresh expected stock
+                                </button>
+                                <button type="button"
+                                        class="flex w-full items-center rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                                        disabled="@(!RendererInfo.IsInteractive || !RecoveryReady || !ServerRecoveryReady || Recovery is not null || Busy || HasInvalid || UncountedCount == 0)"
+                                        @onclick='() => { MoreActionsOpen = false; OpenBulkFill("expected"); }'>
+                                    Fill remaining uncounted as Expected…
+                                </button>
+                                <button type="button"
+                                        class="flex w-full items-center rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                                        disabled="@(!RendererInfo.IsInteractive || !RecoveryReady || !ServerRecoveryReady || Recovery is not null || Busy || HasInvalid || UncountedCount == 0)"
+                                        @onclick='() => { MoreActionsOpen = false; OpenBulkFill("zero"); }'>
+                                    Set remaining uncounted to 0…
+                                </button>
+                                <div class="my-1 border-t border-slate-100"></div>
+                                <button type="button"
+                                        class="flex w-full items-center rounded-lg px-3 py-2 text-left text-xs font-medium text-rose-700 hover:bg-rose-50 disabled:opacity-50"
+                                        disabled="@(!RendererInfo.IsInteractive || Busy)"
+                                        @onclick="() => { MoreActionsOpen = false; ConfirmDiscard = true; }">
+                                    Discard draft
+                                </button>
+                            </div>
+                        }
+                    </div>
+
+                    <button type="button" class="btn-primary px-3.5! py-1.5! text-xs! sm:text-sm!"
+                            @onclick="ReviewAsync"
+                            disabled="@(!RendererInfo.IsInteractive || !RecoveryReady || !ServerRecoveryReady || Recovery is not null || Busy || HasInvalid || CountedCount == 0)">
+                        Review &amp; apply (@CountedCount)
+                    </button>
+                }
+                else
+                {
+                    <button type="button" class="btn-secondary px-3.5! py-1.5! text-xs!" @onclick="BackToCounting" disabled="@Busy">
+                        ← Back to counting
+                    </button>
+                }
+            </div>
+        }
     </div>
-    <div class="metric">
-        <p>Shortages · @Rows.Count(row => row.Difference < 0) items</p>
-        <strong class="text-2xl! text-rose-700!">@Money(-Rows.Where(row => row.Difference < 0).Sum(row => row.Value))</strong>
+
+    @* Compact Progress Bar & Inline Summary *@
+    <div class="mt-4 border-t border-slate-100 pt-3.5">
+        @if (TotalScopedCount > 0)
+        {
+            <div class="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div class="flex items-center gap-2">
+                    <span class="font-semibold text-slate-900">@CountedCount / @TotalScopedCount counted</span>
+                    <span class="font-mono text-slate-500">(@ProgressPercent%)</span>
+                    @if (UncountedCount > 0 && !IsApplied)
+                    {
+                        <span class="text-slate-400">· @UncountedCount remaining</span>
+                    }
+                </div>
+                @if (ShowExpected)
+                {
+                    <div class="flex flex-wrap items-center gap-3 font-medium tabular-nums">
+                        <span class="text-emerald-700">✓ @MatchedCount matched</span>
+                        <span class="text-rose-700">@ShortageCount shortages (@Money(-ShortageValue))</span>
+                        <span class="text-emerald-700">@ExtraCount extras (+@Money(ExtraValue))</span>
+                        <span class="font-semibold text-slate-900">Net: @(NetValue > 0 ? "+" : "")@Money(NetValue)</span>
+                    </div>
+                }
+                else
+                {
+                    <span class="inline-flex items-center gap-1.5 text-xs font-medium text-indigo-700">
+                        <Icon Name="eye-off" Class="size-3.5" />
+                        Blind count active — expected stock &amp; variances hidden until Review
+                    </span>
+                }
+            </div>
+            <div class="h-2 w-full overflow-hidden rounded-full bg-slate-100">
+                <div class="h-full rounded-full @(IsApplied || ProgressPercent == 100 ? "bg-emerald-500" : "bg-blue-600") transition-all" style="@($"width: {ProgressPercent}%")"></div>
+            </div>
+        }
+        else
+        {
+            <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+                <span class="font-medium text-slate-900">Quick / scan-only count — scan or search any product below to begin.</span>
+                <span>0 items added yet</span>
+            </div>
+        }
     </div>
-    <div class="metric">
-        <p>Extras · @Rows.Count(row => row.Difference > 0) items</p>
-        <strong class="text-2xl! text-emerald-700!">@Money(Rows.Where(row => row.Difference > 0).Sum(row => row.Value))</strong>
-    </div>
-    <div class="metric">
-        <p>Net inventory adjustment</p>
-        <strong class="text-2xl!">@Money(Rows.Sum(row => row.Value))</strong>
-    </div>
-</div>
+</section>
+
 @if (Error is not null)
 {
-    <p class="error-panel" role="alert">@Error</p>
+    <p class="error-panel mb-4" role="alert">@Error</p>
 }
+@if (Notice is not null)
+{
+    <p class="success-panel mb-4" role="status">@Notice</p>
+}
+@if (LastQuickScan is { } scan && !Review && !IsApplied)
+{
+    <div class="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50/80 px-4 py-2.5 text-xs text-emerald-950" role="status">
+        <span>
+            <strong class="font-semibold">✓ @scan.Name:</strong>
+            @(scan.PreviousCount?.ToString("0.###") ?? "0") → <strong>@scan.NewCount.ToString("0.###")</strong> @scan.Unit
+        </span>
+        <button type="button" class="rounded-md border border-emerald-300 bg-white px-2.5 py-1 font-semibold text-emerald-800 hover:bg-emerald-100" @onclick="UndoQuickScanAsync">
+            Undo
+        </button>
+    </div>
+}
+
+@if (RecountNeededIds.Count > 0 && !IsApplied && !Review)
+{
+    <div class="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50/80 px-4 py-3 text-xs text-amber-950" role="status">
+        <span>
+            <strong class="font-semibold">@RecountNeededIds.Count @(RecountNeededIds.Count == 1 ? "item needs" : "items need") recounting</strong>
+            — live stock changed after you started counting, so previous counts were cleared.
+        </span>
+        <button type="button" class="rounded-md border border-amber-300 bg-white px-2.5 py-1 font-semibold text-amber-900 hover:bg-amber-100" @onclick='() => SelectTabAsync("recount")'>
+            Show items
+        </button>
+    </div>
+}
+
 @if (HiddenInvalid.Any())
 {
-    <section class="panel mb-5 border-amber-200 p-5">
-        <h2 class="mb-2 font-semibold">Finish these counts</h2>
-        <p class="mb-4 text-sm text-slate-600">These unfinished entries are outside the current page. Correct them here to continue.</p>
+    <section class="panel mb-5 border-red-200 bg-red-50/30 p-5">
+        <h2 class="mb-1 text-sm font-semibold text-red-900">Fix invalid counts</h2>
+        <p class="mb-3 text-xs text-red-800">These entries are outside the current page. Correct them to continue saving.</p>
         @foreach (var row in HiddenInvalid.ToArray())
         {
-            <div class="mb-3 flex flex-wrap items-center gap-3" @key="row.Item.ProductId">
-                <label class="min-w-48 text-sm font-semibold" for="@($"recover-count-{row.Item.ProductId}")">@row.Item.Name</label>
-                <input id="@($"recover-count-{row.Item.ProductId}")" class="field w-40!" type="text" inputmode="decimal"
+            <div class="mb-2 flex flex-wrap items-center gap-3" @key="row.Item.ProductId">
+                <label class="min-w-48 text-xs font-semibold text-slate-800" for="@($"recover-count-{row.Item.ProductId}")">@row.Item.Name</label>
+                <input id="@($"recover-count-{row.Item.ProductId}")" class="field w-36! text-right text-xs!" type="text" inputmode="decimal"
                        value="@row.Text" @onfocus="() => EditingId = row.Item.ProductId"
                        @oninput="args => SetCount(row, args)" @onblur="FinishEditing"
                        aria-label="@($"Correct count for {row.Item.Name}")" aria-invalid="@(!row.Valid)" />
@@ -69,138 +224,209 @@
         }
     </section>
 }
-@if (Notice is not null)
+
+@if (IsApplied)
 {
-    <p class="success-panel" role="status">@Notice</p>
-}
-@if (Data.CompletedAt is not null)
-{
-    var completed = Data.CompletedAt.Value;
-    <p class="success-panel">Applied by @Data.CompletedBy · @completed.ToString("u"). This stock take is read-only.</p>
+    <div class="success-panel mb-5">
+        <Icon Name="check" />
+        <div>
+            <strong>Applied by @(Data.CompletedBy ?? "User")</strong>
+            <span class="ml-2 text-xs opacity-90">@UserTime.Format(Data.CompletedAt!.Value, "dd MMM yyyy, HH:mm")</span>
+            <p class="mt-0.5 text-xs">This stock take is finalized and read-only. All variances were posted to stock history.</p>
+        </div>
+    </div>
 }
 else if (!Data.CanEdit)
 {
-    <p class="mb-5 text-sm text-slate-500">This draft belongs to another or closed working day, or an archived location. Start a new stock take on the current open day.</p>
-}
-else if (Review)
-{
-    <section class="panel mb-6 border-blue-200 p-5">
-        <h2 class="mb-3 text-lg font-semibold">Apply this stock take?</h2>
-        <p class="mb-4 text-sm text-slate-600">Only counted items at @Data.Location will be adjusted. Uncounted items stay unchanged. Review the differences below before confirming.</p>
-        <label class="mb-4 flex items-start gap-3 text-sm">
-            <input type="checkbox" @bind="Confirmed" disabled="@Busy" />
-            I checked the quantities and confirm these inventory adjustments.
-        </label>
-        <div class="flex gap-3">
-            <button type="button" class="btn-secondary" @onclick="BackToCounting" disabled="@Busy">Continue counting</button>
-            <button type="button" class="btn-primary" @onclick="ApplyAsync" disabled="@(Busy || !Confirmed)">@(Busy ? "Applying…" : "Confirm & adjust stock")</button>
-        </div>
-    </section>
+    <p class="mb-5 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-600">
+        This draft belongs to an archived location and cannot be edited. Start a new stock take on an active location.
+    </p>
 }
 else if (ConfirmRefresh)
 {
-    <section class="panel mb-6 p-5">
-        <h2 class="mb-3 font-semibold">Refresh expected stock?</h2>
-        <p class="mb-4 text-sm text-slate-600">Your draft will be saved first. Counts for items with new stock activity will be cleared for recounting. Unchanged counts will be kept. Average costs will be refreshed for review.</p>
-        <div class="flex gap-3">
+    <section class="panel mb-5 border-blue-200 bg-blue-50/40 p-5">
+        <h2 class="mb-1 text-base font-semibold text-slate-900">Refresh expected stock?</h2>
+        <p class="mb-4 text-xs text-slate-600">Your draft will be saved first. Counts for items with new live stock movement will be cleared and flagged <strong>Recount needed</strong>. Unmoved counted items keep their counts.</p>
+        <div class="flex flex-wrap gap-2">
             <button type="button" class="btn-secondary" @onclick="() => ConfirmRefresh = false" disabled="@Busy">Cancel</button>
-            <button type="button" class="btn-primary" @onclick="RefreshAsync" disabled="@(Busy || HasInvalid)">Save & refresh</button>
+            <button type="button" class="btn-primary" @onclick="RefreshAsync" disabled="@(Busy || HasInvalid)">Save &amp; refresh</button>
         </div>
     </section>
 }
 else if (ConfirmDiscard)
 {
-    <section class="panel mb-6 border-rose-200 bg-rose-50/50 p-5">
-        <h2 class="mb-2 text-lg font-semibold text-rose-900">Discard this uncompleted count?</h2>
-        <p class="mb-4 text-sm text-rose-800">This uncompleted stock take draft will be discarded. No inventory adjustments will be made.</p>
-        <div class="flex gap-3">
+    <section class="panel mb-5 border-rose-200 bg-rose-50/50 p-5">
+        <h2 class="mb-1 text-base font-semibold text-rose-900">Discard this stock take draft?</h2>
+        <p class="mb-4 text-xs text-rose-800">All unapplied counts in this draft will be deleted. Inventory will not be changed.</p>
+        <div class="flex flex-wrap gap-2">
             <button type="button" class="btn-secondary" @onclick="() => ConfirmDiscard = false" disabled="@Busy">Keep counting</button>
-            <button type="button" class="btn-secondary text-white! bg-rose-600! hover:bg-rose-700! border-transparent" @onclick="DiscardDraftAsync" disabled="@Busy">@(Busy ? "Discarding…" : "Confirm discard")</button>
+            <button type="button" class="btn-danger" @onclick="DiscardDraftAsync" disabled="@Busy">@(Busy ? "Discarding…" : "Confirm discard")</button>
+        </div>
+    </section>
+}
+else if (BulkFillMode is not null)
+{
+    var targets = BulkFillTargets;
+    var isZero = BulkFillMode == "zero";
+    <section class="panel mb-5 @(isZero ? "border-rose-200 bg-rose-50/40" : "border-blue-200 bg-blue-50/40") p-5">
+        <h2 class="mb-1 text-base font-semibold @(isZero ? "text-rose-900" : "text-slate-900")">
+            @(isZero ? "Set remaining uncounted items to 0?" : "Fill remaining uncounted items as Expected?")
+        </h2>
+        <p class="mb-3 text-xs @(isZero ? "text-rose-800" : "text-slate-600")">
+            @if (isZero)
+            {
+                <text>This will set <strong>@targets.Count</strong> uncounted @(targets.Count == 1 ? "item" : "items") to <strong>0</strong>, creating a shortage impact of <strong>@Money(-BulkFillZeroLoss)</strong>. Only use this for full barcode-scan audits where anything not scanned is missing.</text>
+            }
+            else
+            {
+                <text>This will set <strong>@targets.Count</strong> uncounted @(targets.Count == 1 ? "item" : "items") to their current expected quantity (0 variance). You can still review or edit them before applying.</text>
+            }
+        </p>
+        @if (CategoryId is not null)
+        {
+            <label class="mb-4 flex cursor-pointer items-center gap-2 text-xs text-slate-700">
+                <input type="checkbox" @bind="BulkFillCategoryOnly" class="rounded border-slate-300 text-blue-600" />
+                Apply to currently filtered category only
+            </label>
+        }
+        <div class="flex flex-wrap gap-2">
+            <button type="button" class="btn-secondary" @onclick="() => BulkFillMode = null" disabled="@Busy">Cancel</button>
+            <button type="button" class="@(isZero ? "btn-danger" : "btn-primary")" @onclick="ConfirmBulkFillAsync" disabled="@(Busy || targets.Count == 0)">
+                @(isZero ? $"Set {targets.Count} items to 0" : $"Fill {targets.Count} items as Expected")
+            </button>
         </div>
     </section>
 }
 
-@if (!ReadOnly)
+@* Step 1: Scan / Quick Entry Card *@
+@if (!ReadOnly && !Review && !IsApplied)
 {
-    <section class="panel mb-6 p-5">
-        <div class="flex flex-wrap items-center justify-between gap-4">
+    <section class="panel mb-5 p-4 sm:p-5">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-3">
             <div>
-                <h2 class="font-semibold">Quick Product Finder / Barcode Scan</h2>
-                <p class="text-xs text-slate-500">Scan barcode or type name to quickly add counted quantities or jump to row.</p>
+                <h2 class="text-sm font-semibold text-slate-900">Scan barcode or search product</h2>
+                <p class="text-xs text-slate-500">
+                    @(QuickScanMode ? "Scanning or pressing Enter immediately adds +1 to the item's count." : "Search by name, barcode, or #ID. Use ↑↓ arrows and Enter to select.")
+                </p>
             </div>
-            <div class="flex items-center gap-2">
-                <button type="button" class="btn-secondary text-xs!" @onclick="MarkAllUncountedAsExpectedAsync"
-                        disabled="@(!RendererInfo.IsInteractive || !RecoveryReady || !ServerRecoveryReady || Recovery is not null || Busy || HasInvalid)">
-                    <Icon Name="check" />
-                    Fill uncounted as Expected
+            <div class="inline-flex rounded-lg border border-slate-200 bg-slate-100/80 p-1" role="group" aria-label="Entry mode">
+                <button type="button"
+                        class="rounded-md px-2.5 py-1 text-xs font-medium transition-colors @(!QuickScanMode ? "bg-white font-semibold text-slate-900 shadow-xs" : "text-slate-600 hover:text-slate-900")"
+                        @onclick="() => SetQuickScanMode(false)">
+                    Search &amp; enter qty
+                </button>
+                <button type="button"
+                        class="rounded-md px-2.5 py-1 text-xs font-medium transition-colors @(QuickScanMode ? "bg-white font-semibold text-blue-700 shadow-xs" : "text-slate-600 hover:text-slate-900")"
+                        @onclick="() => SetQuickScanMode(true)">
+                    Quick scan (+1)
                 </button>
             </div>
         </div>
-        <fieldset class="mt-4 min-w-0" disabled="@(!RendererInfo.IsInteractive || !RecoveryReady || !ServerRecoveryReady || Recovery is not null || Busy)">
+
+        <fieldset class="min-w-0" disabled="@(!RendererInfo.IsInteractive || !RecoveryReady || !ServerRecoveryReady || Recovery is not null || Busy)">
             <div id="@($"take-product-entry-{Data.Id}")" data-permanent>
                 <div class="relative">
-                    <Icon Name="search" Class="absolute top-3 left-3 text-slate-400" />
-                    <input id="take-product-search" class="field pl-10!" placeholder="Scan barcode or type name to search and update count…"
-                           @ref="ProductSearchField" @bind="ProductSearch" @bind:event="oninput"
-                           @bind:after="ProductSearchChanged" @onkeydown="SearchKeyDown" autocomplete="off" maxlength="200" data-select-on-focus="true" />
+                    <Icon Name="search" Class="pointer-events-none absolute top-3 left-3 text-slate-400" />
+                    <input id="take-product-search" class="field pl-10!"
+                           placeholder="@(QuickScanMode ? "Scan barcode or type name to add +1…" : "Scan barcode or type name, category, or #ID…")"
+                           data-searchable-combobox="true"
+                           data-auto-search="false"
+                           @ref="ProductSearchField"
+                           @bind="ProductSearch" @bind:event="oninput"
+                           @bind:after="ProductSearchChanged"
+                           @onkeydown="SearchKeyDown"
+                           autocomplete="off" maxlength="200" data-select-on-focus="true" />
                 </div>
             </div>
+
             @if (!string.IsNullOrWhiteSpace(ProductSearch) && Selected is null)
             {
                 @if (Searching)
                 {
-                    <p class="mt-3 text-sm text-slate-500" role="status">Searching products…</p>
+                    <p class="mt-2.5 text-xs text-slate-500" role="status">Searching products…</p>
                 }
-                <div class="mt-3 max-h-72 overflow-y-auto rounded-xl border border-slate-200">
-                    @foreach (var row in SearchResults)
+                <div class="mt-2.5 max-h-72 overflow-y-auto rounded-xl border border-slate-200 bg-white">
+                    @for (var i = 0; i < SearchResults.Count; i++)
                     {
-                        <button type="button" class="flex w-full items-center justify-between gap-4 border-b border-slate-100 p-3 text-left last:border-b-0 hover:bg-blue-50"
-                                @onclick="() => SelectProduct(row.Item.ProductId)">
-                            <span>
-                                <strong class="block text-sm">@row.Item.Name</strong>
-                                <span class="mt-1 block text-xs text-slate-500">#@row.Item.ProductId · @row.Item.Barcode · @row.Item.Unit</span>
+                        var row = SearchResults[i];
+                        var highlighted = i == SearchHighlightIndex;
+                        <button type="button"
+                                id="@($"take-search-result-{i}")"
+                                data-search-selected="@(highlighted ? "true" : "false")"
+                                class="flex w-full items-center justify-between gap-4 border-b border-slate-100 px-4 py-2.5 text-left transition-colors last:border-b-0 @(highlighted ? "bg-blue-50 ring-2 ring-inset ring-blue-500" : "hover:bg-blue-50/60")"
+                                @onmousedown:preventDefault
+                                @onclick="() => SelectProductAsync(row.Item.ProductId)">
+                            <span class="min-w-0">
+                                <strong class="block truncate text-sm text-slate-900">@row.Item.Name</strong>
+                                <span class="mt-0.5 block text-xs text-slate-500">#@row.Item.ProductId@(string.IsNullOrWhiteSpace(row.Item.Barcode) ? "" : $" · {row.Item.Barcode}") · @row.Item.Unit</span>
                             </span>
-                            <span class="text-right text-xs text-slate-500">
-                                Expected @row.Item.Expected.ToString("0.###")
-                                <span class="mt-1 block font-semibold text-blue-700">@(row.Count is not null ? $"Counted {row.Count.Value:0.###}" : "Not counted")</span>
+                            <span class="shrink-0 text-right text-xs">
+                                @if (ShowExpected)
+                                {
+                                    <span class="text-slate-500">Expected @row.Item.Expected.ToString("0.###")</span>
+                                }
+                                <span class="mt-0.5 block font-semibold @(row.Count.HasValue ? "text-blue-700" : "text-slate-400")">
+                                    @(row.Count.HasValue ? $"Counted {row.Count.Value:0.###}" : "Not counted")
+                                </span>
                             </span>
                         </button>
                     }
                     @if (SearchResults.Count == 0 && !Searching)
                     {
-                        <p class="p-4 text-sm text-slate-500">No matching stocked products.</p>
+                        <p class="p-4 text-xs text-slate-500">No matching stocked products.</p>
                     }
                 </div>
-                @if (SearchResults.Count == 12)
-                {
-                    <p class="mt-2 text-xs text-slate-500">Showing up to 12 matches. Refine your search to find a specific item.</p>
-                }
             }
-            @if (Selected is not null)
+
+            @if (Selected is not null && !QuickScanMode)
             {
                 var selected = Selected;
-                <div class="mt-4 rounded-xl border border-blue-200 bg-blue-50 p-4">
-                    <div class="mb-4 flex items-start justify-between gap-3">
+                <div class="mt-3 rounded-xl border border-blue-200 bg-blue-50/60 p-4">
+                    <div class="mb-3 flex items-start justify-between gap-3">
                         <div>
-                            <strong>@selected.Item.Name</strong>
-                            <p class="mt-1 text-xs text-slate-600">Expected @selected.Item.Expected.ToString("0.###") · Already counted @(selected.Count?.ToString("0.###") ?? "0") @selected.Item.Unit</p>
+                            <strong class="text-sm text-slate-900">@selected.Item.Name</strong>
+                            <p class="mt-0.5 text-xs text-slate-600">
+                                @if (ShowExpected)
+                                {
+                                    <span>Expected <strong>@selected.Item.Expected.ToString("0.###")</strong> · </span>
+                                }
+                                Current count: <strong>@(selected.Count?.ToString("0.###") ?? "Not counted")</strong> @selected.Item.Unit
+                            </p>
                         </div>
                         <button type="button" class="icon-button" @onclick="ClearSelection" aria-label="Choose another product">
                             <Icon Name="close" />
                         </button>
                     </div>
                     <div class="flex flex-wrap items-end gap-3">
+                        <div class="inline-flex rounded-lg border border-blue-200 bg-white p-0.5" role="group" aria-label="Quantity update mode">
+                            <button type="button"
+                                    class="rounded-md px-2.5 py-1.5 text-xs font-medium @(!AddToCurrentMode ? "bg-blue-600 text-white" : "text-slate-600 hover:text-slate-900")"
+                                    @onclick="() => AddToCurrentMode = false">
+                                Set total
+                            </button>
+                            <button type="button"
+                                    class="rounded-md px-2.5 py-1.5 text-xs font-medium @(AddToCurrentMode ? "bg-blue-600 text-white" : "text-slate-600 hover:text-slate-900")"
+                                    @onclick="() => { AddToCurrentMode = true; FoundQuantity = 1; }">
+                                + Add @(selected.Count.HasValue ? $"to {selected.Count:0.###}" : "")
+                            </button>
+                        </div>
                         <div>
-                            <label class="field-label" for="take-found-quantity">Quantity found this time</label>
-                            <DecimalField @key="selected.Item.ProductId" @ref="FoundQuantityField" id="take-found-quantity" class="field w-40!" @bind-Value="FoundQuantity"
+                            <label class="field-label" for="take-found-quantity">@(AddToCurrentMode ? "Quantity to add" : "Total counted")</label>
+                            <DecimalField @key="selected.Item.ProductId" @ref="FoundQuantityField" id="take-found-quantity" class="field w-32! bg-white!" @bind-Value="FoundQuantity"
                                           Maximum="999999999999999.999m" DecimalPlaces="@(selected.Item.AllowFractionUnit ? 3 : 0)"
                                           ValidityChanged="valid => FoundQuantityValid = valid" @onkeydown="QuantityKeyDown" />
                         </div>
                         <button type="button" class="btn-primary" @onclick="AddSelected" disabled="@(!CanAdd)">
-                            <Icon Name="plus" />
-                            Add to counted list
+                            <Icon Name="check" Class="size-4" />
+                            @(AddToCurrentMode ? $"Add (+{FoundQuantity:0.###})" : "Save count")
                         </button>
-                        <button type="button" class="btn-secondary" @onclick="MarkNoneFound">Set counted total to 0</button>
+                        @if (ShowExpected)
+                        {
+                            <button type="button" class="btn-secondary bg-white!" @onclick="MatchSelectedExpected">
+                                = Expected (@selected.Item.Expected.ToString("0.###"))
+                            </button>
+                        }
+                        <button type="button" class="btn-secondary bg-white!" @onclick="MarkNoneFound">Set 0</button>
                     </div>
                     @if (!FoundQuantityValid)
                     {
@@ -208,188 +434,384 @@ else if (ConfirmDiscard)
                     }
                 </div>
             }
-            <p class="mt-3 text-xs text-slate-500">Adding an item again adds to its counted total. Found 4, then found 1 more: the total becomes 5. Edit the total directly in the table below to correct a mistake.</p>
         </fieldset>
     </section>
 }
 
-<form id="@($"take-filters-{Data.Id}")" data-permanent class="panel mb-6 p-5" @onsubmit="FilterListAsync" @onsubmit:preventDefault>
-    <fieldset class="min-w-0 flex flex-wrap items-end gap-3" disabled="@(!RendererInfo.IsInteractive || !RecoveryReady || !ServerRecoveryReady || Busy || Recovery is not null)">
-        <div class="min-w-52 flex-1">
-            <label class="field-label" for="take-search">Filter products</label>
-            <input id="take-search" class="field" placeholder="Name, barcode or ID" maxlength="200" @bind="Search" @bind:event="oninput" @bind:after="RememberFiltersAsync" />
-        </div>
-        <div>
-            <label class="field-label" for="take-view">Show</label>
-            <select id="take-view" class="field" @bind="View" @bind:after="RememberFiltersAsync">
-                <option value="">All products</option>
-                <option value="added">Added items</option>
-                <option value="counted">Counted</option>
-                <option value="uncounted">Not counted</option>
-                <option value="recount">Recount needed</option>
-                <option value="differences">Shortages & extras</option>
-                <option value="shortage">Shortages</option>
-                <option value="extra">Extras</option>
-                <option value="matched">Matched</option>
-            </select>
-        </div>
-        <div>
-            <label class="field-label" for="take-category">Category</label>
-            <select id="take-category" class="field" @bind="CategoryId" @bind:after="RememberFiltersAsync">
-                <option value="">All categories</option>
-                @foreach (var category in ListData?.Categories ?? [])
-                {
-                    <option value="@category.Id">@category.Name</option>
-                }
-            </select>
-        </div>
-        <div>
-            <label class="field-label" for="take-size">Rows</label>
-            <select id="take-size" class="field" @bind="PageSize" @bind:after="RememberFiltersAsync">
-                <option value="30">30</option>
-                <option value="50">50</option>
-                <option value="100">100</option>
-            </select>
-        </div>
-        <button type="submit" class="btn-primary" disabled="@(!RendererInfo.IsInteractive || !RecoveryReady || !ServerRecoveryReady || Recovery is not null || Busy || ListLoading || HasInvalid)">
-            <Icon Name="search" />
-            Search
-        </button>
-        @if (!ReadOnly)
-        {
-            <button type="button" class="btn-secondary" @onclick="() => ConfirmRefresh = true" disabled="@(!RendererInfo.IsInteractive || !RecoveryReady || !ServerRecoveryReady || Recovery is not null || Busy || BatchRows.Count > 0)">Refresh expected stock</button>
-        }
-    </fieldset>
-</form>
+@* Step 2: Review & Apply Summary + Large Variance Guardrail *@
+@if (Review && !IsApplied)
+{
+    var flagged = LargeVariances;
+    <section class="panel mb-5 border-blue-200 p-5">
+        <h2 class="mb-1 text-base font-semibold text-slate-900">Review &amp; apply adjustments</h2>
+        <p class="mb-4 text-xs text-slate-600">Only counted items with a difference will adjust stock at <strong>@Data.Location</strong>. All <strong>@UncountedCount uncounted items</strong> will remain unchanged.</p>
 
-<section class="panel table-scroll relative" aria-busy="@ListLoading.ToString().ToLowerInvariant()">
-    @if (ListLoading)
+        <div class="mb-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+            <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+                <span class="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Counted</span>
+                <p class="mt-1 text-xl font-bold text-slate-900">@CountedCount</p>
+            </div>
+            <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+                <span class="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Uncounted (unchanged)</span>
+                <p class="mt-1 text-xl font-bold text-slate-700">@UncountedCount</p>
+            </div>
+            <div class="rounded-xl border border-rose-200 bg-rose-50/60 p-3">
+                <span class="text-[11px] font-semibold uppercase tracking-wide text-rose-700">Shortages (@ShortageCount)</span>
+                <p class="mt-1 font-mono text-lg font-bold text-rose-700">@Money(-ShortageValue)</p>
+            </div>
+            <div class="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3">
+                <span class="text-[11px] font-semibold uppercase tracking-wide text-emerald-700">Extras (@ExtraCount)</span>
+                <p class="mt-1 font-mono text-lg font-bold text-emerald-700">+@Money(ExtraValue)</p>
+            </div>
+            <div class="rounded-xl border border-slate-200 bg-white p-3">
+                <span class="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Net adjustment</span>
+                <p class="mt-1 font-mono text-lg font-bold text-slate-900">@(NetValue > 0 ? "+" : "")@Money(NetValue)</p>
+            </div>
+        </div>
+
+        @if (flagged.Count > 0)
+        {
+            <div class="mb-5 rounded-xl border border-amber-300 bg-amber-50/80 p-4">
+                <div class="mb-2 flex items-center gap-2 text-sm font-semibold text-amber-950">
+                    <Icon Name="alert" Class="size-4 text-amber-700" />
+                    <span>Review large variances (@flagged.Count flagged)</span>
+                </div>
+                <p class="mb-2.5 text-xs text-amber-900/80">These items have a difference of 10+ units or 5,000+ value. Double-check for accidental typos before applying.</p>
+                <ul class="space-y-1.5 text-xs">
+                    @foreach (var item in flagged.Take(5))
+                    {
+                        <li class="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white/80 px-3 py-1.5">
+                            <span class="font-medium text-slate-900">@item.Item.Name</span>
+                            <span class="flex items-center gap-3">
+                                <span class="font-mono font-semibold @(item.Difference < 0 ? "text-rose-700" : "text-emerald-700")">
+                                    @(item.Difference?.ToString("+0.###;-0.###;0")) (@Money(item.Value))
+                                </span>
+                                <button type="button" class="font-semibold text-blue-700 hover:underline" @onclick="() => JumpToItemInCountAsync(item.Item.Name)">
+                                    Check
+                                </button>
+                            </span>
+                        </li>
+                    }
+                </ul>
+                @if (flagged.Count > 5)
+                {
+                    <p class="mt-2 text-[11px] text-amber-900">and @(flagged.Count - 5) more flagged items in the table below.</p>
+                }
+            </div>
+        }
+
+        <div class="rounded-xl border border-slate-200 bg-slate-50/60 p-4">
+            <label class="field-label" for="take-reason">Reason / count notes <span class="text-rose-600">*</span></label>
+            <div class="mb-2 flex flex-wrap gap-1.5">
+                @foreach (var preset in ReasonPresets)
+                {
+                    <button type="button"
+                            class="rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors @(Reason == preset ? "border-blue-500 bg-blue-50 text-blue-800" : "border-slate-200 bg-white text-slate-600 hover:bg-slate-100")"
+                            @onclick="() => ApplyReasonPreset(preset)">
+                        @preset
+                    </button>
+                }
+            </div>
+            <textarea id="take-reason" class="field bg-white!" rows="2" maxlength="2000" placeholder="Required — e.g. Monthly audit, Shelf reconciliation…"
+                      @bind="Reason" @bind:event="oninput" @bind:after="() => ChangedAsync()" disabled="@Busy"></textarea>
+            @if (string.IsNullOrWhiteSpace(Reason))
+            {
+                <p class="mt-1.5 text-xs font-medium text-amber-700">Enter a reason or click a quick preset above to enable applying.</p>
+            }
+
+            <label class="mt-4 flex cursor-pointer items-start gap-2.5 text-xs sm:text-sm text-slate-800">
+                <input type="checkbox" @bind="Confirmed" disabled="@Busy" class="mt-0.5 rounded border-slate-300 text-blue-600" />
+                <span>I reviewed the variances below and confirm adjusting <strong>@DiscrepancyCount changed @(DiscrepancyCount == 1 ? "item" : "items")</strong> (@CountedCount counted) at <strong>@Data.Location</strong>. @UncountedCount uncounted items will stay unchanged.</span>
+            </label>
+
+            <div class="mt-4 flex flex-wrap items-center gap-3">
+                <button type="button" class="btn-secondary" @onclick="BackToCounting" disabled="@Busy">← Back to counting</button>
+                <button type="button" class="btn-primary" @onclick="ApplyAsync" disabled="@(Busy || !Confirmed || string.IsNullOrWhiteSpace(Reason))">
+                    @(Busy ? "Applying…" : "Confirm & adjust stock")
+                </button>
+            </div>
+        </div>
+    </section>
+}
+
+@* Table Panel with Instant Pill Tabs & Filter Toolbar *@
+<section class="panel relative overflow-hidden" aria-busy="@ListLoading.ToString().ToLowerInvariant()">
+    @if (ListLoading && !Review && !IsApplied)
     {
         <div class="absolute inset-0 z-10 flex items-center justify-center bg-white/75" role="status" aria-live="polite">
-            <div class="flex items-center gap-3 rounded-xl border border-slate-200 bg-white px-5 py-3 shadow-sm">
-                <span class="h-5 w-5 animate-spin rounded-full border-2 border-blue-200 border-t-blue-600" aria-hidden="true"></span>
-                <span class="text-sm font-medium text-slate-700">Refreshing counts…</span>
+            <div class="flex items-center gap-2.5 rounded-xl border border-slate-200 bg-white px-4 py-2.5 shadow-sm">
+                <span class="h-4 w-4 animate-spin rounded-full border-2 border-blue-200 border-t-blue-600" aria-hidden="true"></span>
+                <span class="text-xs font-medium text-slate-700">Loading items…</span>
             </div>
         </div>
     }
-    <div class="panel-heading">
-        <h2>@(Review ? "Review differences" : "Stock count")</h2>
-        <span class="text-xs text-slate-500">@MatchingCount matching products · @Rows.Count added to this count</span>
-    </div>
-    <table class="data-table">
-        <thead>
-            <tr>
-                <CountSortHeader Column="name" Label="Item / barcode" Sort="@Sort" Changed="SortListAsync" Disabled="@(!RendererInfo.IsInteractive || !RecoveryReady || !ServerRecoveryReady || ListLoading || Busy || HasInvalid)" />
-                <th>Status</th>
-                <CountSortHeader Column="expected" Label="Expected" Sort="@Sort" Changed="SortListAsync" Numeric="true" Disabled="@(!RendererInfo.IsInteractive || !RecoveryReady || !ServerRecoveryReady || ListLoading || Busy || HasInvalid)" />
-                <CountSortHeader Column="counted" Label="Counted" Sort="@Sort" Changed="SortListAsync" Numeric="true" Disabled="@(!RendererInfo.IsInteractive || !RecoveryReady || !ServerRecoveryReady || ListLoading || Busy || HasInvalid)" />
-                <CountSortHeader Column="difference" Label="Difference" Sort="@Sort" Changed="SortListAsync" Numeric="true" Disabled="@(!RendererInfo.IsInteractive || !RecoveryReady || !ServerRecoveryReady || ListLoading || Busy || HasInvalid)" />
-                <CountSortHeader Column="cost" Label="Average cost" Sort="@Sort" Changed="SortListAsync" Numeric="true" Disabled="@(!RendererInfo.IsInteractive || !RecoveryReady || !ServerRecoveryReady || ListLoading || Busy || HasInvalid)" />
-                <CountSortHeader Column="value" Label="Value change" Sort="@Sort" Changed="SortListAsync" Numeric="true" Disabled="@(!RendererInfo.IsInteractive || !RecoveryReady || !ServerRecoveryReady || ListLoading || Busy || HasInvalid)" />
-                @if (!ReadOnly)
+
+    <div class="border-b border-slate-200 px-4 pt-3.5 pb-3 sm:px-5">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+            <nav class="flex flex-wrap items-center gap-1.5" aria-label="Filter items by count status">
+                @if (Review || IsApplied)
                 {
-                    <th>
-                        <span class="sr-only">Remove count</span>
-                    </th>
+                    <button type="button" class="rounded-full px-3 py-1 text-xs font-medium transition-colors @(View == "differences" ? "bg-rose-600 text-white" : "bg-slate-100 text-slate-700 hover:bg-slate-200")" @onclick='() => View = "differences"'>
+                        Changed items (@DiscrepancyCount)
+                    </button>
+                    <button type="button" class="rounded-full px-3 py-1 text-xs font-medium transition-colors @(View == "counted" ? "bg-blue-600 text-white" : "bg-slate-100 text-slate-700 hover:bg-slate-200")" @onclick='() => View = "counted"'>
+                        All counted (@CountedCount)
+                    </button>
+                    <button type="button" class="rounded-full px-3 py-1 text-xs font-medium transition-colors @(View == "uncounted" ? "bg-slate-800 text-white" : "bg-slate-100 text-slate-700 hover:bg-slate-200")" @onclick='() => View = "uncounted"'>
+                        Uncounted · untouched (@UncountedCount)
+                    </button>
+                    <button type="button" class="rounded-full px-3 py-1 text-xs font-medium transition-colors @(View == "all" ? "bg-slate-800 text-white" : "bg-slate-100 text-slate-700 hover:bg-slate-200")" @onclick='() => View = "all"'>
+                        All (@TotalScopedCount)
+                    </button>
                 }
-            </tr>
-        </thead>
-        <tbody>
-            @foreach (var row in ListRows)
-            {
-                <tr @key="row.Item.ProductId" class="@(Added(row) ? "bg-blue-50/40" : null)">
-                    <td>
-                        <a href="@($"/items/{row.Item.ProductId}")" target="_blank" class="font-semibold text-blue-700">@row.Item.Name</a>
-                        <span class="mt-1 block text-xs text-slate-500">#@row.Item.ProductId · @row.Item.Barcode · @row.Item.Unit</span>
-                    </td>
-                    <td>
-                        <span class="badge">@RowStatus(row)</span>
-                        @if (Added(row))
-                        {
-                            <span class="mt-1 block text-xs font-semibold text-blue-700">Added</span>
-                        }
-                    </td>
-                    <td class="text-right">@row.Item.Expected.ToString("0.###")</td>
-                    <td class="text-right">
-                        @if (ReadOnly)
-                        {
-                            @(row.Count?.ToString("0.###") ?? "Not counted")
-                        }
-                        else
-                        {
-                            <input type="text" inputmode="decimal" class="field w-32! text-right" data-select-on-focus="true"
-                                   value="@row.Text" @onfocus="() => EditingId = row.Item.ProductId"
-                                   @oninput="args => SetCount(row, args)" @onblur="FinishEditing"
-                                   disabled="@(!RendererInfo.IsInteractive || !RecoveryReady || !ServerRecoveryReady || Recovery is not null || Busy || ListLoading || Queued(row.Item.ProductId))"
-                                   aria-label="@($"Counted quantity for {row.Item.Name}")" aria-invalid="@(!row.Valid)" />
-                            @if (!row.Valid)
-                            {
-                                <span class="mt-1 block text-xs text-red-700">@(row.Item.AllowFractionUnit ? "Enter a nonnegative quantity (up to 3 decimals)." : "Enter a nonnegative whole number.")</span>
-                            }
-                        }
-                    </td>
-                    <td class="text-right @(row.Difference < 0 ? "text-rose-700!" : "text-emerald-700!")">@(row.Difference?.ToString("+0.###;-0.###;0") ?? "—")</td>
-                    <td class="text-right">@Money(row.Item.UnitCost)</td>
-                    <td class="text-right">@(row.Count.HasValue ? Money(row.Value) : "—")</td>
-                    @if (!ReadOnly)
+                else
+                {
+                    @if (TotalScopedCount > 0)
                     {
-                        <td>
-                            <button type="button" class="icon-button" @onclick="() => RemoveCount(row.Item.ProductId)"
-                                    disabled="@(Busy || ListLoading || !Added(row) || Queued(row.Item.ProductId))" aria-label="@($"Remove {row.Item.Name} from counted list")">
-                                <Icon Name="trash" />
-                            </button>
-                        </td>
+                        <button type="button" class="rounded-full px-3 py-1 text-xs font-medium transition-colors @(View == "uncounted" ? "bg-slate-900 text-white" : "bg-slate-100 text-slate-700 hover:bg-slate-200")" @onclick='() => SelectTabAsync("uncounted")'>
+                            Uncounted (@UncountedCount)
+                        </button>
+                    }
+                    <button type="button" class="rounded-full px-3 py-1 text-xs font-medium transition-colors @(View == "counted" ? "bg-blue-600 text-white" : "bg-slate-100 text-slate-700 hover:bg-slate-200")" @onclick='() => SelectTabAsync("counted")'>
+                        Counted (@CountedCount)
+                    </button>
+                    @if (!BlindCount)
+                    {
+                        <button type="button" class="rounded-full px-3 py-1 text-xs font-medium transition-colors @(View == "differences" ? "bg-rose-600 text-white" : DiscrepancyCount > 0 ? "bg-rose-50 text-rose-700 ring-1 ring-inset ring-rose-200 hover:bg-rose-100" : "bg-slate-100 text-slate-700 hover:bg-slate-200")" @onclick='() => SelectTabAsync("differences")'>
+                            Discrepancies (@DiscrepancyCount)
+                        </button>
+                        <button type="button" class="rounded-full px-3 py-1 text-xs font-medium transition-colors @(View == "matched" ? "bg-emerald-600 text-white" : "bg-slate-100 text-slate-700 hover:bg-slate-200")" @onclick='() => SelectTabAsync("matched")'>
+                            Matched (@MatchedCount)
+                        </button>
+                    }
+                    @if (TotalScopedCount > 0)
+                    {
+                        <button type="button" class="rounded-full px-3 py-1 text-xs font-medium transition-colors @(View == "all" ? "bg-slate-900 text-white" : "bg-slate-100 text-slate-700 hover:bg-slate-200")" @onclick='() => SelectTabAsync("all")'>
+                            All (@TotalScopedCount)
+                        </button>
+                    }
+                    @if (RecountNeededIds.Count > 0)
+                    {
+                        <button type="button" class="rounded-full px-3 py-1 text-xs font-medium transition-colors @(View == "recount" ? "bg-amber-600 text-white" : "bg-amber-50 text-amber-800 ring-1 ring-inset ring-amber-200 hover:bg-amber-100")" @onclick='() => SelectTabAsync("recount")'>
+                            Recount needed (@RecountNeededIds.Count)
+                        </button>
+                    }
+                    @if (HasCatalogExtras)
+                    {
+                        <button type="button" class="rounded-full px-3 py-1 text-xs font-medium transition-colors @(View == "not-added" ? "bg-slate-900 text-white" : "bg-white text-slate-600 ring-1 ring-inset ring-slate-200 hover:bg-slate-50")" @onclick='() => SelectTabAsync("not-added")'>
+                            + Add from catalog
+                        </button>
+                    }
+                }
+            </nav>
+
+            @if (!Review && !IsApplied)
+            {
+                <div class="flex flex-wrap items-center gap-2">
+                    <input id="take-search" class="field py-1.5! text-xs! w-48 sm:w-56" placeholder="Filter list…" maxlength="200"
+                           data-auto-search="false"
+                           @bind="Search" @bind:event="oninput" @bind:after="DebouncedFilterChangedAsync" />
+                    <select id="take-category" class="field py-1.5! text-xs! w-auto!" aria-label="Filter by category"
+                            @bind="CategoryId" @bind:after="FilterListAsync">
+                        <option value="">All categories</option>
+                        @foreach (var category in ListData?.Categories ?? [])
+                        {
+                            <option value="@category.Id">@category.Name</option>
+                        }
+                    </select>
+                    <select id="take-size" class="field py-1.5! text-xs! w-auto!" aria-label="Rows per page"
+                            @bind="PageSize" @bind:after="FilterListAsync">
+                        <option value="30">30 / page</option>
+                        <option value="50">50 / page</option>
+                        <option value="100">100 / page</option>
+                    </select>
+                </div>
+            }
+        </div>
+    </div>
+
+    <div class="table-scroll">
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <CountSortHeader Column="name" Label="Item / barcode" Sort="@Sort" Changed="SortListAsync" Disabled="@(Review || IsApplied || !RendererInfo.IsInteractive || !RecoveryReady || !ServerRecoveryReady || ListLoading || Busy || HasInvalid)" />
+                    <th>Status</th>
+                    @if (ShowExpected)
+                    {
+                        <CountSortHeader Column="expected" Label="Expected" Sort="@Sort" Changed="SortListAsync" Numeric="true" Disabled="@(Review || IsApplied || !RendererInfo.IsInteractive || !RecoveryReady || !ServerRecoveryReady || ListLoading || Busy || HasInvalid)" />
+                    }
+                    <CountSortHeader Column="counted" Label="Counted" Sort="@Sort" Changed="SortListAsync" Numeric="true" Disabled="@(Review || IsApplied || !RendererInfo.IsInteractive || !RecoveryReady || !ServerRecoveryReady || ListLoading || Busy || HasInvalid)" />
+                    @if (ShowExpected)
+                    {
+                        <CountSortHeader Column="difference" Label="Difference" Sort="@Sort" Changed="SortListAsync" Numeric="true" Disabled="@(Review || IsApplied || !RendererInfo.IsInteractive || !RecoveryReady || !ServerRecoveryReady || ListLoading || Busy || HasInvalid)" />
+                        <CountSortHeader Column="cost" Label="Avg cost" Sort="@Sort" Changed="SortListAsync" Numeric="true" Disabled="@(Review || IsApplied || !RendererInfo.IsInteractive || !RecoveryReady || !ServerRecoveryReady || ListLoading || Busy || HasInvalid)" />
+                        <CountSortHeader Column="value" Label="Value change" Sort="@Sort" Changed="SortListAsync" Numeric="true" Disabled="@(Review || IsApplied || !RendererInfo.IsInteractive || !RecoveryReady || !ServerRecoveryReady || ListLoading || Busy || HasInvalid)" />
+                    }
+                    @if (!ReadOnly && !Review && !IsApplied)
+                    {
+                        <th class="w-12"><span class="sr-only">Actions</span></th>
                     }
                 </tr>
+            </thead>
+            <tbody>
+                @foreach (var row in VisibleRows)
+                {
+                    <tr @key="row.Item.ProductId" class="@RowAccentClass(row)">
+                        <td>
+                            <a href="@($"/items/{row.Item.ProductId}")" target="_blank" class="font-semibold text-blue-700 hover:underline">@row.Item.Name</a>
+                            <span class="mt-0.5 block text-xs text-slate-500">
+                                #@row.Item.ProductId@(string.IsNullOrWhiteSpace(row.Item.Barcode) ? "" : $" · {row.Item.Barcode}")@(string.IsNullOrWhiteSpace(row.Item.Category) ? "" : $" · {row.Item.Category}") · @row.Item.Unit
+                            </span>
+                        </td>
+                        <td class="whitespace-nowrap">
+                            <span class="inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-medium ring-1 ring-inset @RowBadgeClass(row)">
+                                @RowStatus(row)
+                            </span>
+                        </td>
+                        @if (ShowExpected)
+                        {
+                            <td class="text-right font-mono text-xs text-slate-700">@row.Item.Expected.ToString("0.###")</td>
+                        }
+                        <td class="text-right">
+                            @if (ReadOnly || Review || IsApplied)
+                            {
+                                <span class="font-mono text-xs @(row.Count.HasValue ? "font-semibold text-slate-900" : "text-slate-400")">
+                                    @(row.Count?.ToString("0.###") ?? "Not counted")
+                                </span>
+                            }
+                            else
+                            {
+                                <div class="flex items-center justify-end gap-1.5">
+                                    @if (!row.Count.HasValue)
+                                    {
+                                        @if (ShowExpected)
+                                        {
+                                            <button type="button"
+                                                    class="rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-emerald-700 hover:border-emerald-300 hover:bg-emerald-50"
+                                                    title="@($"Mark as expected ({row.Item.Expected:0.###})")"
+                                                    disabled="@(Busy || ListLoading)"
+                                                    @onclick="() => SetExpectedAsync(row)">
+                                                ✓ @row.Item.Expected.ToString("0.###")
+                                            </button>
+                                        }
+                                        <button type="button"
+                                                class="rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-100"
+                                                title="Mark as 0 (not found)"
+                                                disabled="@(Busy || ListLoading)"
+                                                @onclick="() => SetZeroAsync(row)">
+                                            0
+                                        </button>
+                                    }
+                                    <input type="text" inputmode="decimal"
+                                           class="field w-24! py-1! text-right font-mono text-xs!"
+                                           placeholder="—"
+                                           data-select-on-focus="true"
+                                           data-st-count-input="true"
+                                           data-product-id="@row.Item.ProductId"
+                                           data-searchable-combobox="true"
+                                           value="@row.Text"
+                                           @onfocus="() => EditingId = row.Item.ProductId"
+                                           @oninput="args => SetCount(row, args)"
+                                           @onkeydown="args => InlineCountKeyDownAsync(row, args)"
+                                           @onblur="FinishEditing"
+                                           disabled="@(!RendererInfo.IsInteractive || !RecoveryReady || !ServerRecoveryReady || Recovery is not null || Busy || ListLoading)"
+                                           aria-label="@($"Counted quantity for {row.Item.Name}")"
+                                           aria-invalid="@(!row.Valid)" />
+                                </div>
+                                @if (!row.Valid)
+                                {
+                                    <span class="mt-1 block text-xs text-red-700">@(row.Item.AllowFractionUnit ? "Nonnegative, max 3 decimals." : "Nonnegative whole number.")</span>
+                                }
+                            }
+                        </td>
+                        @if (ShowExpected)
+                        {
+                            <td class="text-right font-mono text-xs font-semibold @(row.Difference < 0 ? "text-rose-700" : row.Difference > 0 ? "text-emerald-700" : "text-slate-400")">
+                                @(row.Difference?.ToString("+0.###;-0.###;0") ?? "—")
+                            </td>
+                            <td class="text-right font-mono text-xs text-slate-600">@Money(row.Item.UnitCost)</td>
+                            <td class="text-right font-mono text-xs font-semibold @(row.Value < 0 ? "text-rose-700" : row.Value > 0 ? "text-emerald-700" : "text-slate-500")">
+                                @(row.Count.HasValue ? $"{(row.Value > 0 ? "+" : "")}{Money(row.Value)}" : "—")
+                            </td>
+                        }
+                        @if (!ReadOnly && !Review && !IsApplied)
+                        {
+                            <td class="text-right">
+                                @if (row.Count.HasValue || (!InitialScopedIds.Contains(row.Item.ProductId) && InScope(row)))
+                                {
+                                    <button type="button" class="icon-button size-7"
+                                            @onclick="() => ClearOrRemoveCountAsync(row)"
+                                            disabled="@(Busy || ListLoading)"
+                                            title="@(InitialScopedIds.Contains(row.Item.ProductId) ? "Clear count (mark as not counted)" : "Remove from count")"
+                                            aria-label="@(InitialScopedIds.Contains(row.Item.ProductId) ? $"Clear count for {row.Item.Name}" : $"Remove {row.Item.Name} from count")">
+                                        <Icon Name="@(InitialScopedIds.Contains(row.Item.ProductId) ? "close" : "trash")" Class="size-3.5" />
+                                    </button>
+                                }
+                            </td>
+                        }
+                    </tr>
+                }
+            </tbody>
+            @if (ShowExpected && VisibleRows.Count > 0)
+            {
+                <tfoot>
+                    <tr>
+                        <th colspan="@(ReadOnly || Review || IsApplied ? 6 : 6)">Net variance · entire stock take</th>
+                        <td class="text-right font-mono font-bold @(NetValue < 0 ? "text-rose-700" : NetValue > 0 ? "text-emerald-700" : "text-slate-700")">
+                            @(NetValue > 0 ? "+" : "")@Money(NetValue)
+                        </td>
+                        @if (!ReadOnly && !Review && !IsApplied)
+                        {
+                            <td></td>
+                        }
+                    </tr>
+                </tfoot>
             }
-        </tbody>
-        <tfoot>
-            <tr>
-                <th colspan="6">This page · @ListRows.Count products</th>
-                <td class="text-right">@Money(ListRows.Sum(row => row.Value))</td>
-                @if (!ReadOnly)
+        </table>
+
+        @if (!ListLoading && VisibleRows.Count == 0)
+        {
+            <div class="p-8 text-center text-sm text-slate-500">
+                @if (View == "uncounted" && TotalScopedCount > 0 && UncountedCount == 0)
                 {
-                    <td></td>
+                    <p class="font-medium text-emerald-700">Every item in this stock take has been counted.</p>
+                    @if (!Review && !IsApplied)
+                    {
+                        <button type="button" class="btn-primary mt-3 text-xs!" @onclick="ReviewAsync">Review &amp; apply</button>
+                    }
                 }
-            </tr>
-            <tr>
-                <th colspan="6">Entire stock take · net value change</th>
-                <td class="text-right">@Money(Rows.Sum(row => row.Value))</td>
-                @if (!ReadOnly)
+                else if (View == "differences")
                 {
-                    <td></td>
+                    <p>No discrepancies — all counted items match expected stock.</p>
                 }
-            </tr>
-        </tfoot>
-    </table>
-    @if (ListLoading)
-    {
-        <p class="p-5 text-sm text-slate-500" role="status">Loading products…</p>
-    }
-    else if (ListRows.Count == 0)
-    {
-        <p class="p-5 text-sm text-slate-500">No products match these filters.</p>
-    }
-</section>
-<section class="panel mt-6 p-5">
-    <label class="field-label" for="take-reason">Reason / count notes</label>
-    <textarea id="take-reason" class="field" rows="2" maxlength="2000" @bind="Reason" @bind:event="oninput" @bind:after="() => ChangedAsync()" disabled="@(!RendererInfo.IsInteractive || !RecoveryReady || !ServerRecoveryReady || ReadOnly || Busy)"></textarea>
-    <p class="mt-3 text-xs text-slate-500">Items you haven’t added stay untouched. Search for an item and enter 0 when none are found.</p>
-    @if (!ReadOnly)
-    {
-        <div class="mt-4 flex flex-wrap items-center gap-3">
-            <button type="button" class="btn-secondary" @onclick="SaveDraftAsync" disabled="@(!RendererInfo.IsInteractive || !RecoveryReady || !ServerRecoveryReady || Recovery is not null || Busy || HasInvalid)">@(Busy ? "Saving…" : "Save draft")</button>
-            <button type="button" class="btn-primary" @onclick="ReviewAsync" disabled="@(!RendererInfo.IsInteractive || !RecoveryReady || !ServerRecoveryReady || Recovery is not null || Busy || HasInvalid || BatchRows.Count > 0 || !Rows.Any(row => row.Count.HasValue) || string.IsNullOrWhiteSpace(Reason))">Review adjustments</button>
-            <button type="button" class="btn-secondary text-rose-600! hover:text-rose-700! hover:border-rose-300!" @onclick="() => ConfirmDiscard = true" disabled="@(!RendererInfo.IsInteractive || Busy)">Discard count</button>
-            <span class="text-xs text-slate-500">@SaveStatus</span>
-        </div>
-    }
+                else
+                {
+                    <p>No items match this filter.</p>
+                }
+            </div>
+        }
+    </div>
 </section>
 
-<div class="mt-4 flex items-center justify-between">
-    <span class="text-xs text-slate-500">Page @Page · @MatchingCount matching products</span>
-    <div class="flex gap-3">
-        <button type="button" class="btn-secondary" @onclick="() => ChangePageAsync(-1)" disabled="@(!RendererInfo.IsInteractive || !RecoveryReady || !ServerRecoveryReady || Page <= 1 || ListLoading || Busy || HasInvalid)">Previous</button>
-        <button type="button" class="btn-secondary" @onclick="() => ChangePageAsync(1)" disabled="@(!RendererInfo.IsInteractive || !RecoveryReady || !ServerRecoveryReady || Page * PageSize >= MatchingCount || ListLoading || Busy || HasInvalid)">Next</button>
+@if (!Review && !IsApplied)
+{
+    <div class="mt-4 flex flex-wrap items-center justify-between gap-3">
+        <span class="text-xs text-slate-500">
+            Page @Page · @MatchingCount matching @(MatchingCount == 1 ? "product" : "products")
+            @if (!ReadOnly)
+            {
+                <text> · Tip: press Enter in a count box to jump to the next row</text>
+            }
+        </span>
+        <div class="flex items-center gap-2">
+            @if (!ReadOnly)
+            {
+                <button type="button" class="btn-secondary text-xs!" @onclick="SaveDraftAsync" disabled="@(!RendererInfo.IsInteractive || !RecoveryReady || !ServerRecoveryReady || Recovery is not null || Busy || HasInvalid)">
+                    @(Busy ? "Saving…" : "Save draft")
+                </button>
+            }
+            <button type="button" class="btn-secondary text-xs!" @onclick="() => ChangePageAsync(-1)" disabled="@(!RendererInfo.IsInteractive || !RecoveryReady || !ServerRecoveryReady || Page <= 1 || ListLoading || Busy || HasInvalid)">Previous</button>
+            <button type="button" class="btn-secondary text-xs!" @onclick="() => ChangePageAsync(1)" disabled="@(!RendererInfo.IsInteractive || !RecoveryReady || !ServerRecoveryReady || Page * PageSize >= MatchingCount || ListLoading || Busy || HasInvalid)">Next</button>
+        </div>
     </div>
-</div>
+}

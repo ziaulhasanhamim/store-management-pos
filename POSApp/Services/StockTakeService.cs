@@ -64,6 +64,15 @@ public sealed partial class StockTakeService(IServiceScopeFactory scopes, IConfi
             {
                 throw new ValidationException("Choose an active stock location.");
             }
+            var scopeName = (input.Scope ?? "full").Trim().ToLowerInvariant();
+            if (scopeName is not ("full" or "partial" or "quick"))
+            {
+                throw new ValidationException("Choose a valid count scope (full, partial, or quick).");
+            }
+            if (scopeName == "partial" && input.CategoryId is not > 0 && input.SupplierId is not > 0 && !input.OnlyInStock)
+            {
+                throw new ValidationException("Choose at least one filter (category, supplier, or in-stock items) for a partial count.");
+            }
             var take = new StockTake
             {
                 RequestId = input.RequestId,
@@ -73,27 +82,54 @@ public sealed partial class StockTakeService(IServiceScopeFactory scopes, IConfi
             };
             db.StockTakes.Add(take);
 
-            var productIds = await db.Products.AsNoTracking()
-                .Where(p => !p.IsNonStocked && (!p.IsDeleted || p.InventoryBalances.Any(b => b.StockLocationId == input.LocationId && b.QuantityOnHand != 0)))
-                .Select(p => p.Id)
-                .ToArrayAsync(ct);
-
-            var snapshots = await SnapshotsAsync(db, input.LocationId, productIds, ct);
-            foreach (var stock in snapshots.OrderBy(s => s.Name))
+            if (scopeName != "quick")
             {
-                take.Items.Add(new StockTakeItem
+                var productsQuery = db.Products.AsNoTracking()
+                    .Where(p => !p.IsNonStocked && (!p.IsDeleted || p.InventoryBalances.Any(b => b.StockLocationId == input.LocationId && b.QuantityOnHand != 0)));
+                if (scopeName == "partial")
                 {
-                    ProductId = stock.Id,
-                    ProductName = stock.Name,
-                    Barcode = stock.Barcode,
-                    Unit = stock.Unit,
-                    AllowFractionUnit = stock.AllowFraction,
-                    ExpectedQuantity = stock.Quantity,
-                    UnitCost = stock.Cost,
-                    LastMovementId = stock.MovementId,
-                    CountedQuantity = null,
-                    IsIncluded = true
-                });
+                    if (input.CategoryId is > 0)
+                    {
+                        var categoryId = input.CategoryId.Value;
+                        productsQuery = productsQuery.Where(p => p.CategoryId == categoryId);
+                    }
+                    if (input.SupplierId is > 0)
+                    {
+                        var supplierId = input.SupplierId.Value;
+                        productsQuery = productsQuery.Where(p => p.SupplierId == supplierId);
+                    }
+                    if (input.OnlyInStock)
+                    {
+                        productsQuery = productsQuery.Where(p => p.InventoryBalances.Any(b => b.StockLocationId == input.LocationId && b.QuantityOnHand != 0));
+                    }
+                }
+
+                var productIds = await productsQuery
+                    .Select(p => p.Id)
+                    .ToArrayAsync(ct);
+
+                if (scopeName == "partial" && productIds.Length == 0)
+                {
+                    throw new ValidationException("No matching stocked products found for the selected filters.");
+                }
+
+                var snapshots = await SnapshotsAsync(db, input.LocationId, productIds, ct);
+                foreach (var stock in snapshots.OrderBy(s => s.Name))
+                {
+                    take.Items.Add(new StockTakeItem
+                    {
+                        ProductId = stock.Id,
+                        ProductName = stock.Name,
+                        Barcode = stock.Barcode,
+                        Unit = stock.Unit,
+                        AllowFractionUnit = stock.AllowFraction,
+                        ExpectedQuantity = stock.Quantity,
+                        UnitCost = stock.Cost,
+                        LastMovementId = stock.MovementId,
+                        CountedQuantity = null,
+                        IsIncluded = true
+                    });
+                }
             }
             await db.SaveChangesAsync(ct);
             await transaction.CommitAsync(ct);
@@ -143,7 +179,9 @@ public sealed partial class StockTakeService(IServiceScopeFactory scopes, IConfi
         return ids.Select(product => matches[product]).Select(stock => new StockTakeLine(
             stock.Id, stock.Name, stock.Barcode, stock.Unit, stock.AllowFraction, stock.Quantity, null, stock.Cost)
         {
-            LastMovementId = stock.MovementId
+            LastMovementId = stock.MovementId,
+            CategoryId = stock.CategoryId,
+            Category = stock.Category
         }).ToArray();
     }
 
@@ -253,26 +291,33 @@ public sealed partial class StockTakeService(IServiceScopeFactory scopes, IConfi
             await EnsureEditableAsync(db, take, actorId, ct);
             CheckRevision(take, input.Revision);
             var snapshots = (await SnapshotsAsync(db, take.StockLocationId, take.Items.Select(item => item.ProductId).ToArray(), ct)).ToDictionary(stock => stock.Id);
+            var recountIds = new List<int>();
             foreach (var item in take.Items)
             {
                 if (!snapshots.TryGetValue(item.ProductId, out var stock))
                 {
+                    if (item.CountedQuantity is not null)
+                    {
+                        recountIds.Add(item.ProductId);
+                    }
                     item.CountedQuantity = null;
                     continue;
                 }
+                var moved = stock.Quantity != item.ExpectedQuantity || stock.MovementId != item.LastMovementId;
                 item.ExpectedQuantity = stock.Quantity;
                 item.LastMovementId = stock.MovementId;
                 item.UnitCost = stock.Cost;
                 item.AllowFractionUnit = stock.AllowFraction;
-                if (item.CountedQuantity is not null && !ValidCount(item, item.CountedQuantity.Value))
+                if (item.CountedQuantity is not null && (moved || !ValidCount(item, item.CountedQuantity.Value)))
                 {
                     item.CountedQuantity = null;
+                    recountIds.Add(item.ProductId);
                 }
             }
             Touch(take, actorId);
             await db.SaveChangesAsync(ct);
             await transaction.CommitAsync(ct);
-            return await PageAsync(db, take, ct);
+            return await PageAsync(db, take, ct, recountIds);
         }, ct);
     }
 
@@ -444,18 +489,36 @@ public sealed partial class StockTakeService(IServiceScopeFactory scopes, IConfi
         return take;
     }
 
-    private async Task<StockTakePage> PageAsync(AppDbContext db, StockTake take, CancellationToken ct) =>
-        new(take.Id, take.StockLocationId, take.StockLocation!.Name, take.BusinessDate, take.Revision, take.Reason,
+    private async Task<StockTakePage> PageAsync(AppDbContext db, StockTake take, CancellationToken ct,
+        IReadOnlyList<int>? recountIds = null)
+    {
+        var included = take.Items.Where(item => item.IsIncluded || item.CountedQuantity.HasValue)
+            .OrderBy(item => item.ProductName).ThenBy(item => item.ProductId).ToArray();
+        var productIds = included.Select(item => item.ProductId).ToArray();
+        var categoryMap = productIds.Length == 0
+            ? new Dictionary<int, (int? CategoryId, string? Category)>()
+            : await db.Products.AsNoTracking()
+                .Where(p => productIds.Contains(p.Id))
+                .Select(p => new { p.Id, p.CategoryId, CategoryName = p.Category == null ? null : p.Category.Name })
+                .ToDictionaryAsync(p => p.Id, p => (CategoryId: (int?)p.CategoryId, Category: p.CategoryName), ct);
+        return new(take.Id, take.StockLocationId, take.StockLocation!.Name, take.BusinessDate, take.Revision, take.Reason,
             take.CompletedAt, await db.Users.Where(user => user.Id == take.CompletedByUserId).Select(user => user.UserName).SingleOrDefaultAsync(ct),
-            take.Items.Where(item => item.IsIncluded || item.CountedQuantity.HasValue).OrderBy(item => item.ProductName).ThenBy(item => item.ProductId).Select(item => new StockTakeLine(
-                item.ProductId, item.ProductName, item.Barcode, item.Unit, item.AllowFractionUnit,
-                item.ExpectedQuantity, item.CountedQuantity, item.UnitCost)
+            included.Select(item =>
+            {
+                categoryMap.TryGetValue(item.ProductId, out var cat);
+                return new StockTakeLine(item.ProductId, item.ProductName, item.Barcode, item.Unit, item.AllowFractionUnit,
+                    item.ExpectedQuantity, item.CountedQuantity, item.UnitCost)
                 {
-                    LastMovementId = item.LastMovementId
-                }).ToArray())
+                    LastMovementId = item.LastMovementId,
+                    CategoryId = cat.CategoryId,
+                    Category = cat.Category
+                };
+            }).ToArray())
         {
-            CanEdit = take.CompletedAt is null && !take.StockLocation.IsDeleted
+            CanEdit = take.CompletedAt is null && !take.StockLocation.IsDeleted,
+            RecountProductIds = recountIds ?? []
         };
+    }
 
     private static Task<StockSnapshot[]> SnapshotsAsync(AppDbContext db, int locationId, int[] productIds, CancellationToken ct) =>
         db.Products.AsNoTracking().Where(product => productIds.Contains(product.Id) && !product.IsNonStocked
@@ -464,7 +527,8 @@ public sealed partial class StockTakeService(IServiceScopeFactory scopes, IConfi
                 product.InventoryBalances.Where(balance => balance.StockLocationId == locationId)
                     .Select(balance => (decimal?)balance.QuantityOnHand).Sum() ?? 0,
                 product.CostPrice, db.InventoryMovements.Where(move => move.StockLocationId == locationId && move.ProductId == product.Id)
-                    .Select(move => (int?)move.Id).Max() ?? 0)).ToArrayAsync(ct);
+                    .Select(move => (int?)move.Id).Max() ?? 0,
+                product.CategoryId, product.Category == null ? null : product.Category.Name)).ToArrayAsync(ct);
 
     private static decimal Round(decimal value) => decimal.Round(value, 2, MidpointRounding.AwayFromZero);
     private static bool ValidCount(StockTakeItem item, decimal count) =>
@@ -473,5 +537,5 @@ public sealed partial class StockTakeService(IServiceScopeFactory scopes, IConfi
         && (item.UnitCost == 0 || Math.Abs(count - item.ExpectedQuantity) <= 9999999999999999.99m / item.UnitCost);
 
     private sealed record StockSnapshot(int Id, string Name, string? Barcode, string Unit, bool AllowFraction,
-        decimal Quantity, decimal Cost, int MovementId);
+        decimal Quantity, decimal Cost, int MovementId, int? CategoryId, string? Category);
 }
