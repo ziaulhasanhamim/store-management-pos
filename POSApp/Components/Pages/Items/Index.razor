@@ -60,17 +60,30 @@
     </AuthorizeView>
 
     <section class="panel w-full min-w-0">
-        <div class="panel-heading p-3 sm:px-5 sm:py-4">
+        <div class="panel-heading flex-col items-stretch gap-3 p-3 sm:px-5 sm:py-4">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+                <nav aria-label="Product status" class="inline-flex rounded-lg border border-slate-200 bg-slate-100/80 p-1">
+                    <a href="@ArchiveStatusUrl(null)" data-enhance
+                       aria-current="@(Archive is not ("archived" or "partial") ? "page" : null)"
+                       class="@(Archive is not ("archived" or "partial") ? "inline-flex items-center gap-1.5 rounded-md bg-white px-3 py-1.5 text-xs font-semibold text-slate-900 shadow-xs" : "inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium text-slate-600 transition-colors hover:text-slate-900")">
+                        Active
+                    </a>
+                    <a href="@ArchiveStatusUrl("partial")" data-enhance
+                       aria-current="@(Archive == "partial" ? "page" : null)"
+                       class="@(Archive == "partial" ? "inline-flex items-center gap-1.5 rounded-md bg-white px-3 py-1.5 text-xs font-semibold text-amber-800 shadow-xs" : "inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium text-slate-600 transition-colors hover:text-slate-900")">
+                        Receiving paused
+                    </a>
+                    <a href="@ArchiveStatusUrl("archived")" data-enhance
+                       aria-current="@(Archive == "archived" ? "page" : null)"
+                       class="@(Archive == "archived" ? "inline-flex items-center gap-1.5 rounded-md bg-white px-3 py-1.5 text-xs font-semibold text-slate-900 shadow-xs" : "inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium text-slate-600 transition-colors hover:text-slate-900")">
+                        <Icon Name="archive" Class="size-3.5" />
+                        Archived
+                    </a>
+                </nav>
+            </div>
             <form action="/items" method="get" class="flex w-full flex-wrap items-end gap-3" data-enhance
                   data-auto-search="true">
-                <div>
-                    <label for="items-archive" class="field-label">Product status</label>
-                    <select id="items-archive" name="archive" class="field" onchange="this.form.requestSubmit()">
-                        <option value="" selected="@(Archive is not ("archived" or "partial"))">Active products</option>
-                        <option value="partial" selected="@(Archive == "partial")">Receiving paused</option>
-                        <option value="archived" selected="@(Archive == "archived")">Archived products</option>
-                    </select>
-                </div>
+                <input type="hidden" name="archive" value="@Archive" />
                 <input type="hidden" name="sort" value="@Sort" />
                 <input type="hidden" name="direction" value="@Direction" />
                 <input type="hidden" name="locationId" value="@LocationId" />
@@ -141,7 +154,7 @@
             {
                 <table class="data-table">
                     <TableStatusRow Columns="ColumnCount"
-                                    Message="@(string.IsNullOrWhiteSpace(Search) && !HasActiveFilters ? "No items yet" : "No matching items")" />
+                                    Message="@(string.IsNullOrWhiteSpace(Search) && !HasActiveFilters ? (Archive == "archived" ? "No archived products yet" : Archive == "partial" ? "No products with receiving paused" : "No items yet") : "No matching items")" />
                 </table>
             }
             else
@@ -220,11 +233,15 @@
                         <ChildContent Context="item">
                             <a href="@($"/items/{item.Id}")"
                                class="font-medium text-slate-900 hover:text-blue-600 block text-xs">@item.Name</a>
-                            <div class="mt-0.5 text-[11px] text-slate-400">
+                            <div class="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
                                 <span>@(item.Category ?? "Uncategorized")</span>
-                                @if (item.IsArchived || item.ReceivingArchived)
+                                @if (item.IsArchived)
                                 {
-                                    <span> · @(item.IsArchived ? "Archived" : "Receiving paused")</span>
+                                    <span class="inline-flex items-center rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-600 ring-1 ring-inset ring-slate-200">Archived</span>
+                                }
+                                else if (item.ReceivingArchived)
+                                {
+                                    <span class="inline-flex items-center rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-800 ring-1 ring-inset ring-amber-200">Receiving paused</span>
                                 }
                             </div>
                         </ChildContent>
@@ -404,7 +421,9 @@
                                         Bulk edit selected
                                     </a>
                                     <AuthorizeView Policy="@AppPolicies.ManageUsers">
-                                        <a href="/items/bulk-archive" id="bulk-archive-selected-btn" class="btn-secondary">
+                                        <a href="/items/bulk-archive" id="bulk-archive-selected-btn"
+                                           class="btn-secondary w-full sm:w-auto text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 @(Items is null || Items.Count == 0 ? "pointer-events-none opacity-50" : "")">
+                                            <Icon Name="archive" Class="size-4" />
                                             Bulk archive selected
                                         </a>
                                     </AuthorizeView>
@@ -621,6 +640,15 @@ StringComparison.OrdinalIgnoreCase))
     }
 
     private string ClearFilterUrl(string paramToClear) => FilterUrl(paramToClear, null);
+
+    private string ArchiveStatusUrl(string? status)
+    {
+        return Navigation.GetUriWithQueryParameters(new Dictionary<string, object?>
+        {
+            ["archive"] = status,
+            ["page"] = 1
+        });
+    }
 
     private string Money(decimal value) => $"{value:N2} {Configuration["CurrencyCode"] ?? "BDT"}";
 }

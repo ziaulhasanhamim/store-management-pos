@@ -47,39 +47,57 @@ else
 {
     var item = Detail.Item;
 
+    @if (ArchiveError is not null)
+    {
+        <p class="error-panel mb-4" role="alert">@ArchiveError</p>
+    }
     @if (item.IsArchived)
     {
-        <p class="mb-3 text-sm font-semibold text-slate-700">@(item.IsArchived ? "Archived product" : item.ReceivingArchived ? "Receiving paused" : "Active product")</p>
+        <div class="mb-5 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-300 bg-slate-50 px-4 py-3.5">
+            <div class="flex items-start gap-3">
+                <div class="mt-0.5 rounded-lg bg-slate-200/80 p-2 text-slate-600">
+                    <Icon Name="archive" Class="size-4" />
+                </div>
+                <div>
+                    <div class="flex items-center gap-2">
+                        <span class="inline-flex items-center rounded-full bg-slate-200/80 px-2 py-0.5 text-[11px] font-semibold text-slate-700">Archived</span>
+                        <span class="text-sm font-semibold text-slate-900">This product is archived</span>
+                    </div>
+                    <p class="mt-0.5 text-xs text-slate-600">Hidden from active sales, receiving, and default item lists. Historical records remain intact.</p>
+                </div>
+            </div>
+            <AuthorizeView Policy="@AppPolicies.ManageUsers" Context="archive">
+                <form method="post" @formname="product-archive" @onsubmit="ChangeArchiveAsync" class="shrink-0" data-enhance>
+                    <AntiforgeryToken />
+                    <button type="submit" name="ArchiveAction" value="restore" class="btn-secondary">Unarchive product</button>
+                </form>
+            </AuthorizeView>
+        </div>
     }
     else if (item.ReceivingArchived)
     {
-        <p class="mb-3 text-sm font-semibold text-slate-700">Receiving paused. Sales and transfers are available.</p>
-    }
-    @if (ArchiveError is not null)
-    {
-        <p class="error-panel mb-3" role="alert">@ArchiveError</p>
-    }
-    <AuthorizeView Policy="@AppPolicies.ManageUsers" Context="archive">
-        <form method="post" @formname="product-archive" @onsubmit="ChangeArchiveAsync" class="mb-4 flex flex-wrap gap-2" data-enhance>
-            <AntiforgeryToken />
-            @if (item.IsArchived)
-            {
-                <button type="submit" name="ArchiveAction" value="restore" class="btn-secondary">Unarchive product</button>
-            }
-            else
-            {
-                @if (item.ReceivingArchived)
-                {
+        <div class="mb-5 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3.5">
+            <div class="flex items-start gap-3">
+                <div class="mt-0.5 rounded-lg bg-amber-100 p-2 text-amber-700">
+                    <Icon Name="archive" Class="size-4" />
+                </div>
+                <div>
+                    <div class="flex items-center gap-2">
+                        <span class="inline-flex items-center rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800">Receiving paused</span>
+                        <span class="text-sm font-semibold text-amber-950">New stock receiving is paused</span>
+                    </div>
+                    <p class="mt-0.5 text-xs text-amber-900/80">Sales and stock transfers are still available while you clear out remaining inventory.</p>
+                </div>
+            </div>
+            <AuthorizeView Policy="@AppPolicies.ManageUsers" Context="archive">
+                <form method="post" @formname="product-archive" @onsubmit="ChangeArchiveAsync" class="flex flex-wrap gap-2 shrink-0" data-enhance>
+                    <AntiforgeryToken />
                     <button type="submit" name="ArchiveAction" value="resume" class="btn-secondary">Resume receiving</button>
-                }
-                else
-                {
-                    <button type="submit" name="ArchiveAction" value="pause" class="btn-secondary">Pause receiving</button>
-                }
-                <button type="submit" name="ArchiveAction" value="archive" class="btn-secondary">Fully archive product</button>
-            }
-        </form>
-    </AuthorizeView>
+                    <button type="submit" name="ArchiveAction" value="archive" class="btn-secondary">Fully archive product</button>
+                </form>
+            </AuthorizeView>
+        </div>
+    }
 
     @if (Saved)
     {
@@ -141,6 +159,30 @@ else
             }
         </dl>
     </section>
+
+    @if (!item.IsArchived && !item.ReceivingArchived)
+    {
+        <AuthorizeView Policy="@AppPolicies.ManageUsers" Context="archive">
+            <section class="mt-6 rounded-xl border border-slate-200 bg-white px-5 py-4">
+                <div class="flex flex-wrap items-center justify-between gap-4">
+                    <div class="flex items-start gap-3">
+                        <div class="mt-0.5 rounded-lg bg-slate-100 p-2 text-slate-600">
+                            <Icon Name="archive" Class="size-4" />
+                        </div>
+                        <div>
+                            <h2 class="text-sm font-semibold text-slate-900">Product lifecycle &amp; archive</h2>
+                            <p class="mt-0.5 text-xs text-slate-500">Pause receiving to stop new orders while selling remaining stock, or fully archive once stock is zero and no deliveries are pending.</p>
+                        </div>
+                    </div>
+                    <form method="post" @formname="product-archive" @onsubmit="ChangeArchiveAsync" class="flex flex-wrap gap-2 shrink-0" data-enhance>
+                        <AntiforgeryToken />
+                        <button type="submit" name="ArchiveAction" value="pause" class="btn-secondary">Pause receiving</button>
+                        <button type="submit" name="ArchiveAction" value="archive" class="btn-secondary">Fully archive product</button>
+                    </form>
+                </div>
+            </section>
+        </AuthorizeView>
+    }
 
     <section id="stock-history" class="panel mt-6">
         <div class="panel-heading flex-wrap gap-4">

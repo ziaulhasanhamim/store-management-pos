@@ -263,10 +263,21 @@ public sealed class CustomerService(IServiceScopeFactory scopes, IConfiguration?
 
         filtered = sort?.Trim().ToLowerInvariant() switch
         {
-            "orders" => filtered.OrderByDescending(r => r.OrderCount).ThenByDescending(r => r.TotalSpend),
+            "name" => filtered.OrderBy(r => r.Name, StringComparer.OrdinalIgnoreCase),
+            "name-desc" => filtered.OrderByDescending(r => r.Name, StringComparer.OrdinalIgnoreCase),
+            "segment" => filtered.OrderBy(r => r.Segment).ThenByDescending(r => r.TotalSpend),
+            "segment-desc" => filtered.OrderByDescending(r => r.Segment).ThenByDescending(r => r.TotalSpend),
+            "orders" => filtered.OrderBy(r => r.OrderCount).ThenBy(r => r.TotalSpend),
+            "orders-desc" => filtered.OrderByDescending(r => r.OrderCount).ThenByDescending(r => r.TotalSpend),
+            "spend" => filtered.OrderBy(r => r.TotalSpend).ThenBy(r => r.OrderCount).ThenBy(r => r.Name),
+            "avg" => filtered.OrderBy(r => r.AverageOrderValue).ThenBy(r => r.TotalSpend),
+            "avg-desc" => filtered.OrderByDescending(r => r.AverageOrderValue).ThenByDescending(r => r.TotalSpend),
             "recent" => filtered.OrderBy(r => r.DaysSinceLastOrder ?? int.MaxValue).ThenByDescending(r => r.TotalSpend),
-            "due" => filtered.OrderByDescending(r => r.CurrentBalance).ThenByDescending(r => r.TotalSpend),
-            "profit" => filtered.OrderByDescending(r => r.EstimatedProfit ?? decimal.MinValue).ThenByDescending(r => r.TotalSpend),
+            "recent-desc" => filtered.OrderByDescending(r => r.DaysSinceLastOrder ?? -1).ThenBy(r => r.TotalSpend),
+            "due" => filtered.OrderBy(r => r.CurrentBalance).ThenBy(r => r.TotalSpend),
+            "due-desc" => filtered.OrderByDescending(r => r.CurrentBalance).ThenByDescending(r => r.TotalSpend),
+            "profit" => filtered.OrderBy(r => r.EstimatedProfit ?? decimal.MaxValue).ThenBy(r => r.TotalSpend),
+            "profit-desc" => filtered.OrderByDescending(r => r.EstimatedProfit ?? decimal.MinValue).ThenByDescending(r => r.TotalSpend),
             _ => filtered.OrderByDescending(r => r.TotalSpend).ThenByDescending(r => r.OrderCount).ThenBy(r => r.Name)
         };
 

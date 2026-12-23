@@ -140,18 +140,18 @@
         <table class="data-table" aria-busy="@(Data is null && Error is null)">
             <thead>
                 <tr>
-                    <th>Period start</th>
-                    <th class="text-right">Revenue</th>
-                    <th class="text-right">COGS</th>
-                    <th class="text-right">Gross profit</th>
+                    <SortHeader Column="date" Label="Period start" Sort="@Sort" />
+                    <SortHeader Column="revenue" Label="Revenue" Sort="@Sort" Numeric="true" DefaultDesc="true" Class="whitespace-nowrap" />
+                    <SortHeader Column="cogs" Label="COGS" Sort="@Sort" Numeric="true" DefaultDesc="true" Class="whitespace-nowrap" />
+                    <SortHeader Column="gross-profit" Label="Gross profit" Sort="@Sort" Numeric="true" DefaultDesc="true" Class="whitespace-nowrap" />
                     @if (OnlineDeliveryEnabled)
                     {
-                        <th class="text-right">Delivery &amp; fines</th>
+                        <SortHeader Column="delivery" Label="Delivery & fines" Sort="@Sort" Numeric="true" DefaultDesc="true" Class="whitespace-nowrap" />
                     }
-                    <th class="text-right">Expenses</th>
-                    <th class="text-right">Salaries</th>
-                    <th class="text-right">Stock gain / loss</th>
-                    <th class="text-right">Net profit</th>
+                    <SortHeader Column="expenses" Label="Expenses" Sort="@Sort" Numeric="true" DefaultDesc="true" Class="whitespace-nowrap" />
+                    <SortHeader Column="salaries" Label="Salaries" Sort="@Sort" Numeric="true" DefaultDesc="true" Class="whitespace-nowrap" />
+                    <SortHeader Column="stock-variance" Label="Stock gain / loss" Sort="@Sort" Numeric="true" DefaultDesc="true" Class="whitespace-nowrap" />
+                    <SortHeader Column="profit" Label="Net profit" Sort="@Sort" Numeric="true" DefaultDesc="true" Class="whitespace-nowrap" />
                 </tr>
             </thead>
             <tbody>
@@ -223,15 +223,25 @@
     [SupplyParameterFromQuery]
     public string Sort { get; set; } = "date";
 
-    private IEnumerable<ProfitPeriod> OrderedPeriods => Sort switch
+    private IEnumerable<ProfitPeriod> OrderedPeriods => (Sort ?? "date").ToLowerInvariant() switch
     {
         "date-desc" => (Data?.Periods ?? []).Reverse(),
         "revenue" => (Data?.Periods ?? []).OrderBy(row => row.Revenue),
         "revenue-desc" => (Data?.Periods ?? []).OrderByDescending(row => row.Revenue),
-        "profit" => (Data?.Periods ?? []).OrderBy(row => row.Revenue - row.Cogs + row.DeliveryIncome + row.DeliveryFines - row.Expenses - row.Salaries + row.StockVariance),
-        "profit-desc" => (Data?.Periods ?? []).OrderByDescending(row => row.Revenue - row.Cogs + row.DeliveryIncome + row.DeliveryFines - row.Expenses - row.Salaries + row.StockVariance),
+        "cogs" => (Data?.Periods ?? []).OrderBy(row => row.Cogs),
+        "cogs-desc" => (Data?.Periods ?? []).OrderByDescending(row => row.Cogs),
+        "gross-profit" => (Data?.Periods ?? []).OrderBy(row => row.Revenue - row.Cogs),
+        "gross-profit-desc" => (Data?.Periods ?? []).OrderByDescending(row => row.Revenue - row.Cogs),
+        "delivery" => (Data?.Periods ?? []).OrderBy(row => row.DeliveryIncome + row.DeliveryFines),
+        "delivery-desc" => (Data?.Periods ?? []).OrderByDescending(row => row.DeliveryIncome + row.DeliveryFines),
         "expenses" => (Data?.Periods ?? []).OrderBy(row => row.Expenses),
         "expenses-desc" => (Data?.Periods ?? []).OrderByDescending(row => row.Expenses),
+        "salaries" => (Data?.Periods ?? []).OrderBy(row => row.Salaries),
+        "salaries-desc" => (Data?.Periods ?? []).OrderByDescending(row => row.Salaries),
+        "stock-variance" => (Data?.Periods ?? []).OrderBy(row => row.StockVariance),
+        "stock-variance-desc" => (Data?.Periods ?? []).OrderByDescending(row => row.StockVariance),
+        "profit" => (Data?.Periods ?? []).OrderBy(row => row.Revenue - row.Cogs + row.DeliveryIncome + row.DeliveryFines - row.Expenses - row.Salaries + row.StockVariance),
+        "profit-desc" => (Data?.Periods ?? []).OrderByDescending(row => row.Revenue - row.Cogs + row.DeliveryIncome + row.DeliveryFines - row.Expenses - row.Salaries + row.StockVariance),
         _ => Data?.Periods ?? []
     };
 

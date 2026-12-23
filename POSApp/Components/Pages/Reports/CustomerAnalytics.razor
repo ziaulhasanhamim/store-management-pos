@@ -29,7 +29,8 @@ else if (Report is null)
 else
 {
     <form method="get" action="/reports/customers" data-enhance class="panel mb-5 p-4">
-        <div class="grid gap-3 md:grid-cols-4">
+        <input type="hidden" name="sort" value="@NormalizedSort" />
+        <div class="grid gap-3 md:grid-cols-3">
             <div>
                 <label class="field-label" for="cust-period">Period</label>
                 <select id="cust-period" name="period" class="field">
@@ -48,19 +49,6 @@ else
                         var val = seg.Segment.ToString().ToLowerInvariant();
                         <option value="@val" selected="@(string.Equals(Segment, val, StringComparison.OrdinalIgnoreCase))">@seg.Label (@seg.CustomerCount)</option>
                     }
-                </select>
-            </div>
-            <div>
-                <label class="field-label" for="cust-sort">Sort by</label>
-                <select id="cust-sort" name="sort" class="field">
-                    <option value="spend" selected="@(NormalizedSort == "spend")">Highest spend</option>
-                    <option value="orders" selected="@(NormalizedSort == "orders")">Most orders</option>
-                    @if (Report.CanSeeProfit)
-                    {
-                        <option value="profit" selected="@(NormalizedSort == "profit")">Highest profit</option>
-                    }
-                    <option value="recent" selected="@(NormalizedSort == "recent")">Most recent order</option>
-                    <option value="due" selected="@(NormalizedSort == "due")">Highest balance due</option>
                 </select>
             </div>
             <div>
@@ -129,17 +117,17 @@ else
         <table class="data-table">
             <thead>
                 <tr>
-                    <th>Customer</th>
-                    <th>Segment</th>
-                    <th class="text-right">Orders</th>
-                    <th class="text-right">Total spend</th>
-                    <th class="text-right">Avg order</th>
+                    <SortHeader Column="name" Label="Customer" Sort="@NormalizedSort" />
+                    <SortHeader Column="segment" Label="Segment" Sort="@NormalizedSort" />
+                    <SortHeader Column="orders" Label="Orders" Sort="@NormalizedSort" Numeric="true" DefaultDesc="true" />
+                    <SortHeader Column="spend" Label="Total spend" Sort="@NormalizedSort" Numeric="true" DefaultDesc="true" />
+                    <SortHeader Column="avg" Label="Avg order" Sort="@NormalizedSort" Numeric="true" DefaultDesc="true" />
                     @if (Report.CanSeeProfit)
                     {
-                        <th class="text-right">Est. profit</th>
+                        <SortHeader Column="profit" Label="Est. profit" Sort="@NormalizedSort" Numeric="true" DefaultDesc="true" />
                     }
-                    <th>Last order</th>
-                    <th class="text-right">Balance due</th>
+                    <SortHeader Column="recent" Label="Last order" Sort="@NormalizedSort" />
+                    <SortHeader Column="due" Label="Balance due" Sort="@NormalizedSort" Numeric="true" DefaultDesc="true" />
                 </tr>
             </thead>
             <tbody>
@@ -235,8 +223,15 @@ else
 
     private string NormalizedSort => Sort?.Trim().ToLowerInvariant() switch
     {
-        "orders" or "profit" or "recent" or "due" => Sort.Trim().ToLowerInvariant(),
-        _ => "spend"
+        "name" or "name-desc"
+            or "segment" or "segment-desc"
+            or "orders" or "orders-desc"
+            or "spend" or "spend-desc"
+            or "avg" or "avg-desc"
+            or "profit" or "profit-desc"
+            or "recent" or "recent-desc"
+            or "due" or "due-desc" => Sort.Trim().ToLowerInvariant(),
+        _ => "spend-desc"
     };
 
     protected override async Task OnParametersSetAsync()

@@ -40,27 +40,33 @@ else if (Detail is null)
 }
 else
 {
-    @if (Detail.Supplier.IsArchived)
-    {
-        <p class="mb-3 text-sm font-semibold text-slate-700">@(Detail.Supplier.IsArchived ? "Archived supplier" : "Active supplier")</p>
-    }
     @if (ArchiveError is not null)
     {
-        <p class="error-panel mb-3" role="alert">@ArchiveError</p>
+        <p class="error-panel mb-4" role="alert">@ArchiveError</p>
     }
-    <AuthorizeView Policy="@AppPolicies.ManageUsers" Context="archive">
-        <form method="post" @formname="supplier-archive" @onsubmit="ChangeArchiveAsync" class="mb-4 flex flex-wrap gap-2" data-enhance>
-            <AntiforgeryToken />
-            @if (Detail.Supplier.IsArchived)
-            {
-                <button type="submit" name="ArchiveAction" value="restore" class="btn-secondary">Unarchive supplier</button>
-            }
-            else
-            {
-                <button type="submit" name="ArchiveAction" value="archive" class="btn-secondary">Archive supplier</button>
-            }
-        </form>
-    </AuthorizeView>
+    @if (Detail.Supplier.IsArchived)
+    {
+        <div class="mb-5 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-300 bg-slate-50 px-4 py-3.5">
+            <div class="flex items-start gap-3">
+                <div class="mt-0.5 rounded-lg bg-slate-200/80 p-2 text-slate-600">
+                    <Icon Name="archive" Class="size-4" />
+                </div>
+                <div>
+                    <div class="flex items-center gap-2">
+                        <span class="inline-flex items-center rounded-full bg-slate-200/80 px-2 py-0.5 text-[11px] font-semibold text-slate-700">Archived</span>
+                        <span class="text-sm font-semibold text-slate-900">This supplier is archived</span>
+                    </div>
+                    <p class="mt-0.5 text-xs text-slate-600">Hidden from active supplier lists, new purchases, and payment forms. Ledger history remains preserved.</p>
+                </div>
+            </div>
+            <AuthorizeView Policy="@AppPolicies.ManageUsers" Context="archive">
+                <form method="post" @formname="supplier-archive" @onsubmit="ChangeArchiveAsync" class="shrink-0" data-enhance>
+                    <AntiforgeryToken />
+                    <button type="submit" name="ArchiveAction" value="restore" class="btn-secondary">Unarchive supplier</button>
+                </form>
+            </AuthorizeView>
+        </div>
+    }
 
     <div class="metric mb-6">
         <p>Current balance</p>
@@ -113,6 +119,29 @@ else
             }
         </div>
     </section>
+
+    @if (!Detail.Supplier.IsArchived)
+    {
+        <AuthorizeView Policy="@AppPolicies.ManageUsers" Context="archive">
+            <section class="mt-6 rounded-xl border border-slate-200 bg-white px-5 py-4">
+                <div class="flex flex-wrap items-center justify-between gap-4">
+                    <div class="flex items-start gap-3">
+                        <div class="mt-0.5 rounded-lg bg-slate-100 p-2 text-slate-600">
+                            <Icon Name="archive" Class="size-4" />
+                        </div>
+                        <div>
+                            <h2 class="text-sm font-semibold text-slate-900">Supplier status &amp; archive</h2>
+                            <p class="mt-0.5 text-xs text-slate-500">Archive this supplier when you no longer buy from them. Their ledger history stays available for reporting.</p>
+                        </div>
+                    </div>
+                    <form method="post" @formname="supplier-archive" @onsubmit="ChangeArchiveAsync" class="shrink-0" data-enhance>
+                        <AntiforgeryToken />
+                        <button type="submit" name="ArchiveAction" value="archive" class="btn-secondary">Archive supplier</button>
+                    </form>
+                </div>
+            </section>
+        </AuthorizeView>
+    }
 }
 
 @code {

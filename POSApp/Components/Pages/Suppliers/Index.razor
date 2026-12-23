@@ -17,11 +17,20 @@
     </div>
 </div>
 
-<nav aria-label="Supplier status" class="mb-4 flex gap-2">
+<nav aria-label="Supplier status" class="mb-4 inline-flex rounded-lg border border-slate-200 bg-slate-100/80 p-1">
     <a href="@Navigation.GetUriWithQueryParameters(new Dictionary<string, object?> { ["archived"] = null, ["page"] = null })"
-       class="@(!Archived ? "btn-primary" : "btn-secondary")" aria-current="@(!Archived ? "page" : null)">Active suppliers</a>
+       data-enhance
+       aria-current="@(!Archived ? "page" : null)"
+       class="@(!Archived ? "inline-flex items-center gap-1.5 rounded-md bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-900 shadow-xs" : "inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-medium text-slate-600 transition-colors hover:text-slate-900")">
+        Active
+    </a>
     <a href="@Navigation.GetUriWithQueryParameters(new Dictionary<string, object?> { ["archived"] = true, ["page"] = null })"
-       class="@(Archived ? "btn-primary" : "btn-secondary")" aria-current="@(Archived ? "page" : null)">Archived suppliers</a>
+       data-enhance
+       aria-current="@(Archived ? "page" : null)"
+       class="@(Archived ? "inline-flex items-center gap-1.5 rounded-md bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-900 shadow-xs" : "inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-medium text-slate-600 transition-colors hover:text-slate-900")">
+        <Icon Name="archive" Class="size-3.5" />
+        Archived
+    </a>
 </nav>
 
 <form method="get" action="/suppliers" class="mb-5 flex max-w-lg items-center gap-2" data-enhance data-auto-search="true">
@@ -64,7 +73,9 @@
         }
         else if (TotalCount == 0)
         {
-            <p class="p-6 text-center text-sm text-slate-500">No suppliers found.</p>
+            <div class="p-8 text-center">
+                <p class="text-sm text-slate-500">@(Archived ? "No archived suppliers yet." : "No suppliers found.")</p>
+            </div>
         }
         else
         {
@@ -74,7 +85,13 @@
                 </TemplateColumn>
 
                 <TemplateColumn Title="Supplier" SortBy="@sortByName" Sortable="true">
-                    <a href="@($"/suppliers/{context.Id}")" class="font-medium text-slate-900 hover:text-blue-600 block text-xs">@context.Name</a>
+                    <div class="flex flex-wrap items-center gap-2">
+                        <a href="@($"/suppliers/{context.Id}")" class="font-medium text-slate-900 hover:text-blue-600 text-xs">@context.Name</a>
+                        @if (Archived)
+                        {
+                            <span class="inline-flex items-center rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-600 ring-1 ring-inset ring-slate-200">Archived</span>
+                        }
+                    </div>
                 </TemplateColumn>
 
                 <TemplateColumn Title="Phone">

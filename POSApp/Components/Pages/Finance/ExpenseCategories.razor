@@ -30,11 +30,16 @@ else if (Data is not null)
             <input id="category-name" name="Input.Name" class="field" value="@Input.Name" maxlength="100" required />
             @if (Input.Id is not null)
             {
-                <label class="mt-4 flex items-center gap-2 text-sm">
-                    <input type="checkbox" name="Input.IsArchived" value="true" checked="@Input.IsArchived" />
-                    Archive category
-                </label>
-                <p class="mt-2 text-xs text-slate-500">Archived categories remain in historical entries and reports.</p>
+                <div class="mt-4 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
+                    <label class="flex cursor-pointer items-start gap-2.5 text-sm font-medium text-slate-800">
+                        <input type="checkbox" name="Input.IsArchived" value="true" checked="@Input.IsArchived"
+                               class="mt-0.5 rounded border-slate-300 text-blue-600 focus:ring-blue-500" />
+                        <span>
+                            <span class="block">Archive category</span>
+                            <span class="mt-0.5 block text-xs font-normal text-slate-500">Hides this category from new expense forms. Existing entries and reports remain intact.</span>
+                        </span>
+                    </label>
+                </div>
             }
             <div class="mt-5 flex gap-3">
                 <button class="btn-primary" data-pending-text="Saving…">Save category</button>
@@ -62,9 +67,18 @@ else if (Data is not null)
                 {
                     @foreach (var category in Data.Items)
                     {
-                        <tr>
-                            <td>@category.Name</td>
-                            <td>@(category.IsArchived ? "Archived" : "Active")</td>
+                        <tr class="@(category.IsArchived ? "bg-slate-50/50 opacity-70" : "")">
+                            <td class="font-medium text-slate-900">@category.Name</td>
+                            <td>
+                                @if (category.IsArchived)
+                                {
+                                    <span class="inline-flex items-center rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-medium text-slate-600 ring-1 ring-inset ring-slate-200">Archived</span>
+                                }
+                                else
+                                {
+                                    <span class="inline-flex items-center rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-200">Active</span>
+                                }
+                            </td>
                             <td>
                                 <a href="@($"/expenses/categories?page={Page}&pageSize={PageSize}&id={category.Id}")" class="btn-secondary">Edit</a>
                             </td>

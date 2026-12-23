@@ -23,21 +23,63 @@
 
 @if (Items.Count == 0 && Error is null)
 {
-    <p class="panel p-4">Select products from the Items list to change their archive status.</p>
+    <div class="panel flex flex-col items-center justify-center gap-3 p-10 text-center">
+        <div class="rounded-xl bg-slate-100 p-3 text-slate-500">
+            <Icon Name="archive" Class="size-6" />
+        </div>
+        <div>
+            <h2 class="text-sm font-semibold text-slate-900">No products selected</h2>
+            <p class="mt-1 text-xs text-slate-500">Select one or more products from the Items list to pause receiving, archive, or restore them together.</p>
+        </div>
+        <a href="/items" class="btn-primary mt-1 text-xs sm:text-sm">Go to Items</a>
+    </div>
 }
 else if (Items.Count > 0)
 {
-    <section class="panel">
-        <div class="panel-heading"><h2>@Items.Count selected products</h2></div>
+    var activeCount = Items.Count(i => !i.IsArchived && !i.ReceivingArchived);
+    var pausedCount = Items.Count(i => !i.IsArchived && i.ReceivingArchived);
+    var archivedCount = Items.Count(i => i.IsArchived);
+
+    <section class="panel overflow-hidden">
+        <div class="panel-heading flex-wrap gap-3">
+            <h2>@Items.Count selected @(Items.Count == 1 ? "product" : "products")</h2>
+            <div class="flex flex-wrap items-center gap-2 text-[11px] font-medium">
+                @if (activeCount > 0)
+                {
+                    <span class="inline-flex items-center rounded-full bg-emerald-50 px-2.5 py-0.5 text-emerald-700 ring-1 ring-inset ring-emerald-200">@activeCount active</span>
+                }
+                @if (pausedCount > 0)
+                {
+                    <span class="inline-flex items-center rounded-full bg-amber-50 px-2.5 py-0.5 text-amber-800 ring-1 ring-inset ring-amber-200">@pausedCount paused</span>
+                }
+                @if (archivedCount > 0)
+                {
+                    <span class="inline-flex items-center rounded-full bg-slate-100 px-2.5 py-0.5 text-slate-600 ring-1 ring-inset ring-slate-200">@archivedCount archived</span>
+                }
+            </div>
+        </div>
         <div class="table-scroll">
             <table class="data-table">
                 <thead><tr><th scope="col">Product</th><th scope="col">Status</th></tr></thead>
                 <tbody>
                     @foreach (var item in Items)
                     {
-                        <tr>
-                            <td><a href="@($"/items/{item.Id}")" class="text-blue-700 underline">#@item.Id · @item.Name</a></td>
-                            <td>@(item.IsArchived ? "Archived" : item.ReceivingArchived ? "Receiving paused" : "Active")</td>
+                        <tr class="@(item.IsArchived ? "bg-slate-50/50" : "")">
+                            <td><a href="@($"/items/{item.Id}")" class="font-medium text-blue-700 hover:underline">#@item.Id · @item.Name</a></td>
+                            <td>
+                                @if (item.IsArchived)
+                                {
+                                    <span class="inline-flex items-center rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-medium text-slate-600 ring-1 ring-inset ring-slate-200">Archived</span>
+                                }
+                                else if (item.ReceivingArchived)
+                                {
+                                    <span class="inline-flex items-center rounded-full bg-amber-50 px-2.5 py-0.5 text-[11px] font-medium text-amber-800 ring-1 ring-inset ring-amber-200">Receiving paused</span>
+                                }
+                                else
+                                {
+                                    <span class="inline-flex items-center rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-200">Active</span>
+                                }
+                            </td>
                         </tr>
                     }
                 </tbody>
@@ -45,29 +87,54 @@ else if (Items.Count > 0)
         </div>
 
         <form method="post" action="@FormUrl" @formname="bulk-product-archive" @onsubmit="ApplyAsync"
-              class="border-t border-slate-100 p-4" data-enhance data-submit-indication="true">
+              class="border-t border-slate-100 bg-slate-50/40 p-5" data-enhance data-submit-indication="true">
             <AntiforgeryToken />
-            <label class="field-label" for="archive-action">Action for selected products</label>
-            <div class="flex flex-wrap items-center gap-3">
-                <select id="archive-action" name="ArchiveAction" class="field max-w-sm" required>
-                    <option value="">Choose an action</option>
+            <fieldset>
+                <legend class="field-label mb-3">Choose an action for selected products</legend>
+                <div class="grid gap-3 sm:grid-cols-2">
                     @if (Items.All(item => !item.IsArchived))
                     {
-                        <option value="pause">Pause receiving</option>
-                        <option value="resume">Resume receiving</option>
+                        <label class="flex cursor-pointer items-start gap-3 rounded-xl border border-slate-200 bg-white p-3.5 transition-colors hover:border-slate-300 has-[:checked]:border-blue-500 has-[:checked]:bg-blue-50/40 has-[:checked]:ring-1 has-[:checked]:ring-blue-500">
+                            <input type="radio" name="ArchiveAction" value="pause" required class="mt-0.5 text-blue-600 focus:ring-blue-500" />
+                            <span>
+                                <span class="block text-sm font-semibold text-slate-900">Pause receiving</span>
+                                <span class="mt-0.5 block text-xs text-slate-500">Stops new purchase entries while keeping sales and transfers active.</span>
+                            </span>
+                        </label>
+                        <label class="flex cursor-pointer items-start gap-3 rounded-xl border border-slate-200 bg-white p-3.5 transition-colors hover:border-slate-300 has-[:checked]:border-blue-500 has-[:checked]:bg-blue-50/40 has-[:checked]:ring-1 has-[:checked]:ring-blue-500">
+                            <input type="radio" name="ArchiveAction" value="resume" required class="mt-0.5 text-blue-600 focus:ring-blue-500" />
+                            <span>
+                                <span class="block text-sm font-semibold text-slate-900">Resume receiving</span>
+                                <span class="mt-0.5 block text-xs text-slate-500">Re-enables purchasing and stock receiving for these products.</span>
+                            </span>
+                        </label>
                     }
                     @if (Items.Any(item => !item.IsArchived))
                     {
-                        <option value="archive">Fully archive</option>
+                        <label class="flex cursor-pointer items-start gap-3 rounded-xl border border-slate-200 bg-white p-3.5 transition-colors hover:border-slate-300 has-[:checked]:border-blue-500 has-[:checked]:bg-blue-50/40 has-[:checked]:ring-1 has-[:checked]:ring-blue-500">
+                            <input type="radio" name="ArchiveAction" value="archive" required class="mt-0.5 text-blue-600 focus:ring-blue-500" />
+                            <span>
+                                <span class="block text-sm font-semibold text-slate-900">Fully archive</span>
+                                <span class="mt-0.5 block text-xs text-slate-500">Hides products everywhere. Requires zero stock and no pending deliveries.</span>
+                            </span>
+                        </label>
                     }
                     @if (Items.Any(item => item.IsArchived))
                     {
-                        <option value="restore">Unarchive and resume receiving</option>
+                        <label class="flex cursor-pointer items-start gap-3 rounded-xl border border-slate-200 bg-white p-3.5 transition-colors hover:border-slate-300 has-[:checked]:border-blue-500 has-[:checked]:bg-blue-50/40 has-[:checked]:ring-1 has-[:checked]:ring-blue-500">
+                            <input type="radio" name="ArchiveAction" value="restore" required class="mt-0.5 text-blue-600 focus:ring-blue-500" />
+                            <span>
+                                <span class="block text-sm font-semibold text-slate-900">Unarchive and resume receiving</span>
+                                <span class="mt-0.5 block text-xs text-slate-500">Restores archived products back to active sales and receiving lists.</span>
+                            </span>
+                        </label>
                     }
-                </select>
-                <button type="submit" class="btn-primary" data-pending-text="Applying…">Apply to selected products</button>
+                </div>
+            </fieldset>
+            <div class="mt-4 flex flex-wrap items-center justify-between gap-3">
+                <p class="text-xs text-slate-500">Full archiving requires zero stock at every location and no pending deliveries for each selected product.</p>
+                <button type="submit" class="btn-primary shrink-0" data-pending-text="Applying…">Apply to selected products</button>
             </div>
-            <p class="mt-2 text-sm text-slate-600">Full archiving requires zero stock at every location and no pending deliveries for each selected product.</p>
         </form>
     </section>
 }

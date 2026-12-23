@@ -27,10 +27,14 @@
     [Parameter]
     public bool Numeric { get; set; }
 
+    [Parameter]
+    public bool DefaultDesc { get; set; }
+
     private bool IsAsc => string.Equals(Sort, Column, StringComparison.OrdinalIgnoreCase);
     private bool IsDesc => string.Equals(Sort, Column + "-desc", StringComparison.OrdinalIgnoreCase) || string.Equals(Sort, Column + "-descending", StringComparison.OrdinalIgnoreCase);
     private string Direction => IsAsc ? "ascending" : IsDesc ? "descending" : "none";
-    private string NextDescendingText => IsAsc ? "descending" : "ascending";
+    private string NextSort => IsAsc ? $"{Column}-desc" : IsDesc ? Column : (DefaultDesc ? $"{Column}-desc" : Column);
+    private string NextDescendingText => NextSort.EndsWith("-desc", StringComparison.OrdinalIgnoreCase) ? "descending" : "ascending";
 
     private string SortUrl
     {
@@ -39,7 +43,7 @@
             var uri = new Uri(Navigation.Uri);
             var query = QueryHelpers.ParseQuery(uri.Query)
                 .ToDictionary(pair => pair.Key, pair => (string?)pair.Value.ToString());
-            query["sort"] = IsAsc ? $"{Column}-desc" : Column;
+            query["sort"] = NextSort;
             query["page"] = "1";
             return QueryHelpers.AddQueryString(uri.AbsolutePath, query);
         }
