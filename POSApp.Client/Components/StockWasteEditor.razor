@@ -3,6 +3,7 @@
 @using POSApp.Client.Services
 @inject IStockAdjustmentClient AdjustmentClient
 @inject NavigationManager Navigation
+@inject IJSRuntime JS
 
 <div class="space-y-6">
     @if (Error is not null)
@@ -45,7 +46,9 @@
                     <div class="relative">
                         <Icon Name="search" Class="absolute top-3 left-3 text-slate-400" />
                         <input id="waste-search" class="field pl-10!" placeholder="Type product name or scan barcode…"
-                               @bind="SearchText" @bind:event="oninput" @bind:after="SearchChangedAsync" autocomplete="off" />
+                               data-searchable-combobox="true"
+                               @bind="SearchText" @bind:event="oninput" @bind:after="SearchChangedAsync"
+                               @onkeydown="SearchKeyDownAsync" autocomplete="off" />
                     </div>
                     @if (Searching)
                     {
@@ -54,9 +57,15 @@
                     @if (SearchResults.Count > 0)
                     {
                         <div class="mt-2 max-h-60 overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-lg">
-                            @foreach (var prod in SearchResults)
+                            @for (var i = 0; i < SearchResults.Count; i++)
                             {
-                                <button type="button" class="flex w-full items-center justify-between border-b border-slate-100 p-3 text-left last:border-b-0 hover:bg-rose-50"
+                                var prod = SearchResults[i];
+                                var isSelected = i == SelectedResultIndex;
+                                <button type="button"
+                                        id="@($"waste-search-result-{i}")"
+                                        data-search-selected="@(isSelected ? "true" : "false")"
+                                        class="flex w-full items-center justify-between border-b border-slate-100 p-3 text-left transition-colors last:border-b-0 @(isSelected ? "bg-rose-100 ring-2 ring-inset ring-rose-500 font-medium" : "hover:bg-rose-50")"
+                                        @onmousedown:preventDefault
                                         @onclick="() => AddProduct(prod)">
                                     <div>
                                         <strong class="block text-sm">@prod.Name</strong>
@@ -196,6 +205,7 @@
 
     private readonly List<WasteLine> Rows = [];
     private IReadOnlyList<StockAdjustmentProduct> SearchResults = [];
+    private int SelectedResultIndex = -1;
 
     private decimal TotalLoss => Rows.Sum(r => r.Quantity * r.UnitCost);
 
@@ -211,6 +221,7 @@
     {
         SearchResults = [];
         SearchText = "";
+        SelectedResultIndex = -1;
         await Task.CompletedTask;
     }
 
@@ -220,12 +231,14 @@
         if (query.Length < 1)
         {
             SearchResults = [];
+            SelectedResultIndex = -1;
             return;
         }
         Searching = true;
         try
         {
             SearchResults = await AdjustmentClient.SearchAsync(LocationId, query);
+            SelectedResultIndex = SearchResults.Count > 0 ? 0 : -1;
         }
         catch (Exception ex)
         {
@@ -234,6 +247,43 @@
         finally
         {
             Searching = false;
+        }
+    }
+
+    private async Task SearchKeyDownAsync(KeyboardEventArgs args)
+    {
+        if (args.Key == "ArrowDown")
+        {
+            if (SearchResults.Count > 0)
+            {
+                SelectedResultIndex = Math.Min(SelectedResultIndex + 1, SearchResults.Count - 1);
+                try { await JS.InvokeVoidAsync("scrollSelectedIntoView", $"#waste-search-result-{SelectedResultIndex}"); } catch { }
+            }
+            return;
+        }
+
+        if (args.Key == "ArrowUp")
+        {
+            if (SearchResults.Count > 0)
+            {
+                SelectedResultIndex = Math.Max(SelectedResultIndex - 1, 0);
+                try { await JS.InvokeVoidAsync("scrollSelectedIntoView", $"#waste-search-result-{SelectedResultIndex}"); } catch { }
+            }
+            return;
+        }
+
+        if (args.Key == "Escape")
+        {
+            SearchResults = [];
+            SearchText = "";
+            SelectedResultIndex = -1;
+            Searching = false;
+            return;
+        }
+
+        if (args.Key == "Enter" && SelectedResultIndex >= 0 && SelectedResultIndex < SearchResults.Count)
+        {
+            AddProduct(SearchResults[SelectedResultIndex]);
         }
     }
 
@@ -256,6 +306,7 @@
         }
         SearchText = "";
         SearchResults = [];
+        SelectedResultIndex = -1;
     }
 
     private async Task SubmitAsync()
