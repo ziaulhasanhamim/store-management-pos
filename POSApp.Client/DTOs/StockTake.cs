@@ -4,10 +4,6 @@ public sealed class StockTakeStartInput
 {
     public Guid RequestId { get; set; } = Guid.NewGuid();
     public int LocationId { get; set; }
-    public string Scope { get; set; } = "full";
-    public int? CategoryId { get; set; }
-    public int? SupplierId { get; set; }
-    public bool OnlyInStock { get; set; }
 }
 
 public sealed record StockTakeCount(int ProductId, decimal? Quantity)

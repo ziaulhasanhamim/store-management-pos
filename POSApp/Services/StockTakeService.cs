@@ -64,15 +64,6 @@ public sealed partial class StockTakeService(IServiceScopeFactory scopes, IConfi
             {
                 throw new ValidationException("Choose an active stock location.");
             }
-            var scopeName = (input.Scope ?? "full").Trim().ToLowerInvariant();
-            if (scopeName is not ("full" or "partial" or "quick"))
-            {
-                throw new ValidationException("Choose a valid count scope (full, partial, or quick).");
-            }
-            if (scopeName == "partial" && input.CategoryId is not > 0 && input.SupplierId is not > 0 && !input.OnlyInStock)
-            {
-                throw new ValidationException("Choose at least one filter (category, supplier, or in-stock items) for a partial count.");
-            }
             var take = new StockTake
             {
                 RequestId = input.RequestId,
@@ -82,54 +73,27 @@ public sealed partial class StockTakeService(IServiceScopeFactory scopes, IConfi
             };
             db.StockTakes.Add(take);
 
-            if (scopeName != "quick")
+            var productIds = await db.Products.AsNoTracking()
+                .Where(p => !p.IsNonStocked && (!p.IsDeleted || p.InventoryBalances.Any(b => b.StockLocationId == input.LocationId && b.QuantityOnHand != 0)))
+                .Select(p => p.Id)
+                .ToArrayAsync(ct);
+
+            var snapshots = await SnapshotsAsync(db, input.LocationId, productIds, ct);
+            foreach (var stock in snapshots.OrderBy(s => s.Name))
             {
-                var productsQuery = db.Products.AsNoTracking()
-                    .Where(p => !p.IsNonStocked && (!p.IsDeleted || p.InventoryBalances.Any(b => b.StockLocationId == input.LocationId && b.QuantityOnHand != 0)));
-                if (scopeName == "partial")
+                take.Items.Add(new StockTakeItem
                 {
-                    if (input.CategoryId is > 0)
-                    {
-                        var categoryId = input.CategoryId.Value;
-                        productsQuery = productsQuery.Where(p => p.CategoryId == categoryId);
-                    }
-                    if (input.SupplierId is > 0)
-                    {
-                        var supplierId = input.SupplierId.Value;
-                        productsQuery = productsQuery.Where(p => p.SupplierId == supplierId);
-                    }
-                    if (input.OnlyInStock)
-                    {
-                        productsQuery = productsQuery.Where(p => p.InventoryBalances.Any(b => b.StockLocationId == input.LocationId && b.QuantityOnHand != 0));
-                    }
-                }
-
-                var productIds = await productsQuery
-                    .Select(p => p.Id)
-                    .ToArrayAsync(ct);
-
-                if (scopeName == "partial" && productIds.Length == 0)
-                {
-                    throw new ValidationException("No matching stocked products found for the selected filters.");
-                }
-
-                var snapshots = await SnapshotsAsync(db, input.LocationId, productIds, ct);
-                foreach (var stock in snapshots.OrderBy(s => s.Name))
-                {
-                    take.Items.Add(new StockTakeItem
-                    {
-                        ProductId = stock.Id,
-                        ProductName = stock.Name,
-                        Barcode = stock.Barcode,
-                        Unit = stock.Unit,
-                        AllowFractionUnit = stock.AllowFraction,
-                        ExpectedQuantity = stock.Quantity,
-                        UnitCost = stock.Cost,
-                        LastMovementId = stock.MovementId,
-                        CountedQuantity = null,
-                        IsIncluded = true
-                    });
-                }
+                    ProductId = stock.Id,
+                    ProductName = stock.Name,
+                    Barcode = stock.Barcode,
+                    Unit = stock.Unit,
+                    AllowFractionUnit = stock.AllowFraction,
+                    ExpectedQuantity = stock.Quantity,
+                    UnitCost = stock.Cost,
+                    LastMovementId = stock.MovementId,
+                    CountedQuantity = null,
+                    IsIncluded = true
+                });
             }
             await db.SaveChangesAsync(ct);
             await transaction.CommitAsync(ct);

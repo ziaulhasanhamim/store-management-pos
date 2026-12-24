@@ -1,4 +1,3 @@
-using System.ComponentModel.DataAnnotations;
 using Microsoft.Extensions.DependencyInjection;
 using POSApp.Client.DTOs;
 using POSApp.Client.Enums;
@@ -10,76 +9,36 @@ namespace POSApp.Tests.Integration.Services;
 public sealed class StockTakeServiceTests : PosIntegrationTestBase
 {
     [Test]
-    public async Task StartAsync_SupportsFullPartialAndQuickScopes()
+    public async Task StartAsync_IncludesAllActiveStockedItemsAsUncountedWithCategoryMetadata()
     {
         await using var scope = CreateScope();
         var inventory = scope.ServiceProvider.GetRequiredService<InventoryService>();
         var takes = scope.ServiceProvider.GetRequiredService<StockTakeService>();
 
-        var catA = await inventory.SaveCategoryAsync(InventoryUser, new CategoryInput { Name = "ST Cat Alpha" });
-        var catB = await inventory.SaveCategoryAsync(InventoryUser, new CategoryInput { Name = "ST Cat Beta" });
-        var supA = await inventory.AddSupplierAsync(InventoryUser, "ST Supplier A", null, 0m);
-        var supB = await inventory.AddSupplierAsync(InventoryUser, "ST Supplier B", null, 0m);
+        var cat = await inventory.SaveCategoryAsync(InventoryUser, new CategoryInput { Name = "ST Single Cat" });
+        var sup = await inventory.AddSupplierAsync(InventoryUser, "ST Single Sup", null, 0m);
 
         var p1 = await inventory.SaveProductAsync(InventoryUser, null, new ProductInput
         {
-            Name = "ST Scope Item 1", CategoryId = catA, SupplierId = supA, Unit = "pcs", CostPrice = 10m, SellingPrice = 20m
+            Name = "ST Single Item 1", CategoryId = cat, SupplierId = sup, Unit = "pcs", CostPrice = 10m, SellingPrice = 20m
         });
         var p2 = await inventory.SaveProductAsync(InventoryUser, null, new ProductInput
         {
-            Name = "ST Scope Item 2", CategoryId = catB, SupplierId = supB, Unit = "pcs", CostPrice = 15m, SellingPrice = 30m
+            Name = "ST Single Item 2", CategoryId = cat, SupplierId = sup, Unit = "pcs", CostPrice = 15m, SellingPrice = 30m
         });
         await inventory.ReceiveAsync(InventoryUser, new ReceiveCommand(
-            Guid.NewGuid(), supA, 1, [new(p1, 5m, 10m)], 0m, PaymentMethod.Cash, null, "Initial stock"));
+            Guid.NewGuid(), sup, 1, [new(p1, 5m, 10m)], 0m, PaymentMethod.Cash, null, "Initial stock"));
 
-        // Partial requires at least one filter
-        await Assert.ThrowsAsync<ValidationException>(() => takes.StartAsync(InventoryUser, new StockTakeStartInput
-        {
-            LocationId = 1,
-            Scope = "partial"
-        }));
+        var takeId = await takes.StartAsync(InventoryUser, new StockTakeStartInput { LocationId = 1 });
+        var page = await takes.ReadAsync(InventoryUser, takeId);
 
-        // Quick starts with zero pre-populated rows
-        var quickId = await takes.StartAsync(InventoryUser, new StockTakeStartInput
-        {
-            LocationId = 1,
-            Scope = "quick"
-        });
-        var quickPage = await takes.ReadAsync(InventoryUser, quickId);
-        await quickPage.Items.Count.Should().BeEqualTo(0);
-
-        // Partial by category scopes only catA items
-        var catTakeId = await takes.StartAsync(InventoryUser, new StockTakeStartInput
-        {
-            LocationId = 1,
-            Scope = "partial",
-            CategoryId = catA
-        });
-        var catPage = await takes.ReadAsync(InventoryUser, catTakeId);
-        await catPage.Items.Any(i => i.ProductId == p1).Should().BeTrue();
-        await catPage.Items.Any(i => i.ProductId == p2).Should().BeFalse();
-        await catPage.Items.Single(i => i.ProductId == p1).Category.Should().BeEqualTo("ST Cat Alpha");
-
-        // Partial by supplier scopes only supB items
-        var supTakeId = await takes.StartAsync(InventoryUser, new StockTakeStartInput
-        {
-            LocationId = 1,
-            Scope = "partial",
-            SupplierId = supB
-        });
-        var supPage = await takes.ReadAsync(InventoryUser, supTakeId);
-        await supPage.Items.Any(i => i.ProductId == p2).Should().BeTrue();
-        await supPage.Items.Any(i => i.ProductId == p1).Should().BeFalse();
-
-        // Full includes both
-        var fullId = await takes.StartAsync(InventoryUser, new StockTakeStartInput
-        {
-            LocationId = 1,
-            Scope = "full"
-        });
-        var fullPage = await takes.ReadAsync(InventoryUser, fullId);
-        await fullPage.Items.Any(i => i.ProductId == p1).Should().BeTrue();
-        await fullPage.Items.Any(i => i.ProductId == p2).Should().BeTrue();
+        var item1 = page.Items.Single(i => i.ProductId == p1);
+        var item2 = page.Items.Single(i => i.ProductId == p2);
+        await item1.Counted.Should().BeNull();
+        await item1.Expected.Should().BeEqualTo(5m);
+        await item1.Category.Should().BeEqualTo("ST Single Cat");
+        await item2.Counted.Should().BeNull();
+        await item2.Expected.Should().BeEqualTo(0m);
     }
 
     [Test]
@@ -103,17 +62,14 @@ public sealed class StockTakeServiceTests : PosIntegrationTestBase
         await inventory.ReceiveAsync(InventoryUser, new ReceiveCommand(
             Guid.NewGuid(), sup, 1, [new(movedId, 5m, 10m), new(stableId, 4m, 10m)], 0m, PaymentMethod.Cash, null, "Seed"));
 
-        var takeId = await takes.StartAsync(InventoryUser, new StockTakeStartInput
-        {
-            LocationId = 1,
-            Scope = "partial",
-            CategoryId = cat
-        });
+        var takeId = await takes.StartAsync(InventoryUser, new StockTakeStartInput { LocationId = 1 });
         var page = await takes.ReadAsync(InventoryUser, takeId);
         var saved = await takes.SaveAsync(InventoryUser, takeId, new StockTakeSave(
             page.Revision,
             "Audit",
-            page.Items.Select(item => new StockTakeCount(item.ProductId, item.ProductId == movedId ? 5m : 4m)
+            page.Items.Select(item => new StockTakeCount(
+                item.ProductId,
+                item.ProductId == movedId ? 5m : item.ProductId == stableId ? 4m : null)
             {
                 Snapshot = item
             }).ToArray()));
@@ -161,12 +117,7 @@ public sealed class StockTakeServiceTests : PosIntegrationTestBase
         await inventory.ReceiveAsync(InventoryUser, new ReceiveCommand(
             Guid.NewGuid(), sup, 1, [new(pMatch, 5m, 10m), new(pShort, 5m, 10m), new(pExtra, 5m, 10m)], 0m, PaymentMethod.Cash, null, "Seed"));
 
-        var takeId = await takes.StartAsync(InventoryUser, new StockTakeStartInput
-        {
-            LocationId = 1,
-            Scope = "partial",
-            CategoryId = cat
-        });
+        var takeId = await takes.StartAsync(InventoryUser, new StockTakeStartInput { LocationId = 1 });
         var page = await takes.ReadAsync(InventoryUser, takeId);
         await takes.SaveAsync(InventoryUser, takeId, new StockTakeSave(
             page.Revision,
@@ -180,7 +131,7 @@ public sealed class StockTakeServiceTests : PosIntegrationTestBase
                 return new StockTakeCount(item.ProductId, qty) { Snapshot = item };
             }).ToArray()));
 
-        var list = await takes.BrowseAsync(InventoryUser, takeId, status: "differences");
+        var list = await takes.BrowseAsync(InventoryUser, takeId, status: "differences", categoryId: cat);
         await list.TotalScoped.Should().BeEqualTo(4);
         await list.Counted.Should().BeEqualTo(3);
         await list.Uncounted.Should().BeEqualTo(1);
