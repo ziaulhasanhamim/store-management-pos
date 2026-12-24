@@ -3,7 +3,7 @@
 
 @if (RecoveryReady && Data.CanEdit)
 {
-    <EditorDraft TState="StockTakeLocalDraft" Kind="@($"stock-take:{Data.Id}")" ResetLabel="Discard unsaved changes"
+    <EditorDraft TState="StockTakeLocalDraft" Kind="@($"stock-take:{Data.Id}")" ResetLabel="Discard unsaved changes" ShowResetAction="@Unsaved"
                  ResetPrompt="Discard unsaved changes and return to the saved stock counts? Already saved counts remain available." State="ServerRecoveryState"
                  Empty="@(!Unsaved)" Paused="@(Busy || Saving)" Restore="RestoreServerRecoveryAsync" Clear="UseSavedCountsAsync" ReadyChanged="@(ready => ServerRecoveryReady = ready)" />
 }
@@ -56,10 +56,10 @@
             }
         </div>
 
-        @if (Data.CanEdit && !IsApplied)
+        @if (!IsApplied)
         {
             <div class="flex flex-wrap items-center gap-2">
-                @if (!Review)
+                @if (Data.CanEdit && !Review)
                 {
                     <button type="button"
                             class="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors @(BlindCount ? "border-indigo-300 bg-indigo-50 text-indigo-800" : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50")"
@@ -102,16 +102,18 @@
                                         @onclick='() => { MoreActionsOpen = false; OpenBulkFill("zero"); }'>
                                     Set remaining uncounted to 0…
                                 </button>
-                                <div class="my-1 border-t border-slate-100"></div>
-                                <button type="button"
-                                        class="flex w-full items-center rounded-lg px-3 py-2 text-left text-xs font-medium text-rose-700 hover:bg-rose-50 disabled:opacity-50"
-                                        disabled="@(!RendererInfo.IsInteractive || Busy)"
-                                        @onclick="() => { MoreActionsOpen = false; ConfirmDiscard = true; }">
-                                    Discard draft
-                                </button>
                             </div>
                         }
                     </div>
+
+                    <button type="button"
+                            class="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-xs font-medium text-rose-700 transition-colors hover:border-rose-300 hover:bg-rose-50 disabled:opacity-50"
+                            title="Delete this unapplied stock take"
+                            disabled="@(!RendererInfo.IsInteractive || Busy)"
+                            @onclick="() => { MoreActionsOpen = false; ConfirmDiscard = true; }">
+                        <Icon Name="trash" Class="size-3.5" />
+                        <span>Delete</span>
+                    </button>
 
                     <button type="button" class="btn-primary px-3.5! py-1.5! text-xs! sm:text-sm!"
                             @onclick="ReviewAsync"
@@ -119,10 +121,29 @@
                         Review &amp; apply (@CountedCount)
                     </button>
                 }
-                else
+                else if (Data.CanEdit)
                 {
+                    <button type="button"
+                            class="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-xs font-medium text-rose-700 transition-colors hover:border-rose-300 hover:bg-rose-50 disabled:opacity-50"
+                            title="Delete this unapplied stock take"
+                            disabled="@(!RendererInfo.IsInteractive || Busy)"
+                            @onclick="() => ConfirmDiscard = true">
+                        <Icon Name="trash" Class="size-3.5" />
+                        <span>Delete</span>
+                    </button>
                     <button type="button" class="btn-secondary px-3.5! py-1.5! text-xs!" @onclick="BackToCounting" disabled="@Busy">
                         ← Back to counting
+                    </button>
+                }
+                else
+                {
+                    <button type="button"
+                            class="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-xs font-medium text-rose-700 transition-colors hover:border-rose-300 hover:bg-rose-50 disabled:opacity-50"
+                            title="Delete this unapplied stock take"
+                            disabled="@(!RendererInfo.IsInteractive || Busy)"
+                            @onclick="() => ConfirmDiscard = true">
+                        <Icon Name="trash" Class="size-3.5" />
+                        <span>Delete</span>
                     </button>
                 }
             </div>
@@ -236,10 +257,10 @@
         </div>
     </div>
 }
-else if (!Data.CanEdit)
+else if (!Data.CanEdit && !ConfirmDiscard)
 {
     <p class="mb-5 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-600">
-        This draft belongs to an archived location and cannot be edited. Start a new stock take on an active location.
+        This draft belongs to an archived location and cannot be edited. Delete it or start a new stock take on an active location.
     </p>
 }
 else if (ConfirmRefresh)
@@ -256,11 +277,11 @@ else if (ConfirmRefresh)
 else if (ConfirmDiscard)
 {
     <section class="panel mb-5 border-rose-200 bg-rose-50/50 p-5">
-        <h2 class="mb-1 text-base font-semibold text-rose-900">Discard this stock take draft?</h2>
-        <p class="mb-4 text-xs text-rose-800">All unapplied counts in this draft will be deleted. Inventory will not be changed.</p>
+        <h2 class="mb-1 text-base font-semibold text-rose-900">Delete this stock take?</h2>
+        <p class="mb-4 text-xs text-rose-800">All unapplied counts in Stock take #@Data.Id will be permanently deleted. Inventory will not be changed.</p>
         <div class="flex flex-wrap gap-2">
-            <button type="button" class="btn-secondary" @onclick="() => ConfirmDiscard = false" disabled="@Busy">Keep counting</button>
-            <button type="button" class="btn-danger" @onclick="DiscardDraftAsync" disabled="@Busy">@(Busy ? "Discarding…" : "Confirm discard")</button>
+            <button type="button" class="btn-secondary" @onclick="() => ConfirmDiscard = false" disabled="@Busy">Cancel</button>
+            <button type="button" class="btn-danger" @onclick="DiscardDraftAsync" disabled="@Busy">@(Busy ? "Deleting…" : "Delete stock take")</button>
         </div>
     </section>
 }

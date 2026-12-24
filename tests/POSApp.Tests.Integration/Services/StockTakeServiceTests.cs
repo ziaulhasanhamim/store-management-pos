@@ -140,4 +140,40 @@ public sealed class StockTakeServiceTests : PosIntegrationTestBase
         await list.Extras.Should().BeEqualTo(1);
         await list.Count.Should().BeEqualTo(2); // differences = shortage + extra
     }
+
+    [Test]
+    public async Task DiscardDraftAsync_DeletesUnappliedDraftAndRejectsCompletedTake()
+    {
+        await using var scope = CreateScope();
+        var inventory = scope.ServiceProvider.GetRequiredService<InventoryService>();
+        var takes = scope.ServiceProvider.GetRequiredService<StockTakeService>();
+
+        var cat = await inventory.SaveCategoryAsync(InventoryUser, new CategoryInput { Name = "ST Delete Cat" });
+        var sup = await inventory.AddSupplierAsync(InventoryUser, "ST Delete Sup", null, 0m);
+        var p = await inventory.SaveProductAsync(InventoryUser, null, new ProductInput
+        {
+            Name = "ST Delete Item", CategoryId = cat, SupplierId = sup, Unit = "pcs", CostPrice = 10m, SellingPrice = 20m
+        });
+        await inventory.ReceiveAsync(InventoryUser, new ReceiveCommand(
+            Guid.NewGuid(), sup, 1, [new(p, 6m, 10m)], 0m, PaymentMethod.Cash, null, "Seed"));
+
+        var draftId = await takes.StartAsync(InventoryUser, new StockTakeStartInput { LocationId = 1 });
+        await takes.DiscardDraftAsync(InventoryUser, draftId);
+        await Assert.ThrowsAsync<System.ComponentModel.DataAnnotations.ValidationException>(
+            () => takes.ReadAsync(InventoryUser, draftId));
+
+        var appliedId = await takes.StartAsync(InventoryUser, new StockTakeStartInput { LocationId = 1 });
+        var page = await takes.ReadAsync(InventoryUser, appliedId);
+        var saved = await takes.SaveAsync(InventoryUser, appliedId, new StockTakeSave(
+            page.Revision,
+            "Applied audit",
+            page.Items.Select(item => new StockTakeCount(item.ProductId, item.ProductId == p ? 5m : null)
+            {
+                Snapshot = item
+            }).ToArray()));
+        await takes.ApplyAsync(InventoryUser, appliedId, new StockTakeApply(Guid.NewGuid(), saved.Revision, true));
+
+        await Assert.ThrowsAsync<System.ComponentModel.DataAnnotations.ValidationException>(
+            () => takes.DiscardDraftAsync(InventoryUser, appliedId));
+    }
 }

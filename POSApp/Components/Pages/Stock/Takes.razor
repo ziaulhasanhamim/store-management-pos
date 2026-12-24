@@ -19,6 +19,10 @@
 {
     <p class="error-panel mb-5" role="alert">@Error</p>
 }
+@if (Notice is not null)
+{
+    <p class="success-panel mb-5" role="status">@Notice</p>
+}
 
 @{
     var activeDrafts = Rows?.Where(r => r.CompletedAt is null).ToArray() ?? [];
@@ -68,7 +72,16 @@
                             }
                         </div>
                     </div>
-                    <div class="flex items-center justify-end">
+                    <div class="flex items-center justify-between gap-2">
+                        <form method="post" @formname="@($"stock-take-delete-{draft.Id}")" @onsubmit="() => DeleteDraftAsync(draft.Id)" data-enhance>
+                            <AntiforgeryToken />
+                            <button type="submit"
+                                    class="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-xs font-medium text-rose-700 transition-colors hover:border-rose-300 hover:bg-rose-50"
+                                    onclick="return confirm('Delete Stock take #@draft.Id? Unapplied counts will be permanently removed and inventory will not be changed.');">
+                                <Icon Name="trash" Class="size-3.5" />
+                                Delete
+                            </button>
+                        </form>
                         <a href="@($"/stock/takes/{draft.Id}")" class="btn-primary text-xs sm:text-sm">
                             Resume counting
                             <Icon Name="arrow" Class="size-4" />
@@ -182,6 +195,7 @@
 
     private IReadOnlyList<StockTakeRow>? Rows;
     private string? Error;
+    private string? Notice;
 
     protected override async Task OnParametersSetAsync()
     {
@@ -220,6 +234,29 @@
         {
             Logger.LogError(exception, "Stock take creation failed.");
             Error = "Unable to start the stock take. Retry this request safely.";
+        }
+    }
+
+    private async Task DeleteDraftAsync(int id)
+    {
+        Error = null;
+        Notice = null;
+        try
+        {
+            await TakesService.DiscardDraftAsync(HttpContext.User, id, HttpContext.RequestAborted);
+            var result = await TakesService.HistoryPageAsync(HttpContext.User, Page, PageSize, HttpContext.RequestAborted);
+            Rows = result.Items;
+            Pagination = result.Pagination;
+            Notice = $"Stock take #{id} deleted. Inventory was not changed.";
+        }
+        catch (ValidationException exception)
+        {
+            Error = exception.Message;
+        }
+        catch (Exception exception)
+        {
+            Logger.LogError(exception, "Stock take deletion failed for #{StockTakeId}.", id);
+            Error = "Unable to delete this stock take. Refresh to try again.";
         }
     }
 

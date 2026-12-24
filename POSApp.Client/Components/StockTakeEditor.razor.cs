@@ -738,11 +738,42 @@ public partial class StockTakeEditor : IAsyncDisposable
         Notice = "Stock take applied. Every adjustment is recorded in the item's stock history.";
     });
 
-    private Task DiscardDraftAsync() => RunAsync(async () =>
+    private async Task DiscardDraftAsync()
     {
-        await Takes.DiscardDraftAsync(Data.Id);
-        Navigation.NavigateTo("/stock/takes");
-    });
+        if (Busy)
+        {
+            return;
+        }
+        Busy = true;
+        Error = null;
+        Notice = null;
+        try
+        {
+            await Takes.DiscardDraftAsync(Data.Id);
+            SavedVersion = ChangeVersion;
+            if (DraftModule is not null)
+            {
+                try
+                {
+                    await DraftModule.InvokeVoidAsync("clear", DraftKey, DraftVersion);
+                }
+                catch (JSException)
+                {
+                }
+            }
+            Navigation.NavigateTo("/stock/takes");
+        }
+        catch (Exception exception)
+        {
+            Error = exception is InventoryRequestException or ValidationException
+                ? exception.Message : "Unable to delete this stock take. Retry safely.";
+        }
+        finally
+        {
+            Busy = false;
+            await RenderAsync();
+        }
+    }
 
     private void ApplyReasonPreset(string preset)
     {
