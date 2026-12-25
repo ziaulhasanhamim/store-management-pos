@@ -197,6 +197,8 @@ public sealed class AnalyticsService(IServiceScopeFactory scopes, IConfiguration
             "revenue-desc" => rows.OrderByDescending(c => c.TotalRevenue),
             "net-qty" => rows.OrderBy(c => c.NetUnitsFlow),
             "net-qty-desc" => rows.OrderByDescending(c => c.NetUnitsFlow),
+            "net-value" => rows.OrderBy(c => c.NetValueFlow),
+            "net-value-desc" => rows.OrderByDescending(c => c.NetValueFlow),
             "sell-through" => rows.OrderBy(c => c.SellThroughPercent ?? decimal.MaxValue),
             "sell-through-desc" => rows.OrderByDescending(c => c.SellThroughPercent ?? -1m),
             "cost" => rows.OrderBy(c => c.TotalCost),

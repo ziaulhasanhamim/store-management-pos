@@ -20,6 +20,7 @@ public record CategoryPerformanceRow(
     public decimal NetPurchasedUnits { get; init; }
     public decimal PurchasedValue { get; init; }
     public decimal NetUnitsFlow => NetPurchasedUnits - UnitsSold;
+    public decimal NetValueFlow => PurchasedValue - TotalCost;
     public decimal? SellThroughPercent => NetPurchasedUnits > 0
         ? decimal.Round(UnitsSold / NetPurchasedUnits * 100m, 1, MidpointRounding.AwayFromZero)
         : null;
@@ -46,6 +47,7 @@ public record CategoryPerformanceReportData(
     public decimal TotalPurchasedValue { get; init; }
     public decimal TotalUnitsSold => Categories.Sum(c => c.UnitsSold);
     public decimal NetUnitsFlow => TotalNetPurchasedUnits - TotalUnitsSold;
+    public decimal NetValueFlow => TotalPurchasedValue - TotalCost;
 }
 
 public record SupplierSalesRow(

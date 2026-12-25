@@ -179,7 +179,7 @@ public static class ReportEndpoints
             count = data.Categories.Count;
             if (data.CanViewCosts)
             {
-                rows.Add(["Category ID", "Category Name", "Purchased Products", "Purchased Units", "Returned Units", "Net Purchased Units", "Purchased Value", "Sold Products", "Units Sold", "Net Qty Flow", "Sell-Through %", "Total Revenue", "Total Cost", "Gross Profit", "Margin %", "Revenue Share %", "Top Product"]);
+                rows.Add(["Category ID", "Category Name", "Purchased Products", "Purchased Units", "Returned Units", "Net Purchased Units", "Purchased Value", "Sold Products", "Units Sold", "Net Qty Flow", "Sell-Through %", "Total Revenue", "Wholesale Sold (Cost)", "Net Stock In", "Gross Profit", "Margin %", "Revenue Share %", "Top Product"]);
                 rows.AddRange(data.Categories.Select(c => new[] {
                     Number(c.CategoryId),
                     c.CategoryName,
@@ -194,6 +194,7 @@ public static class ReportEndpoints
                     c.SellThroughPercent is not null ? Number(c.SellThroughPercent.Value) : "",
                     Number(c.TotalRevenue),
                     Number(c.TotalCost),
+                    Number(c.NetValueFlow),
                     Number(c.GrossProfit),
                     Number(c.MarginPercent),
                     Number(c.RevenueSharePercent),
@@ -214,6 +215,7 @@ public static class ReportEndpoints
                     totalSellThrough,
                     Number(data.TotalRevenue),
                     Number(data.TotalCost),
+                    Number(data.NetValueFlow),
                     Number(data.TotalProfit),
                     Number(data.OverallMarginPercent),
                     data.TotalRevenue > 0 ? "100.0" : "0.0",

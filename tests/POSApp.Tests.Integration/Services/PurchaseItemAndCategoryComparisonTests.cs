@@ -151,16 +151,20 @@ public sealed class PurchaseItemAndCategoryComparisonTests : PosIntegrationTestB
         await both.NetPurchasedUnits.Should().BeEqualTo(8m);
         await both.PurchasedValue.Should().BeEqualTo(800m);
         await both.UnitsSold.Should().BeEqualTo(6m);
+        await both.TotalCost.Should().BeEqualTo(600m);
         await both.TotalRevenue.Should().BeEqualTo(900m);
         await both.NetUnitsFlow.Should().BeEqualTo(2m);
+        await both.NetValueFlow.Should().BeEqualTo(200m);
         await both.SellThroughPercent.Should().BeEqualTo(75.0m);
 
         var pOnly = report.Categories[1];
         await pOnly.NetPurchasedUnits.Should().BeEqualTo(5m);
         await pOnly.PurchasedValue.Should().BeEqualTo(400m);
         await pOnly.UnitsSold.Should().BeEqualTo(0m);
+        await pOnly.TotalCost.Should().BeEqualTo(0m);
         await pOnly.TotalRevenue.Should().BeEqualTo(0m);
         await pOnly.NetUnitsFlow.Should().BeEqualTo(5m);
+        await pOnly.NetValueFlow.Should().BeEqualTo(400m);
         await pOnly.SellThroughPercent.Should().BeEqualTo(0.0m);
         await pOnly.TopProductName.Should().BeEqualTo("CMP Purchase Item");
 
@@ -168,14 +172,18 @@ public sealed class PurchaseItemAndCategoryComparisonTests : PosIntegrationTestB
         await sOnly.NetPurchasedUnits.Should().BeEqualTo(0m);
         await sOnly.PurchasedValue.Should().BeEqualTo(0m);
         await sOnly.UnitsSold.Should().BeEqualTo(3m);
+        await sOnly.TotalCost.Should().BeEqualTo(300m);
         await sOnly.TotalRevenue.Should().BeEqualTo(600m);
         await sOnly.NetUnitsFlow.Should().BeEqualTo(-3m);
+        await sOnly.NetValueFlow.Should().BeEqualTo(-300m);
         await sOnly.SellThroughPercent.Should().BeNull();
 
         await report.TotalPurchasedUnits.Should().BeEqualTo(15m);
         await report.TotalReturnedToSupplierUnits.Should().BeEqualTo(2m);
         await report.TotalNetPurchasedUnits.Should().BeEqualTo(13m);
         await report.TotalPurchasedValue.Should().BeEqualTo(1200m);
+        await report.TotalCost.Should().BeEqualTo(900m);
+        await report.NetValueFlow.Should().BeEqualTo(300m);
         await report.TotalUnitsSold.Should().BeEqualTo(9m);
         await report.NetUnitsFlow.Should().BeEqualTo(4m);
 
@@ -193,6 +201,7 @@ public sealed class PurchaseItemAndCategoryComparisonTests : PosIntegrationTestB
         await restricted.CanViewCosts.Should().BeFalse();
         await restricted.TotalPurchasedValue.Should().BeEqualTo(0m);
         await restricted.TotalCost.Should().BeEqualTo(0m);
+        await restricted.NetValueFlow.Should().BeEqualTo(0m);
         await restricted.TotalProfit.Should().BeEqualTo(0m);
         await restricted.TotalNetPurchasedUnits.Should().BeEqualTo(13m);
         await restricted.TotalUnitsSold.Should().BeEqualTo(9m);
@@ -227,6 +236,8 @@ public sealed class PurchaseItemAndCategoryComparisonTests : PosIntegrationTestB
         await catCsvRes.StatusCode.Should().BeEqualTo(HttpStatusCode.OK);
         var catCsv = await catCsvRes.Content.ReadAsStringAsync();
         await catCsv.Contains("Net Purchased Units").Should().BeTrue();
+        await catCsv.Contains("Wholesale Sold (Cost)").Should().BeTrue();
+        await catCsv.Contains("Net Stock In").Should().BeTrue();
         await catCsv.Contains("Sell-Through %").Should().BeTrue();
         await catCsv.Contains("EXP Cat").Should().BeTrue();
         await catCsv.Contains("TOTAL").Should().BeTrue();

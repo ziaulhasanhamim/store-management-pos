@@ -138,6 +138,9 @@ else
                     @if (Data.CanViewCosts)
                     {
                         @($"{Data.TotalNetPurchasedUnits:0.###} net units{(Data.TotalReturnedToSupplierUnits > 0 ? $" (-{Data.TotalReturnedToSupplierUnits:0.###} ret)" : "")}")
+                        <span class="block font-medium @(Data.NetValueFlow > 0 ? "text-emerald-700" : Data.NetValueFlow < 0 ? "text-amber-800" : "text-slate-500")">
+                            Net stock in: @(Data.NetValueFlow > 0 ? "+" : "")@Money(Data.NetValueFlow)
+                        </span>
                     }
                     else
                     {
@@ -156,7 +159,17 @@ else
                 <div class="mt-2">
                     <span class="text-xl sm:text-2xl font-bold font-mono text-blue-600 tabular-nums">@Money(Data.TotalRevenue)</span>
                 </div>
-                <span class="mt-1 text-[11px] text-slate-400">@Data.TotalUnitsSold.ToString("0.###") units sold</span>
+                <span class="mt-1 text-[11px] text-slate-400">
+                    @if (Data.CanViewCosts)
+                    {
+                        @($"{Data.TotalUnitsSold:0.###} units sold")
+                        <span class="block font-medium text-indigo-600">Wholesale: @Money(Data.TotalCost)</span>
+                    }
+                    else
+                    {
+                        @($"{Data.TotalUnitsSold:0.###} units sold")
+                    }
+                </span>
             </div>
 
             <div class="flex flex-col justify-between rounded-xl bg-slate-50/80 p-3.5 border border-slate-100 sm:border-0 sm:bg-slate-50/50 sm:p-4">
@@ -186,7 +199,7 @@ else
                     <div class="mt-2">
                         <span class="text-xl sm:text-2xl font-bold font-mono text-emerald-600 tabular-nums">@Money(Data.TotalProfit)</span>
                     </div>
-                    <span class="mt-1 text-[11px] text-slate-400">COGS: @Money(Data.TotalCost)</span>
+                    <span class="mt-1 text-[11px] text-slate-400">Wholesale (COGS): @Money(Data.TotalCost)</span>
                 </div>
 
                 <div class="flex flex-col justify-between rounded-xl bg-slate-50/80 p-3.5 border border-slate-100 sm:border-0 sm:bg-slate-50/50 sm:p-4 col-span-2 sm:col-span-1">
@@ -246,15 +259,15 @@ else
         @if (Data.CanViewCosts)
         {
             var topValueCats = Data.Categories
-                .Where(c => c.PurchasedValue != 0 || c.TotalRevenue != 0)
-                .OrderByDescending(c => Math.Abs(c.PurchasedValue) + Math.Abs(c.TotalRevenue))
+                .Where(c => c.PurchasedValue != 0 || c.TotalCost != 0 || c.TotalRevenue != 0)
+                .OrderByDescending(c => Math.Abs(c.PurchasedValue) + Math.Abs(c.TotalCost) + Math.Abs(c.TotalRevenue))
                 .Take(10)
                 .ToList();
             <div class="chart-card bg-white rounded-xl border border-slate-200/80 p-5 shadow-xs">
                 <div class="flex items-center justify-between mb-4">
                     <div>
                         <h2 class="text-base font-bold text-slate-800">Purchased vs. Sold Value</h2>
-                        <p class="text-xs text-slate-500">Top 10 categories by combined purchase and sales value</p>
+                        <p class="text-xs text-slate-500">Top 10 categories by purchase, wholesale sold (cost), and sales value</p>
                     </div>
                     <span class="stat-pill bg-amber-50 text-amber-700 font-semibold text-xs px-2.5 py-1 rounded-full">Value</span>
                 </div>
@@ -264,6 +277,7 @@ else
                         var valueDatasets = new[]
                         {
                             new { label = "Purchased Value", data = topValueCats.Select(c => c.PurchasedValue).ToList(), color = "#f59e0b" },
+                            new { label = "Wholesale Sold (Cost)", data = topValueCats.Select(c => c.TotalCost).ToList(), color = "#6366f1" },
                             new { label = "Sales Revenue", data = topValueCats.Select(c => c.TotalRevenue).ToList(), color = "#2563eb" }
                         };
                         <canvas id="category-purchase-sale-value-chart"
@@ -409,8 +423,16 @@ else
                             <SortHeader Column="purchased-value" Label="Purchased Value" Sort="@Sort" Numeric="true" DefaultDesc="true" Class="whitespace-nowrap" />
                         }
                         <SortHeader Column="sold-qty" Label="Sold Qty" Sort="@Sort" Numeric="true" DefaultDesc="true" Class="whitespace-nowrap" />
+                        @if (Data.CanViewCosts)
+                        {
+                            <SortHeader Column="cost" Label="Wholesale Sold" Sort="@Sort" Numeric="true" DefaultDesc="true" Class="whitespace-nowrap" />
+                        }
                         <SortHeader Column="revenue" Label="Sales Value" Sort="@Sort" Numeric="true" DefaultDesc="true" Class="whitespace-nowrap" />
                         <SortHeader Column="net-qty" Label="Net Qty (In − Out)" Sort="@Sort" Numeric="true" DefaultDesc="true" Class="whitespace-nowrap" />
+                        @if (Data.CanViewCosts)
+                        {
+                            <SortHeader Column="net-value" Label="Net Stock In" Sort="@Sort" Numeric="true" DefaultDesc="true" Class="whitespace-nowrap" />
+                        }
                         <SortHeader Column="sell-through" Label="Sell-Through" Sort="@Sort" Numeric="true" DefaultDesc="true" Class="whitespace-nowrap" />
                         @if (Data.CanViewCosts)
                         {
@@ -424,7 +446,7 @@ else
                     @if (Data.Categories.Count == 0)
                     {
                         <tr>
-                            <td colspan="@(Data.CanViewCosts ? 10 : 7)" class="p-8 text-center text-slate-400">
+                            <td colspan="@(Data.CanViewCosts ? 12 : 7)" class="p-8 text-center text-slate-400">
                                 No purchase or sales data found for the selected date range and filters.
                             </td>
                         </tr>
@@ -466,12 +488,24 @@ else
                             <td class="text-right tabular-nums font-mono text-xs text-slate-700 whitespace-nowrap">
                                 @cat.UnitsSold.ToString("0.###")
                             </td>
+                            @if (Data.CanViewCosts)
+                            {
+                                <td class="text-right tabular-nums font-mono text-xs font-medium text-indigo-700 whitespace-nowrap">
+                                    @Money(cat.TotalCost)
+                                </td>
+                            }
                             <td class="text-right tabular-nums font-semibold text-blue-700 whitespace-nowrap font-mono text-xs">
                                 @Money(cat.TotalRevenue)
                             </td>
                             <td class="text-right tabular-nums font-mono text-xs font-semibold whitespace-nowrap @(cat.NetUnitsFlow > 0 ? "text-emerald-700" : cat.NetUnitsFlow < 0 ? "text-amber-700" : "text-slate-500")">
                                 @(cat.NetUnitsFlow > 0 ? "+" : "")@cat.NetUnitsFlow.ToString("0.###")
                             </td>
+                            @if (Data.CanViewCosts)
+                            {
+                                <td class="text-right tabular-nums font-mono text-xs font-semibold whitespace-nowrap @(cat.NetValueFlow > 0 ? "text-emerald-700" : cat.NetValueFlow < 0 ? "text-amber-700" : "text-slate-500")">
+                                    @(cat.NetValueFlow > 0 ? "+" : "")@Money(cat.NetValueFlow)
+                                </td>
+                            }
                             <td class="text-right tabular-nums whitespace-nowrap">
                                 @if (cat.SellThroughPercent.HasValue)
                                 {
@@ -519,10 +553,20 @@ else
                                 <td class="text-right tabular-nums text-amber-800 whitespace-nowrap font-mono py-2.5 px-3">@Money(Data.TotalPurchasedValue)</td>
                             }
                             <td class="text-right tabular-nums whitespace-nowrap font-mono py-2.5 px-3">@Data.TotalUnitsSold.ToString("0.###")</td>
+                            @if (Data.CanViewCosts)
+                            {
+                                <td class="text-right tabular-nums text-indigo-700 whitespace-nowrap font-mono py-2.5 px-3">@Money(Data.TotalCost)</td>
+                            }
                             <td class="text-right tabular-nums text-blue-700 whitespace-nowrap font-mono py-2.5 px-3">@Money(Data.TotalRevenue)</td>
                             <td class="text-right tabular-nums whitespace-nowrap font-mono py-2.5 px-3 @(Data.NetUnitsFlow > 0 ? "text-emerald-700" : Data.NetUnitsFlow < 0 ? "text-amber-700" : "text-slate-600")">
                                 @(Data.NetUnitsFlow > 0 ? "+" : "")@Data.NetUnitsFlow.ToString("0.###")
                             </td>
+                            @if (Data.CanViewCosts)
+                            {
+                                <td class="text-right tabular-nums whitespace-nowrap font-mono py-2.5 px-3 @(Data.NetValueFlow > 0 ? "text-emerald-700" : Data.NetValueFlow < 0 ? "text-amber-700" : "text-slate-600")">
+                                    @(Data.NetValueFlow > 0 ? "+" : "")@Money(Data.NetValueFlow)
+                                </td>
+                            }
                             <td class="text-right tabular-nums whitespace-nowrap font-mono py-2.5 px-3">
                                 @(Data.TotalNetPurchasedUnits > 0
                                     ? $"{decimal.Round(Data.TotalUnitsSold / Data.TotalNetPurchasedUnits * 100m, 1, MidpointRounding.AwayFromZero):0.0}%"
@@ -540,7 +584,8 @@ else
             </table>
         </div>
         <p class="p-4 text-xs text-slate-500 border-t border-slate-100">
-            Purchases reflect received purchase receipts minus supplier returns. Sell-through compares units sold against net units purchased during the selected range.
+            Purchases reflect received purchase receipts minus supplier returns. Wholesale Sold is the exact stock cost (COGS) of sold units recorded at sale time, and Net Stock In is Purchased Value − Wholesale Sold for the selected range.
+            Sell-through compares units sold against net units purchased during the selected range.
             When filtering by supplier, purchases use the receipt supplier while sales use the product’s default supplier.
         </p>
     </section>

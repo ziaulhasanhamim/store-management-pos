@@ -226,7 +226,17 @@ public class AnalyticsServiceTests
             TotalNetPurchasedUnits = 8m,
             TotalPurchasedValue = 800m
         };
+        await both.NetValueFlow.Should().BeEqualTo(200m);
+        await saleOnly.NetValueFlow.Should().BeEqualTo(-400m);
         await report.TotalUnitsSold.Should().BeEqualTo(9m);
         await report.NetUnitsFlow.Should().BeEqualTo(-1m);
+        await report.NetValueFlow.Should().BeEqualTo(-200m);
+
+        // Example: purchased 10k, retail sold 15k, wholesale sold (cost) 7k => 3k left in stock
+        var example = new CategoryPerformanceRow(3, "Accessories", 1, 10m, 15000m, 7000m, 8000m, 53.3m, 100m, "Case")
+        {
+            PurchasedValue = 10000m
+        };
+        await example.NetValueFlow.Should().BeEqualTo(3000m);
     }
 }
