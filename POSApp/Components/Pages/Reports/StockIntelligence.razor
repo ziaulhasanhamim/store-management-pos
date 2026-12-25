@@ -61,12 +61,20 @@
                 <Icon Name="history" Class="size-4 mr-1.5" />
                 Export Order CSV
             </a>
+            <a href="@($"{OrderExportCsvUrl}&format=json")" class="btn-secondary" download data-enhance-nav="false">
+                <Icon Name="history" Class="size-4 mr-1.5" />
+                Export Order JSON
+            </a>
         }
         else if (!IsOrderMode)
         {
             <a href="@ExportCsvUrl" class="btn-secondary" download data-enhance-nav="false">
                 <Icon Name="history" Class="size-4 mr-1.5" />
                 Export CSV
+            </a>
+            <a href="@($"{ExportCsvUrl}&format=json")" class="btn-secondary" download data-enhance-nav="false">
+                <Icon Name="history" Class="size-4 mr-1.5" />
+                Export JSON
             </a>
         }
     </div>

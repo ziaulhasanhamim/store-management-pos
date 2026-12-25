@@ -1,6 +1,7 @@
 using System.ComponentModel.DataAnnotations;
 using System.Globalization;
 using System.Text;
+using System.Text.Json;
 using POSApp.Services;
 
 namespace POSApp.Endpoints;
@@ -19,7 +20,8 @@ public static class ReportEndpoints
         int? locationId, int? supplierId, int? categoryId, string? search, string? sort, HttpContext context, ReportService reports,
         ReceivingReportService receiving, InventoryService inventory, SupplierService suppliers,
         InventoryValuation valuation,
-        string[]? columns = null)
+        string[]? columns = null,
+        string? format = null)
     {
         const int limit = 10000;
         var rows = new List<string[]>();
@@ -529,6 +531,7 @@ public static class ReportEndpoints
         {
             throw new ValidationException("This export exceeds 10,000 rows. Choose a shorter date range or a more specific search.");
         }
+        var hasTotals = rows.Count > 1 && rows[^1].Length > 0 && string.Equals(rows[^1][0], "TOTAL", StringComparison.OrdinalIgnoreCase);
         if (columns is { Length: > 0 } && rows.Count > 0)
         {
             var selected = columns.ToHashSet(StringComparer.Ordinal);
@@ -545,14 +548,56 @@ public static class ReportEndpoints
             }
         }
         context.Response.Headers.CacheControl = "no-store";
-        var csv = string.Join("\r\n", rows.Select(row => string.Join(',', row.Select(Escape))));
         var fileDate = userTime.Today().ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        if (string.Equals(format, "json", StringComparison.OrdinalIgnoreCase))
+        {
+            var headers = rows.Count > 0 ? rows[0] : [];
+            var dataEnd = hasTotals ? rows.Count - 1 : rows.Count;
+            var jsonRows = new List<Dictionary<string, string>>(Math.Max(0, dataEnd - 1));
+            for (var r = 1; r < dataEnd; r++)
+            {
+                var obj = new Dictionary<string, string>(headers.Length, StringComparer.Ordinal);
+                for (var c = 0; c < headers.Length; c++)
+                {
+                    obj[headers[c]] = c < rows[r].Length ? rows[r][c] : "";
+                }
+                jsonRows.Add(obj);
+            }
+            Dictionary<string, string>? totals = null;
+            if (hasTotals)
+            {
+                totals = new Dictionary<string, string>(headers.Length, StringComparer.Ordinal);
+                var last = rows[^1];
+                for (var c = 0; c < headers.Length; c++)
+                {
+                    totals[headers[c]] = c < last.Length ? last[c] : "";
+                }
+            }
+            var payload = new
+            {
+                report = kind,
+                generatedAt = userTime.Format(DateTimeOffset.UtcNow, "yyyy-MM-dd HH:mm:ss zzz"),
+                range = range is null ? null : new { start = range.Start.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), end = range.End.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) },
+                count = jsonRows.Count,
+                columns = headers,
+                rows = jsonRows,
+                totals
+            };
+            var jsonName = range is null
+                ? $"pos-{kind}-{fileDate}.json"
+                : $"pos-{kind}-{range.Start:yyyy-MM-dd}-{range.End:yyyy-MM-dd}.json";
+            return Results.File(JsonSerializer.SerializeToUtf8Bytes(payload, JsonOptions),
+                "application/json; charset=utf-8", jsonName);
+        }
+        var csv = string.Join("\r\n", rows.Select(row => string.Join(',', row.Select(Escape))));
         var fileName = range is null
             ? $"pos-{kind}-{fileDate}.csv"
             : $"pos-{kind}-{range.Start:yyyy-MM-dd}-{range.End:yyyy-MM-dd}.csv";
         return Results.File(Encoding.UTF8.GetPreamble().Concat(Encoding.UTF8.GetBytes(csv)).ToArray(),
             "text/csv; charset=utf-8", fileName);
     }
+
+    private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
 
     private static string Number(decimal value) => value.ToString("0.####################", CultureInfo.InvariantCulture);
 

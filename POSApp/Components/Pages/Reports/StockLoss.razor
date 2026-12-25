@@ -17,6 +17,10 @@
             <Icon Name="download" />
             Export CSV
         </a>
+        <a href="@($"{ExportLink}&format=json")" class="btn-secondary" download>
+            <Icon Name="download" />
+            Export JSON
+        </a>
         <AuthorizeView Policy="@AppPolicies.ManageStockAdjustment">
             <a href="/stock/waste" class="btn-primary bg-rose-700! hover:bg-rose-800! border-rose-700!">
                 <Icon Name="plus" />

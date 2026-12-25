@@ -230,5 +230,20 @@ public sealed class PurchaseItemAndCategoryComparisonTests : PosIntegrationTestB
         await catCsv.Contains("Sell-Through %").Should().BeTrue();
         await catCsv.Contains("EXP Cat").Should().BeTrue();
         await catCsv.Contains("TOTAL").Should().BeTrue();
+
+        var purchaseJsonRes = await AdminClient.GetAsync("/api/reports/export/purchase-items?period=today&format=json&columns=Item&columns=Net%20Purchase%20Value");
+        await purchaseJsonRes.StatusCode.Should().BeEqualTo(HttpStatusCode.OK);
+        await purchaseJsonRes.Content.Headers.ContentType!.MediaType.Should().BeEqualTo("application/json");
+        using var doc = System.Text.Json.JsonDocument.Parse(await purchaseJsonRes.Content.ReadAsStringAsync());
+        await doc.RootElement.GetProperty("report").GetString().Should().BeEqualTo("purchase-items");
+        await doc.RootElement.GetProperty("count").GetInt32().Should().BeEqualTo(1);
+        await doc.RootElement.GetProperty("columns").GetArrayLength().Should().BeEqualTo(2);
+        await doc.RootElement.GetProperty("rows")[0].GetProperty("Item").GetString().Should().BeEqualTo("EXP Widget");
+        await doc.RootElement.GetProperty("rows")[0].GetProperty("Net Purchase Value").GetString().Should().BeEqualTo("200");
+        await doc.RootElement.GetProperty("totals").GetProperty("Net Purchase Value").GetString().Should().BeEqualTo("200");
+
+        var catJsonRes = await AdminClient.GetAsync("/api/reports/export/categories?period=today&format=json");
+        await catJsonRes.StatusCode.Should().BeEqualTo(HttpStatusCode.OK);
+        await catJsonRes.Content.Headers.ContentType!.MediaType.Should().BeEqualTo("application/json");
     }
 }
