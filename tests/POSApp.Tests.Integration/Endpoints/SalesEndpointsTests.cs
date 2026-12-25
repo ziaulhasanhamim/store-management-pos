@@ -29,7 +29,83 @@ public class SalesEndpointsTests : PosIntegrationTestBase
         var options = await response.Content.ReadFromJsonAsync<SalesOptions>();
         await options.Should().NotBeNull();
         await options!.Locations.Length.Should().BeGreaterThanOrEqualTo(1);
-        await options.Customers.Length.Should().BeGreaterThanOrEqualTo(1);
+        await options.Customers.Length.Should().BeEqualTo(0);
+    }
+
+    [Test]
+    public async Task SearchCustomers_MatchesNamePhoneDigitsAndIdAndRespectsLimit()
+    {
+        await using var scope = CreateScope();
+        var sales = scope.ServiceProvider.GetRequiredService<SalesService>();
+        var id1 = await sales.AddCustomerAsync(AdminUser, new CustomerInput("Karim Mia", "01711-998877", 150m));
+        var id2 = await sales.AddCustomerAsync(AdminUser, new CustomerInput("Rahim Uddin", "+880 1812 334455", 0m));
+
+        var byName = await SalesClient.GetFromJsonAsync<CustomerOption[]>("/api/sales/customers?search=karim");
+        await byName.Should().NotBeNull();
+        await byName!.Length.Should().BeEqualTo(1);
+        await byName[0].Id.Should().BeEqualTo(id1);
+        await byName[0].Phone.Should().BeEqualTo("01711-998877");
+        await byName[0].Balance.Should().BeEqualTo(150m);
+
+        var byDigits = await SalesClient.GetFromJsonAsync<CustomerOption[]>("/api/sales/customers?search=017119988");
+        await byDigits!.Length.Should().BeEqualTo(1);
+        await byDigits[0].Id.Should().BeEqualTo(id1);
+
+        var byPartialPhone = await SalesClient.GetFromJsonAsync<CustomerOption[]>("/api/sales/customers?search=334455");
+        await byPartialPhone!.Length.Should().BeEqualTo(1);
+        await byPartialPhone[0].Id.Should().BeEqualTo(id2);
+
+        var byId = await SalesClient.GetFromJsonAsync<CustomerOption[]>($"/api/sales/customers?search=%23{id2}");
+        await byId!.Any(c => c.Id == id2).Should().BeTrue();
+
+        var limited = await SalesClient.GetFromJsonAsync<CustomerOption[]>("/api/sales/customers?limit=1");
+        await limited!.Length.Should().BeEqualTo(1);
+    }
+
+    [Test]
+    public async Task GetCustomer_ReturnsSingleOptionOrNotFound()
+    {
+        await using var scope = CreateScope();
+        var sales = scope.ServiceProvider.GetRequiredService<SalesService>();
+        var id = await sales.AddCustomerAsync(AdminUser, new CustomerInput("Single Lookup", "01999111222", 25m));
+
+        var found = await SalesClient.GetAsync($"/api/sales/customers/{id}");
+        await found.StatusCode.Should().BeEqualTo(HttpStatusCode.OK);
+        var dto = await found.Content.ReadFromJsonAsync<CustomerOption>();
+        await dto.Should().NotBeNull();
+        await dto!.Name.Should().BeEqualTo("Single Lookup");
+        await dto.Phone.Should().BeEqualTo("01999111222");
+        await dto.Balance.Should().BeEqualTo(25m);
+
+        var missing = await SalesClient.GetAsync("/api/sales/customers/999999");
+        await missing.StatusCode.Should().BeEqualTo(HttpStatusCode.NotFound);
+    }
+
+    [Test]
+    public async Task CustomerServices_DoNotLoadAllCustomersUpfront()
+    {
+        await using var scope = CreateScope();
+        var sales = scope.ServiceProvider.GetRequiredService<SalesService>();
+        var entries = scope.ServiceProvider.GetRequiredService<MoneyEntryService>();
+        var accounts = scope.ServiceProvider.GetRequiredService<PartyAccountService>();
+
+        var id1 = await sales.AddCustomerAsync(SalesUser, new CustomerInput("Lazy One", "01700111111", 0m));
+        await sales.AddCustomerAsync(SalesUser, new CustomerInput("Lazy Two", "01700222222", 0m));
+
+        var emptyEntries = await entries.ReadAsync(SalesUser, "customer-payments");
+        await emptyEntries.Parties.Count.Should().BeEqualTo(0);
+
+        var selectedEntries = await entries.ReadAsync(SalesUser, "customer-payments", partyId: id1);
+        await selectedEntries.Parties.Count.Should().BeEqualTo(1);
+        await selectedEntries.Parties[0].Id.Should().BeEqualTo(id1);
+        await selectedEntries.Parties[0].Phone.Should().BeEqualTo("01700111111");
+
+        var emptyAccounts = await accounts.ReadAsync(AdminUser, suppliers: false, partyId: null);
+        await emptyAccounts.AllParties!.Count.Should().BeEqualTo(0);
+
+        var selectedAccounts = await accounts.ReadAsync(AdminUser, suppliers: false, partyId: id1);
+        await selectedAccounts.AllParties!.Count.Should().BeEqualTo(1);
+        await selectedAccounts.AllParties[0].Id.Should().BeEqualTo(id1);
     }
 
     [Test]

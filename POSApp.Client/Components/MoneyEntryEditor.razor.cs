@@ -29,6 +29,10 @@ public partial class MoneyEntryEditor
             ValidAmount = line.ValidAmount,
             FixedParty = line.FixedParty
         }).ToList();
+        if (!IsExpense && !IsSupplier)
+        {
+            _ = HydrateCustomersAsync(Lines.Select(l => l.Input.PartyId).Where(id => id > 0).Distinct().ToArray());
+        }
     }
 
     [Parameter, EditorRequired]
@@ -60,6 +64,7 @@ public partial class MoneyEntryEditor
 
     private bool IsExpense => Data.Kind == "expenses";
     private bool IsSupplier => Data.Kind == "supplier-payments";
+    private readonly Dictionary<int, CustomerOption> CustomerCache = new();
     private IReadOnlyList<SearchableSelect.Option> SupplierOptions => IsSupplier
         ? Data.Parties.Select(p => new SearchableSelect.Option(p.Id, p.Name, Money(p.Balance))).ToArray()
         : [];
@@ -70,8 +75,79 @@ public partial class MoneyEntryEditor
     protected override void OnInitialized()
     {
         Data = InitialData;
+        if (!IsExpense && !IsSupplier)
+        {
+            foreach (var party in Data.Parties)
+            {
+                CustomerCache[party.Id] = new CustomerOption(party.Id, party.Name, party.Balance) { Phone = party.Phone };
+            }
+        }
         AddLine();
         Lines[0].Input.PartyId = InitialPartyId ?? 0;
+    }
+
+    private SearchableSelect.Option? GetCustomerSelectOption(int id) =>
+        id > 0 && CustomerCache.TryGetValue(id, out var customer)
+            ? new SearchableSelect.Option(customer.Id, customer.Name, Money(customer.Balance), customer.Phone)
+            : null;
+
+    private async Task<IReadOnlyList<SearchableSelect.Option>> SearchCustomersAsync(string? term, CancellationToken ct)
+    {
+        var results = await Entries.SearchCustomersAsync(term, ct);
+        foreach (var customer in results)
+        {
+            CustomerCache[customer.Id] = customer;
+        }
+        return results.Select(c => new SearchableSelect.Option(c.Id, c.Name, Money(c.Balance), c.Phone)).ToArray();
+    }
+
+    private void OnCustomerSelected(DraftLine line, int id)
+    {
+        line.Input.PartyId = id;
+    }
+
+    private async Task HydrateCustomerAsync(int id)
+    {
+        if (id <= 0)
+        {
+            return;
+        }
+        try
+        {
+            var customer = await Entries.GetCustomerAsync(id);
+            if (customer is not null)
+            {
+                CustomerCache[customer.Id] = customer;
+                await InvokeAsync(StateHasChanged);
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    private async Task HydrateCustomersAsync(IReadOnlyList<int> ids)
+    {
+        var updated = false;
+        foreach (var id in ids)
+        {
+            try
+            {
+                var customer = await Entries.GetCustomerAsync(id);
+                if (customer is not null)
+                {
+                    CustomerCache[customer.Id] = customer;
+                    updated = true;
+                }
+            }
+            catch
+            {
+            }
+        }
+        if (updated)
+        {
+            await InvokeAsync(StateHasChanged);
+        }
     }
 
     private async Task ChangePageAsync(int page)
@@ -147,6 +223,11 @@ public partial class MoneyEntryEditor
                 TransactionTime = row.At
             }
         });
+        if (!IsExpense && !IsSupplier && row.PartyId > 0 && !CustomerCache.ContainsKey(row.PartyId))
+        {
+            CustomerCache[row.PartyId] = new CustomerOption(row.PartyId, row.Party, 0m);
+            _ = HydrateCustomerAsync(row.PartyId);
+        }
         Notice = $"Editing entry #{row.Id}. Save to apply the correction.";
     }
 

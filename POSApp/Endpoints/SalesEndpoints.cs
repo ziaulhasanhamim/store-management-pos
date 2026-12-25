@@ -14,6 +14,8 @@ public static class SalesEndpoints
         group.MapDelete("/drafts/{id:guid}", DiscardDraftAsync);
         group.MapGet("/receipt/{number}", FindReceiptAsync);
         group.MapPost("/complete", CompleteAsync);
+        group.MapGet("/customers", SearchCustomersAsync);
+        group.MapGet("/customers/{id:int}", GetCustomerAsync);
         group.MapPost("/customers", AddCustomerAsync);
         return group;
     }
@@ -54,6 +56,17 @@ public static class SalesEndpoints
     {
         await sales.DiscardDraftAsync(context.User, id, context.RequestAborted);
         return Results.NoContent();
+    }
+
+    public static Task<IReadOnlyList<CustomerOption>> SearchCustomersAsync(string? search, int? limit, HttpContext context, CustomerService customers)
+    {
+        return customers.SearchOptionsAsync(context.User, search, limit ?? 25, context.RequestAborted);
+    }
+
+    public static async Task<IResult> GetCustomerAsync(int id, HttpContext context, CustomerService customers)
+    {
+        var customer = await customers.GetOptionAsync(context.User, id, false, context.RequestAborted);
+        return customer is null ? Results.NotFound(new InventoryApiError("Customer not found.")) : Results.Ok(customer);
     }
 
     public static Task<int> AddCustomerAsync(CustomerInput input, HttpContext context, SalesService sales)

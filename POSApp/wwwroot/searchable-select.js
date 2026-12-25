@@ -81,6 +81,14 @@ function closeActive() {
     if (!activeState) return;
     const state = activeState;
     activeState = null;
+    if (state.debounceTimer) {
+        clearTimeout(state.debounceTimer);
+        state.debounceTimer = null;
+    }
+    if (state.abortController) {
+        try { state.abortController.abort(); } catch (_) {}
+        state.abortController = null;
+    }
     if (state.listbox && state.listbox.parentNode) {
         state.listbox.parentNode.removeChild(state.listbox);
     }
@@ -90,9 +98,16 @@ function closeActive() {
     renderControl(state.select, state.wrapper);
 }
 
-function selectValue(select, wrapper, value) {
-    const changed = select.value !== value;
-    select.value = value;
+function selectValue(select, wrapper, value, row) {
+    if (select.dataset.searchUrl && value && !Array.from(select.options).some(o => o.value === String(value))) {
+        const displayLabel = row
+            ? (row.subtext ? `${row.label} · ${row.subtext}` : (row.detail ? `${row.label} (${row.detail})` : row.label))
+            : String(value);
+        const opt = new Option(displayLabel, String(value), false, true);
+        select.appendChild(opt);
+    }
+    const changed = select.value !== String(value);
+    select.value = String(value);
     closeActive();
     renderControl(select, wrapper);
     if (changed) {
@@ -100,26 +115,105 @@ function selectValue(select, wrapper, value) {
     }
 }
 
+function fetchRemote(state, immediate) {
+    const searchUrl = state.select.dataset.searchUrl;
+    if (!searchUrl) return;
+    if (state.debounceTimer) {
+        clearTimeout(state.debounceTimer);
+        state.debounceTimer = null;
+    }
+    if (state.abortController) {
+        try { state.abortController.abort(); } catch (_) {}
+        state.abortController = null;
+    }
+    const term = state.searchTerm.trim();
+    state.loading = true;
+    state.highlightIndex = -1;
+    renderListbox(state);
+
+    const run = async () => {
+        if (activeState !== state) return;
+        const controller = new AbortController();
+        state.abortController = controller;
+        try {
+            const sep = searchUrl.includes("?") ? "&" : "?";
+            const url = `${searchUrl}${sep}search=${encodeURIComponent(term)}&limit=25`;
+            const response = await fetch(url, { credentials: "same-origin", signal: controller.signal });
+            if (!response.ok || activeState !== state || controller.signal.aborted) {
+                return;
+            }
+            const data = await response.json();
+            if (activeState !== state || controller.signal.aborted) return;
+            const showBalance = state.select.dataset.showBalance === "true";
+            const currency = state.select.dataset.currency || "BDT";
+            state.remoteItems = Array.isArray(data) ? data.map(c => {
+                const balance = Number(c.balance ?? 0);
+                return {
+                    value: String(c.id),
+                    rawText: `${c.name || ""} ${c.phone || ""}`.trim(),
+                    label: c.name || `#${c.id}`,
+                    detail: c.phone || "",
+                    subtext: showBalance ? `${currency} ${balance.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : "",
+                    disabled: false
+                };
+            }) : [];
+            state.highlightIndex = state.remoteItems.length > 0 ? 0 : -1;
+        } catch (err) {
+            if (err && err.name === "AbortError") return;
+            if (activeState === state) {
+                state.remoteItems = [];
+                state.highlightIndex = -1;
+            }
+        } finally {
+            if (activeState === state && state.abortController === controller) {
+                state.loading = false;
+                state.abortController = null;
+                renderListbox(state);
+            }
+        }
+    };
+
+    if (immediate) {
+        run();
+    } else {
+        state.debounceTimer = setTimeout(run, 180);
+    }
+}
+
 function renderListbox(state) {
     const { select, wrapper, listbox } = state;
+    const isRemote = Boolean(select.dataset.searchUrl);
     const { emptyOpt, items } = getOptions(select);
     const term = state.searchTerm.trim().toLowerCase();
     const emptyLabel = select.dataset.searchEmpty || "No matching suppliers.";
 
-    let matches = items;
-    if (term) {
-        matches = items.filter(it =>
-            it.rawText.toLowerCase().includes(term)
-            || it.value.toLowerCase() === term
-        );
+    if (isRemote && state.loading) {
+        state.rows = [];
+        listbox.innerHTML = `<div class="p-3 text-xs text-slate-500">Searching…</div>`;
+        positionListbox(wrapper, listbox);
+        return;
     }
-    const capped = matches.slice(0, 60);
+
+    let capped;
+    if (isRemote) {
+        capped = state.remoteItems || [];
+    } else {
+        let matches = items;
+        if (term) {
+            matches = items.filter(it =>
+                it.rawText.toLowerCase().includes(term)
+                || it.value.toLowerCase() === term
+            );
+        }
+        capped = matches.slice(0, 60);
+    }
 
     const rows = [];
     if (!term && emptyOpt) {
         rows.push({
             value: emptyOpt.value,
             label: (emptyOpt.textContent || "All").trim(),
+            detail: "",
             subtext: "",
             isEmpty: true,
             disabled: emptyOpt.disabled
@@ -157,7 +251,10 @@ function renderListbox(state) {
                 data-search-selected="${highlighted ? "true" : "false"}"
                 ${row.disabled ? "disabled" : ""}
                 class="flex w-full items-center justify-between gap-2 border-b border-slate-100 px-3 py-2 text-left text-sm transition-colors last:border-b-0 ${bgClass}">
-            <span class="min-w-0 truncate ${labelClass}">${escapeHtml(row.label)}</span>
+            <span class="min-w-0 flex-1">
+                <span class="block truncate ${labelClass}">${escapeHtml(row.label)}</span>
+                ${row.detail ? `<span class="block truncate font-mono text-[11px] text-slate-400">${escapeHtml(row.detail)}</span>` : ""}
+            </span>
             ${row.subtext ? `<span class="shrink-0 text-[11px] text-slate-500 tabular-nums">${escapeHtml(row.subtext)}</span>` : ""}
         </button>`;
     }).join("");
@@ -195,13 +292,21 @@ function openDropdown(select, wrapper, focusInput) {
         input: null,
         searchTerm: "",
         highlightIndex: 0,
-        rows: []
+        rows: [],
+        remoteItems: [],
+        loading: false,
+        abortController: null,
+        debounceTimer: null
     };
     activeState = state;
 
     renderControl(select, wrapper);
     host.appendChild(listbox);
-    renderListbox(state);
+    if (select.dataset.searchUrl) {
+        fetchRemote(state, true);
+    } else {
+        renderListbox(state);
+    }
 
     listbox.addEventListener("mousedown", (e) => {
         e.preventDefault();
@@ -212,7 +317,7 @@ function openDropdown(select, wrapper, focusInput) {
         const idx = Number(btn.dataset.ssIndex);
         const row = state.rows[idx];
         if (row) {
-            selectValue(select, wrapper, row.value);
+            selectValue(select, wrapper, row.value, row);
         }
     });
 
@@ -284,7 +389,11 @@ function renderControl(select, wrapper) {
         if (activeState && activeState.select === select) {
             activeState.searchTerm = input.value;
             activeState.highlightIndex = 0;
-            renderListbox(activeState);
+            if (select.dataset.searchUrl) {
+                fetchRemote(activeState, false);
+            } else {
+                renderListbox(activeState);
+            }
         }
     });
 
@@ -322,7 +431,7 @@ function renderControl(select, wrapper) {
                     : 0;
                 const row = rows[idx];
                 if (row && !row.disabled) {
-                    selectValue(select, wrapper, row.value);
+                    selectValue(select, wrapper, row.value, row);
                 }
             }
         }

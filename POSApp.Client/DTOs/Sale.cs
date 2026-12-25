@@ -112,6 +112,7 @@ public sealed record SalesDraft(
     public decimal DeliveryCharge { get; init; }
     public string? DeliveryCourier { get; init; }
     public string? TrackingNumber { get; init; }
+    public CustomerOption? Customer { get; init; }
 }
 
 public sealed record BillLine(
@@ -182,4 +183,5 @@ public sealed record SaleBill(
     public DateTimeOffset? DeliveredAt { get; init; }
     public DateTimeOffset? DeliveryReturnedAt { get; init; }
     public string? DeliveryReturnNotes { get; init; }
+    public int? CustomerId { get; init; }
 }

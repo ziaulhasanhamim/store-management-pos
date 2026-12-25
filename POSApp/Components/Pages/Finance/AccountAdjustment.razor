@@ -34,9 +34,13 @@ else
                 <input type="hidden" name="Adjustment.RequestId" value="@Adjustment!.RequestId" />
                 <label class="field-label" for="account-party">Account</label>
                 <select id="account-party" name="Adjustment.PartyId" class="field" required
-                        data-searchable-select="@(Suppliers ? "true" : null)"
-                        data-search-placeholder="Search supplier…"
-                        data-clear-label="Clear selected supplier">
+                        data-searchable-select="true"
+                        data-search-url="@(Suppliers ? null : "/api/sales/customers")"
+                        data-search-placeholder="@(Suppliers ? "Search supplier…" : "Search customer by name or phone…")"
+                        data-search-empty="@(Suppliers ? "No matching suppliers." : "No matching customers.")"
+                        data-clear-label="@(Suppliers ? "Clear selected supplier" : "Clear selected customer")"
+                        data-show-balance="@(Suppliers ? null : "true")"
+                        data-currency="@(Suppliers ? null : (Configuration["CurrencyCode"] ?? "BDT"))">
                     <option value="">Select account</option>
                     @foreach (var party in Data!.Parties)
                     {
@@ -83,7 +87,7 @@ else
     protected override async Task OnParametersSetAsync()
     {
         Adjustment ??= new() { PartyId = PartyId ?? 0 };
-        Data = await AccountsService.ReadAsync(HttpContext.User, Suppliers, null, HttpContext.RequestAborted);
+        Data = await AccountsService.ReadAsync(HttpContext.User, Suppliers, PartyId, HttpContext.RequestAborted);
     }
 
     private async Task AdjustAsync()

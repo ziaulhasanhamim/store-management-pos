@@ -32,7 +32,10 @@ public sealed class ExpenseCategoryEditInput
     public string Name { get; set; } = "";
     public bool IsArchived { get; set; }
 }
-public sealed record EntryParty(int Id, string Name, decimal Balance);
+public sealed record EntryParty(int Id, string Name, decimal Balance)
+{
+    public string? Phone { get; init; }
+}
 public sealed record MoneyEntryRow(int Id, DateTimeOffset At, int PartyId, string Party,
     int CategoryId, string Category, decimal Amount, PaymentMethod Method, string Notes,
     string? Receipt, long Revision, bool CanEdit, string? LockedReason)

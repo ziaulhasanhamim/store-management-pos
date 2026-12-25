@@ -3,6 +3,7 @@
 @using System.ComponentModel.DataAnnotations
 @using System.Globalization
 @inject PartyAccountService AccountsService
+@inject CustomerService CustomersService
 @inject InventoryService Inventory
 @inject SalesService Sales
 @inject NavigationManager Navigation
@@ -62,11 +63,18 @@ else
                 <div class="grid gap-4 sm:grid-cols-3">
                     <div>
                         <label class="field-label" for="collection-customer">Customer</label>
-                        <select id="collection-customer" name="Collection.CustomerId" class="field" required>
+                        <select id="collection-customer" name="Collection.CustomerId" class="field" required
+                                data-searchable-select="true"
+                                data-search-url="/api/sales/customers"
+                                data-search-placeholder="Search customer by name or phone…"
+                                data-search-empty="No matching customers."
+                                data-clear-label="Clear selected customer"
+                                data-show-balance="true"
+                                data-currency="@(Configuration["CurrencyCode"] ?? "BDT")">
                             <option value="">Select customer</option>
-                            @foreach (var party in Data!.AllParties ?? Data.Parties)
+                            @foreach (var party in Data!.AllParties ?? [])
                             {
-                                <option value="@party.Id" selected="@(PartyId == party.Id)">@party.Name · @Money(party.Balance)</option>
+                                <option value="@party.Id" selected="@(PartyId == party.Id || Collection?.CustomerId == party.Id)">@party.Name · @Money(party.Balance)</option>
                             }
                         </select>
                     </div>
@@ -239,7 +247,9 @@ else
     {
         var amt = Collection!.Amount;
         var custId = Collection.CustomerId;
-        var party = (Data!.AllParties ?? Data.Parties).FirstOrDefault(p => p.Id == custId)?.Name ?? "Customer";
+        var party = (Data!.AllParties ?? Data.Parties).FirstOrDefault(p => p.Id == custId)?.Name
+            ?? (await CustomersService.GetOptionAsync(HttpContext.User, custId, false, HttpContext.RequestAborted))?.Name
+            ?? "Customer";
         if (Collection?.IsBackdate == true && Collection?.TransactionTime.HasValue == true)
         {
             Collection.TransactionTime = BusinessTime.FromBusinessWallClockToUtc(Collection.TransactionTime.Value.DateTime, Configuration);

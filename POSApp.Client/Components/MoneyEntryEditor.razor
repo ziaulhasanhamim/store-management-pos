@@ -143,14 +143,16 @@
                                     }
                                     else
                                     {
-                                        <select class="field" @bind="line.Input.PartyId" disabled="@line.FixedParty" aria-label="Customer"
-                                                @key="@($"party-select-{line.Input.RequestId}")">
-                                            <option @key="0" value="0">Select customer</option>
-                                            @foreach (var party in Data.Parties)
-                                            {
-                                                <option @key="party.Id" value="@party.Id">@party.Name · @Money(party.Balance)</option>
-                                            }
-                                        </select>
+                                        <SearchableSelect Value="line.Input.PartyId"
+                                                          ValueChanged="id => OnCustomerSelected(line, id)"
+                                                          SelectedItem="GetCustomerSelectOption(line.Input.PartyId)"
+                                                          SearchAsync="SearchCustomersAsync"
+                                                          Disabled="@line.FixedParty"
+                                                          AriaLabel="Customer"
+                                                          Placeholder="Search customer by name or phone…"
+                                                          EmptyMessage="No matching customers."
+                                                          ClearLabel="Clear selected customer"
+                                                          @key="@($"customer-select-{line.Input.RequestId}")" />
                                     }
                                 </td>
                                 @if (IsExpense)

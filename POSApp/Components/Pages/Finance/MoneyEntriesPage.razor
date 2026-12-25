@@ -80,7 +80,7 @@ else
         Error = null;
         try
         {
-            Data = await Entries.ReadAsync(HttpContext.User, Kind, Date, HttpContext.RequestAborted, Page, PageSize);
+            Data = await Entries.ReadAsync(HttpContext.User, Kind, Date, HttpContext.RequestAborted, Page, PageSize, PartyId);
         }
         catch (Exception exception)
         {

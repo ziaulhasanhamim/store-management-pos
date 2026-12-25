@@ -21,8 +21,45 @@ public sealed class PartyAccountService(IServiceScopeFactory scopes, IConfigurat
                 .Select(party => new PartyRow(party.Id, party.Name, party.Phone, party.Balance == null ? 0 : party.Balance.OpeningBalance,
                     party.Balance == null ? 0 : party.Balance.CurrentBalance));
         var result = page is not null ? await partiesQuery.ToPageAsync(page.Value, pageSize, ct) : null;
-        var allParties = await partiesQuery.ToArrayAsync(ct);
-        var parties = result?.Items ?? allParties;
+        PartyRow[] allParties;
+        IReadOnlyList<PartyRow> parties;
+        if (suppliers)
+        {
+            allParties = await partiesQuery.ToArrayAsync(ct);
+            parties = result?.Items ?? allParties;
+        }
+        else
+        {
+            if (result is not null)
+            {
+                parties = result.Items;
+                if (partyId is > 0)
+                {
+                    var selected = parties.FirstOrDefault(p => p.Id == partyId.Value)
+                        ?? await db.Customers.AsNoTracking()
+                            .Where(party => party.Id == partyId.Value && !party.IsDeleted)
+                            .Select(party => new PartyRow(party.Id, party.Name, party.Phone, party.Balance == null ? 0 : party.Balance.OpeningBalance,
+                                party.Balance == null ? 0 : party.Balance.CurrentBalance))
+                            .FirstOrDefaultAsync(ct);
+                    allParties = selected is null ? [] : [selected];
+                }
+                else
+                {
+                    allParties = [];
+                }
+            }
+            else
+            {
+                allParties = partyId is > 0
+                    ? await db.Customers.AsNoTracking()
+                        .Where(party => party.Id == partyId.Value && !party.IsDeleted)
+                        .Select(party => new PartyRow(party.Id, party.Name, party.Phone, party.Balance == null ? 0 : party.Balance.OpeningBalance,
+                            party.Balance == null ? 0 : party.Balance.CurrentBalance))
+                        .ToArrayAsync(ct)
+                    : [];
+                parties = allParties;
+            }
+        }
         IQueryable<PartyEntry> historyQuery = suppliers
             ? db.SupplierBalanceEntries.Where(entry => entry.SupplierBalance!.SupplierId == partyId).OrderByDescending(entry => entry.Id)
                 .Select(entry => new PartyEntry(entry.OccurredAt, entry.Type.ToString(), entry.Amount, entry.BalanceAfter, entry.Notes))

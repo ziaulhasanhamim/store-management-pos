@@ -38,6 +38,11 @@ public partial class SalesEditor
             LocationId = Options.DefaultLocationId.Value;
         }
         CustomerId = draft.CustomerId;
+        SelectedCustomerData = draft.CustomerId.HasValue ? CustomerCache.GetValueOrDefault(draft.CustomerId.Value) : null;
+        if (draft.CustomerId is int draftCustomerId)
+        {
+            _ = HydrateSelectedCustomerAsync(draftCustomerId);
+        }
         if (draft.WorkingDate != Options.WorkingDate)
         {
             Error = "Draft recovered from a different working day. Review the current day before submitting.";
@@ -123,7 +128,51 @@ public partial class SalesEditor
     private IJSObjectReference? Scanner;
     private DotNetObjectReference<SalesEditor>? Callback;
 
-    private CustomerOption? SelectedCustomer => CustomerId.HasValue ? Options.Customers.FirstOrDefault(c => c.Id == CustomerId.Value) : null;
+    private CustomerOption? SelectedCustomerData;
+    private readonly Dictionary<int, CustomerOption> CustomerCache = new();
+    private CustomerOption? SelectedCustomer => CustomerId.HasValue
+        ? (SelectedCustomerData?.Id == CustomerId.Value ? SelectedCustomerData : CustomerCache.GetValueOrDefault(CustomerId.Value))
+        : null;
+    private SearchableSelect.Option? SelectedCustomerOption => SelectedCustomer is { } c ? ToCustomerSelectOption(c) : null;
+
+    private SearchableSelect.Option ToCustomerSelectOption(CustomerOption customer) =>
+        new(customer.Id, customer.Name, $"Due {Money(customer.Balance)}", customer.Phone);
+
+    private async Task<IReadOnlyList<SearchableSelect.Option>> SearchCustomersAsync(string? term, CancellationToken ct)
+    {
+        var results = await Sales.SearchCustomersAsync(term, ct);
+        foreach (var customer in results)
+        {
+            CustomerCache[customer.Id] = customer;
+        }
+        return results.Select(ToCustomerSelectOption).ToArray();
+    }
+
+    private void OnCustomerChanged(int id)
+    {
+        CustomerId = id > 0 ? id : null;
+        SelectedCustomerData = id > 0 ? CustomerCache.GetValueOrDefault(id) : null;
+    }
+
+    private async Task HydrateSelectedCustomerAsync(int id)
+    {
+        try
+        {
+            var customer = await Sales.GetCustomerAsync(id);
+            if (customer is not null)
+            {
+                CustomerCache[customer.Id] = customer;
+                if (CustomerId == id)
+                {
+                    SelectedCustomerData = customer;
+                    await InvokeAsync(StateHasChanged);
+                }
+            }
+        }
+        catch
+        {
+        }
+    }
     private decimal CustomerPreviousDue => SelectedCustomer?.Balance ?? 0m;
     private decimal GrandTotal => Total + CustomerPreviousDue;
     private decimal PayableTotal => Total < 0 ? Math.Abs(Total) : Math.Max(0m, Total + Math.Max(0m, CustomerPreviousDue));
@@ -548,6 +597,19 @@ public partial class SalesEditor
             DiscountRevision++;
             LocationId = draft.LocationId;
             CustomerId = draft.CustomerId;
+            if (draft.Customer is not null)
+            {
+                CustomerCache[draft.Customer.Id] = draft.Customer;
+                SelectedCustomerData = draft.Customer;
+            }
+            else if (draft.CustomerId is int resumedCustomerId)
+            {
+                await HydrateSelectedCustomerAsync(resumedCustomerId);
+            }
+            else
+            {
+                SelectedCustomerData = null;
+            }
             Lines.Clear();
             Lines.AddRange(draft.Lines.Select(line => new CartLine
             {
@@ -612,6 +674,7 @@ public partial class SalesEditor
         ReturnReceiptSearch = "";
         ReturnReceiptError = null;
         CustomerId = null;
+        SelectedCustomerData = null;
         Discount = 0;
         RequiresDelivery = false;
         DeliveryCharge = 0;
@@ -701,12 +764,20 @@ public partial class SalesEditor
         try
         {
             OriginalSaleId = LoadedReturnBill.Id;
-            if (!string.IsNullOrWhiteSpace(LoadedReturnBill.Customer))
+            if (LoadedReturnBill.CustomerId is int returnCustomerId)
             {
-                var matched = Options.Customers.FirstOrDefault(c => string.Equals(c.Name, LoadedReturnBill.Customer, StringComparison.OrdinalIgnoreCase));
+                CustomerId = returnCustomerId;
+                await HydrateSelectedCustomerAsync(returnCustomerId);
+            }
+            else if (!string.IsNullOrWhiteSpace(LoadedReturnBill.Customer))
+            {
+                var matches = await Sales.SearchCustomersAsync(LoadedReturnBill.Customer);
+                var matched = matches.FirstOrDefault(c => string.Equals(c.Name, LoadedReturnBill.Customer, StringComparison.OrdinalIgnoreCase));
                 if (matched is not null)
                 {
+                    CustomerCache[matched.Id] = matched;
                     CustomerId = matched.Id;
+                    SelectedCustomerData = matched;
                 }
             }
 
@@ -776,11 +847,12 @@ public partial class SalesEditor
         Busy = true;
         try
         {
-            CustomerId = await Sales.AddCustomerAsync(new CustomerInput(CustomerName, CustomerPhone, CustomerOpening)
+            var newCustomerId = await Sales.AddCustomerAsync(new CustomerInput(CustomerName, CustomerPhone, CustomerOpening)
             {
                 Address = CustomerAddress
             });
-            Options = await Sales.OptionsAsync();
+            CustomerId = newCustomerId;
+            await HydrateSelectedCustomerAsync(newCustomerId);
             CustomerDialog = false;
             CustomerName = "";
             CustomerPhone = null;

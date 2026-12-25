@@ -6,12 +6,14 @@ namespace POSApp.Services;
 public sealed class ServerSalesClient : ISalesClient, IDisposable
 {
     private readonly SalesService sales;
+    private readonly CustomerService customers;
     private readonly AuthenticationStateProvider authentication;
     private Task<AuthenticationState>? currentState;
 
-    public ServerSalesClient(SalesService sales, AuthenticationStateProvider authentication)
+    public ServerSalesClient(SalesService sales, CustomerService customers, AuthenticationStateProvider authentication)
     {
         this.sales = sales;
+        this.customers = customers;
         this.authentication = authentication;
         authentication.AuthenticationStateChanged += StateChanged;
     }
@@ -59,6 +61,16 @@ public sealed class ServerSalesClient : ISalesClient, IDisposable
     public async Task<SaleBill?> FindReceiptAsync(string receiptNumber)
     {
         return await sales.FindReceiptAsync(await ActorAsync(), receiptNumber);
+    }
+
+    public async Task<IReadOnlyList<CustomerOption>> SearchCustomersAsync(string? search, CancellationToken ct = default)
+    {
+        return await customers.SearchOptionsAsync(await ActorAsync(), search, 25, ct);
+    }
+
+    public async Task<CustomerOption?> GetCustomerAsync(int id, CancellationToken ct = default)
+    {
+        return await customers.GetOptionAsync(await ActorAsync(), id, false, ct);
     }
 
     public async Task<int> AddCustomerAsync(CustomerInput input)

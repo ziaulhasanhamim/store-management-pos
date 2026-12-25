@@ -18,6 +18,56 @@ public sealed class CustomerService(IServiceScopeFactory scopes, IConfiguration?
         return await DirectoryQuery(db, search).ToArrayAsync(ct);
     }
 
+    public async Task<IReadOnlyList<CustomerOption>> SearchOptionsAsync(ClaimsPrincipal actor, string? search, int limit = 25, CancellationToken ct = default)
+    {
+        await using var scope = scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        await StoreAccess.RequireAsync(db, actor, AppRoles.SalesAssociate, ct);
+        var cap = Math.Clamp(limit, 1, 50);
+        var query = db.Customers.AsNoTracking().Where(c => !c.IsDeleted);
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var term = search.Trim();
+            var normalizedTerm = NameNormalization.Normalize(term);
+            var hasId = int.TryParse(term.TrimStart('#'), out var idMatch) && idMatch > 0;
+            var digits = new string(term.Where(char.IsDigit).ToArray());
+            query = query.Where(c =>
+                c.NormalizedName.Contains(normalizedTerm)
+                || (c.Phone != null && (c.Phone.Contains(term)
+                    || (digits.Length >= 3 && c.Phone.Replace("-", "").Replace(" ", "").Replace("+", "").Contains(digits))))
+                || (hasId && c.Id == idMatch));
+        }
+        return await query
+            .OrderBy(c => c.Name)
+            .ThenBy(c => c.Id)
+            .Take(cap)
+            .Select(c => new CustomerOption(c.Id, c.Name, c.Balance == null ? 0m : c.Balance.CurrentBalance)
+            {
+                Phone = c.Phone,
+                Address = c.Address
+            })
+            .ToArrayAsync(ct);
+    }
+
+    public async Task<CustomerOption?> GetOptionAsync(ClaimsPrincipal actor, int id, bool includeDeleted = false, CancellationToken ct = default)
+    {
+        if (id <= 0)
+        {
+            return null;
+        }
+        await using var scope = scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        await StoreAccess.RequireAsync(db, actor, AppRoles.SalesAssociate, ct);
+        return await db.Customers.AsNoTracking()
+            .Where(c => c.Id == id && (includeDeleted || !c.IsDeleted))
+            .Select(c => new CustomerOption(c.Id, c.Name, c.Balance == null ? 0m : c.Balance.CurrentBalance)
+            {
+                Phone = c.Phone,
+                Address = c.Address
+            })
+            .SingleOrDefaultAsync(ct);
+    }
+
     public async Task<CustomerDirectory> PageAsync(ClaimsPrincipal actor, string? search = null,
         int page = 1, int pageSize = 30, CancellationToken ct = default)
     {

@@ -44,9 +44,11 @@ else
                         <div>
                             <label class="field-label" for="record-party">@(Kind == "sale" ? "Customer" : "Supplier")</label>
                             <select id="record-party" class="field" name="Input.PartyId"
-                                    data-searchable-select="@(Kind == "purchase" ? "true" : null)"
-                                    data-search-placeholder="Search supplier…"
-                                    data-clear-label="Clear selected supplier">
+                                    data-searchable-select="true"
+                                    data-search-url="@(Kind == "sale" ? "/api/sales/customers" : null)"
+                                    data-search-placeholder="@(Kind == "sale" ? "Walk-in customer · search name or phone…" : "Search supplier…")"
+                                    data-search-empty="@(Kind == "sale" ? "No matching customers." : "No matching suppliers.")"
+                                    data-clear-label="@(Kind == "sale" ? "Switch to walk-in customer" : "Clear selected supplier")">
                                 @if (Kind == "sale")
                                 {
                                     <option value="" selected="@(Input!.PartyId is null)">Walk-in customer</option>

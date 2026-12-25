@@ -202,17 +202,20 @@
             </div>
             <div class="space-y-5 p-5">
                 <div class="flex items-end gap-2">
-                    <label class="min-w-0 flex-1">
-                        <span class="field-label">Customer</span>
-                        <select class="field" aria-label="Customer" @bind="CustomerId">
-                            <option value="">Walk-in customer</option>
-                            @foreach (var customer in Options.Customers)
-                            {
-                                <option value="@customer.Id">@customer.Name · Due @Money(customer.Balance)</option>
-                            }
-                        </select>
-                    </label>
-                    <button type="button" class="btn-secondary px-3!" aria-label="Add customer" @onclick="OpenCustomer">
+                    <div class="min-w-0 flex-1">
+                        <label class="field-label" for="pos-customer-search">Customer</label>
+                        <SearchableSelect Id="pos-customer-search"
+                                          Value="@(CustomerId ?? 0)"
+                                          ValueChanged="OnCustomerChanged"
+                                          SelectedItem="SelectedCustomerOption"
+                                          SearchAsync="SearchCustomersAsync"
+                                          EmptyOptionLabel="Walk-in customer"
+                                          Placeholder="Walk-in customer · search name or phone…"
+                                          EmptyMessage="No matching customers."
+                                          ClearLabel="Switch to walk-in customer"
+                                          AriaLabel="Customer" />
+                    </div>
+                    <button type="button" class="btn-secondary px-3! shrink-0" aria-label="Add customer" @onclick="OpenCustomer">
                         <Icon Name="plus" />
                     </button>
                 </div>

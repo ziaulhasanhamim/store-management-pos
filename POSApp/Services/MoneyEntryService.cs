@@ -17,7 +17,7 @@ public sealed partial class MoneyEntryService(IServiceScopeFactory scopes, IConf
         _ => throw new ValidationException("Choose expenses, supplier payments or customer payments.")
     };
 
-    public async Task<MoneyEntryPage> ReadAsync(ClaimsPrincipal actor, string kind, DateOnly? date = null, CancellationToken ct = default, int page = 1, int pageSize = 30)
+    public async Task<MoneyEntryPage> ReadAsync(ClaimsPrincipal actor, string kind, DateOnly? date = null, CancellationToken ct = default, int page = 1, int pageSize = 30, int? partyId = null)
     {
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
@@ -43,8 +43,10 @@ public sealed partial class MoneyEntryService(IServiceScopeFactory scopes, IConf
         {
             "supplier-payments" => await db.Suppliers.Where(party => !party.IsDeleted).OrderBy(party => party.Name)
                 .Select(party => new EntryParty(party.Id, party.Name, party.Balance == null ? 0 : party.Balance.CurrentBalance)).ToArrayAsync(ct),
-            "customer-payments" => await db.Customers.Where(party => !party.IsDeleted).OrderBy(party => party.Name)
-                .Select(party => new EntryParty(party.Id, party.Name, party.Balance == null ? 0 : party.Balance.CurrentBalance)).ToArrayAsync(ct),
+            "customer-payments" => partyId is > 0
+                ? await db.Customers.AsNoTracking().Where(party => party.Id == partyId.Value && !party.IsDeleted)
+                    .Select(party => new EntryParty(party.Id, party.Name, party.Balance == null ? 0 : party.Balance.CurrentBalance) { Phone = party.Phone }).ToArrayAsync(ct)
+                : [],
             _ => []
         };
         var rows = new List<MoneyEntryRow>();

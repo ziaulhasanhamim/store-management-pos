@@ -50,8 +50,11 @@ public sealed class RecordAdministration(IServiceScopeFactory scopes, IConfigura
                 name = $"Sale #{id}";
                 at = sale?.SoldAt ?? default;
                 party = sale?.CustomerId;
-                parties = await db.Customers.Where(item => !item.IsDeleted || item.Id == party)
-                    .OrderBy(item => item.Name).Select(item => new Lookup(item.Id, item.Name)).ToArrayAsync(ct);
+                parties = party is int customerId
+                    ? await db.Customers.AsNoTracking().Where(item => item.Id == customerId)
+                        .Select(item => new Lookup(item.Id, string.IsNullOrWhiteSpace(item.Phone) ? item.Name : $"{item.Name} ({item.Phone})"))
+                        .ToArrayAsync(ct)
+                    : [];
                 break;
 
             case "purchase":

@@ -17,13 +17,6 @@ public sealed class SalesService(IServiceScopeFactory scopes, IConfiguration? co
         var actorId = await StoreAccess.RequireAsync(db, actor, AppRoles.SalesAssociate, ct);
         var locations = await db.StockLocations.AsNoTracking().Where(location => !location.IsDeleted && location.CanSell)
             .OrderBy(location => location.Name).Select(location => new Lookup(location.Id, location.Name)).ToArrayAsync(ct);
-        var customers = await db.Customers.AsNoTracking().Where(customer => !customer.IsDeleted)
-            .OrderBy(customer => customer.Name).Select(customer => new CustomerOption(customer.Id, customer.Name,
-                customer.Balance == null ? 0 : customer.Balance.CurrentBalance)
-            {
-                Phone = customer.Phone,
-                Address = customer.Address
-            }).ToArrayAsync(ct);
         var drafts = await db.Sales.AsNoTracking().Where(sale => !sale.IsDeleted && sale.CashierId == actorId && sale.Status == SaleStatus.Draft)
             .OrderByDescending(sale => sale.Id).Take(30)
             .Select(sale => new { sale.ReceiptNumber, Customer = sale.Customer == null ? null : sale.Customer.Name, sale.TotalAmount })
@@ -37,7 +30,7 @@ public sealed class SalesService(IServiceScopeFactory scopes, IConfiguration? co
 
         var isAdmin = await CashDrawerService.IsAdminAsync(db, actorId, ct);
         var appSettings = await AppSettingsService.ReadAsync(db, configuration, ct);
-        return new(locations, customers, drafts.Select(draft => new SalesDraftRow(
+        return new(locations, [], drafts.Select(draft => new SalesDraftRow(
             Guid.ParseExact(draft.ReceiptNumber[4..], "N"), draft.ReceiptNumber, draft.Customer, draft.TotalAmount)).ToArray())
         {
             WorkingDate = workingDate,
@@ -586,6 +579,18 @@ public sealed class SalesService(IServiceScopeFactory scopes, IConfiguration? co
         var ids = sale.Items.Select(item => item.ProductId).ToArray();
         var stock = await db.InventoryBalances.Where(balance => balance.StockLocationId == sale.StockLocationId && ids.Contains(balance.ProductId))
             .ToDictionaryAsync(balance => balance.ProductId, balance => balance.QuantityOnHand, ct);
+        CustomerOption? draftCustomer = null;
+        if (sale.CustomerId is int draftCustomerId)
+        {
+            draftCustomer = await db.Customers.AsNoTracking()
+                .Where(c => c.Id == draftCustomerId)
+                .Select(c => new CustomerOption(c.Id, c.Name, c.Balance == null ? 0m : c.Balance.CurrentBalance)
+                {
+                    Phone = c.Phone,
+                    Address = c.Address
+                })
+                .SingleOrDefaultAsync(ct);
+        }
         return new(requestId, sale.StockLocationId, sale.CustomerId,
             sale.Items.Select(item => new DraftLine(new SalesProduct(item.ProductId, item.ProductName, item.ProductSku, item.Unit,
                 item.UnitPrice, stock.GetValueOrDefault(item.ProductId), item.Product!.AllowFractionUnit, item.Product.IsNonStocked), item.Quantity, item.UnitPrice)).ToArray(),
@@ -597,6 +602,7 @@ public sealed class SalesService(IServiceScopeFactory scopes, IConfiguration? co
             DeliveryCharge = sale.DeliveryCharge,
             DeliveryCourier = sale.DeliveryCourier,
             TrackingNumber = sale.TrackingNumber,
+            Customer = draftCustomer,
             Payments = sale.DraftPayments.Count > 0
                 ? sale.DraftPayments.OrderBy(payment => payment.Id).Select(payment => new PaymentInput(payment.Method, payment.Amount)).ToArray()
                 : sale.DraftPaymentAmount > 0 ? [new(sale.DraftPaymentMethod, sale.DraftPaymentAmount)] : []
@@ -731,6 +737,7 @@ public sealed class SalesService(IServiceScopeFactory scopes, IConfiguration? co
             VoidedAt = sale.DeletedAt,
             CustomerPhone = sale.Customer?.Phone,
             CustomerAddress = sale.Customer?.Address,
+            CustomerId = sale.CustomerId,
             PreviousDue = previousDue,
             CanVoid = canVoid,
             CashierId = sale.CashierId,

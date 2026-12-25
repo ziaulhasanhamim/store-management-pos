@@ -5,12 +5,14 @@ namespace POSApp.Services;
 public sealed class ServerMoneyEntryClient : IMoneyEntryClient, IDisposable
 {
     private readonly MoneyEntryService entries;
+    private readonly CustomerService customers;
     private readonly AuthenticationStateProvider authentication;
     private Task<AuthenticationState>? state;
 
-    public ServerMoneyEntryClient(MoneyEntryService entries, AuthenticationStateProvider authentication)
+    public ServerMoneyEntryClient(MoneyEntryService entries, CustomerService customers, AuthenticationStateProvider authentication)
     {
         this.entries = entries;
+        this.customers = customers;
         this.authentication = authentication;
         authentication.AuthenticationStateChanged += StateChanged;
     }
@@ -35,6 +37,16 @@ public sealed class ServerMoneyEntryClient : IMoneyEntryClient, IDisposable
     public async Task<int> SaveCategoryAsync(ExpenseCategoryInput input)
     {
         return await entries.SaveCategoryAsync((await StateAsync()).User, input);
+    }
+
+    public async Task<IReadOnlyList<CustomerOption>> SearchCustomersAsync(string? search, CancellationToken ct = default)
+    {
+        return await customers.SearchOptionsAsync((await StateAsync()).User, search, 25, ct);
+    }
+
+    public async Task<CustomerOption?> GetCustomerAsync(int id, CancellationToken ct = default)
+    {
+        return await customers.GetOptionAsync((await StateAsync()).User, id, false, ct);
     }
 
     public async Task DeleteAsync(string kind, int id)
