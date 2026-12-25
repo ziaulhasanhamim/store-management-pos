@@ -115,6 +115,43 @@ public static class ReportEndpoints
             }
             rows.Add(["TOTAL", "", "", "", "", "", "", "", "", Number(data.NetValue)]);
         }
+        else if (kind == "purchase-items")
+        {
+            var data = await receiving.ItemsAsync(context.User, period, start, end,
+                locationId, page: 1, ct: context.RequestAborted, search: search, sort: sort, pageSize: limit,
+                supplierId: supplierId, categoryId: categoryId);
+            range = data.Range;
+            count = data.Count;
+            rows.Add(["Item ID", "Item", "Category", "Suppliers", "Barcode", "Unit", "Receipts", "Purchased Qty", "Returned Qty", "Net Qty", "Avg Unit Cost", "Purchased Value", "Returned Value", "Net Purchase Value", "Last Purchased"]);
+            rows.AddRange(data.Rows.Select(row => new[]
+            {
+                Number(row.ProductId),
+                row.Name,
+                row.Category ?? "",
+                string.Join("; ", row.Suppliers),
+                row.Barcode,
+                row.Unit,
+                Number(row.ReceiptCount),
+                Number(row.PurchasedQuantity),
+                Number(row.ReturnedQuantity),
+                Number(row.NetQuantity),
+                row.AverageUnitCost is not null ? Number(row.AverageUnitCost.Value) : "",
+                Number(row.PurchasedValue),
+                Number(row.ReturnedValue),
+                Number(row.NetValue),
+                userTime.Format(row.LastPurchasedAt, "yyyy-MM-dd HH:mm:ss zzz")
+            }));
+            rows.Add(["TOTAL", $"{data.Count} items", "", $"{data.DistinctSuppliers} suppliers", "", "",
+                Number(data.TotalReceipts),
+                Number(data.TotalPurchasedQuantity),
+                Number(data.TotalReturnedQuantity),
+                Number(data.TotalNetQuantity),
+                "",
+                Number(data.TotalPurchasedValue),
+                Number(data.TotalReturnedValue),
+                Number(data.TotalNetValue),
+                ""]);
+        }
         else if (kind == "stock-loss")
         {
             var data = await reports.StockLossReportAsync(context.User, period, start, end,
@@ -136,30 +173,84 @@ public static class ReportEndpoints
             var config = context.RequestServices.GetRequiredService<IConfiguration>();
             var zone = AccountingCalendar.Zone(config);
             range = ReportService.ResolveRange(period, start, end, zone, DateTimeOffset.UtcNow);
-            var data = await analytics.GetCategoryPerformanceAsync(context.User, range.Start, range.End, locationId, context.RequestAborted, supplierId, search);
+            var data = await analytics.GetCategoryPerformanceAsync(context.User, range.Start, range.End, locationId, context.RequestAborted, supplierId, search, sort);
             count = data.Categories.Count;
-            rows.Add(["Category ID", "Category Name", "Products Sold", "Units Sold", "Total Revenue", "Total Cost", "Gross Profit", "Margin %", "Revenue Share %", "Top Product"]);
-            rows.AddRange(data.Categories.Select(c => new[] {
-                Number(c.CategoryId),
-                c.CategoryName,
-                Number(c.ProductCount),
-                Number(c.UnitsSold),
-                Number(c.TotalRevenue),
-                Number(c.TotalCost),
-                Number(c.GrossProfit),
-                Number(c.MarginPercent),
-                Number(c.RevenueSharePercent),
-                c.TopProductName
-            }));
-            rows.Add(["TOTAL", $"{data.Categories.Count} categories",
-                Number(data.Categories.Sum(c => c.ProductCount)),
-                Number(data.Categories.Sum(c => c.UnitsSold)),
-                Number(data.TotalRevenue),
-                Number(data.TotalCost),
-                Number(data.TotalProfit),
-                Number(data.OverallMarginPercent),
-                "100.0",
-                ""]);
+            if (data.CanViewCosts)
+            {
+                rows.Add(["Category ID", "Category Name", "Purchased Products", "Purchased Units", "Returned Units", "Net Purchased Units", "Purchased Value", "Sold Products", "Units Sold", "Net Qty Flow", "Sell-Through %", "Total Revenue", "Total Cost", "Gross Profit", "Margin %", "Revenue Share %", "Top Product"]);
+                rows.AddRange(data.Categories.Select(c => new[] {
+                    Number(c.CategoryId),
+                    c.CategoryName,
+                    Number(c.PurchasedProductCount),
+                    Number(c.PurchasedUnits),
+                    Number(c.ReturnedToSupplierUnits),
+                    Number(c.NetPurchasedUnits),
+                    Number(c.PurchasedValue),
+                    Number(c.ProductCount),
+                    Number(c.UnitsSold),
+                    Number(c.NetUnitsFlow),
+                    c.SellThroughPercent is not null ? Number(c.SellThroughPercent.Value) : "",
+                    Number(c.TotalRevenue),
+                    Number(c.TotalCost),
+                    Number(c.GrossProfit),
+                    Number(c.MarginPercent),
+                    Number(c.RevenueSharePercent),
+                    c.TopProductName
+                }));
+                var totalSellThrough = data.TotalNetPurchasedUnits > 0
+                    ? Number(decimal.Round(data.TotalUnitsSold / data.TotalNetPurchasedUnits * 100m, 1, MidpointRounding.AwayFromZero))
+                    : "";
+                rows.Add(["TOTAL", $"{data.Categories.Count} categories",
+                    Number(data.Categories.Sum(c => c.PurchasedProductCount)),
+                    Number(data.TotalPurchasedUnits),
+                    Number(data.TotalReturnedToSupplierUnits),
+                    Number(data.TotalNetPurchasedUnits),
+                    Number(data.TotalPurchasedValue),
+                    Number(data.Categories.Sum(c => c.ProductCount)),
+                    Number(data.TotalUnitsSold),
+                    Number(data.NetUnitsFlow),
+                    totalSellThrough,
+                    Number(data.TotalRevenue),
+                    Number(data.TotalCost),
+                    Number(data.TotalProfit),
+                    Number(data.OverallMarginPercent),
+                    data.TotalRevenue > 0 ? "100.0" : "0.0",
+                    ""]);
+            }
+            else
+            {
+                rows.Add(["Category ID", "Category Name", "Purchased Products", "Purchased Units", "Returned Units", "Net Purchased Units", "Sold Products", "Units Sold", "Net Qty Flow", "Sell-Through %", "Total Revenue", "Revenue Share %", "Top Product"]);
+                rows.AddRange(data.Categories.Select(c => new[] {
+                    Number(c.CategoryId),
+                    c.CategoryName,
+                    Number(c.PurchasedProductCount),
+                    Number(c.PurchasedUnits),
+                    Number(c.ReturnedToSupplierUnits),
+                    Number(c.NetPurchasedUnits),
+                    Number(c.ProductCount),
+                    Number(c.UnitsSold),
+                    Number(c.NetUnitsFlow),
+                    c.SellThroughPercent is not null ? Number(c.SellThroughPercent.Value) : "",
+                    Number(c.TotalRevenue),
+                    Number(c.RevenueSharePercent),
+                    c.TopProductName
+                }));
+                var totalSellThrough = data.TotalNetPurchasedUnits > 0
+                    ? Number(decimal.Round(data.TotalUnitsSold / data.TotalNetPurchasedUnits * 100m, 1, MidpointRounding.AwayFromZero))
+                    : "";
+                rows.Add(["TOTAL", $"{data.Categories.Count} categories",
+                    Number(data.Categories.Sum(c => c.PurchasedProductCount)),
+                    Number(data.TotalPurchasedUnits),
+                    Number(data.TotalReturnedToSupplierUnits),
+                    Number(data.TotalNetPurchasedUnits),
+                    Number(data.Categories.Sum(c => c.ProductCount)),
+                    Number(data.TotalUnitsSold),
+                    Number(data.NetUnitsFlow),
+                    totalSellThrough,
+                    Number(data.TotalRevenue),
+                    data.TotalRevenue > 0 ? "100.0" : "0.0",
+                    ""]);
+            }
         }
         else if (kind == "suppliers-sales")
         {

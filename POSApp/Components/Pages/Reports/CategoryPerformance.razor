@@ -11,7 +11,7 @@
 @inject NavigationManager Navigation
 @inject IJSRuntime JS
 
-<PageTitle>Category Sales Performance · @(Configuration["StoreName"] ?? "RetailPOS")</PageTitle>
+<PageTitle>Category Performance &amp; Purchase vs. Sales · @(Configuration["StoreName"] ?? "RetailPOS")</PageTitle>
 
 <div class="page-heading">
     <div>
@@ -20,19 +20,23 @@
             <span>/</span>
             <a href="/reports">Reports</a>
             <span>/</span>
-            <span>Category sales performance</span>
+            <span>Category performance &amp; comparison</span>
         </nav>
-        <h1 class="mt-1">Category Sales Performance</h1>
-        <p class="text-sm text-slate-500">Revenue breakdown, profit margins, sales velocity, and category market share</p>
+        <h1 class="mt-1">Category Performance &amp; Purchase vs. Sales</h1>
+        <p class="text-sm text-slate-500">Compare purchased vs. sold quantities and values, revenue share, and profit margins by category</p>
     </div>
     <div class="flex flex-wrap gap-2 no-print">
         <a href="@ExportCsvUrl" class="btn-secondary" download>
             <Icon Name="history" Class="size-4 mr-1.5" />
             Export CSV
         </a>
-        <a href="/reports/sales" class="btn-secondary">
+        <a href="/reports/purchase-items" class="btn-secondary">
+            <Icon Name="receive" Class="size-4 mr-1.5" />
+            Purchase items
+        </a>
+        <a href="/reports/items" class="btn-secondary">
             <Icon Name="wallet" Class="size-4 mr-1.5" />
-            Sales report
+            Sales items
         </a>
     </div>
 </div>
@@ -44,7 +48,7 @@
 
 @if (Data is null)
 {
-    <LoadingPanel Message="Crunching category sales statistics…" />
+    <LoadingPanel Message="Comparing category purchases and sales…" />
 }
 else
 {
@@ -59,6 +63,7 @@ else
 
         <form method="get" action="/reports/categories" class="grid items-end gap-3 sm:grid-cols-2 xl:grid-cols-6" data-enhance data-auto-search="false">
             <input type="hidden" name="period" value="custom" />
+            <input type="hidden" name="sort" value="@Sort" />
             <div class="sm:col-span-2">
                 <label class="field-label">Date range</label>
                 <DateRangePicker Id="category-date-range" Start="@EffectiveStart" End="@EffectiveEnd" AutoSubmit="false" />
@@ -67,7 +72,7 @@ else
             <div>
                 <label class="field-label" for="filter-location">Store Location</label>
                 <select id="filter-location" name="locationId" class="field">
-                    <option value="">All store locations</option>
+                    <option value="">All locations</option>
                     @foreach (var loc in Data.Locations)
                     {
                         <option value="@loc.Id" selected="@(LocationId == loc.Id)">@loc.Name</option>
@@ -108,22 +113,38 @@ else
     <!-- Summary KPI Strip -->
     <div class="panel mb-6 overflow-hidden bg-white p-3.5 sm:p-5 shadow-xs">
         <div class="grid grid-cols-2 gap-3 sm:gap-4 md:grid-cols-3 lg:grid-cols-5">
-            <div class="flex flex-col justify-between rounded-xl bg-slate-50/80 p-3.5 border border-slate-100 sm:border-0 sm:bg-slate-50/50 sm:p-4">
+            <div class="flex flex-col justify-between rounded-xl bg-amber-50/50 p-3.5 border border-amber-100 sm:border-0 sm:p-4">
                 <div class="flex items-center justify-between">
-                    <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Categories Sold</span>
-                    <span class="inline-flex size-6 items-center justify-center rounded-lg bg-indigo-50 text-indigo-600">
-                        <Icon Name="box" Class="size-3.5" />
+                    <span class="text-[11px] font-semibold uppercase tracking-wider text-amber-800">Total Purchased</span>
+                    <span class="inline-flex size-6 items-center justify-center rounded-lg bg-amber-100/70 text-amber-700">
+                        <Icon Name="receive" Class="size-3.5" />
                     </span>
                 </div>
                 <div class="mt-2">
-                    <span class="text-xl sm:text-2xl font-bold font-mono text-slate-900 tabular-nums">@Data.Categories.Count</span>
+                    @if (Data.CanViewCosts)
+                    {
+                        <span class="text-xl sm:text-2xl font-bold font-mono text-slate-900 tabular-nums">@Money(Data.TotalPurchasedValue)</span>
+                    }
+                    else
+                    {
+                        <span class="text-xl sm:text-2xl font-bold font-mono text-slate-900 tabular-nums">@Data.TotalNetPurchasedUnits.ToString("0.###")</span>
+                    }
                 </div>
-                <span class="mt-1 text-[11px] text-slate-400">Contributing departments</span>
+                <span class="mt-1 text-[11px] text-amber-700/90">
+                    @if (Data.CanViewCosts)
+                    {
+                        @($"{Data.TotalNetPurchasedUnits:0.###} net units{(Data.TotalReturnedToSupplierUnits > 0 ? $" (-{Data.TotalReturnedToSupplierUnits:0.###} ret)" : "")}")
+                    }
+                    else
+                    {
+                        <text>Net units purchased</text>
+                    }
+                </span>
             </div>
 
             <div class="flex flex-col justify-between rounded-xl bg-slate-50/80 p-3.5 border border-slate-100 sm:border-0 sm:bg-slate-50/50 sm:p-4">
                 <div class="flex items-center justify-between">
-                    <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Total Revenue</span>
+                    <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Total Sold</span>
                     <span class="inline-flex size-6 items-center justify-center rounded-lg bg-blue-50 text-blue-600">
                         <Icon Name="wallet" Class="size-3.5" />
                     </span>
@@ -131,151 +152,352 @@ else
                 <div class="mt-2">
                     <span class="text-xl sm:text-2xl font-bold font-mono text-blue-600 tabular-nums">@Money(Data.TotalRevenue)</span>
                 </div>
-                <span class="mt-1 text-[11px] text-slate-400">@EffectiveStart.ToString("dd MMM") – @EffectiveEnd.ToString("dd MMM yyyy")</span>
+                <span class="mt-1 text-[11px] text-slate-400">@Data.TotalUnitsSold.ToString("0.###") units sold</span>
             </div>
 
             <div class="flex flex-col justify-between rounded-xl bg-slate-50/80 p-3.5 border border-slate-100 sm:border-0 sm:bg-slate-50/50 sm:p-4">
                 <div class="flex items-center justify-between">
-                    <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Cost of Goods</span>
-                    <span class="inline-flex size-6 items-center justify-center rounded-lg bg-slate-100 text-slate-600">
-                        <Icon Name="receive" Class="size-3.5" />
+                    <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Net Qty Flow</span>
+                    <span class="inline-flex size-6 items-center justify-center rounded-lg bg-indigo-50 text-indigo-600">
+                        <Icon Name="box" Class="size-3.5" />
                     </span>
                 </div>
                 <div class="mt-2">
-                    <span class="text-xl sm:text-2xl font-bold font-mono text-slate-700 tabular-nums">@Money(Data.TotalCost)</span>
+                    <span class="text-xl sm:text-2xl font-bold font-mono tabular-nums @(Data.NetUnitsFlow > 0 ? "text-emerald-700" : Data.NetUnitsFlow < 0 ? "text-amber-700" : "text-slate-800")">
+                        @(Data.NetUnitsFlow > 0 ? "+" : "")@Data.NetUnitsFlow.ToString("0.###")
+                    </span>
                 </div>
-                <span class="mt-1 text-[11px] text-slate-400">Wholesale product cost</span>
+                <span class="mt-1 text-[11px] text-slate-400">Bought − sold · @Data.Categories.Count categories</span>
             </div>
 
-            <div class="flex flex-col justify-between rounded-xl bg-slate-50/80 p-3.5 border border-slate-100 sm:border-0 sm:bg-slate-50/50 sm:p-4">
-                <div class="flex items-center justify-between">
-                    <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Gross Profit</span>
-                    <span class="inline-flex size-6 items-center justify-center rounded-lg bg-emerald-50 text-emerald-600">
-                        <Icon Name="history" Class="size-3.5" />
-                    </span>
+            @if (Data.CanViewCosts)
+            {
+                <div class="flex flex-col justify-between rounded-xl bg-slate-50/80 p-3.5 border border-slate-100 sm:border-0 sm:bg-slate-50/50 sm:p-4">
+                    <div class="flex items-center justify-between">
+                        <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Gross Profit</span>
+                        <span class="inline-flex size-6 items-center justify-center rounded-lg bg-emerald-50 text-emerald-600">
+                            <Icon Name="dashboard" Class="size-3.5" />
+                        </span>
+                    </div>
+                    <div class="mt-2">
+                        <span class="text-xl sm:text-2xl font-bold font-mono text-emerald-600 tabular-nums">@Money(Data.TotalProfit)</span>
+                    </div>
+                    <span class="mt-1 text-[11px] text-slate-400">COGS: @Money(Data.TotalCost)</span>
                 </div>
-                <div class="mt-2">
-                    <span class="text-xl sm:text-2xl font-bold font-mono text-emerald-600 tabular-nums">@Money(Data.TotalProfit)</span>
-                </div>
-                <span class="mt-1 text-[11px] text-slate-400">Retained margin</span>
-            </div>
 
-            <div class="flex flex-col justify-between rounded-xl bg-slate-50/80 p-3.5 border border-slate-100 sm:border-0 sm:bg-slate-50/50 sm:p-4 col-span-2 sm:col-span-1">
-                <div class="flex items-center justify-between">
-                    <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Overall Margin</span>
-                    <span class="inline-flex size-6 items-center justify-center rounded-lg bg-violet-50 text-violet-600">
-                        <Icon Name="dashboard" Class="size-3.5" />
+                <div class="flex flex-col justify-between rounded-xl bg-slate-50/80 p-3.5 border border-slate-100 sm:border-0 sm:bg-slate-50/50 sm:p-4 col-span-2 sm:col-span-1">
+                    <div class="flex items-center justify-between">
+                        <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Overall Margin</span>
+                        <span class="inline-flex size-6 items-center justify-center rounded-lg bg-violet-50 text-violet-600">
+                            <Icon Name="settings" Class="size-3.5" />
+                        </span>
+                    </div>
+                    <div class="mt-2">
+                        <span class="text-xl sm:text-2xl font-bold font-mono text-violet-600 tabular-nums">@Data.OverallMarginPercent.ToString("0.0")%</span>
+                    </div>
+                    <span class="mt-1 text-[11px] text-slate-400">
+                        @(Data.TotalNetPurchasedUnits > 0
+                            ? $"Sell-through: {decimal.Round(Data.TotalUnitsSold / Data.TotalNetPurchasedUnits * 100m, 1, MidpointRounding.AwayFromZero):0.0}%"
+                            : "Average profit margin")
                     </span>
                 </div>
-                <div class="mt-2">
-                    <span class="text-xl sm:text-2xl font-bold font-mono text-violet-600 tabular-nums">@Data.OverallMarginPercent.ToString("0.0")%</span>
+            }
+            else
+            {
+                <div class="flex flex-col justify-between rounded-xl bg-slate-50/80 p-3.5 border border-slate-100 sm:border-0 sm:bg-slate-50/50 sm:p-4">
+                    <div class="flex items-center justify-between">
+                        <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Active Categories</span>
+                        <span class="inline-flex size-6 items-center justify-center rounded-lg bg-slate-100 text-slate-600">
+                            <Icon Name="box" Class="size-3.5" />
+                        </span>
+                    </div>
+                    <div class="mt-2">
+                        <span class="text-xl sm:text-2xl font-bold font-mono text-slate-900 tabular-nums">@Data.Categories.Count</span>
+                    </div>
+                    <span class="mt-1 text-[11px] text-slate-400">With purchases or sales</span>
                 </div>
-                <span class="mt-1 text-[11px] text-slate-400">Weighted avg profit margin</span>
+
+                <div class="flex flex-col justify-between rounded-xl bg-slate-50/80 p-3.5 border border-slate-100 sm:border-0 sm:bg-slate-50/50 sm:p-4 col-span-2 sm:col-span-1">
+                    <div class="flex items-center justify-between">
+                        <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Sell-Through</span>
+                        <span class="inline-flex size-6 items-center justify-center rounded-lg bg-emerald-50 text-emerald-600">
+                            <Icon Name="dashboard" Class="size-3.5" />
+                        </span>
+                    </div>
+                    <div class="mt-2">
+                        <span class="text-xl sm:text-2xl font-bold font-mono text-emerald-700 tabular-nums">
+                            @(Data.TotalNetPurchasedUnits > 0
+                                ? $"{decimal.Round(Data.TotalUnitsSold / Data.TotalNetPurchasedUnits * 100m, 1, MidpointRounding.AwayFromZero):0.0}%"
+                                : "—")
+                        </span>
+                    </div>
+                    <span class="mt-1 text-[11px] text-slate-400">Sold ÷ net purchased</span>
+                </div>
+            }
+        </div>
+    </div>
+
+    <!-- Row 1: Purchase vs. Sales Comparison Charts -->
+    <div class="mb-6 grid gap-6 @(Data.CanViewCosts ? "lg:grid-cols-2" : "")">
+        @if (Data.CanViewCosts)
+        {
+            var topValueCats = Data.Categories
+                .Where(c => c.PurchasedValue != 0 || c.TotalRevenue != 0)
+                .OrderByDescending(c => Math.Abs(c.PurchasedValue) + Math.Abs(c.TotalRevenue))
+                .Take(10)
+                .ToList();
+            <div class="chart-card bg-white rounded-xl border border-slate-200/80 p-5 shadow-xs">
+                <div class="flex items-center justify-between mb-4">
+                    <div>
+                        <h2 class="text-base font-bold text-slate-800">Purchased vs. Sold Value</h2>
+                        <p class="text-xs text-slate-500">Top 10 categories by combined purchase and sales value</p>
+                    </div>
+                    <span class="stat-pill bg-amber-50 text-amber-700 font-semibold text-xs px-2.5 py-1 rounded-full">Value</span>
+                </div>
+                <div class="relative h-72 w-full">
+                    @if (topValueCats.Count > 0)
+                    {
+                        var valueDatasets = new[]
+                        {
+                            new { label = "Purchased Value", data = topValueCats.Select(c => c.PurchasedValue).ToList(), color = "#f59e0b" },
+                            new { label = "Sales Revenue", data = topValueCats.Select(c => c.TotalRevenue).ToList(), color = "#2563eb" }
+                        };
+                        <canvas id="category-purchase-sale-value-chart"
+                                data-chart="bar"
+                                data-currency="@Currency"
+                                data-labels="@JsonSerializer.Serialize(topValueCats.Select(c => c.CategoryName))"
+                                data-datasets="@JsonSerializer.Serialize(valueDatasets)">
+                        </canvas>
+                    }
+                    else
+                    {
+                        <div class="flex h-full items-center justify-center text-sm text-slate-400">No purchase or sales value in this period</div>
+                    }
+                </div>
+            </div>
+        }
+
+        @{
+            var topUnitCats = Data.Categories
+                .Where(c => c.NetPurchasedUnits != 0 || c.UnitsSold != 0)
+                .OrderByDescending(c => Math.Abs(c.NetPurchasedUnits) + Math.Abs(c.UnitsSold))
+                .Take(10)
+                .ToList();
+        }
+        <div class="chart-card bg-white rounded-xl border border-slate-200/80 p-5 shadow-xs">
+            <div class="flex items-center justify-between mb-4">
+                <div>
+                    <h2 class="text-base font-bold text-slate-800">Purchased vs. Sold Units</h2>
+                    <p class="text-xs text-slate-500">Top 10 categories by combined net units bought and sold</p>
+                </div>
+                <span class="stat-pill bg-indigo-50 text-indigo-700 font-semibold text-xs px-2.5 py-1 rounded-full">Units</span>
+            </div>
+            <div class="relative h-72 w-full">
+                @if (topUnitCats.Count > 0)
+                {
+                    var unitDatasets = new[]
+                    {
+                        new { label = "Net Units Purchased", data = topUnitCats.Select(c => c.NetPurchasedUnits).ToList(), color = "#6366f1" },
+                        new { label = "Units Sold", data = topUnitCats.Select(c => c.UnitsSold).ToList(), color = "#10b981" }
+                    };
+                    <canvas id="category-purchase-sale-units-chart"
+                            data-chart="bar"
+                            data-currency=""
+                            data-labels="@JsonSerializer.Serialize(topUnitCats.Select(c => c.CategoryName))"
+                            data-datasets="@JsonSerializer.Serialize(unitDatasets)">
+                    </canvas>
+                }
+                else
+                {
+                    <div class="flex h-full items-center justify-center text-sm text-slate-400">No purchase or sales units in this period</div>
+                }
             </div>
         </div>
     </div>
 
-    <!-- Visual Charts Row -->
-    @if (Data.Categories.Count > 0)
-    {
-        <div class="mb-6 grid gap-6 lg:grid-cols-12 no-print">
-            <!-- Market Share Donut Chart -->
-            <div class="chart-card lg:col-span-5 bg-white">
-                <div class="flex items-center justify-between mb-4">
-                    <div>
-                        <h3 class="chart-title">Revenue Share by Category</h3>
-                        <p class="chart-subtitle">Proportion of gross sales turnover</p>
-                    </div>
-                    <span class="stat-pill bg-indigo-50 text-indigo-700">Market Share</span>
+    <!-- Row 2: Sales Share & Margin Charts -->
+    var salesCats = Data.Categories.Where(c => c.TotalRevenue > 0).OrderByDescending(c => c.TotalRevenue).Take(8).ToList();
+    <div class="mb-6 grid gap-6 @(Data.CanViewCosts ? "lg:grid-cols-2" : "")">
+        <div class="chart-card bg-white rounded-xl border border-slate-200/80 p-5 shadow-xs">
+            <div class="flex items-center justify-between mb-4">
+                <div>
+                    <h2 class="text-base font-bold text-slate-800">Revenue Share by Category</h2>
+                    <p class="text-xs text-slate-500">Proportional sales contribution</p>
                 </div>
-                <div class="relative h-64 w-full flex items-center justify-center">
-                    <canvas id="category-share-donut"
+                <span class="stat-pill bg-indigo-50 text-indigo-700 font-semibold text-xs px-2.5 py-1 rounded-full">Share %</span>
+            </div>
+            <div class="relative h-72 w-full">
+                @if (salesCats.Count > 0)
+                {
+                    <canvas id="category-donut-chart"
                             data-chart="donut"
                             data-currency="@Currency"
-                            data-labels="@JsonSerializer.Serialize(Data.Categories.Select(c => c.CategoryName))"
-                            data-values="@JsonSerializer.Serialize(Data.Categories.Select(c => c.TotalRevenue))">
+                            data-labels="@JsonSerializer.Serialize(salesCats.Select(c => c.CategoryName))"
+                            data-values="@JsonSerializer.Serialize(salesCats.Select(c => c.TotalRevenue))">
                     </canvas>
-                </div>
+                }
+                else
+                {
+                    <div class="flex h-full items-center justify-center text-sm text-slate-400">No category sales in this period</div>
+                }
             </div>
+        </div>
 
-            <!-- Revenue vs Profit Comparison Bar Chart -->
-            <div class="chart-card lg:col-span-7 bg-white">
+        @if (Data.CanViewCosts)
+        {
+            <div class="chart-card bg-white rounded-xl border border-slate-200/80 p-5 shadow-xs">
                 <div class="flex items-center justify-between mb-4">
                     <div>
-                        <h3 class="chart-title">Revenue & Profit Comparison</h3>
-                        <p class="chart-subtitle">Top departments ranked by total revenue</p>
+                        <h2 class="text-base font-bold text-slate-800">Gross Margin % by Category</h2>
+                        <p class="text-xs text-slate-500">Profitability comparison across categories with sales</p>
                     </div>
-                    <span class="stat-pill bg-emerald-50 text-emerald-700">Financial Performance</span>
+                    <span class="stat-pill bg-emerald-50 text-emerald-700 font-semibold text-xs px-2.5 py-1 rounded-full">Margin %</span>
                 </div>
-                <div class="relative h-64 w-full">
-                    <canvas id="category-revenue-bar"
-                            data-chart="bar"
-                            data-currency="@Currency"
-                            data-labels="@JsonSerializer.Serialize(Data.Categories.Take(8).Select(c => c.CategoryName))"
-                            data-datasets="@JsonSerializer.Serialize(new object[] {
-                                new { label = "Revenue", data = Data.Categories.Take(8).Select(c => c.TotalRevenue).ToArray(), color = "#4f46e5" },
-                                new { label = "Gross Profit", data = Data.Categories.Take(8).Select(c => c.GrossProfit).ToArray(), color = "#10b981" }
-                            })">
-                    </canvas>
+                <div class="relative h-72 w-full">
+                    @if (salesCats.Count > 0)
+                    {
+                        var barDatasets = new[]
+                        {
+                            new {
+                                label = "Gross Margin %",
+                                data = salesCats.Select(c => c.MarginPercent).ToList(),
+                                color = "#10b981",
+                                isPercent = true
+                            }
+                        };
+                        <canvas id="category-bar-chart"
+                                data-chart="bar"
+                                data-horizontal="true"
+                                data-currency="%"
+                                data-labels="@JsonSerializer.Serialize(salesCats.Select(c => c.CategoryName))"
+                                data-datasets="@JsonSerializer.Serialize(barDatasets)">
+                        </canvas>
+                    }
+                    else
+                    {
+                        <div class="flex h-full items-center justify-center text-sm text-slate-400">No category sales in this period</div>
+                    }
                 </div>
             </div>
-        </div>
-    }
+        }
+    </div>
 
-    <!-- Detailed Performance Data Table -->
-    <section class="panel bg-white shadow-xs w-full max-w-full overflow-hidden">
-        <div class="panel-heading border-b border-slate-100 px-5 py-4 flex items-center justify-between">
-            <h2 class="text-base font-bold text-slate-800">Category Breakdown</h2>
-            <span class="text-xs font-semibold text-slate-500">@Data.Categories.Count records</span>
+    <!-- Category Comparison Table -->
+    <section class="panel bg-white border border-slate-200/80 shadow-xs rounded-xl overflow-hidden mb-8 w-full max-w-full">
+        <div class="border-b border-slate-200/80 px-5 py-4 flex flex-wrap items-center justify-between gap-3">
+            <div>
+                <h2 class="text-base font-bold text-slate-800">Category Comparison</h2>
+                <p class="text-xs text-slate-500">Includes categories with purchases only, sales only, or both</p>
+            </div>
+            <div class="text-xs font-semibold text-slate-500">
+                Showing @Data.Categories.Count @(Data.Categories.Count == 1 ? "category" : "categories")
+            </div>
         </div>
+
         <div class="table-scroll w-full overflow-x-auto">
-            <table class="data-table">
+            <table class="data-table compact-table w-full">
                 <thead>
                     <tr>
-                        <th>Category</th>
-                        <th class="text-right">Unique Items</th>
-                        <th class="text-right">Units Sold</th>
-                        <th class="text-right">Total Revenue</th>
-                        <th class="text-right">Total Cost</th>
-                        <th class="text-right">Gross Profit</th>
-                        <th class="text-right">Margin %</th>
-                        <th class="text-right">Share %</th>
-                        <th>Top Product</th>
+                        <SortHeader Column="category" Label="Category" Sort="@Sort" Numeric="false" Class="min-w-[180px]" />
+                        <SortHeader Column="purchased-qty" Label="Purchased Qty" Sort="@Sort" Numeric="true" DefaultDesc="true" Class="whitespace-nowrap" />
+                        @if (Data.CanViewCosts)
+                        {
+                            <SortHeader Column="purchased-value" Label="Purchased Value" Sort="@Sort" Numeric="true" DefaultDesc="true" Class="whitespace-nowrap" />
+                        }
+                        <SortHeader Column="sold-qty" Label="Sold Qty" Sort="@Sort" Numeric="true" DefaultDesc="true" Class="whitespace-nowrap" />
+                        <SortHeader Column="revenue" Label="Sales Value" Sort="@Sort" Numeric="true" DefaultDesc="true" Class="whitespace-nowrap" />
+                        <SortHeader Column="net-qty" Label="Net Qty (In − Out)" Sort="@Sort" Numeric="true" DefaultDesc="true" Class="whitespace-nowrap" />
+                        <SortHeader Column="sell-through" Label="Sell-Through" Sort="@Sort" Numeric="true" DefaultDesc="true" Class="whitespace-nowrap" />
+                        @if (Data.CanViewCosts)
+                        {
+                            <SortHeader Column="profit" Label="Gross Profit" Sort="@Sort" Numeric="true" DefaultDesc="true" Class="whitespace-nowrap" />
+                            <SortHeader Column="margin" Label="Margin %" Sort="@Sort" Numeric="true" DefaultDesc="true" Class="whitespace-nowrap" />
+                        }
+                        <th class="whitespace-nowrap">Top Product</th>
                     </tr>
                 </thead>
                 <tbody>
                     @if (Data.Categories.Count == 0)
                     {
                         <tr>
-                            <td colspan="9" class="empty-state py-8 text-center text-slate-400">
-                                No sales recorded for the selected date range and filters.
+                            <td colspan="@(Data.CanViewCosts ? 10 : 7)" class="p-8 text-center text-slate-400">
+                                No purchase or sales data found for the selected date range and filters.
                             </td>
                         </tr>
                     }
                     @foreach (var cat in Data.Categories)
                     {
-                        <tr class="hover:bg-slate-50/70 transition-colors">
-                            <td class="font-semibold text-slate-900">
-                                @cat.CategoryName
+                        var purchaseLink = DrilldownUrl("/reports/purchase-items", cat.CategoryId);
+                        var salesLink = DrilldownUrl("/reports/items", cat.CategoryId);
+                        <tr class="hover:bg-slate-50/60 transition-colors">
+                            <td class="min-w-[180px]">
+                                <span class="font-semibold text-slate-900 block">@cat.CategoryName</span>
+                                @if (cat.CategoryId > 0)
+                                {
+                                    <span class="mt-0.5 flex items-center gap-2 text-[11px] font-medium no-print">
+                                        @if (cat.PurchasedProductCount > 0)
+                                        {
+                                            <a href="@purchaseLink" class="text-amber-700 hover:underline">Purchases (@cat.PurchasedProductCount)</a>
+                                        }
+                                        @if (cat.ProductCount > 0)
+                                        {
+                                            <a href="@salesLink" class="text-blue-700 hover:underline">Sales (@cat.ProductCount)</a>
+                                        }
+                                    </span>
+                                }
                             </td>
-                            <td class="text-right tabular-nums text-slate-600">@cat.ProductCount</td>
-                            <td class="text-right tabular-nums font-medium text-slate-900">@cat.UnitsSold.ToString("N0")</td>
-                            <td class="text-right tabular-nums font-semibold text-blue-600 whitespace-nowrap font-mono">@Money(cat.TotalRevenue)</td>
-                            <td class="text-right tabular-nums text-slate-500 whitespace-nowrap font-mono">@Money(cat.TotalCost)</td>
-                            <td class="text-right tabular-nums font-semibold text-emerald-600 whitespace-nowrap font-mono">@Money(cat.GrossProfit)</td>
-                            <td class="text-right tabular-nums">
-                                <span class="inline-block px-2 py-0.5 rounded-full text-xs font-semibold @(cat.MarginPercent >= 30 ? "bg-emerald-50 text-emerald-700" : cat.MarginPercent >= 15 ? "bg-blue-50 text-blue-700" : "bg-amber-50 text-amber-700")">
-                                    @cat.MarginPercent.ToString("0.0")%
-                                </span>
+                            <td class="text-right tabular-nums whitespace-nowrap">
+                                <span class="font-mono text-xs font-medium text-slate-800">@cat.NetPurchasedUnits.ToString("0.###")</span>
+                                @if (cat.ReturnedToSupplierUnits > 0)
+                                {
+                                    <span class="block font-mono text-[10px] text-rose-600">-@cat.ReturnedToSupplierUnits.ToString("0.###") ret</span>
+                                }
                             </td>
-                            <td class="text-right tabular-nums">
-                                <div class="flex items-center justify-end gap-2">
-                                    <div class="w-16 h-1.5 rounded-full bg-slate-100 overflow-hidden">
-                                        <div class="h-full bg-indigo-500 rounded-full" style="width: @(Math.Min(100, cat.RevenueSharePercent))%"></div>
-                                    </div>
-                                    <span class="text-xs font-medium text-slate-600">@cat.RevenueSharePercent.ToString("0.0")%</span>
-                                </div>
+                            @if (Data.CanViewCosts)
+                            {
+                                <td class="text-right tabular-nums font-mono text-xs font-medium text-amber-800 whitespace-nowrap">
+                                    @Money(cat.PurchasedValue)
+                                </td>
+                            }
+                            <td class="text-right tabular-nums font-mono text-xs text-slate-700 whitespace-nowrap">
+                                @cat.UnitsSold.ToString("0.###")
                             </td>
+                            <td class="text-right tabular-nums font-semibold text-blue-700 whitespace-nowrap font-mono text-xs">
+                                @Money(cat.TotalRevenue)
+                            </td>
+                            <td class="text-right tabular-nums font-mono text-xs font-semibold whitespace-nowrap @(cat.NetUnitsFlow > 0 ? "text-emerald-700" : cat.NetUnitsFlow < 0 ? "text-amber-700" : "text-slate-500")">
+                                @(cat.NetUnitsFlow > 0 ? "+" : "")@cat.NetUnitsFlow.ToString("0.###")
+                            </td>
+                            <td class="text-right tabular-nums whitespace-nowrap">
+                                @if (cat.SellThroughPercent.HasValue)
+                                {
+                                    <span class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold @(cat.SellThroughPercent.Value >= 80 ? "bg-emerald-50 text-emerald-700" : cat.SellThroughPercent.Value >= 40 ? "bg-blue-50 text-blue-700" : "bg-slate-100 text-slate-600")">
+                                        @cat.SellThroughPercent.Value.ToString("0.0")%
+                                    </span>
+                                }
+                                else
+                                {
+                                    <span class="text-xs text-slate-400">—</span>
+                                }
+                            </td>
+                            @if (Data.CanViewCosts)
+                            {
+                                <td class="text-right tabular-nums font-semibold whitespace-nowrap font-mono text-xs @(cat.GrossProfit < 0 ? "text-rose-600" : "text-emerald-700")">
+                                    @Money(cat.GrossProfit)
+                                </td>
+                                <td class="text-right tabular-nums whitespace-nowrap">
+                                    @if (cat.TotalRevenue > 0)
+                                    {
+                                        <span class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold @(cat.MarginPercent >= 25 ? "bg-emerald-50 text-emerald-700" : (cat.MarginPercent >= 10 ? "bg-blue-50 text-blue-700" : "bg-amber-50 text-amber-700"))">
+                                            @cat.MarginPercent.ToString("0.0")%
+                                        </span>
+                                    }
+                                    else
+                                    {
+                                        <span class="text-xs text-slate-400">—</span>
+                                    }
+                                </td>
+                            }
                             <td class="text-xs font-medium text-slate-700 max-w-xs truncate" title="@cat.TopProductName">
                                 @cat.TopProductName
                             </td>
@@ -285,21 +507,38 @@ else
                 @if (Data.Categories.Count > 0)
                 {
                     <tfoot class="border-t-2 border-slate-200">
-                        <tr class="bg-slate-100/90 text-slate-900 font-bold">
+                        <tr class="bg-slate-100/90 text-slate-900 font-bold text-xs">
                             <th class="py-2.5 px-3 uppercase tracking-wider text-[11px] text-slate-600 whitespace-nowrap">Total</th>
-                            <td class="text-right tabular-nums whitespace-nowrap font-mono py-2.5 px-3">@Data.Categories.Sum(c => c.ProductCount)</td>
-                            <td class="text-right tabular-nums whitespace-nowrap font-mono py-2.5 px-3">@Data.Categories.Sum(c => c.UnitsSold).ToString("N0")</td>
+                            <td class="text-right tabular-nums whitespace-nowrap font-mono py-2.5 px-3">@Data.TotalNetPurchasedUnits.ToString("0.###")</td>
+                            @if (Data.CanViewCosts)
+                            {
+                                <td class="text-right tabular-nums text-amber-800 whitespace-nowrap font-mono py-2.5 px-3">@Money(Data.TotalPurchasedValue)</td>
+                            }
+                            <td class="text-right tabular-nums whitespace-nowrap font-mono py-2.5 px-3">@Data.TotalUnitsSold.ToString("0.###")</td>
                             <td class="text-right tabular-nums text-blue-700 whitespace-nowrap font-mono py-2.5 px-3">@Money(Data.TotalRevenue)</td>
-                            <td class="text-right tabular-nums text-slate-600 whitespace-nowrap font-mono py-2.5 px-3">@Money(Data.TotalCost)</td>
-                            <td class="text-right tabular-nums text-emerald-700 whitespace-nowrap font-mono py-2.5 px-3">@Money(Data.TotalProfit)</td>
-                            <td class="text-right tabular-nums text-violet-700 whitespace-nowrap font-mono py-2.5 px-3">@Data.OverallMarginPercent.ToString("0.0")%</td>
-                            <td class="text-right tabular-nums whitespace-nowrap font-mono py-2.5 px-3">100.0%</td>
+                            <td class="text-right tabular-nums whitespace-nowrap font-mono py-2.5 px-3 @(Data.NetUnitsFlow > 0 ? "text-emerald-700" : Data.NetUnitsFlow < 0 ? "text-amber-700" : "text-slate-600")">
+                                @(Data.NetUnitsFlow > 0 ? "+" : "")@Data.NetUnitsFlow.ToString("0.###")
+                            </td>
+                            <td class="text-right tabular-nums whitespace-nowrap font-mono py-2.5 px-3">
+                                @(Data.TotalNetPurchasedUnits > 0
+                                    ? $"{decimal.Round(Data.TotalUnitsSold / Data.TotalNetPurchasedUnits * 100m, 1, MidpointRounding.AwayFromZero):0.0}%"
+                                    : "—")
+                            </td>
+                            @if (Data.CanViewCosts)
+                            {
+                                <td class="text-right tabular-nums text-emerald-700 whitespace-nowrap font-mono py-2.5 px-3">@Money(Data.TotalProfit)</td>
+                                <td class="text-right tabular-nums text-violet-700 whitespace-nowrap font-mono py-2.5 px-3">@Data.OverallMarginPercent.ToString("0.0")%</td>
+                            }
                             <td></td>
                         </tr>
                     </tfoot>
                 }
             </table>
         </div>
+        <p class="p-4 text-xs text-slate-500 border-t border-slate-100">
+            Purchases reflect received purchase receipts minus supplier returns. Sell-through compares units sold against net units purchased during the selected range.
+            When filtering by supplier, purchases use the receipt supplier while sales use the product’s default supplier.
+        </p>
     </section>
 }
 
@@ -325,6 +564,9 @@ else
     [SupplyParameterFromQuery]
     public string? Search { get; set; }
 
+    [SupplyParameterFromQuery]
+    public string Sort { get; set; } = "revenue-desc";
+
     private CategoryPerformanceReportData? Data;
     private string? Error;
 
@@ -344,10 +586,14 @@ else
     private string Currency => Configuration["CurrencyCode"] ?? "BDT";
 
     private string ExportCsvUrl =>
-        $"/api/reports/export/categories?period={Period}&start={EffectiveStart:yyyy-MM-dd}&end={EffectiveEnd:yyyy-MM-dd}&locationId={LocationId}&supplierId={SupplierId}&search={Uri.EscapeDataString(Search ?? "")}";
+        $"/api/reports/export/categories?period={Period}&start={EffectiveStart:yyyy-MM-dd}&end={EffectiveEnd:yyyy-MM-dd}&locationId={LocationId}&supplierId={SupplierId}&search={Uri.EscapeDataString(Search ?? "")}&sort={Uri.EscapeDataString(Sort)}";
 
-    protected override async Task OnInitializedAsync()
+    protected override async Task OnParametersSetAsync()
     {
+        Sort = string.IsNullOrWhiteSpace(Sort) ? "revenue-desc" : Sort;
+        Period = string.IsNullOrWhiteSpace(Period) ? "month" : Period;
+        Data = null;
+        Error = null;
         try
         {
             var zone = AccountingCalendar.Zone(Configuration);
@@ -360,7 +606,8 @@ else
                 LocationId,
                 HttpContext.RequestAborted,
                 SupplierId,
-                Search);
+                Search,
+                Sort);
         }
         catch (ValidationException ex)
         {
@@ -386,14 +633,28 @@ else
 
     private string PresetLink(string preset, bool clearFilters = false)
     {
-        var query = new List<string> { $"period={preset}" };
+        var query = new List<string> { $"period={preset}", $"sort={Uri.EscapeDataString(Sort)}" };
         if (!clearFilters)
         {
-            query.Add($"locationId={LocationId}");
+            if (LocationId.HasValue) query.Add($"locationId={LocationId.Value}");
             if (SupplierId.HasValue) query.Add($"supplierId={SupplierId.Value}");
             if (!string.IsNullOrWhiteSpace(Search)) query.Add($"search={Uri.EscapeDataString(Search)}");
         }
         return $"/reports/categories?{string.Join("&", query)}";
+    }
+
+    private string DrilldownUrl(string path, int categoryId)
+    {
+        var query = new List<string>
+        {
+            "period=custom",
+            $"start={EffectiveStart:yyyy-MM-dd}",
+            $"end={EffectiveEnd:yyyy-MM-dd}",
+            $"categoryId={categoryId}"
+        };
+        if (LocationId.HasValue) query.Add($"locationId={LocationId.Value}");
+        if (SupplierId.HasValue) query.Add($"supplierId={SupplierId.Value}");
+        return $"{path}?{string.Join("&", query)}";
     }
 
     private string Money(decimal amount) => $"{amount:N2} {Currency}";

@@ -115,3 +115,53 @@ public sealed record StockLossReportPage(
     public IReadOnlyList<Lookup> Categories { get; init; } = [];
     public PageInfo? Pagination { get; init; }
 }
+
+public sealed record PurchaseItemRow(
+    int ProductId,
+    string Name,
+    string Barcode,
+    string Unit,
+    int ReceiptCount,
+    decimal PurchasedQuantity,
+    decimal ReturnedQuantity,
+    decimal NetQuantity,
+    decimal PurchasedValue,
+    decimal ReturnedValue,
+    decimal NetValue,
+    decimal? MinUnitCost,
+    decimal? MaxUnitCost,
+    DateTimeOffset LastPurchasedAt)
+{
+    public string? Category { get; init; }
+    public IReadOnlyList<string> Suppliers { get; init; } = [];
+    public string SupplierSummary => Suppliers.Count switch
+    {
+        0 => "—",
+        1 => Suppliers[0],
+        _ => $"{Suppliers[0]} +{Suppliers.Count - 1} more"
+    };
+    public decimal? AverageUnitCost => NetQuantity != 0
+        ? decimal.Round(NetValue / NetQuantity, 2, MidpointRounding.AwayFromZero)
+        : PurchasedQuantity > 0
+            ? decimal.Round(PurchasedValue / PurchasedQuantity, 2, MidpointRounding.AwayFromZero)
+            : null;
+}
+
+public sealed record PurchaseItemsReport(
+    IReadOnlyList<PurchaseItemRow> Rows,
+    ReportRange Range,
+    int Count,
+    int Page,
+    int TotalReceipts,
+    int DistinctSuppliers,
+    decimal TotalPurchasedQuantity,
+    decimal TotalReturnedQuantity,
+    decimal TotalNetQuantity,
+    decimal TotalPurchasedValue,
+    decimal TotalReturnedValue,
+    decimal TotalNetValue)
+{
+    public IReadOnlyList<Lookup> Locations { get; init; } = [];
+    public IReadOnlyList<Lookup> Suppliers { get; init; } = [];
+    public IReadOnlyList<Lookup> Categories { get; init; } = [];
+}

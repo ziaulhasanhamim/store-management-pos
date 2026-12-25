@@ -6,7 +6,7 @@ using POSApp.Persistence.Entities;
 
 namespace POSApp.Services;
 
-public sealed class ReceivingReportService(IServiceScopeFactory scopes, IConfiguration configuration)
+public sealed partial class ReceivingReportService(IServiceScopeFactory scopes, IConfiguration configuration)
 {
     public async Task<ReceivingActivityReport> ReadAsync(ClaimsPrincipal actor, string? period,
         DateOnly? start, DateOnly? end, int? locationId = null, int page = 1, CancellationToken ct = default, string? search = null, string? sort = null, int pageSize = 30,

@@ -24,7 +24,8 @@ public sealed class AnalyticsService(IServiceScopeFactory scopes, IConfiguration
         int? locationId = null,
         CancellationToken ct = default,
         int? supplierId = null,
-        string? search = null)
+        string? search = null,
+        string? sort = null)
     {
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
@@ -35,7 +36,7 @@ public sealed class AnalyticsService(IServiceScopeFactory scopes, IConfiguration
         var throughUtc = Utc(endDate.AddDays(1));
 
         var locations = await db.StockLocations.AsNoTracking()
-            .Where(l => !l.IsDeleted && l.CanSell)
+            .Where(l => !l.IsDeleted)
             .OrderBy(l => l.Name)
             .Select(l => new StockLocationOption(l.Id, l.Name))
             .ToListAsync(ct);
@@ -65,24 +66,60 @@ public sealed class AnalyticsService(IServiceScopeFactory scopes, IConfiguration
             })
             .ToListAsync(ct);
 
+        var purchaseItems = await db.PurchaseItems.AsNoTracking()
+            .Where(i => !i.Purchase!.IsDeleted && i.Purchase.Status == PurchaseStatus.Received
+                && i.Purchase.ReceivedAt >= fromUtc && i.Purchase.ReceivedAt < throughUtc
+                && (locationId == null || i.Purchase.StockLocationId == locationId.Value)
+                && (supplierId == null || i.Purchase.SupplierId == supplierId.Value))
+            .Select(i => new
+            {
+                i.ProductId,
+                i.ProductName,
+                Barcode = i.Product != null && !string.IsNullOrWhiteSpace(i.Product.Barcode) ? i.Product.Barcode : i.ProductSku,
+                SupplierName = i.Purchase!.Supplier != null ? i.Purchase.Supplier.Name : "",
+                i.Quantity,
+                i.TotalAmount,
+                CategoryId = i.Product != null ? i.Product.CategoryId : 0,
+                CategoryName = i.Product != null && i.Product.Category != null ? i.Product.Category.Name : "Uncategorized"
+            })
+            .ToListAsync(ct);
+
+        var salesByCategory = saleItems.ToLookup(i => (i.CategoryId, i.CategoryName));
+        var purchasesByCategory = purchaseItems.ToLookup(i => (i.CategoryId, i.CategoryName));
+        var allCategoryKeys = salesByCategory.Select(g => g.Key)
+            .Union(purchasesByCategory.Select(g => g.Key))
+            .ToList();
+
         var tokens = ReportSearch.Parse(search);
-        var groupedCategories = saleItems
-            .GroupBy(i => new { i.CategoryId, i.CategoryName })
-            .Where(g =>
+        var matchedCategories = allCategoryKeys
+            .Select(key => new
+            {
+                key.CategoryId,
+                key.CategoryName,
+                Sales = salesByCategory[key].ToList(),
+                Purchases = purchasesByCategory[key].ToList()
+            })
+            .Where(c =>
             {
                 foreach (var token in tokens)
                 {
                     var id = ReportSearch.TryParseId(token.Value);
                     var matched = token.Field switch
                     {
-                        "id" => g.Key.CategoryId == id,
-                        "category" => ReportSearch.Contains(g.Key.CategoryName, token.Value),
-                        "supplier" => g.Any(x => ReportSearch.Contains(x.SupplierName, token.Value)),
-                        "product" => g.Any(x => ReportSearch.Contains(x.ProductName, token.Value)),
-                        "barcode" => g.Any(x => ReportSearch.Contains(x.Barcode, token.Value)),
-                        _ => g.Key.CategoryId == id
-                            || ReportSearch.Contains(g.Key.CategoryName, token.Value)
-                            || g.Any(x => ReportSearch.Contains(x.ProductName, token.Value)
+                        "id" => c.CategoryId == id,
+                        "category" => ReportSearch.Contains(c.CategoryName, token.Value),
+                        "supplier" => c.Sales.Any(x => ReportSearch.Contains(x.SupplierName, token.Value))
+                            || c.Purchases.Any(x => ReportSearch.Contains(x.SupplierName, token.Value)),
+                        "product" => c.Sales.Any(x => ReportSearch.Contains(x.ProductName, token.Value))
+                            || c.Purchases.Any(x => ReportSearch.Contains(x.ProductName, token.Value)),
+                        "barcode" => c.Sales.Any(x => ReportSearch.Contains(x.Barcode, token.Value))
+                            || c.Purchases.Any(x => ReportSearch.Contains(x.Barcode, token.Value)),
+                        _ => c.CategoryId == id
+                            || ReportSearch.Contains(c.CategoryName, token.Value)
+                            || c.Sales.Any(x => ReportSearch.Contains(x.ProductName, token.Value)
+                                || ReportSearch.Contains(x.Barcode, token.Value)
+                                || ReportSearch.Contains(x.SupplierName, token.Value))
+                            || c.Purchases.Any(x => ReportSearch.Contains(x.ProductName, token.Value)
                                 || ReportSearch.Contains(x.Barcode, token.Value)
                                 || ReportSearch.Contains(x.SupplierName, token.Value))
                     };
@@ -92,39 +129,86 @@ public sealed class AnalyticsService(IServiceScopeFactory scopes, IConfiguration
             })
             .ToList();
 
-        var overallRevenue = groupedCategories.Sum(g => g.Sum(x => x.TotalAmount));
-        var overallCost = canSeeCost ? groupedCategories.Sum(g => g.Sum(x => decimal.Round(x.UnitCost * x.Quantity, 2, MidpointRounding.AwayFromZero))) : 0m;
+        var overallRevenue = matchedCategories.Sum(c => c.Sales.Sum(x => x.TotalAmount));
+        var overallCost = canSeeCost ? matchedCategories.Sum(c => c.Sales.Sum(x => decimal.Round(x.UnitCost * x.Quantity, 2, MidpointRounding.AwayFromZero))) : 0m;
         var overallProfit = canSeeCost ? overallRevenue - overallCost : 0m;
         var overallMargin = canSeeCost && overallRevenue > 0 ? (overallProfit / overallRevenue * 100) : 0m;
+        var overallPurchasedUnits = matchedCategories.Sum(c => c.Purchases.Where(x => x.Quantity > 0).Sum(x => x.Quantity));
+        var overallReturnedUnits = matchedCategories.Sum(c => c.Purchases.Where(x => x.Quantity < 0).Sum(x => -x.Quantity));
+        var overallNetPurchasedUnits = matchedCategories.Sum(c => c.Purchases.Sum(x => x.Quantity));
+        var overallPurchasedValue = canSeeCost ? matchedCategories.Sum(c => c.Purchases.Sum(x => x.TotalAmount)) : 0m;
 
-        var categories = groupedCategories
-            .Select(g =>
+        var rows = matchedCategories
+            .Select(c =>
             {
-                var revenue = g.Sum(x => x.TotalAmount);
-                var cost = canSeeCost ? g.Sum(x => decimal.Round(x.UnitCost * x.Quantity, 2, MidpointRounding.AwayFromZero)) : 0m;
+                var revenue = c.Sales.Sum(x => x.TotalAmount);
+                var cost = canSeeCost ? c.Sales.Sum(x => decimal.Round(x.UnitCost * x.Quantity, 2, MidpointRounding.AwayFromZero)) : 0m;
                 var profit = canSeeCost ? revenue - cost : 0m;
                 var margin = canSeeCost && revenue > 0 ? (profit / revenue * 100) : 0m;
                 var share = overallRevenue > 0 ? (revenue / overallRevenue * 100) : 0m;
-                var topProduct = g.GroupBy(x => x.ProductName)
-                    .OrderByDescending(px => px.Sum(p => p.TotalAmount))
-                    .Select(px => px.Key)
-                    .FirstOrDefault() ?? "—";
+                var purchasedUnits = c.Purchases.Where(x => x.Quantity > 0).Sum(x => x.Quantity);
+                var returnedUnits = c.Purchases.Where(x => x.Quantity < 0).Sum(x => -x.Quantity);
+                var netPurchasedUnits = c.Purchases.Sum(x => x.Quantity);
+                var purchasedValue = canSeeCost ? c.Purchases.Sum(x => x.TotalAmount) : 0m;
+
+                var topProduct = c.Sales.Count > 0
+                    ? c.Sales.GroupBy(x => x.ProductName)
+                        .OrderByDescending(px => px.Sum(p => p.TotalAmount))
+                        .Select(px => px.Key)
+                        .FirstOrDefault() ?? "—"
+                    : c.Purchases.GroupBy(x => x.ProductName)
+                        .OrderByDescending(px => px.Sum(p => p.TotalAmount))
+                        .Select(px => px.Key)
+                        .FirstOrDefault() ?? "—";
 
                 return new CategoryPerformanceRow(
-                    g.Key.CategoryId,
-                    g.Key.CategoryName,
-                    g.Select(x => x.ProductId).Distinct().Count(),
-                    g.Sum(x => x.Quantity),
+                    c.CategoryId,
+                    c.CategoryName,
+                    c.Sales.Select(x => x.ProductId).Distinct().Count(),
+                    c.Sales.Sum(x => x.Quantity),
                     revenue,
                     cost,
                     profit,
                     decimal.Round(margin, 1),
                     decimal.Round(share, 1),
                     topProduct
-                );
-            })
-            .OrderByDescending(c => c.TotalRevenue)
-            .ToList();
+                )
+                {
+                    PurchasedProductCount = c.Purchases.Select(x => x.ProductId).Distinct().Count(),
+                    PurchasedUnits = purchasedUnits,
+                    ReturnedToSupplierUnits = returnedUnits,
+                    NetPurchasedUnits = netPurchasedUnits,
+                    PurchasedValue = purchasedValue
+                };
+            });
+
+        var sortKey = string.IsNullOrWhiteSpace(sort) ? "revenue-desc" : sort.ToLowerInvariant();
+        var categories = (sortKey switch
+        {
+            "category" => rows.OrderBy(c => c.CategoryName, StringComparer.OrdinalIgnoreCase),
+            "category-desc" => rows.OrderByDescending(c => c.CategoryName, StringComparer.OrdinalIgnoreCase),
+            "purchased-qty" => rows.OrderBy(c => c.NetPurchasedUnits),
+            "purchased-qty-desc" => rows.OrderByDescending(c => c.NetPurchasedUnits),
+            "purchased-value" => rows.OrderBy(c => c.PurchasedValue),
+            "purchased-value-desc" => rows.OrderByDescending(c => c.PurchasedValue),
+            "sold-qty" => rows.OrderBy(c => c.UnitsSold),
+            "sold-qty-desc" => rows.OrderByDescending(c => c.UnitsSold),
+            "revenue" => rows.OrderBy(c => c.TotalRevenue),
+            "revenue-desc" => rows.OrderByDescending(c => c.TotalRevenue),
+            "net-qty" => rows.OrderBy(c => c.NetUnitsFlow),
+            "net-qty-desc" => rows.OrderByDescending(c => c.NetUnitsFlow),
+            "sell-through" => rows.OrderBy(c => c.SellThroughPercent ?? decimal.MaxValue),
+            "sell-through-desc" => rows.OrderByDescending(c => c.SellThroughPercent ?? -1m),
+            "cost" => rows.OrderBy(c => c.TotalCost),
+            "cost-desc" => rows.OrderByDescending(c => c.TotalCost),
+            "profit" => rows.OrderBy(c => c.GrossProfit),
+            "profit-desc" => rows.OrderByDescending(c => c.GrossProfit),
+            "margin" => rows.OrderBy(c => c.MarginPercent),
+            "margin-desc" => rows.OrderByDescending(c => c.MarginPercent),
+            "share" => rows.OrderBy(c => c.RevenueSharePercent),
+            "share-desc" => rows.OrderByDescending(c => c.RevenueSharePercent),
+            _ => rows.OrderByDescending(c => c.TotalRevenue)
+        }).ThenByDescending(c => c.PurchasedValue).ThenBy(c => c.CategoryName, StringComparer.OrdinalIgnoreCase).ToList();
 
         return new CategoryPerformanceReportData(
             startDate,
@@ -140,7 +224,12 @@ public sealed class AnalyticsService(IServiceScopeFactory scopes, IConfiguration
         {
             Suppliers = suppliers,
             SupplierId = supplierId,
-            Search = search
+            Search = search,
+            CanViewCosts = canSeeCost,
+            TotalPurchasedUnits = overallPurchasedUnits,
+            TotalReturnedToSupplierUnits = overallReturnedUnits,
+            TotalNetPurchasedUnits = overallNetPurchasedUnits,
+            TotalPurchasedValue = overallPurchasedValue
         };
     }
 

@@ -166,4 +166,67 @@ public class AnalyticsServiceTests
         var zeroPoint = new SalesTimelinePoint(new DateOnly(2026, 11, 2), 0m, 0m, 0);
         await zeroPoint.MarginPercentage.Should().BeEqualTo(0m);
     }
+
+    [Test]
+    public async Task PurchaseItemRow_ComputesAverageCostAndSupplierSummary()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var multi = new PurchaseItemRow(
+            ProductId: 1, Name: "Cable", Barcode: "CB-1", Unit: "pcs",
+            ReceiptCount: 3, PurchasedQuantity: 15m, ReturnedQuantity: 2m, NetQuantity: 13m,
+            PurchasedValue: 1600m, ReturnedValue: 200m, NetValue: 1400m,
+            MinUnitCost: 100m, MaxUnitCost: 120m, LastPurchasedAt: now)
+        {
+            Category = "Cables",
+            Suppliers = ["Alpha", "Beta"]
+        };
+        await multi.AverageUnitCost.Should().BeEqualTo(107.69m);
+        await multi.SupplierSummary.Should().BeEqualTo("Alpha +1 more");
+
+        var zeroNet = new PurchaseItemRow(
+            ProductId: 2, Name: "Adapter", Barcode: "AD-1", Unit: "pcs",
+            ReceiptCount: 2, PurchasedQuantity: 4m, ReturnedQuantity: 4m, NetQuantity: 0m,
+            PurchasedValue: 400m, ReturnedValue: 400m, NetValue: 0m,
+            MinUnitCost: 100m, MaxUnitCost: 100m, LastPurchasedAt: now)
+        {
+            Suppliers = ["Alpha"]
+        };
+        await zeroNet.AverageUnitCost.Should().BeEqualTo(100m);
+        await zeroNet.SupplierSummary.Should().BeEqualTo("Alpha");
+
+        var empty = zeroNet with { PurchasedQuantity = 0m, PurchasedValue = 0m, Suppliers = [] };
+        await empty.AverageUnitCost.Should().BeNull();
+        await empty.SupplierSummary.Should().BeEqualTo("—");
+    }
+
+    [Test]
+    public async Task CategoryPerformance_ComputesPurchaseVsSalesFlowAndSellThrough()
+    {
+        var both = new CategoryPerformanceRow(1, "Cases", 2, 6m, 900m, 600m, 300m, 33.3m, 60m, "Silicone Case")
+        {
+            PurchasedProductCount = 2,
+            PurchasedUnits = 10m,
+            ReturnedToSupplierUnits = 2m,
+            NetPurchasedUnits = 8m,
+            PurchasedValue = 800m
+        };
+        var saleOnly = new CategoryPerformanceRow(2, "Audio", 1, 3m, 600m, 400m, 200m, 33.3m, 40m, "Earbuds");
+
+        await both.NetUnitsFlow.Should().BeEqualTo(2m);
+        await both.SellThroughPercent.Should().BeEqualTo(75.0m);
+        await saleOnly.NetUnitsFlow.Should().BeEqualTo(-3m);
+        await saleOnly.SellThroughPercent.Should().BeNull();
+
+        var report = new CategoryPerformanceReportData(
+            new DateOnly(2026, 12, 1), new DateOnly(2026, 12, 25), null,
+            1500m, 1000m, 500m, 33.3m, [], [both, saleOnly])
+        {
+            TotalPurchasedUnits = 10m,
+            TotalReturnedToSupplierUnits = 2m,
+            TotalNetPurchasedUnits = 8m,
+            TotalPurchasedValue = 800m
+        };
+        await report.TotalUnitsSold.Should().BeEqualTo(9m);
+        await report.NetUnitsFlow.Should().BeEqualTo(-1m);
+    }
 }

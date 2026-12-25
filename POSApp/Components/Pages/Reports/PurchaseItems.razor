@@ -1,0 +1,295 @@
+@page "/reports/purchase-items"
+@attribute [Authorize(Policy = AppPolicies.ManageInventory)]
+@attribute [StreamRendering]
+@using System.ComponentModel.DataAnnotations
+@inject ReceivingReportService Reports
+@inject ILogger<PurchaseItems> Logger
+
+<PageTitle>Item purchases &amp; returns · @(Configuration["StoreName"] ?? "RetailPOS")</PageTitle>
+
+<div class="page-heading no-print">
+    <div>
+        <nav class="breadcrumb">
+            <a href="/">Dashboard</a>
+            <span>/</span>
+            <a href="/reports">Reports</a>
+            <span>/</span>
+            <span>Item purchases &amp; returns</span>
+        </nav>
+        <h1 class="mt-1">Item purchases &amp; returns</h1>
+        <p class="text-sm text-slate-500">Aggregated quantities, supplier returns, weighted unit cost, and total purchase value per item</p>
+    </div>
+    <div class="flex flex-wrap gap-2">
+        <a href="/reports/receiving" class="btn-secondary">Receiving &amp; transfers</a>
+        <a href="/reports/categories" class="btn-secondary">Category comparison</a>
+        <button type="button" class="btn-secondary" data-print>Print</button>
+    </div>
+</div>
+
+<ReportFilters Path="/reports/purchase-items" Period="@Period" Range="Data?.Range" Start="Start" End="End" Search="@Search" Sort="@Sort"
+    SearchHint="ID, item, supplier, category or barcode" PageSize="PageSize"
+    ShowLocation="true" LocationId="LocationId" Locations="@(Data?.Locations ?? [])"
+    ShowSupplier="true" SupplierId="SupplierId" Suppliers="@(Data?.Suppliers ?? [])"
+    ShowCategory="true" CategoryId="CategoryId" Categories="@(Data?.Categories ?? [])" />
+
+@if (Error is not null)
+{
+    <p class="error-panel mb-4" role="alert">@Error</p>
+}
+
+<section class="print-area">
+    @if (Data is not null)
+    {
+        <p class="mb-4 text-sm text-slate-500">
+            @Data.Range.Start.ToString("dd MMM yyyy") – @Data.Range.End.ToString("dd MMM yyyy") ·
+            @(Data.Locations.FirstOrDefault(location => location.Id == LocationId)?.Name ?? "All locations")
+        </p>
+
+        <div class="panel mb-6 overflow-hidden bg-white p-3.5 sm:p-5 shadow-xs">
+            <div class="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
+                <div class="flex flex-col justify-between rounded-xl bg-amber-50/60 p-3.5 border border-amber-100 sm:border-0 sm:bg-amber-50/50 sm:p-4">
+                    <span class="text-[11px] font-semibold uppercase tracking-wider text-amber-800">Net purchase value</span>
+                    <div class="mt-2">
+                        <span class="text-xl sm:text-2xl font-bold font-mono text-slate-900 tabular-nums">@Money(Data.TotalNetValue)</span>
+                    </div>
+                    <span class="mt-1 text-[11px] text-amber-700/90">
+                        @if (Data.TotalReturnedValue > 0)
+                        {
+                            @($"Gross {Money(Data.TotalPurchasedValue)} · Returns -{Money(Data.TotalReturnedValue)}")
+                        }
+                        else
+                        {
+                            <text>Exact received purchase total</text>
+                        }
+                    </span>
+                </div>
+
+                <div class="flex flex-col justify-between rounded-xl bg-slate-50/80 p-3.5 border border-slate-100 sm:border-0 sm:bg-slate-50/50 sm:p-4">
+                    <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Net units purchased</span>
+                    <div class="mt-2">
+                        <span class="text-xl sm:text-2xl font-bold font-mono text-slate-900 tabular-nums">@Data.TotalNetQuantity.ToString("0.###")</span>
+                    </div>
+                    <span class="mt-1 text-[11px] text-slate-400">
+                        @if (Data.TotalReturnedQuantity > 0)
+                        {
+                            @($"Purchased {Data.TotalPurchasedQuantity:0.###} · Returned {Data.TotalReturnedQuantity:0.###}")
+                        }
+                        else
+                        {
+                            <text>Total received quantity</text>
+                        }
+                    </span>
+                </div>
+
+                <div class="flex flex-col justify-between rounded-xl bg-slate-50/80 p-3.5 border border-slate-100 sm:border-0 sm:bg-slate-50/50 sm:p-4">
+                    <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Purchase receipts</span>
+                    <div class="mt-2">
+                        <span class="text-xl sm:text-2xl font-bold font-mono text-slate-900 tabular-nums">@Data.TotalReceipts</span>
+                    </div>
+                    <span class="mt-1 text-[11px] text-slate-400">
+                        Across @Data.DistinctSuppliers @(Data.DistinctSuppliers == 1 ? "supplier" : "suppliers")
+                    </span>
+                </div>
+
+                <div class="flex flex-col justify-between rounded-xl bg-slate-50/80 p-3.5 border border-slate-100 sm:border-0 sm:bg-slate-50/50 sm:p-4">
+                    <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Matching items</span>
+                    <div class="mt-2">
+                        <span class="text-xl sm:text-2xl font-bold font-mono text-slate-900 tabular-nums">@Data.Count</span>
+                    </div>
+                    <span class="mt-1 text-[11px] text-slate-400">@Data.Range.Start.ToString("dd MMM") – @Data.Range.End.ToString("dd MMM yyyy")</span>
+                </div>
+            </div>
+        </div>
+    }
+
+    <div class="panel w-full max-w-full overflow-hidden">
+        <div class="table-scroll w-full overflow-x-auto">
+            <table id="purchase-items-table" class="data-table compact-table w-full" aria-busy="@(Data is null && Error is null)">
+                <thead>
+                    <tr>
+                        <SortHeader Column="id" Label="ID" Sort="@Sort" Numeric="false" Class="w-16 text-center pl-3" />
+                        <SortHeader Column="name" Label="Item" Sort="@Sort" Numeric="false" Class="min-w-[200px]" />
+                        <SortHeader Column="receipts" Label="Receipts" Sort="@Sort" Numeric="true" DefaultDesc="true" Class="whitespace-nowrap" />
+                        <SortHeader Column="purchased" Label="Purchased" Sort="@Sort" Numeric="true" DefaultDesc="true" Class="whitespace-nowrap" />
+                        <SortHeader Column="returned" Label="Returned" Sort="@Sort" Numeric="true" DefaultDesc="true" Class="whitespace-nowrap" />
+                        <SortHeader Column="quantity" Label="Net Qty" Sort="@Sort" Numeric="true" DefaultDesc="true" Class="whitespace-nowrap" />
+                        <SortHeader Column="average-cost" Label="Avg Cost" Sort="@Sort" Numeric="true" DefaultDesc="true" Class="whitespace-nowrap" />
+                        <SortHeader Column="value" Label="Purchase Value" Sort="@Sort" Numeric="true" DefaultDesc="true" Class="whitespace-nowrap pr-3" />
+                    </tr>
+                </thead>
+                <tbody>
+                    @if (Data is null)
+                    {
+                        <TableStatusRow Columns="8" Loading="@(Error is null)" Error="@(Error is not null)"
+                            Message="@(Error ?? "Loading purchased items…")" />
+                    }
+                    else if (Data.Count == 0)
+                    {
+                        <TableStatusRow Columns="8" Message="No purchases or supplier returns match these filters." />
+                    }
+                    else
+                    {
+                        @foreach (var row in Data.Rows)
+                        {
+                            var fullSuppliers = string.Join(", ", row.Suppliers);
+                            var subParts = new[] { row.Category, row.Suppliers.Count > 0 ? row.SupplierSummary : null, row.Barcode }
+                                .Where(s => !string.IsNullOrWhiteSpace(s));
+                            <tr class="hover:bg-slate-50/60 transition-colors">
+                                <td class="w-16 text-center pl-3">
+                                    <a href="@($"/items/{row.ProductId}")" class="font-bold text-blue-700 hover:text-blue-800 text-xs">#@row.ProductId</a>
+                                </td>
+                                <td class="min-w-[200px]">
+                                    <a href="@($"/items/{row.ProductId}")" class="font-medium text-slate-900 hover:text-blue-600 block text-xs truncate max-w-[260px]" title="@row.Name">@row.Name</a>
+                                    <span class="font-mono text-[10px] text-slate-400 block truncate max-w-[280px]" title="@($"{row.Category} · {fullSuppliers} · {row.Barcode}")">
+                                        @string.Join(" · ", subParts)
+                                    </span>
+                                </td>
+                                <td class="text-right whitespace-nowrap tabular-nums">
+                                    <span class="font-mono text-xs text-slate-700">@row.ReceiptCount</span>
+                                </td>
+                                <td class="text-right whitespace-nowrap tabular-nums">
+                                    <span class="font-mono text-xs font-medium text-slate-800">@row.PurchasedQuantity.ToString("0.###")</span>
+                                    <span class="text-[10px] text-slate-400 ml-0.5">@row.Unit</span>
+                                </td>
+                                <td class="text-right whitespace-nowrap tabular-nums">
+                                    @if (row.ReturnedQuantity > 0)
+                                    {
+                                        <span class="font-mono text-xs font-medium text-rose-700">-@row.ReturnedQuantity.ToString("0.###")</span>
+                                        <span class="text-[10px] text-rose-400 ml-0.5">@row.Unit</span>
+                                    }
+                                    else
+                                    {
+                                        <span class="font-mono text-xs text-slate-400">0</span>
+                                    }
+                                </td>
+                                <td class="text-right whitespace-nowrap tabular-nums">
+                                    <span class="font-mono text-xs font-semibold text-slate-900">@row.NetQuantity.ToString("0.###")</span>
+                                    <span class="text-[10px] text-slate-400 ml-0.5">@row.Unit</span>
+                                </td>
+                                <td class="text-right whitespace-nowrap tabular-nums">
+                                    @if (row.AverageUnitCost.HasValue)
+                                    {
+                                        <span class="font-mono text-xs text-slate-700">@Money(row.AverageUnitCost.Value)</span>
+                                        @if (row.MinUnitCost.HasValue && row.MaxUnitCost.HasValue && row.MinUnitCost.Value != row.MaxUnitCost.Value)
+                                        {
+                                            <span class="block font-mono text-[10px] text-slate-400">@row.MinUnitCost.Value.ToString("N2")–@row.MaxUnitCost.Value.ToString("N2")</span>
+                                        }
+                                    }
+                                    else
+                                    {
+                                        <span class="text-xs text-slate-400">—</span>
+                                    }
+                                </td>
+                                <td class="text-right whitespace-nowrap pr-3 tabular-nums">
+                                    <span class="font-mono text-xs font-bold @(row.NetValue < 0 ? "text-rose-700" : "text-slate-900")">@Money(row.NetValue)</span>
+                                </td>
+                            </tr>
+                        }
+                    }
+                </tbody>
+                @if (Data is not null && Data.Rows.Count > 0)
+                {
+                    <tfoot class="border-t-2 border-slate-200 font-semibold text-xs">
+                        @if (Data.Count > Data.Rows.Count)
+                        {
+                            <tr class="bg-slate-50/90 text-slate-700">
+                                <td colspan="2" class="text-right py-2.5 px-3 uppercase tracking-wider text-[11px] text-slate-500 whitespace-nowrap">
+                                    Page total (@Data.Rows.Count):
+                                </td>
+                                <td class="text-right whitespace-nowrap font-mono py-2.5 px-3 text-slate-600">—</td>
+                                <td class="text-right whitespace-nowrap font-mono py-2.5 px-3 text-slate-800">@Data.Rows.Sum(r => r.PurchasedQuantity).ToString("0.###")</td>
+                                <td class="text-right whitespace-nowrap font-mono py-2.5 px-3 text-rose-700">@(Data.Rows.Sum(r => r.ReturnedQuantity) > 0 ? $"-{Data.Rows.Sum(r => r.ReturnedQuantity):0.###}" : "0")</td>
+                                <td class="text-right whitespace-nowrap font-mono py-2.5 px-3 text-slate-900">@Data.Rows.Sum(r => r.NetQuantity).ToString("0.###")</td>
+                                <td class="text-right whitespace-nowrap font-mono py-2.5 px-3 text-slate-500">—</td>
+                                <td class="text-right whitespace-nowrap font-mono py-2.5 px-3 pr-3 text-slate-900">@Money(Data.Rows.Sum(r => r.NetValue))</td>
+                            </tr>
+                        }
+                        <tr class="bg-slate-100/90 text-slate-900 font-bold border-t border-slate-200">
+                            <td colspan="2" class="text-right py-2.5 px-3 uppercase tracking-wider text-[11px] text-slate-600 whitespace-nowrap">
+                                @(Data.Count > Data.Rows.Count ? $"All matching ({Data.Count}):" : "Total:")
+                            </td>
+                            <td class="text-right whitespace-nowrap font-mono py-2.5 px-3 text-slate-700">@Data.TotalReceipts</td>
+                            <td class="text-right whitespace-nowrap font-mono py-2.5 px-3 text-slate-800">@Data.TotalPurchasedQuantity.ToString("0.###")</td>
+                            <td class="text-right whitespace-nowrap font-mono py-2.5 px-3 text-rose-700">@(Data.TotalReturnedQuantity > 0 ? $"-{Data.TotalReturnedQuantity:0.###}" : "0")</td>
+                            <td class="text-right whitespace-nowrap font-mono py-2.5 px-3 text-slate-900">@Data.TotalNetQuantity.ToString("0.###")</td>
+                            <td class="text-right whitespace-nowrap font-mono py-2.5 px-3 text-slate-500">—</td>
+                            <td class="text-right whitespace-nowrap font-mono py-2.5 px-3 pr-3 text-amber-800">@Money(Data.TotalNetValue)</td>
+                        </tr>
+                    </tfoot>
+                }
+            </table>
+        </div>
+        <p class="p-4 text-xs text-slate-500 border-t border-slate-100">
+            Totals use exact saved line amounts from received purchases and supplier returns (reconciling with Receiving &amp; transfers).
+            Supplier filter and displayed suppliers reflect the actual supplier on each purchase receipt, not the product’s default supplier.
+        </p>
+    </div>
+
+    @if (Data is not null && Data.Count > 0)
+    {
+        <PageNavigation Info="@(new PageInfo(Data.Page, QueryPagination.Size(PageSize), Data.Count))" Label="purchased items" />
+    }
+</section>
+
+@code {
+    [CascadingParameter]
+    private HttpContext HttpContext { get; set; } = default!;
+
+    [SupplyParameterFromQuery]
+    public string Period { get; set; } = "month";
+
+    [SupplyParameterFromQuery]
+    public DateOnly? Start { get; set; }
+
+    [SupplyParameterFromQuery]
+    public DateOnly? End { get; set; }
+
+    [SupplyParameterFromQuery]
+    public int? LocationId { get; set; }
+
+    [SupplyParameterFromQuery]
+    public int? SupplierId { get; set; }
+
+    [SupplyParameterFromQuery]
+    public int? CategoryId { get; set; }
+
+    [SupplyParameterFromQuery]
+    public string? Search { get; set; }
+
+    [SupplyParameterFromQuery]
+    public string Sort { get; set; } = "value-desc";
+
+    [SupplyParameterFromQuery]
+    public int Page { get; set; } = 1;
+
+    [SupplyParameterFromQuery]
+    public int PageSize { get; set; } = 30;
+
+    private PurchaseItemsReport? Data;
+    private string? Error;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        Sort = string.IsNullOrWhiteSpace(Sort) ? "value-desc" : Sort;
+        Period = string.IsNullOrWhiteSpace(Period) ? "month" : Period;
+        Data = null;
+        Error = null;
+        try
+        {
+            var size = QueryPagination.Size(PageSize);
+            Data = await Reports.ItemsAsync(HttpContext.User, Period, Start, End, LocationId, Page,
+                HttpContext.RequestAborted, Search, Sort, size, SupplierId, CategoryId);
+        }
+        catch (ValidationException exception)
+        {
+            Error = exception.Message;
+        }
+        catch (Exception exception)
+        {
+            Logger.LogError(exception, "Purchase item report loading failed.");
+            Error = "Unable to load purchased items. Try again.";
+        }
+    }
+
+    private string Money(decimal value) => $"{value:N2} {Configuration["CurrencyCode"] ?? "BDT"}";
+}

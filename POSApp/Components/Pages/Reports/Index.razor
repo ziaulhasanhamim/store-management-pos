@@ -21,7 +21,7 @@
     <div class="grid gap-4 md:grid-cols-2">
         <AuthorizeView Policy="@AppPolicies.MakeSales">
             <HubCard Href="/reports/customers" Title="Customer analytics &amp; segments" Hint="VIP, loyal and at-risk buyers, repeat rate, lifetime spend and walk-in share" IconName="users" Theme="emerald" />
-            <HubCard Href="/reports/categories" Title="Category sales performance" Hint="Department revenue share donut, margin comparison and top products" IconName="box" Theme="purple" />
+            <HubCard Href="/reports/categories" Title="Category performance &amp; comparison" Hint="Compare purchased vs. sold quantities and values, revenue share and profit margins by category" IconName="box" Theme="purple" />
             <HubCard Href="/reports/suppliers-sales" Title="Supplier sales performance" Hint="Top grossing vendors, profitability margins and tied-up stock values" IconName="users" Theme="blue" />
             <HubCard Href="/reports/margin-matrix" Title="Profit margin matrix" Hint="Product portfolio quadrants: Stars, Cash Cows, Opportunities, and Laggards" IconName="dashboard" Theme="teal" />
         </AuthorizeView>
@@ -42,6 +42,7 @@
         <AuthorizeView Policy="@AppPolicies.ManageInventory">
             <HubCard Href="/reports/items" Title="Item sales & returns" Hint="Net quantities, saved costs, discounts and item profit" IconName="box" Theme="indigo" />
             <HubCard Href="/reports/receiving" Title="Receiving & transfers" Hint="Purchases, supplier returns and movement by location" IconName="receive" Theme="amber" />
+            <HubCard Href="/reports/purchase-items" Title="Item purchases &amp; returns" Hint="Purchased quantities, supplier returns, weighted cost and purchase value by item" IconName="receive" Theme="amber" />
             <HubCard Href="/reports/inventory" Title="Inventory valuation" Hint="Current stock value and supplier comparisons" IconName="box" Theme="cyan" />
             <HubCard Href="/reports/stock-loss" Title="Stock loss & waste" Hint="Damaged goods, expired products, promotional samples and shortages" IconName="trash" Theme="rose" />
         </AuthorizeView>

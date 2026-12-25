@@ -126,6 +126,7 @@
         "/reports/sales" => "sales",
         "/reports/items" => "items",
         "/reports/receiving" => "receiving",
+        "/reports/purchase-items" => "purchase-items",
         "/reports/inventory" => "inventory",
         _ => null
     };
@@ -135,6 +136,7 @@
         "sales" => ["Sale ID", "Receipt", "Customer", "Date", "Sales", "Paid", "Due", "Cost", "Profit"],
         "items" => ["Item ID", "Item", "Category", "Supplier", "Barcode", "Unit", "Net quantity", "Average cost", "Cost", "Subtotal", "Discount", "Sales", "Profit"],
         "receiving" => ["ID", "Type", "Date", "Item", "Barcode", "From", "To", "Quantity", "Unit cost", "Value"],
+        "purchase-items" => ["Item ID", "Item", "Category", "Suppliers", "Barcode", "Unit", "Receipts", "Purchased Qty", "Returned Qty", "Net Qty", "Avg Unit Cost", "Purchased Value", "Returned Value", "Net Purchase Value", "Last Purchased"],
         "inventory" => ["Item ID", "Item", "Category", "Barcode", "Default supplier", "Quantity", "Average cost", "Stock value"],
         _ => []
     };

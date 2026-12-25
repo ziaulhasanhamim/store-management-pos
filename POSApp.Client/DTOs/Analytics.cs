@@ -12,7 +12,18 @@ public record CategoryPerformanceRow(
     decimal GrossProfit,
     decimal MarginPercent,
     decimal RevenueSharePercent,
-    string TopProductName);
+    string TopProductName)
+{
+    public int PurchasedProductCount { get; init; }
+    public decimal PurchasedUnits { get; init; }
+    public decimal ReturnedToSupplierUnits { get; init; }
+    public decimal NetPurchasedUnits { get; init; }
+    public decimal PurchasedValue { get; init; }
+    public decimal NetUnitsFlow => NetPurchasedUnits - UnitsSold;
+    public decimal? SellThroughPercent => NetPurchasedUnits > 0
+        ? decimal.Round(UnitsSold / NetPurchasedUnits * 100m, 1, MidpointRounding.AwayFromZero)
+        : null;
+}
 
 public record CategoryPerformanceReportData(
     DateOnly StartDate,
@@ -28,6 +39,13 @@ public record CategoryPerformanceReportData(
     public IReadOnlyList<Lookup> Suppliers { get; init; } = [];
     public int? SupplierId { get; init; }
     public string? Search { get; init; }
+    public bool CanViewCosts { get; init; } = true;
+    public decimal TotalPurchasedUnits { get; init; }
+    public decimal TotalReturnedToSupplierUnits { get; init; }
+    public decimal TotalNetPurchasedUnits { get; init; }
+    public decimal TotalPurchasedValue { get; init; }
+    public decimal TotalUnitsSold => Categories.Sum(c => c.UnitsSold);
+    public decimal NetUnitsFlow => TotalNetPurchasedUnits - TotalUnitsSold;
 }
 
 public record SupplierSalesRow(
