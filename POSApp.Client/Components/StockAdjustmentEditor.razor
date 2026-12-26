@@ -17,7 +17,7 @@
         <div class="success-panel" role="status">
             <Icon Name="check" />
             <div>
-                <strong>Stock added · @saved.Result.ItemCount products</strong>
+                <strong>Stock adjustment saved · @saved.Result.ItemCount products</strong>
                 <p class="mt-1 text-xs">Adjustment #@saved.Result.Id · @Money(saved.Result.Value) · Supplier dues and payments unchanged</p>
                 <a href="@($"/stock/adjustments/{saved.Result.Id}")" class="mt-2 inline-flex text-xs font-semibold underline">View adjustment</a>
             </div>
@@ -48,6 +48,7 @@
                             <div class="flex items-center gap-3">
                                 <Icon Name="search" />
                                 <input id="adjustment-search" type="search" class="field" placeholder="Search name, barcode or ID"
+                                       data-searchable-combobox="true"
                                        aria-label="Search products to adjust" value="@Search" @oninput="SearchChangedAsync"
                                        @onkeydown="SearchKeyDownAsync"
                                        disabled="@(LocationId is null)" autocomplete="off" maxlength="200" />
@@ -70,6 +71,7 @@
                                                 id="@($"adj-search-result-{i}")"
                                                 data-search-selected="@(isSelected ? "true" : "false")"
                                                 class="flex w-full items-center justify-between gap-3 border-b border-slate-100 px-4 py-3 text-left text-sm transition-colors @(isSelected ? "bg-blue-100 ring-2 ring-inset ring-blue-500 font-medium" : "hover:bg-blue-50")"
+                                                @onmousedown:preventDefault
                                                 @onclick="() => AddAsync(product)">
                                             <span>
                                                 <strong class="font-medium text-slate-900">@product.Name</strong>
@@ -97,7 +99,7 @@
                                 <thead>
                                     <tr>
                                         <th>Item / barcode</th>
-                                        <th class="text-right">Quantity to add</th>
+                                        <th class="text-right">Quantity (+/-)</th>
                                         <th class="text-right">Unit cost (@Currency)</th>
                                         <th class="text-right">Total (@Currency)</th>
                                         <th>
@@ -108,7 +110,7 @@
                                 <tbody>
                                     @if (Rows.Count == 0)
                                     {
-                                        <TableStatusRow Columns="5" Message="Search for an item to add stock." />
+                                        <TableStatusRow Columns="5" Message="Search for an item to adjust stock." />
                                     }
                                     @foreach (var row in Rows.Skip((Page - 1) * 25).Take(25))
                                     {
@@ -123,7 +125,7 @@
                                             </td>
                                             <td>
                                                 <InputNumber class="field text-right" @bind-Value="row.Quantity" @bind-Value:after="RememberAsync"
-                                                             min="@(row.Product.AllowFractionUnit ? "0.001" : "1")" step="@(row.Product.AllowFractionUnit ? "0.001" : "1")"
+                                                             step="@(row.Product.AllowFractionUnit ? "0.001" : "1")"
                                                              aria-label="@($"Quantity for {row.Product.Name}")" />
                                                 <span class="text-xs text-slate-500">@row.Product.Unit</span>
                                                 <ValidationMessage For="@(() => row.Quantity)" />
@@ -196,7 +198,7 @@
                             <strong>@Rows.Count</strong>
                         </div>
                         <div class="flex justify-between border-t border-slate-100 pt-4">
-                            <span>Stock value added</span>
+                            <span>Net stock value change</span>
                             <strong>@Money(Rows.Sum(Value))</strong>
                         </div>
                         <button type="submit" class="btn-primary w-full justify-center" disabled="@(Rows.Count == 0 || LocationId is null)">
@@ -205,9 +207,9 @@
                                 <span class="form-submit-spinner"></span>
                             }
                             <Icon Name="check" />
-                            @(Busy ? "Saving…" : "Add stock")
+                            @(Busy ? "Saving…" : "Save adjustment")
                         </button>
-                        <p class="text-xs text-slate-500">No supplier invoice or payment. Quantities are added to current stock and average cost is updated.</p>
+                        <p class="text-xs text-slate-500">No supplier invoice or payment. Use positive quantities to add stock or negative quantities to reduce it. Average cost updates when adding stock.</p>
                     </div>
                 </aside>
             </div>

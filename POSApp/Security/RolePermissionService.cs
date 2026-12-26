@@ -78,7 +78,7 @@ public static class RolePermissionService
         (AppPolicies.MakeSales, "Make sales & customer checkout", "Allow using the Point of Sale and billing customers."),
         (AppPolicies.ManageDrawer, "Open & count cash drawer", "Allow opening, counting, and closing location cash drawer shifts."),
         (AppPolicies.ManageInventory, "Manage items, stock & receiving", "Allow adding/editing items, receiving shipments, and managing inventory."),
-        (AppPolicies.ManageStockAdjustment, "Stock additions & write-offs", "Allow recording direct stock additions and damaged/expired stock write-offs."),
+        (AppPolicies.ManageStockAdjustment, "Stock adjustments & write-offs", "Allow recording direct stock adjustments and damaged/expired stock write-offs."),
         (AppPolicies.RecordExpense, "Record expenses & categories", "Allow viewing and recording store expenses and managing expense categories."),
         (AppPolicies.ManagePayroll, "Manage payroll & staff accounts", "Allow managing employees, monthly salaries, staff balances, and recording salary/bonus payments."),
         (AppPolicies.ManageParties, "Manage party balances & adjustments", "Allow creating customer/supplier accounts and adjusting balances or opening dues."),

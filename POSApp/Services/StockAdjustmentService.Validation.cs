@@ -50,7 +50,7 @@ public sealed partial class StockAdjustmentService
             .ToDictionaryAsync(product => product.Id, ct);
         if (products.Count != ids.Length)
         {
-            throw new ValidationException("Some product IDs were not found. Create the products first, then add stock.");
+            throw new ValidationException("Some product IDs were not found. Create the products first, then adjust stock.");
         }
         foreach (var entry in entries)
         {

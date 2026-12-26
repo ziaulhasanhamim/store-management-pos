@@ -370,7 +370,7 @@ public partial class StockAdjustmentEditor
         }
         catch (Exception exception)
         {
-            Error = Message(exception, "Unable to add stock. Your entries have been kept. Retry safely.");
+            Error = Message(exception, "Unable to save stock adjustment. Your entries have been kept. Retry safely.");
         }
         finally
         {
@@ -404,9 +404,9 @@ public partial class StockAdjustmentEditor
         _ => fallback
     };
 
-    private static decimal Value(EntryRow row) => row.Quantity is > 0 and <= 999999999999999.999m
+    private static decimal Value(EntryRow row) => row.Quantity is >= -999999999999999.999m and <= 999999999999999.999m
         && row.UnitCost is >= 0 and <= 9999999999999999.99m
-        && (row.UnitCost == 0 || row.Quantity <= 9999999999999999.99m / row.UnitCost)
+        && (row.UnitCost == 0 || Math.Abs(row.Quantity) <= 9999999999999999.99m / row.UnitCost)
             ? decimal.Round(row.Quantity * row.UnitCost, 2, MidpointRounding.AwayFromZero) : 0;
 
     private string Money(decimal value) => $"{value:N2} {Currency}";

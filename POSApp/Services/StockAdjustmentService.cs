@@ -20,7 +20,7 @@ public sealed partial class StockAdjustmentService(IServiceScopeFactory scopes, 
             ValidateEntries(input.Items);
             if (input.RequestId == Guid.Empty)
             {
-                throw new ValidationException("Reload the page before adding stock.");
+                throw new ValidationException("Reload the page before saving this stock adjustment.");
             }
             if (input.Date < new DateOnly(1900, 1, 1) || input.Date > AccountingCalendar.Today(configuration))
             {
@@ -178,7 +178,7 @@ public sealed partial class StockAdjustmentService(IServiceScopeFactory scopes, 
                 RecordType = "stockAdjustment",
                 RecordId = adjustment.Id,
                 Action = "Create",
-                Reason = adjustment.Notes.Length > 0 ? adjustment.Notes : "Stock added without a purchase",
+                Reason = adjustment.Notes.Length > 0 ? adjustment.Notes : "Stock adjustment posted",
                 Before = "{}",
                 After = JsonSerializer.Serialize(new { input.LocationId, input.Date, input.Items }),
                 CreatedByUserId = actorId
