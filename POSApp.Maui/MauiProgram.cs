@@ -102,6 +102,7 @@ public static class MauiProgram
         services.AddSingleton(_ => new ConnectionStore());
         services.AddSingleton(_ => new SessionStore());
         services.AddSingleton(_ => new AppDataCache());
+        services.AddSingleton(_ => new LocalDraftStore());
         services.AddSingleton(sp => new DeviceEssentials(sp));
         services.AddSingleton(_ => new CookieContainer());
 

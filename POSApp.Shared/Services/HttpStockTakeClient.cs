@@ -4,6 +4,12 @@ namespace POSApp.Shared.Services;
 
 public sealed class HttpStockTakeClient(HttpReceivingClient http) : IStockTakeClient
 {
+    public Task<PagedResult<StockTakeRow>> HistoryAsync(int page = 1, int pageSize = 30, CancellationToken ct = default) =>
+        http.ReadAsync<PagedResult<StockTakeRow>>($"api/inventory/stock-takes?page={page}&pageSize={pageSize}", ct);
+
+    public Task<int> StartAsync(StockTakeStartInput input) =>
+        http.WriteAsync<StockTakeStartInput, int>("api/inventory/stock-takes", input);
+
     public Task<IReadOnlyList<StockTakeLine>> SearchAsync(int id, string search, CancellationToken ct = default) =>
         http.ReadAsync<IReadOnlyList<StockTakeLine>>($"api/inventory/stock-takes/{id}/items?search={Uri.EscapeDataString(search)}", ct);
 

@@ -20,6 +20,12 @@ public sealed class ServerStockTakeClient : IStockTakeClient, IDisposable
     private async Task<System.Security.Claims.ClaimsPrincipal> ActorAsync() =>
         (await (state ??= authentication.GetAuthenticationStateAsync())).User;
 
+    public async Task<PagedResult<StockTakeRow>> HistoryAsync(int page = 1, int pageSize = 30, CancellationToken ct = default) =>
+        await takes.HistoryPageAsync(await ActorAsync(), page, pageSize, ct);
+
+    public async Task<int> StartAsync(StockTakeStartInput input) =>
+        await takes.StartAsync(await ActorAsync(), input);
+
     public async Task<IReadOnlyList<StockTakeLine>> SearchAsync(int id, string search, CancellationToken ct = default) =>
         await takes.SearchAsync(await ActorAsync(), id, search, ct);
 

@@ -218,6 +218,7 @@ public sealed class ShinyDataGrid<T> : ContentView<NativeDataGrid> where T : cla
         public DataGridFilterMode AppliedFilterMode;
         public DataGridSelectionMode AppliedSelectionMode;
         public Action<T?>? OnSelected;
+        public Action<IReadOnlyList<T>>? OnSelectionChanged;
     }
 
     private static readonly ConditionalWeakTable<NativeDataGrid, GridBag> Bags = new();
@@ -239,6 +240,7 @@ public sealed class ShinyDataGrid<T> : ContentView<NativeDataGrid> where T : cla
     private bool _isLoading;
     private string _emptyText = "No records found";
     private Action<T?>? _onItemSelected;
+    private Action<IReadOnlyList<T>>? _onSelectionChanged;
 
     public ShinyDataGrid<T> ItemsSource(IReadOnlyList<T> items)
     {
@@ -337,6 +339,12 @@ public sealed class ShinyDataGrid<T> : ContentView<NativeDataGrid> where T : cla
         return this;
     }
 
+    public ShinyDataGrid<T> OnSelectionChanged(Action<IReadOnlyList<T>> handler)
+    {
+        _onSelectionChanged = handler;
+        return this;
+    }
+
     protected override void OnMount()
     {
         base.OnMount();
@@ -356,6 +364,7 @@ public sealed class ShinyDataGrid<T> : ContentView<NativeDataGrid> where T : cla
             native.SelectionChanged -= OnNativeSelectionChanged;
             bag.Initialized = false;
             bag.OnSelected = null;
+            bag.OnSelectionChanged = null;
         }
         base.OnUnmount();
     }
@@ -367,6 +376,7 @@ public sealed class ShinyDataGrid<T> : ContentView<NativeDataGrid> where T : cla
 
         var bag = Bags.GetOrCreateValue(native);
         bag.OnSelected = _onItemSelected;
+        bag.OnSelectionChanged = _onSelectionChanged;
 
         if (!bag.Initialized)
         {
@@ -479,8 +489,9 @@ public sealed class ShinyDataGrid<T> : ContentView<NativeDataGrid> where T : cla
     {
         if (sender is NativeDataGrid native && Bags.TryGetValue(native, out var bag))
         {
-            var item = e.SelectedItems.FirstOrDefault() as T;
-            bag.OnSelected?.Invoke(item);
+            var items = e.SelectedItems.OfType<T>().ToList();
+            bag.OnSelected?.Invoke(items.FirstOrDefault());
+            bag.OnSelectionChanged?.Invoke(items);
         }
     }
 }

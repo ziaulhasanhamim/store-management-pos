@@ -4,6 +4,7 @@ public static class StockTakeEndpoints
 {
     public static RouteGroupBuilder MapStockTakeEndpoints(this RouteGroupBuilder group)
     {
+        group.MapGet("", HistoryAsync);
         group.MapGet("/{id:int}", ReadAsync);
         group.MapGet("/{id:int}/items", SearchAsync);
         group.MapGet("/{id:int}/list", BrowseAsync);
@@ -14,6 +15,9 @@ public static class StockTakeEndpoints
         group.MapDelete("/{id:int}", DiscardDraftAsync);
         return group;
     }
+
+    public static Task<PagedResult<StockTakeRow>> HistoryAsync(int? page, int? pageSize, HttpContext context, StockTakeService takes) =>
+        takes.HistoryPageAsync(context.User, page ?? 1, pageSize ?? 30, context.RequestAborted);
 
     public static Task<StockTakeList> BrowseAsync(int id, string? search, string? status, int? categoryId,
         string? sort, int? page, int? pageSize, HttpContext context, StockTakeService takes) =>
