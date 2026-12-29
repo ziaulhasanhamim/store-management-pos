@@ -1,0 +1,136 @@
+name: Native Release
+
+on:
+  push:
+    tags:
+      - "native-v*.*.*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  PROJECT: POSApp.Maui/POSApp.Maui.csproj
+  PREFIX: POSApp
+  NATIVE_SERVER_URL: ${{ vars.NATIVE_SERVER_URL }}
+
+jobs:
+  package-macos:
+    name: Package macOS
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - run: dotnet workload install macos
+      - run: |
+          SERVER_ARG=""
+          if [ -n "$NATIVE_SERVER_URL" ]; then
+            SERVER_ARG="-p:NativeServerUrl=$NATIVE_SERVER_URL"
+          fi
+          dotnet build "$PROJECT" -c Release -p:NativeTargetFrameworks=net11.0-macos -p:ValidateXcodeVersion=false -p:Registrar=dynamic $SERVER_ARG --nologo
+      - name: Zip macOS app
+        run: |
+          mkdir -p dist
+          APP_PATH=$(find POSApp.Maui/bin/Release/net11.0-macos -maxdepth 1 -name "*.app" | head -n 1)
+          ditto -c -k --keepParent "$APP_PATH" "dist/${PREFIX}-macos-arm64.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: dist/*.zip
+
+  package-ios:
+    name: Package iOS (Simulator)
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - run: dotnet workload install ios
+      - run: |
+          SERVER_ARG=""
+          if [ -n "$NATIVE_SERVER_URL" ]; then
+            SERVER_ARG="-p:NativeServerUrl=$NATIVE_SERVER_URL"
+          fi
+          dotnet build "$PROJECT" -c Release -p:NativeTargetFrameworks=net11.0-ios -p:RuntimeIdentifier=iossimulator-arm64 -p:EnableCodeSigning=false -p:ValidateXcodeVersion=false $SERVER_ARG --nologo
+      - name: Zip iOS simulator app
+        run: |
+          mkdir -p dist
+          APP_PATH=$(find POSApp.Maui/bin/Release/net11.0-ios/iossimulator-arm64 -maxdepth 2 -name "*.app" | head -n 1)
+          ditto -c -k --keepParent "$APP_PATH" "dist/${PREFIX}-ios-simulator-arm64.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-ios
+          path: dist/*.zip
+
+  package-android:
+    name: Package Android
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - run: dotnet workload install android
+      - run: |
+          SERVER_ARG=""
+          if [ -n "$NATIVE_SERVER_URL" ]; then
+            SERVER_ARG="-p:NativeServerUrl=$NATIVE_SERVER_URL"
+          fi
+          dotnet build "$PROJECT" -c Release -p:NativeTargetFrameworks=net11.0-android $SERVER_ARG --nologo
+      - name: Collect APK
+        run: |
+          mkdir -p dist
+          APK_PATH=$(find POSApp.Maui/bin/Release/net11.0-android -name "*.apk" | head -n 1)
+          cp "$APK_PATH" "dist/${PREFIX}-android.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-android
+          path: dist/*.apk
+
+  package-windows:
+    name: Package Windows
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - shell: pwsh
+        run: |
+          $argsList = @("publish", $env:PROJECT, "-c", "Release", "-p:NativeTargetFrameworks=net11.0-windows", "-r", "win-x64", "--self-contained", "false", "-o", "artifacts/windows", "--nologo")
+          if (-not [string]::IsNullOrWhiteSpace($env:NATIVE_SERVER_URL)) {
+            $argsList += "-p:NativeServerUrl=$env:NATIVE_SERVER_URL"
+          }
+          dotnet @argsList
+      - name: Zip Windows publish output
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Compress-Archive -Path artifacts/windows/* -DestinationPath "dist/$env:PREFIX-windows-win-x64.zip" -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: dist/*.zip
+
+  publish-release:
+    needs: [package-macos, package-ios, package-android, package-windows]
+    if: startsWith(github.ref, 'refs/tags/native-v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -53,7 +53,7 @@ Tailwind source is `wwwroot/css/main.css`; the generated stylesheet is `wwwroot/
 
 ```sh
 npm run css:build
-dotnet build POSApp.sln
+dotnet build POSApp.slnx
 dotnet run --project POSApp.Persistence.Tests
 ```
 

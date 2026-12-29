@@ -1,0 +1,123 @@
+name: Native CI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "POSApp.Maui/**"
+      - "POSApp.Shared/**"
+      - "POSApp.slnx"
+      - "global.json"
+      - ".github/workflows/native-*.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "POSApp.Maui/**"
+      - "POSApp.Shared/**"
+      - "POSApp.slnx"
+      - "global.json"
+      - ".github/workflows/native-*.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PROJECT: POSApp.Maui/POSApp.Maui.csproj
+  NATIVE_SERVER_URL: ${{ vars.NATIVE_SERVER_URL }}
+
+jobs:
+  build-macos:
+    name: Build macOS (Skia Metal)
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Install macOS workload
+        run: dotnet workload install macos
+      - name: Build macOS Release
+        run: |
+          SERVER_ARG=""
+          if [ -n "$NATIVE_SERVER_URL" ]; then
+            SERVER_ARG="-p:NativeServerUrl=$NATIVE_SERVER_URL"
+          fi
+          dotnet build "$PROJECT" -c Release -p:NativeTargetFrameworks=net11.0-macos -p:ValidateXcodeVersion=false -p:Registrar=dynamic $SERVER_ARG --nologo
+      - name: Upload macOS app artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: retailpos-macos-arm64
+          path: POSApp.Maui/bin/Release/net11.0-macos/*.app
+
+  build-ios:
+    name: Build iOS Simulator (Skia Metal)
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Install iOS workload
+        run: dotnet workload install ios
+      - name: Build iOS Simulator Release
+        run: |
+          SERVER_ARG=""
+          if [ -n "$NATIVE_SERVER_URL" ]; then
+            SERVER_ARG="-p:NativeServerUrl=$NATIVE_SERVER_URL"
+          fi
+          dotnet build "$PROJECT" -c Release -p:NativeTargetFrameworks=net11.0-ios -p:RuntimeIdentifier=iossimulator-arm64 -p:EnableCodeSigning=false -p:ValidateXcodeVersion=false $SERVER_ARG --nologo
+      - name: Upload iOS Simulator artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: retailpos-ios-simulator-arm64
+          path: POSApp.Maui/bin/Release/net11.0-ios/iossimulator-arm64/*.app
+
+  build-android:
+    name: Build Android (Skia OpenGL ES)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Install Android workload
+        run: dotnet workload install android
+      - name: Build Android Release
+        run: |
+          SERVER_ARG=""
+          if [ -n "$NATIVE_SERVER_URL" ]; then
+            SERVER_ARG="-p:NativeServerUrl=$NATIVE_SERVER_URL"
+          fi
+          dotnet build "$PROJECT" -c Release -p:NativeTargetFrameworks=net11.0-android $SERVER_ARG --nologo
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: retailpos-android
+          path: POSApp.Maui/bin/Release/net11.0-android/*.apk
+
+  build-windows:
+    name: Build Windows (Skia D3D12)
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Publish Windows Release
+        shell: pwsh
+        run: |
+          $argsList = @("publish", $env:PROJECT, "-c", "Release", "-p:NativeTargetFrameworks=net11.0-windows", "-r", "win-x64", "--self-contained", "false", "-o", "artifacts/windows", "--nologo")
+          if (-not [string]::IsNullOrWhiteSpace($env:NATIVE_SERVER_URL)) {
+            $argsList += "-p:NativeServerUrl=$env:NATIVE_SERVER_URL"
+          }
+          dotnet @argsList
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: retailpos-windows-win-x64
+          path: artifacts/windows/**

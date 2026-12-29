@@ -12,9 +12,10 @@ WORKDIR /src
 
 # Copy solution and project definitions for optimized layer caching
 COPY global.json ./
-COPY POSApp.sln .
+COPY POSApp.slnx .
 COPY POSApp/POSApp.csproj POSApp/
 COPY POSApp.Client/POSApp.Client.csproj POSApp.Client/
+COPY POSApp.Shared/POSApp.Shared.csproj POSApp.Shared/
 COPY tests/POSApp.Tests.Unit/POSApp.Tests.Unit.csproj tests/POSApp.Tests.Unit/
 COPY tests/POSApp.Tests.Integration/POSApp.Tests.Integration.csproj tests/POSApp.Tests.Integration/
 

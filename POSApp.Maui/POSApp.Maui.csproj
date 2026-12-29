@@ -1,0 +1,136 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks Condition="'$(NativeTargetFrameworks)' != ''">$(NativeTargetFrameworks)</TargetFrameworks>
+    <TargetFrameworks Condition="'$(TargetFrameworks)' == '' and $([MSBuild]::IsOSPlatform('osx'))">net11.0-macos;net11.0-android;net11.0-windows</TargetFrameworks>
+    <TargetFrameworks Condition="'$(TargetFrameworks)' == '' and $([MSBuild]::IsOSPlatform('windows'))">net11.0-windows;net11.0-android</TargetFrameworks>
+    <TargetFrameworks Condition="'$(TargetFrameworks)' == '' and $([MSBuild]::IsOSPlatform('linux'))">net11.0-android;net11.0-windows</TargetFrameworks>
+    <TargetFrameworks Condition="'$(EnableIosTarget)' == 'true' and !$(TargetFrameworks.Contains('net11.0-ios'))">$(TargetFrameworks);net11.0-ios</TargetFrameworks>
+
+    <OutputType>Exe</OutputType>
+    <OutputType Condition="'$([MSBuild]::GetTargetPlatformIdentifier(&quot;$(TargetFramework)&quot;))' == 'windows'">WinExe</OutputType>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>POSApp.Maui</RootNamespace>
+    <ApplicationTitle>RetailPOS</ApplicationTitle>
+    <ApplicationId>com.retailpos.app</ApplicationId>
+    <ApplicationDisplayVersion>1.0.0</ApplicationDisplayVersion>
+    <ApplicationVersion>1</ApplicationVersion>
+    <IsPackable>false</IsPackable>
+
+    <!-- Build-time immutable API server endpoint (override with -p:NativeServerUrl=https://...) -->
+    <NativeServerUrl Condition="'$(NativeServerUrl)' == ''">http://localhost:5168</NativeServerUrl>
+
+    <SupportedOSPlatformVersion Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'macos'">14.0</SupportedOSPlatformVersion>
+    <SupportedOSPlatformVersion Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'android'">26.0</SupportedOSPlatformVersion>
+    <SupportedOSPlatformVersion Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'ios'">15.0</SupportedOSPlatformVersion>
+
+    <!-- Allow building against Xcode 26.x with .NET 11 macOS/iOS SDK packs -->
+    <ValidateXcodeVersion Condition="'$(ValidateXcodeVersion)' == '' and ($([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'macos' or $([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'ios')">false</ValidateXcodeVersion>
+    <Registrar Condition="'$(Registrar)' == '' and $([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'macos'">dynamic</Registrar>
+
+    <AndroidManifest Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'android'">Platforms\Android\AndroidManifest.xml</AndroidManifest>
+
+    <!-- Version pins (Shiny.Maui.Controls.Drawn 1.0.0-beta.1 requires Shiny.Maui.Controls 3.1.1) -->
+    <MauiVersion>11.0.20</MauiVersion>
+    <ReactorVersion>5.0.0-beta.3</ReactorVersion>
+    <SkiaPlatformVersion>0.3.13-beta</SkiaPlatformVersion>
+    <DrawnLayerVersion>0.1.0-beta.2</DrawnLayerVersion>
+    <ThemesVersion>0.1.2-beta</ThemesVersion>
+    <ShinyControlsVersion>3.1.1</ShinyControlsVersion>
+    <ShinyDrawnControlsVersion>1.0.0-beta.1</ShinyDrawnControlsVersion>
+  </PropertyGroup>
+
+  <!-- Generate immutable BuildConfig.g.cs with baked-in ServerUrl -->
+  <Target Name="GenerateBuildConfig" BeforeTargets="CoreCompile">
+    <PropertyGroup>
+      <_BuildConfigPath>$(IntermediateOutputPath)BuildConfig.g.cs</_BuildConfigPath>
+      <_EscapedServerUrl>$(NativeServerUrl.Replace('\', '\\').Replace('"', '\"'))</_EscapedServerUrl>
+    </PropertyGroup>
+    <ItemGroup>
+      <_BuildConfigLines Include="// &lt;auto-generated /&gt;" />
+      <_BuildConfigLines Include="namespace POSApp.Maui%3B" />
+      <_BuildConfigLines Include="internal static class BuildConfig" />
+      <_BuildConfigLines Include="{" />
+      <_BuildConfigLines Include="    public const string ServerUrl = &quot;$(_EscapedServerUrl)&quot;%3B" />
+      <_BuildConfigLines Include="}" />
+    </ItemGroup>
+    <WriteLinesToFile File="$(_BuildConfigPath)" Lines="@(_BuildConfigLines)" Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <ItemGroup>
+      <Compile Remove="$(_BuildConfigPath)" />
+      <Compile Include="$(_BuildConfigPath)" />
+      <FileWrites Include="$(_BuildConfigPath)" />
+    </ItemGroup>
+  </Target>
+
+  <!-- Shared packages -->
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Maui.Controls" Version="$(MauiVersion)" />
+    <PackageReference Include="Reactor.Maui" Version="$(ReactorVersion)" />
+    <PackageReference Include="Reactor.Maui.HotReload" Version="$(ReactorVersion)" Condition="'$(Configuration)' == 'Debug'" />
+    <PackageReference Include="Platform.Maui.Skia" Version="$(SkiaPlatformVersion)" />
+    <PackageReference Include="Platform.Maui.Drawn" Version="$(DrawnLayerVersion)" />
+    <PackageReference Include="Platform.Maui.Drawn.Skia" Version="$(DrawnLayerVersion)" />
+    <PackageReference Include="Platform.Maui.Themes" Version="$(ThemesVersion)" />
+    <PackageReference Include="Platform.Maui.Themes.Skia" Version="$(ThemesVersion)" />
+    <PackageReference Include="Shiny.Maui.Controls" Version="$(ShinyControlsVersion)" />
+    <PackageReference Include="Shiny.Maui.Controls.Barcodes" Version="$(ShinyControlsVersion)" />
+    <PackageReference Include="Shiny.Maui.Controls.Camera" Version="$(ShinyControlsVersion)" />
+    <PackageReference Include="Shiny.Maui.Controls.Analysis.Barcode" Version="$(ShinyControlsVersion)" />
+    <PackageReference Include="Shiny.Maui.Controls.Desktop" Version="$(ShinyControlsVersion)" />
+    <PackageReference Include="Shiny.Maui.Controls.Drawn" Version="$(ShinyDrawnControlsVersion)" />
+    <PackageReference Include="Shiny.Maui.Controls.Camera.Drawn" Version="$(ShinyDrawnControlsVersion)" />
+    <ProjectReference Include="..\POSApp.Shared\POSApp.Shared.csproj" />
+  </ItemGroup>
+
+  <!-- Remove global Microsoft.Maui.Controls using so MauiReactor DSL types don't collide -->
+  <ItemGroup>
+    <Using Remove="Microsoft.Maui.Controls" />
+    <Using Remove="Microsoft.Maui.Controls.Xaml" />
+  </ItemGroup>
+
+  <!-- Isolate platform files & manifests (UseMaui is intentionally NOT set for Platform.Maui.Skia) -->
+  <ItemGroup>
+    <Compile Remove="Platforms\**\*.cs" />
+    <None Remove="Platforms\**\*" />
+    <Content Remove="Platforms\**\*" />
+  </ItemGroup>
+
+  <ItemGroup Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'macos'">
+    <Compile Include="Platforms\MacOS\**\*.cs" />
+    <None Include="Platforms\MacOS\Info.plist" LogicalName="Info.plist" />
+    <BundleResource Remove="Resources\Images\*" />
+    <BundleResource Include="Resources\Images\*" Link="Resources\%(Filename)%(Extension)" />
+    <SkiaPortablePackage Include="Reactor.Maui" />
+    <PackageReference Include="Platform.Maui.Skia.MacOS" Version="$(SkiaPlatformVersion)" />
+    <PackageReference Include="Platform.Maui.Skia.MacOS.Essentials" Version="$(SkiaPlatformVersion)" />
+  </ItemGroup>
+
+  <ItemGroup Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'android'">
+    <Compile Include="Platforms\Android\**\*.cs" />
+    <AndroidResource Remove="Resources\**\*" />
+    <AndroidAsset Include="Resources\Images\*" Link="Assets\%(Filename)%(Extension)" />
+    <MauiSplashScreen Include="Resources\Splash\splash.svg" Color="#0F172A" BaseSize="128,128" />
+    <SkiaPortablePackage Include="Reactor.Maui" />
+    <PackageReference Include="Platform.Maui.Skia.Android" Version="$(SkiaPlatformVersion)" />
+  </ItemGroup>
+
+  <ItemGroup Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'ios'">
+    <Compile Include="Platforms\iOS\**\*.cs" />
+    <None Include="Platforms\iOS\Info.plist" LogicalName="Info.plist" />
+    <BundleResource Remove="Resources\Images\*" />
+    <BundleResource Include="Resources\Images\*" Link="Resources\%(Filename)%(Extension)" />
+    <MauiSplashScreen Include="Resources\Splash\splash.svg" Color="#0F172A" BaseSize="128,128" />
+    <SkiaPortablePackage Include="Reactor.Maui" />
+    <PackageReference Include="Platform.Maui.Skia.iOS" Version="$(SkiaPlatformVersion)" />
+  </ItemGroup>
+
+  <ItemGroup Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'windows'">
+    <Compile Include="Platforms\Windows\**\*.cs" />
+    <Content Include="Resources\Images\*" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <PackageReference Include="Platform.Maui.Skia.Windows" Version="$(SkiaPlatformVersion)" />
+    <PackageReference Include="Platform.Maui.Skia.Windows.Essentials" Version="$(SkiaPlatformVersion)" />
+  </ItemGroup>
+
+</Project>
