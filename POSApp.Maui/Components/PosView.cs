@@ -361,24 +361,19 @@ public sealed class PosView : HookComponent
         }
 
         VisualNode RenderCatalogPane() =>
-            new VStack(spacing: 12)
-            {
+            VStack(12,
                 // Location selector chips
                 options is { Locations.Length: > 0 }
-                    ? new ScrollView
-                    {
-                        new HStack(spacing: 8)
-                        {
+                    ? HScrollView(
+                        HStack(8,
                             options.Locations.Select(loc =>
                                 UiHelpers.Chip(loc.Name, locationId == loc.Id, () => setLocationId(loc.Id)))
-                        }
-                    }
-                    .Orientation(ScrollOrientation.Horizontal)
+                        )
+                    )
                     : null,
 
                 // Search & Barcode Quick-Add row
-                new Grid("Auto", "*,Auto")
-                {
+                Grid("Auto", "*,Auto",
                     new TextEntry()
                         .Placeholder("Search product or scan barcode…")
                         .Text(queryRef.Current)
@@ -400,7 +395,7 @@ public sealed class PosView : HookComponent
                         .Margin(8, 0, 0, 0)
                         .OnClicked(QuickBarcodeAddAsync)
                         .GridColumn(1)
-                },
+                ),
 
                 lastReceipt is not null
                     ? UiHelpers.SuccessBanner($"Sale completed · Receipt #{lastReceipt.Number} · Total {UiHelpers.Money(lastReceipt.Total, currency)} (Paid {UiHelpers.Money(lastReceipt.Paid, currency)})")
@@ -412,23 +407,18 @@ public sealed class PosView : HookComponent
                     ? UiHelpers.EmptyState("Searching catalog…", "Fetching products for selected location.")
                     : products.Count == 0
                         ? UiHelpers.EmptyState("No matching items", "Try another search term or scan a barcode.")
-                        : new VStack(spacing: 8)
-                        {
+                        : VStack(8,
                             products.Take(25).Select(p =>
-                                new Border
-                                {
-                                    new Grid("Auto", "*,Auto")
-                                    {
-                                        new VStack(spacing: 3)
-                                        {
-                                            new Label(p.Name)
+                                Border(
+                                    Grid("Auto", "*,Auto",
+                                        VStack(3,
+                                            Label(p.Name)
                                                 .TextColor(BrandTheme.TextPrimary)
                                                 .FontSize(13)
                                                 .FontAttributes(FontAttributes.Bold)
                                                 .LineBreakMode(LineBreakMode.TailTruncation),
-                                            new HStack(spacing: 8)
-                                            {
-                                                new Label(string.IsNullOrWhiteSpace(p.Barcode) ? p.Unit : $"{p.Barcode} · {p.Unit}")
+                                            HStack(8,
+                                                Label(string.IsNullOrWhiteSpace(p.Barcode) ? p.Unit : $"{p.Barcode} · {p.Unit}")
                                                     .TextColor(BrandTheme.TextMuted)
                                                     .FontSize(11)
                                                     .LineBreakMode(LineBreakMode.TailTruncation),
@@ -436,91 +426,84 @@ public sealed class PosView : HookComponent
                                                     .Text(UiHelpers.StockLabel(p.Available, p.Unit, p.IsNonStocked))
                                                     .Type(UiHelpers.PillForStock(p.Available, 0, p.IsNonStocked))
                                                     .FontSize(10)
-                                            }
-                                        }
+                                            )
+                                        )
                                         .GridColumn(0),
 
-                                        new VStack(spacing: 2)
-                                        {
-                                            new Label(UiHelpers.Money(p.Price, currency))
+                                        VStack(2,
+                                            Label(UiHelpers.Money(p.Price, currency))
                                                 .TextColor(BrandTheme.PrimaryText)
                                                 .FontSize(13)
                                                 .FontAttributes(FontAttributes.Bold)
                                                 .HorizontalTextAlignment(TextAlignment.End),
-                                            new Label("+ Add")
+                                            Label("+ Add")
                                                 .TextColor(BrandTheme.Success)
                                                 .FontSize(11)
                                                 .FontAttributes(FontAttributes.Bold)
                                                 .HorizontalTextAlignment(TextAlignment.End)
-                                        }
+                                        )
                                         .VCenter()
                                         .Margin(10, 0, 0, 0)
                                         .GridColumn(1)
-                                    }
+                                    )
                                     .Padding(12, 10)
-                                }
+                                )
                                 .BackgroundColor(BrandTheme.CardSurface)
                                 .Stroke(BrandTheme.CardBorder)
                                 .StrokeThickness(1)
-                                .StrokeShape(new RoundRectangle().CornerRadius(BrandTheme.TileRadius))
+                                .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.TileRadius))
                                 .OnTapped(() => AddToCart(p)))
-                        }
-            };
+                        )
+            );
 
         Border RenderCartPane() =>
             UiHelpers.Card(
-                new VStack(spacing: 12)
-                {
-                    new Grid("Auto", "*,Auto")
-                    {
-                        new Label($"Cart ({cart.Count} lines · {totalUnits:0.##} qty)")
+                VStack(12,
+                    Grid("Auto", "*,Auto",
+                        Label($"Cart ({cart.Count} lines · {totalUnits:0.##} qty)")
                             .TextColor(BrandTheme.TextPrimary)
                             .FontSize(15)
                             .FontAttributes(FontAttributes.Bold)
                             .GridColumn(0),
                         cart.Count > 0
-                            ? new Label("Clear")
+                            ? Label("Clear")
                                 .TextColor(BrandTheme.Danger)
                                 .FontSize(12)
                                 .FontAttributes(FontAttributes.Bold)
                                 .OnTapped(() => setCart([]))
                                 .GridColumn(1)
                             : null
-                    },
+                    ),
 
                     // Customer lookup
                     selectedCustomer is not null
-                        ? new Border
-                        {
-                            new Grid("Auto", "*,Auto")
-                            {
-                                new VStack(spacing: 1)
-                                {
-                                    new Label(selectedCustomer.Name)
+                        ? Border(
+                            Grid("Auto", "*,Auto",
+                                VStack(1,
+                                    Label(selectedCustomer.Name)
                                         .TextColor(BrandTheme.TextPrimary)
                                         .FontSize(13)
                                         .FontAttributes(FontAttributes.Bold),
-                                    new Label($"{selectedCustomer.Phone ?? "No phone"} · Bal {UiHelpers.Money(selectedCustomer.Balance, currency)}")
+                                    Label($"{selectedCustomer.Phone ?? "No phone"} · Bal {UiHelpers.Money(selectedCustomer.Balance, currency)}")
                                         .TextColor(BrandTheme.TextMuted)
                                         .FontSize(11)
-                                }
+                                )
                                 .GridColumn(0),
-                                new Label("Remove")
+                                Label("Remove")
                                     .TextColor(BrandTheme.Danger)
                                     .FontSize(11)
                                     .FontAttributes(FontAttributes.Bold)
                                     .VCenter()
                                     .OnTapped(() => setSelectedCustomer(null))
                                     .GridColumn(1)
-                            }
+                            )
                             .Padding(10, 8)
-                        }
+                        )
                         .BackgroundColor(BrandTheme.PrimarySoft)
                         .Stroke(BrandTheme.Primary)
                         .StrokeThickness(1)
-                        .StrokeShape(new RoundRectangle().CornerRadius(BrandTheme.ControlRadius))
-                        : new VStack(spacing: 6)
-                        {
+                        .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ControlRadius))
+                        : VStack(6,
                             new TextEntry()
                                 .Placeholder("Customer phone or name (optional)…")
                                 .Text(customerQueryRef.Current)
@@ -531,59 +514,51 @@ public sealed class PosView : HookComponent
                                 })
                                 .HeightRequest(42),
                             customerResults.Count > 0
-                                ? new VStack(spacing: 4)
-                                {
+                                ? VStack(4,
                                     customerResults.Take(4).Select(c =>
-                                        new Border
-                                        {
-                                            new HStack(spacing: 8)
-                                            {
-                                                new Label(c.Name).TextColor(BrandTheme.TextPrimary).FontSize(12).FontAttributes(FontAttributes.Bold),
-                                                new Label(c.Phone ?? "").TextColor(BrandTheme.TextMuted).FontSize(11)
-                                            }
+                                        Border(
+                                            HStack(8,
+                                                Label(c.Name).TextColor(BrandTheme.TextPrimary).FontSize(12).FontAttributes(FontAttributes.Bold),
+                                                Label(c.Phone ?? "").TextColor(BrandTheme.TextMuted).FontSize(11)
+                                            )
                                             .Padding(10, 6)
-                                        }
+                                        )
                                         .BackgroundColor(BrandTheme.CardElevated)
                                         .Stroke(BrandTheme.CardBorder)
                                         .StrokeThickness(1)
-                                        .StrokeShape(new RoundRectangle().CornerRadius(BrandTheme.ChipRadius))
+                                        .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ChipRadius))
                                         .OnTapped(() =>
                                         {
                                             customerQueryRef.Current = string.Empty;
                                             setSelectedCustomer(c);
                                             setCustomerResults([]);
                                         }))
-                                }
+                                )
                                 : null
-                        },
+                        ),
 
                     // Cart lines
                     cart.Count == 0
                         ? UiHelpers.EmptyState("Cart is empty", "Tap any product from the catalog or scan a barcode.")
-                        : new VStack(spacing: 8)
-                        {
+                        : VStack(8,
                             cart.Select(item =>
-                                new Border
-                                {
-                                    new Grid("Auto", "*,Auto")
-                                    {
-                                        new VStack(spacing: 2)
-                                        {
-                                            new Label(item.Product.Name)
+                                Border(
+                                    Grid("Auto", "*,Auto",
+                                        VStack(2,
+                                            Label(item.Product.Name)
                                                 .TextColor(BrandTheme.TextPrimary)
                                                 .FontSize(13)
                                                 .FontAttributes(FontAttributes.Bold)
                                                 .LineBreakMode(LineBreakMode.TailTruncation),
-                                            new Label($"{UiHelpers.Money(item.UnitPrice, currency)} × {item.Quantity:0.##} = {UiHelpers.Money(item.Quantity * item.UnitPrice, currency)}")
+                                            Label($"{UiHelpers.Money(item.UnitPrice, currency)} × {item.Quantity:0.##} = {UiHelpers.Money(item.Quantity * item.UnitPrice, currency)}")
                                                 .TextColor(BrandTheme.TextSecondary)
                                                 .FontSize(11)
-                                        }
+                                        )
                                         .GridColumn(0),
 
-                                        new HStack(spacing: 6)
-                                        {
+                                        HStack(6,
                                             StepperBtn("-", () => UpdateQty(item.Product.Id, -1)),
-                                            new Label($"{item.Quantity:0.##}")
+                                            Label($"{item.Quantity:0.##}")
                                                 .TextColor(BrandTheme.TextPrimary)
                                                 .FontSize(13)
                                                 .FontAttributes(FontAttributes.Bold)
@@ -591,21 +566,20 @@ public sealed class PosView : HookComponent
                                                 .HorizontalTextAlignment(TextAlignment.Center)
                                                 .VCenter(),
                                             StepperBtn("+", () => UpdateQty(item.Product.Id, 1))
-                                        }
+                                        )
                                         .VCenter()
                                         .GridColumn(1)
-                                    }
+                                    )
                                     .Padding(10, 8)
-                                }
+                                )
                                 .BackgroundColor(BrandTheme.CardElevated)
                                 .Stroke(BrandTheme.CardBorder)
                                 .StrokeThickness(1)
-                                .StrokeShape(new RoundRectangle().CornerRadius(BrandTheme.ControlRadius)))
-                        },
+                                .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ControlRadius)))
+                        ),
 
                     // Discount & Payment
-                    new Grid("Auto", "*,*")
-                    {
+                    Grid("Auto", "*,*",
                         new TextEntry()
                             .Placeholder("Discount")
                             .Text(discountText)
@@ -618,28 +592,23 @@ public sealed class PosView : HookComponent
                             .OnTextChanged((_, e) => setPaymentText(e.NewTextValue ?? string.Empty))
                             .HeightRequest(42)
                             .GridColumn(1)
-                    }
+                    )
                     .ColumnSpacing(8),
 
                     // Payment method chips
-                    new ScrollView
-                    {
-                        new HStack(spacing: 6)
-                        {
+                    HScrollView(
+                        HStack(6,
                             PaymentChip("Cash", PaymentMethod.Cash, paymentMethod, setPaymentMethod),
                             PaymentChip("Card", PaymentMethod.Card, paymentMethod, setPaymentMethod),
                             PaymentChip("Wallet", PaymentMethod.MobileWallet, paymentMethod, setPaymentMethod),
                             PaymentChip("Bank", PaymentMethod.BankTransfer, paymentMethod, setPaymentMethod),
                             PaymentChip("COD", PaymentMethod.CashOnDelivery, paymentMethod, setPaymentMethod)
-                        }
-                    }
-                    .Orientation(ScrollOrientation.Horizontal),
+                        )
+                    ),
 
                     // Quick-Tender Cash Chips
-                    new ScrollView
-                    {
-                        new HStack(spacing: 6)
-                        {
+                    HScrollView(
+                        HStack(6,
                             UiHelpers.Chip("Exact", string.IsNullOrWhiteSpace(paymentText) || tendered == grandTotal, () => setPaymentText(grandTotal.ToString("0.##", CultureInfo.InvariantCulture))),
                             UiHelpers.Chip("+100", false, () =>
                             {
@@ -659,49 +628,44 @@ public sealed class PosView : HookComponent
                             !string.IsNullOrWhiteSpace(paymentText) && tendered > 0
                                 ? UiHelpers.Chip("Clear", false, () => setPaymentText(string.Empty))
                                 : null
-                        }
-                    }
-                    .Orientation(ScrollOrientation.Horizontal),
+                        )
+                    ),
 
                     // Totals summary
-                    new Border
-                    {
-                        new VStack(spacing: 5)
-                        {
+                    Border(
+                        VStack(5,
                             SummaryRow("Subtotal", UiHelpers.Money(subtotal, currency), BrandTheme.TextSecondary),
                             discount > 0 ? SummaryRow("Discount", $"-{UiHelpers.Money(discount, currency)}", BrandTheme.WarningSoftFg) : null,
                             SummaryRow("Total", UiHelpers.Money(grandTotal, currency), BrandTheme.TextPrimary, bold: true, size: 16)
-                        }
+                        )
                         .Padding(12)
-                    }
+                    )
                     .BackgroundColor(BrandTheme.SurfaceSubtle)
                     .StrokeThickness(0)
-                    .StrokeShape(new RoundRectangle().CornerRadius(BrandTheme.ControlRadius)),
+                    .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ControlRadius)),
 
                     // Live Change-Due / Balance-Due Inset Panel
-                    new Border
-                    {
-                        new Grid("Auto", "*,Auto")
-                        {
-                            new Label(balance >= 0 ? "CHANGE DUE" : "BALANCE DUE")
+                    Border(
+                        Grid("Auto", "*,Auto",
+                            Label(balance >= 0 ? "CHANGE DUE" : "BALANCE DUE")
                                 .TextColor(balance >= 0 ? BrandTheme.SuccessSoftFg : BrandTheme.WarningSoftFg)
                                 .FontSize(11)
                                 .FontAttributes(FontAttributes.Bold)
                                 .VCenter()
                                 .GridColumn(0),
-                            new Label(UiHelpers.Money(Math.Abs(balance), currency))
+                            Label(UiHelpers.Money(Math.Abs(balance), currency))
                                 .TextColor(balance >= 0 ? BrandTheme.SuccessSoftFg : BrandTheme.WarningSoftFg)
                                 .FontSize(18)
                                 .FontAttributes(FontAttributes.Bold)
                                 .VCenter()
                                 .GridColumn(1)
-                        }
+                        )
                         .Padding(14, 11)
-                    }
+                    )
                     .BackgroundColor(balance >= 0 ? BrandTheme.SuccessSoft : BrandTheme.WarningSoft)
                     .Stroke(balance >= 0 ? BrandTheme.SuccessSoftBorder : BrandTheme.WarningSoftBorder)
                     .StrokeThickness(1)
-                    .StrokeShape(new RoundRectangle().CornerRadius(BrandTheme.ControlRadius)),
+                    .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ControlRadius)),
 
                     new ShinyButton()
                         .Text(checkingOut ? "Completing…" : $"Complete Sale · {currency} {grandTotal:N2}")
@@ -711,31 +675,27 @@ public sealed class PosView : HookComponent
                         .HeightRequest(50)
                         .HFill()
                         .OnClicked(CheckoutAsync)
-                },
+                ),
                 padding: 16);
 
         if (splitLayout)
         {
             var cartWidth = _tier == LayoutTier.Desktop ? 368 : 320;
-            return new Grid("*", $"*,{cartWidth}")
-            {
-                new ScrollView
-                {
-                    new VStack { RenderCatalogPane() }.Padding(20, 20, 8, 20)
-                }
+            return Grid("*", $"*,{cartWidth}",
+                ScrollView(
+                    VStack( RenderCatalogPane() ).Padding(20, 20, 8, 20)
+                )
                 .GridColumn(0),
 
-                new ScrollView
-                {
-                    new VStack { RenderCartPane() }.VStart().Padding(8, 20, 20, 20)
-                }
+                ScrollView(
+                    VStack( RenderCartPane() ).VStart().Padding(8, 20, 20, 20)
+                )
                 .GridColumn(1)
-            };
+            );
         }
 
         // Phone layout: pinned segmented tabs + scrollable active pane + sticky checkout bar
-        return new Grid("Auto,*,Auto", "*")
-        {
+        return Grid("Auto,*,Auto", "*",
             UiHelpers.SegmentedTabs(
                 [("catalog", "Catalog"), ("cart", $"Cart ({cart.Count})")],
                 phonePane,
@@ -743,33 +703,28 @@ public sealed class PosView : HookComponent
             .Margin(14, 14, 14, 8)
             .GridRow(0),
 
-            new ScrollView
-            {
-                new VStack
-                {
+            ScrollView(
+                VStack(
                     phonePane == "cart"
                         ? RenderCartPane()
                         : RenderCatalogPane()
-                }
+                )
                 .Padding(14, 4, 14, 14)
-            }
+            )
             .GridRow(1),
 
             cart.Count > 0 && phonePane == "catalog"
-                ? new Border
-                {
-                    new Grid("Auto", "*,Auto")
-                    {
-                        new VStack(spacing: 1)
-                        {
-                            new Label($"{cart.Count} items · {totalUnits:0.##} qty")
+                ? Border(
+                    Grid("Auto", "*,Auto",
+                        VStack(1,
+                            Label($"{cart.Count} items · {totalUnits:0.##} qty")
                                 .TextColor(Colors.White)
                                 .FontSize(11),
-                            new Label(UiHelpers.Money(grandTotal, currency))
+                            Label(UiHelpers.Money(grandTotal, currency))
                                 .TextColor(Colors.White)
                                 .FontSize(15)
                                 .FontAttributes(FontAttributes.Bold)
-                        }
+                        )
                         .VCenter()
                         .GridColumn(0),
 
@@ -780,33 +735,32 @@ public sealed class PosView : HookComponent
                             .HeightRequest(40)
                             .OnClicked(() => setPhonePane("cart"))
                             .GridColumn(1)
-                    }
+                    )
                     .Padding(14, 12)
-                }
+                )
                 .BackgroundColor(BrandTheme.IsDark ? BrandTheme.CardSurfaceElevated : Color.FromArgb("#0F172A"))
                 .Stroke(BrandTheme.IsDark ? BrandTheme.CardBorder : Color.FromArgb("#1E293B"))
                 .StrokeThickness(1)
-                .StrokeShape(new RoundRectangle().CornerRadius(BrandTheme.TileRadius))
+                .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.TileRadius))
                 .Margin(14, 0, 14, 12)
                 .GridRow(2)
                 : null
-        };
+        );
     }
 
     private static VisualNode StepperBtn(string text, Action onTap) =>
-        new Border
-        {
-            new Label(text)
+        Border(
+            Label(text)
                 .TextColor(BrandTheme.TextPrimary)
                 .FontSize(15)
                 .FontAttributes(FontAttributes.Bold)
                 .HCenter()
                 .VCenter()
-        }
+        )
         .BackgroundColor(BrandTheme.SurfaceSubtle)
         .Stroke(BrandTheme.CardBorder)
         .StrokeThickness(1)
-        .StrokeShape(new RoundRectangle().CornerRadius(8))
+        .StrokeShape(RoundRectangle().CornerRadius(8))
         .WidthRequest(30)
         .HeightRequest(30)
         .OnTapped(onTap);
@@ -815,17 +769,16 @@ public sealed class PosView : HookComponent
         UiHelpers.Chip(label, method == current, () => onSelect(method));
 
     private static VisualNode SummaryRow(string label, string value, Color valueColor, bool bold = false, double size = 13) =>
-        new Grid("Auto", "*,Auto")
-        {
-            new Label(label)
+        Grid("Auto", "*,Auto",
+            Label(label)
                 .TextColor(bold ? BrandTheme.TextPrimary : BrandTheme.TextSecondary)
                 .FontSize(size)
                 .FontAttributes(bold ? FontAttributes.Bold : FontAttributes.None)
                 .GridColumn(0),
-            new Label(value)
+            Label(value)
                 .TextColor(valueColor)
                 .FontSize(size)
                 .FontAttributes(FontAttributes.Bold)
                 .GridColumn(1)
-        };
+        );
 }

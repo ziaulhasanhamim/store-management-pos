@@ -246,20 +246,17 @@ public sealed class StockView : HookComponent
             var codeValue = SanitizeBarcode(item.Barcode, item.Id);
 
             return UiHelpers.Card(
-                new VStack(spacing: 14)
-                {
-                    new Grid("Auto", "*,Auto")
-                    {
-                        new VStack(spacing: 2)
-                        {
-                            new Label(item.Name)
+                VStack(14,
+                    Grid("Auto", "*,Auto",
+                        VStack(2,
+                            Label(item.Name)
                                 .TextColor(BrandTheme.TextPrimary)
                                 .FontSize(16)
                                 .FontAttributes(FontAttributes.Bold),
-                            new Label($"{item.Category ?? "Uncategorized"} · {item.Supplier}")
+                            Label($"{item.Category ?? "Uncategorized"} · {item.Supplier}")
                                 .TextColor(BrandTheme.TextSecondary)
                                 .FontSize(12)
-                        }
+                        )
                         .GridColumn(0),
 
                         new PillView()
@@ -268,7 +265,7 @@ public sealed class StockView : HookComponent
                             .FontSize(11)
                             .VCenter()
                             .GridColumn(1)
-                    },
+                    ),
 
                     !splitInspector
                         ? new ShinyButton()
@@ -279,28 +276,25 @@ public sealed class StockView : HookComponent
                             .OnClicked(() => setSelectedDetail(null))
                         : null,
 
-                    new VStack(spacing: 6)
-                    {
+                    VStack(6,
                         UiHelpers.InfoRow("Selling Price", UiHelpers.Money(item.Price, currency), BrandTheme.PrimaryText),
                         item.Cost.HasValue ? UiHelpers.InfoRow("Cost Price", UiHelpers.Money(item.Cost.Value, currency)) : null,
                         UiHelpers.InfoRow("Barcode / SKU", codeValue),
                         UiHelpers.InfoRow("Unit", item.Unit),
                         UiHelpers.InfoRow("Reorder Level", item.ReorderLevel.ToString())
-                    },
+                    ),
 
                     !string.IsNullOrWhiteSpace(selectedDetail.Description)
-                        ? new Label(selectedDetail.Description)
+                        ? Label(selectedDetail.Description)
                             .TextColor(BrandTheme.TextSecondary)
                             .FontSize(12)
                             .LineBreakMode(LineBreakMode.WordWrap)
                         : null,
 
                     // Drawn Barcode & QR Label Preview (always pure white for reliable laser/camera scanning)
-                    new Border
-                    {
-                        new VStack(spacing: 12)
-                        {
-                            new Label(item.Name)
+                    Border(
+                        VStack(12,
+                            Label(item.Name)
                                 .TextColor(Color.FromArgb("#0F172A"))
                                 .FontSize(13)
                                 .FontAttributes(FontAttributes.Bold)
@@ -315,76 +309,69 @@ public sealed class StockView : HookComponent
                                 .HeightRequest(70)
                                 .HCenter(),
 
-                            new HStack(spacing: 16)
-                            {
+                            HStack(16,
                                 new QRCodeView()
                                     .Value(codeValue)
                                     .Size(176)
                                     .WidthRequest(68)
                                     .HeightRequest(68),
-                                new VStack(spacing: 3)
-                                {
-                                    new Label(codeValue)
+                                VStack(3,
+                                    Label(codeValue)
                                         .TextColor(Color.FromArgb("#0F172A"))
                                         .FontSize(12)
                                         .FontAttributes(FontAttributes.Bold),
-                                    new Label(UiHelpers.Money(item.Price, currency))
+                                    Label(UiHelpers.Money(item.Price, currency))
                                         .TextColor(Color.FromArgb("#1D4ED8"))
                                         .FontSize(14)
                                         .FontAttributes(FontAttributes.Bold)
-                                }
+                                )
                                 .VCenter()
-                            }
+                            )
                             .HCenter()
-                        }
+                        )
                         .Padding(20)
-                    }
+                    )
                     .BackgroundColor(Color.FromArgb("#FFFFFF"))
                     .Stroke(BrandTheme.ImageOutline)
                     .StrokeThickness(1)
-                    .StrokeShape(new RoundRectangle().CornerRadius(BrandTheme.TileRadius)),
+                    .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.TileRadius)),
 
                     // Per-location breakdown
-                    new VStack(spacing: 6)
-                    {
-                        new Label("Stock by Location")
+                    VStack(6,
+                        Label("Stock by Location")
                             .TextColor(BrandTheme.TextPrimary)
                             .FontSize(13)
                             .FontAttributes(FontAttributes.Bold),
                         selectedDetail.Locations.Count == 0
                             ? UiHelpers.EmptyState("No location rows", "This item has no active location balances.")
-                            : new VStack(spacing: 5)
-                            {
+                            : VStack(5,
                                 selectedDetail.Locations.Select(loc =>
-                                    new Border
-                                    {
-                                        new Grid("Auto", "*,Auto")
-                                        {
-                                            new Label(loc.Name)
+                                    Border(
+                                        Grid("Auto", "*,Auto",
+                                            Label(loc.Name)
                                                 .TextColor(BrandTheme.TextPrimary)
                                                 .FontSize(12)
                                                 .GridColumn(0),
-                                            new Label($"{loc.Quantity:0.##} {item.Unit}")
+                                            Label($"{loc.Quantity:0.##} {item.Unit}")
                                                 .TextColor(loc.Quantity > 0 ? BrandTheme.Success : BrandTheme.Danger)
                                                 .FontSize(12)
                                                 .FontAttributes(FontAttributes.Bold)
                                                 .GridColumn(1)
-                                        }
+                                        )
                                         .Padding(10, 7)
-                                    }
+                                    )
                                     .BackgroundColor(BrandTheme.CardElevated)
                                     .Stroke(BrandTheme.CardBorder)
                                     .StrokeThickness(1)
-                                    .StrokeShape(new RoundRectangle().CornerRadius(BrandTheme.ChipRadius)))
-                            }
-                    }
-                },
+                                    .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ChipRadius)))
+                            )
+                    )
+                ),
                 padding: 18);
         }
 
         VisualNode RenderListPane() =>
-            new VStack(spacing: 12)
-            {
+            VStack(12,
                 new TextEntry()
                     .Placeholder("Search name, barcode, or supplier…")
                     .Text(queryRef.Current)
@@ -395,18 +382,17 @@ public sealed class StockView : HookComponent
                     })
                     .HeightRequest(46),
 
-                new ScrollView
-                {
-                    new HStack(spacing: 8)
-                    {
-                        UiHelpers.Chip("All Stock", !stockedOnly, () => ApplyFilter(1, categoryId, false)),
-                        UiHelpers.Chip("In Stock Only", stockedOnly, () => ApplyFilter(1, categoryId, true)),
-                        UiHelpers.Chip("All Categories", !categoryId.HasValue, () => ApplyFilter(1, null, stockedOnly)),
-                        categories.Take(12).Select(cat =>
-                            UiHelpers.Chip(cat.Name, categoryId == cat.Id, () => ApplyFilter(1, cat.Id, stockedOnly)))
-                    }
-                }
-                .Orientation(ScrollOrientation.Horizontal),
+                HScrollView(
+                    HStack(8,
+                        [
+                            UiHelpers.Chip("All Stock", !stockedOnly, () => ApplyFilter(1, categoryId, false)),
+                            UiHelpers.Chip("In Stock Only", stockedOnly, () => ApplyFilter(1, categoryId, true)),
+                            UiHelpers.Chip("All Categories", !categoryId.HasValue, () => ApplyFilter(1, null, stockedOnly)),
+                            ..categories.Take(12).Select(cat =>
+                                UiHelpers.Chip(cat.Name, categoryId == cat.Id, () => ApplyFilter(1, cat.Id, stockedOnly)))
+                        ]
+                    )
+                ),
 
                 error is not null ? UiHelpers.ErrorBanner(error) : null,
 
@@ -414,32 +400,27 @@ public sealed class StockView : HookComponent
                     ? UiHelpers.EmptyState("Loading inventory…", "Querying catalog items from server.")
                     : itemsPage is null || itemsPage.Items.Count == 0
                         ? UiHelpers.EmptyState("No items found", "Adjust your search or category filter.")
-                        : new VStack(spacing: 8)
-                        {
+                        : VStack(8,
                             itemsPage.Items.Select(item =>
                             {
                                 var isSelected = selectedDetail?.Item.Id == item.Id;
-                                return new Border
-                                {
-                                    new Grid("Auto", "*,Auto")
-                                    {
-                                        new VStack(spacing: 3)
-                                        {
-                                            new Label(item.Name)
+                                return Border(
+                                    Grid("Auto", "*,Auto",
+                                        VStack(3,
+                                            Label(item.Name)
                                                 .TextColor(BrandTheme.TextPrimary)
                                                 .FontSize(13)
                                                 .FontAttributes(FontAttributes.Bold)
                                                 .LineBreakMode(LineBreakMode.TailTruncation),
-                                            new Label($"{item.Category ?? "General"} · {(string.IsNullOrWhiteSpace(item.Barcode) ? "No barcode" : item.Barcode)} · {item.Supplier}")
+                                            Label($"{item.Category ?? "General"} · {(string.IsNullOrWhiteSpace(item.Barcode) ? "No barcode" : item.Barcode)} · {item.Supplier}")
                                                 .TextColor(BrandTheme.TextMuted)
                                                 .FontSize(11)
                                                 .LineBreakMode(LineBreakMode.TailTruncation)
-                                        }
+                                        )
                                         .GridColumn(0),
 
-                                        new VStack(spacing: 4)
-                                        {
-                                            new Label(UiHelpers.Money(item.Price, currency))
+                                        VStack(4,
+                                            Label(UiHelpers.Money(item.Price, currency))
                                                 .TextColor(BrandTheme.TextPrimary)
                                                 .FontSize(13)
                                                 .FontAttributes(FontAttributes.Bold)
@@ -448,25 +429,24 @@ public sealed class StockView : HookComponent
                                                 .Text(UiHelpers.StockLabel(item.Stock, item.Unit, item.IsNonStocked))
                                                 .Type(UiHelpers.PillForStock(item.Stock, item.ReorderLevel, item.IsNonStocked))
                                                 .FontSize(10)
-                                        }
+                                        )
                                         .Margin(10, 0, 0, 0)
                                         .VCenter()
                                         .GridColumn(1)
-                                    }
+                                    )
                                     .Padding(12, 10)
-                                }
+                                )
                                 .BackgroundColor(isSelected ? BrandTheme.PrimarySoft : BrandTheme.CardSurface)
                                 .Stroke(isSelected ? BrandTheme.Primary : BrandTheme.CardBorder)
                                 .StrokeThickness(1)
-                                .StrokeShape(new RoundRectangle().CornerRadius(BrandTheme.TileRadius))
+                                .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.TileRadius))
                                 .OnTapped(() => _ = InspectItemAsync(item.Id));
                             })
-                        },
+                        ),
 
                 // Pagination footer
                 itemsPage is not null
-                    ? new Grid("Auto", "Auto,*,Auto")
-                    {
+                    ? Grid("Auto", "Auto,*,Auto",
                         new ShinyButton()
                             .Text("Prev")
                             .Type(ButtonType.Secondary)
@@ -475,7 +455,7 @@ public sealed class StockView : HookComponent
                             .HeightRequest(36)
                             .OnClicked(() => ApplyFilter(Math.Max(1, page - 1), categoryId, stockedOnly))
                             .GridColumn(0),
-                        new Label($"Page {page} of {totalPages} · {itemsPage.TotalCount} items")
+                        Label($"Page {page} of {totalPages} · {itemsPage.TotalCount} items")
                             .TextColor(BrandTheme.TextSecondary)
                             .FontSize(12)
                             .HCenter()
@@ -489,37 +469,32 @@ public sealed class StockView : HookComponent
                             .HeightRequest(36)
                             .OnClicked(() => ApplyFilter(Math.Min(totalPages, page + 1), categoryId, stockedOnly))
                             .GridColumn(2)
-                    }
+                    )
                     : null
-            };
+            );
 
         if (splitInspector)
         {
-            return new Grid("*", "*,380")
-            {
-                new ScrollView
-                {
-                    new VStack { RenderListPane() }.Padding(20, 20, 8, 20)
-                }
+            return Grid("*", "*,380",
+                ScrollView(
+                    VStack( RenderListPane() ).Padding(20, 20, 8, 20)
+                )
                 .GridColumn(0),
 
-                new ScrollView
-                {
-                    new VStack { RenderInspector() }.VStart().Padding(8, 20, 20, 20)
-                }
+                ScrollView(
+                    VStack( RenderInspector() ).VStart().Padding(8, 20, 20, 20)
+                )
                 .GridColumn(1)
-            };
+            );
         }
 
-        return new ScrollView
-        {
-            new VStack(spacing: 12)
-            {
+        return ScrollView(
+            VStack(12,
                 selectedDetail is not null || detailLoading
                     ? RenderInspector()
                     : RenderListPane()
-            }
+            )
             .Padding(14)
-        };
+        );
     }
 }

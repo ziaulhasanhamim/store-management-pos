@@ -290,12 +290,9 @@ public sealed class MoneyView : HookComponent
             }
         }
 
-        return new ScrollView
-        {
-            new VStack(spacing: 16)
-            {
-                new Grid(compact ? "Auto,Auto" : "Auto", compact ? "*" : "*,Auto")
-            {
+        return ScrollView(
+            VStack(16,
+                Grid(compact ? "Auto,Auto" : "Auto", compact ? "*" : "*,Auto",
                 UiHelpers.SegmentedTabs(
                     [("drawer", "Cash Drawer"), ("expenses", "Expenses")],
                     tab,
@@ -312,16 +309,16 @@ public sealed class MoneyView : HookComponent
                     .OnClicked(LoadAsync)
                     .GridRow(compact ? 1 : 0)
                     .GridColumn(compact ? 0 : 1)
-            },
+            ),
 
             error is not null ? UiHelpers.ErrorBanner(error) : null,
 
             tab == "expenses"
                 ? RenderExpensesTab(expenses, currency, expCategoryId, setExpCategoryId, expAmount, setExpAmount, expMethod, setExpMethod, expNotes, setExpNotes, saving, LogExpenseAsync)
                 : RenderDrawerTab(drawer, currency, openAmount, setOpenAmount, countAmount, setCountAmount, countNotes, setCountNotes, saving, OpenDrawerAsync, SubmitCountAsync)
-        }
+        )
         .Padding(compact ? 14 : 20)
-        };
+        );
     }
 
     private static VisualNode RenderDrawerTab(
@@ -344,25 +341,22 @@ public sealed class MoneyView : HookComponent
 
         var current = drawer.Current;
 
-        return new VStack(spacing: 14)
-        {
-            new Grid("Auto", "*,*")
-            {
+        return VStack(14,
+            Grid("Auto", "*,*",
                 UiHelpers.KpiTile("Current Cash", UiHelpers.ShortMoney(drawer.CurrentCash, currency),
                     current is not null ? $"Expected {UiHelpers.ShortMoney(current.Expected, currency)}" : "No open session",
                     BrandTheme.Success).GridColumn(0),
                 UiHelpers.KpiTile("Drawer Status", current is not null ? "OPEN" : "CLOSED",
                     current is not null ? $"Opened {current.OpenedAt.ToLocalTime():HH:mm} by {current.Cashier}" : "Open a drawer to start",
                     current is not null ? BrandTheme.Primary : BrandTheme.Warning).GridColumn(1)
-            }
+            )
             .ColumnSpacing(12),
 
             // Open or Count action card
             current is null
                 ? UiHelpers.Card(
-                    new VStack(spacing: 10)
-                    {
-                        new Label("Open Cash Drawer")
+                    VStack(10,
+                        Label("Open Cash Drawer")
                             .TextColor(BrandTheme.TextPrimary)
                             .FontSize(15)
                             .FontAttributes(FontAttributes.Bold),
@@ -378,12 +372,11 @@ public sealed class MoneyView : HookComponent
                             .IsBusy(saving)
                             .HeightRequest(44)
                             .OnClicked(onOpen)
-                    },
+                    ),
                     padding: 16)
                 : UiHelpers.Card(
-                    new VStack(spacing: 10)
-                    {
-                        new Label("Submit Cash Count")
+                    VStack(10,
+                        Label("Submit Cash Count")
                             .TextColor(BrandTheme.TextPrimary)
                             .FontSize(15)
                             .FontAttributes(FontAttributes.Bold),
@@ -404,91 +397,84 @@ public sealed class MoneyView : HookComponent
                             .IsBusy(saving)
                             .HeightRequest(44)
                             .OnClicked(onCount)
-                    },
+                    ),
                     padding: 16),
 
             // Locations summary
             drawer.Locations.Count > 0
                 ? UiHelpers.Card(
-                    new VStack(spacing: 8)
-                    {
-                        new Label("Drawers by Location")
-                            .TextColor(BrandTheme.TextPrimary)
-                            .FontSize(14)
-                            .FontAttributes(FontAttributes.Bold),
-                        drawer.Locations.Select(loc =>
-                            new Border
-                            {
-                                new Grid("Auto", "*,Auto")
-                                {
-                                    new VStack(spacing: 2)
-                                    {
-                                        new Label(loc.Name).TextColor(BrandTheme.TextPrimary).FontSize(13).FontAttributes(FontAttributes.Bold),
-                                        new Label(loc.SessionId.HasValue ? $"Session #{loc.SessionId}" : (loc.ClosedToday ? "Closed today" : "Standby"))
-                                            .TextColor(BrandTheme.TextMuted).FontSize(11)
-                                    }.GridColumn(0),
-                                    new Label(UiHelpers.Money(loc.Balance, currency))
-                                        .TextColor(BrandTheme.Success)
-                                        .FontSize(13)
-                                        .FontAttributes(FontAttributes.Bold)
-                                        .VCenter()
-                                        .GridColumn(1)
-                                }
-                                .Padding(10, 8)
-                            }
-                            .BackgroundColor(BrandTheme.CardElevated)
-                            .Stroke(BrandTheme.CardBorder)
-                            .StrokeThickness(1)
-                            .StrokeShape(new RoundRectangle().CornerRadius(BrandTheme.ChipRadius)))
-                    },
+                    VStack(8,
+                        [
+                            Label("Drawers by Location")
+                                .TextColor(BrandTheme.TextPrimary)
+                                .FontSize(14)
+                                .FontAttributes(FontAttributes.Bold),
+                            ..drawer.Locations.Select(loc =>
+                                Border(
+                                    Grid("Auto", "*,Auto",
+                                        VStack(2,
+                                            Label(loc.Name).TextColor(BrandTheme.TextPrimary).FontSize(13).FontAttributes(FontAttributes.Bold),
+                                            Label(loc.SessionId.HasValue ? $"Session #{loc.SessionId}" : (loc.ClosedToday ? "Closed today" : "Standby"))
+                                                .TextColor(BrandTheme.TextMuted).FontSize(11)
+                                        ).GridColumn(0),
+                                        Label(UiHelpers.Money(loc.Balance, currency))
+                                            .TextColor(BrandTheme.Success)
+                                            .FontSize(13)
+                                            .FontAttributes(FontAttributes.Bold)
+                                            .VCenter()
+                                            .GridColumn(1)
+                                    )
+                                    .Padding(10, 8)
+                                )
+                                .BackgroundColor(BrandTheme.CardElevated)
+                                .Stroke(BrandTheme.CardBorder)
+                                .StrokeThickness(1)
+                                .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ChipRadius)))
+                        ]
+                    ),
                     padding: 16)
                 : null,
 
             // Movements feed
             UiHelpers.Card(
-                new VStack(spacing: 10)
-                {
-                    new Label($"Recent Movements ({drawer.Movements.Count})")
+                VStack(10,
+                    Label($"Recent Movements ({drawer.Movements.Count})")
                         .TextColor(BrandTheme.TextPrimary)
                         .FontSize(14)
                         .FontAttributes(FontAttributes.Bold),
                     drawer.Movements.Count == 0
                         ? UiHelpers.EmptyState("No movements yet", "Cash sales, payouts, and expenses will appear here.")
-                        : new VStack(spacing: 6)
-                        {
+                        : VStack(6,
                             drawer.Movements.Take(20).Select(m =>
-                                new Border
-                                {
-                                    new Grid("Auto", "*,Auto")
-                                    {
-                                        new VStack(spacing: 1)
-                                        {
-                                            new Label(m.Kind.ToString())
+                                Border(
+                                    Grid("Auto", "*,Auto",
+                                        VStack(1,
+                                            Label(m.Kind.ToString())
                                                 .TextColor(BrandTheme.TextPrimary)
                                                 .FontSize(13)
                                                 .FontAttributes(FontAttributes.Bold),
-                                            new Label($"{m.At.ToLocalTime():MMM d, HH:mm} · {(string.IsNullOrWhiteSpace(m.Notes) ? "—" : m.Notes)}")
+                                            Label($"{m.At.ToLocalTime():MMM d, HH:mm} · {(string.IsNullOrWhiteSpace(m.Notes) ? "—" : m.Notes)}")
                                                 .TextColor(BrandTheme.TextMuted)
                                                 .FontSize(11)
                                                 .LineBreakMode(LineBreakMode.TailTruncation)
-                                        }.GridColumn(0),
-                                        new Label(UiHelpers.Money(m.Amount, currency))
+                                        ).GridColumn(0),
+                                        Label(UiHelpers.Money(m.Amount, currency))
                                             .TextColor(m.Amount >= 0 ? BrandTheme.Success : BrandTheme.Danger)
                                             .FontSize(13)
                                             .FontAttributes(FontAttributes.Bold)
                                             .VCenter()
                                             .GridColumn(1)
-                                    }
+                                    )
                                     .Padding(10, 8)
-                                }
+                                )
                                 .BackgroundColor(BrandTheme.CardElevated)
                                 .Stroke(BrandTheme.CardBorder)
                                 .StrokeThickness(1)
-                                .StrokeShape(new RoundRectangle().CornerRadius(BrandTheme.ChipRadius)))
-                        }
-                },
+                                .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ChipRadius)))
+                        )
+                ),
                 padding: 16)
-        };
+        );
     }
 
     private static VisualNode RenderExpensesTab(
@@ -510,33 +496,27 @@ public sealed class MoneyView : HookComponent
             return UiHelpers.EmptyState("Loading expenses…", "Fetching today's expense entries.");
         }
 
-        return new VStack(spacing: 14)
-        {
-            new Grid("Auto", "*,*")
-            {
+        return VStack(14,
+            Grid("Auto", "*,*",
                 UiHelpers.KpiTile("Today's Expenses", UiHelpers.ShortMoney(expenses.Total, currency), $"{expenses.Count} entries logged", BrandTheme.Danger).GridColumn(0),
                 UiHelpers.KpiTile("Working Date", expenses.Date.ToString("MMM d, yyyy"), expenses.CanCreate ? "Quick entry ready" : "Read-only access", BrandTheme.Info).GridColumn(1)
-            }
+            )
             .ColumnSpacing(12),
 
             expenses.CanCreate
                 ? UiHelpers.Card(
-                    new VStack(spacing: 10)
-                    {
-                        new Label("Quick Log Expense")
+                    VStack(10,
+                        Label("Quick Log Expense")
                             .TextColor(BrandTheme.TextPrimary)
                             .FontSize(15)
                             .FontAttributes(FontAttributes.Bold),
 
-                        new ScrollView
-                        {
-                            new HStack(spacing: 6)
-                            {
+                        HScrollView(
+                            HStack(6,
                                 expenses.Categories.Where(c => !c.IsArchived).Select(cat =>
                                     UiHelpers.Chip(cat.Name, categoryId == cat.Id, () => setCategoryId(cat.Id)))
-                            }
-                        }
-                        .Orientation(ScrollOrientation.Horizontal),
+                            )
+                        ),
 
                         new TextEntry()
                             .Placeholder("Amount")
@@ -544,12 +524,11 @@ public sealed class MoneyView : HookComponent
                             .OnTextChanged((_, e) => setAmount(e.NewTextValue ?? string.Empty))
                             .HeightRequest(44),
 
-                        new HStack(spacing: 6)
-                        {
+                        HStack(6,
                             UiHelpers.Chip("Cash", method == PaymentMethod.Cash, () => setMethod(PaymentMethod.Cash)),
                             UiHelpers.Chip("Bank", method == PaymentMethod.BankTransfer, () => setMethod(PaymentMethod.BankTransfer)),
                             UiHelpers.Chip("Wallet", method == PaymentMethod.MobileWallet, () => setMethod(PaymentMethod.MobileWallet))
-                        },
+                        ),
 
                         new TextEntry()
                             .Placeholder("Notes / memo")
@@ -564,55 +543,49 @@ public sealed class MoneyView : HookComponent
                             .IsBusy(saving)
                             .HeightRequest(44)
                             .OnClicked(onSave)
-                    },
+                    ),
                     padding: 16)
                 : null,
 
             UiHelpers.Card(
-                new VStack(spacing: 8)
-                {
-                    new Label($"Today's Entries ({expenses.Rows.Count})")
+                VStack(8,
+                    Label($"Today's Entries ({expenses.Rows.Count})")
                         .TextColor(BrandTheme.TextPrimary)
                         .FontSize(14)
                         .FontAttributes(FontAttributes.Bold),
 
                     expenses.Rows.Count == 0
                         ? UiHelpers.EmptyState("No expenses today", "Logged expenses will appear here immediately.")
-                        : new VStack(spacing: 6)
-                        {
+                        : VStack(6,
                             expenses.Rows.Take(25).Select(row =>
-                                new Border
-                                {
-                                    new Grid("Auto", "*,Auto")
-                                    {
-                                        new VStack(spacing: 2)
-                                        {
-                                            new HStack(spacing: 6)
-                                            {
-                                                new Label(row.Category).TextColor(BrandTheme.TextPrimary).FontSize(13).FontAttributes(FontAttributes.Bold),
+                                Border(
+                                    Grid("Auto", "*,Auto",
+                                        VStack(2,
+                                            HStack(6,
+                                                Label(row.Category).TextColor(BrandTheme.TextPrimary).FontSize(13).FontAttributes(FontAttributes.Bold),
                                                 new PillView().Text(row.Method.ToString()).Type(PillType.Info).FontSize(10)
-                                            },
-                                            new Label($"{row.At.ToLocalTime():HH:mm} · {(string.IsNullOrWhiteSpace(row.Notes) ? row.Party : row.Notes)}")
+                                            ),
+                                            Label($"{row.At.ToLocalTime():HH:mm} · {(string.IsNullOrWhiteSpace(row.Notes) ? row.Party : row.Notes)}")
                                                 .TextColor(BrandTheme.TextMuted)
                                                 .FontSize(11)
                                                 .LineBreakMode(LineBreakMode.TailTruncation)
-                                        }.GridColumn(0),
-                                        new Label(UiHelpers.Money(row.Amount, currency))
+                                        ).GridColumn(0),
+                                        Label(UiHelpers.Money(row.Amount, currency))
                                             .TextColor(row.IsVoided ? BrandTheme.TextMuted : BrandTheme.Danger)
                                             .FontSize(13)
                                             .FontAttributes(FontAttributes.Bold)
                                             .VCenter()
                                             .GridColumn(1)
-                                    }
+                                    )
                                     .Padding(10, 8)
-                                }
+                                )
                                 .BackgroundColor(BrandTheme.CardElevated)
                                 .Stroke(BrandTheme.CardBorder)
                                 .StrokeThickness(1)
-                                .StrokeShape(new RoundRectangle().CornerRadius(BrandTheme.ChipRadius)))
-                        }
-                },
+                                .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ChipRadius)))
+                        )
+                ),
                 padding: 16)
-        };
+        );
     }
 }

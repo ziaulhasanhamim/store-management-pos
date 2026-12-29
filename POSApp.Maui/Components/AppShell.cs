@@ -168,14 +168,12 @@ public sealed class AppShell : HookComponent
                     ? RenderTabletRailLayout(brand, session, activeKey, Navigate, activeItem, ToggleTheme, RenderBody())
                     : RenderPhoneLayout(brand, activeKey, setActiveKey, Navigate, activeItem, ToggleTheme, RenderBody());
 
-        return new Window
-        {
-            new ContentPage(brand.AppName)
-            {
+        return Window(
+            ContentPage(brand.AppName,
                 shellContent
-            }
+            )
             .BackgroundColor(BrandTheme.WindowBackground)
-        }
+        )
         .Title(showLogin ? $"{brand.AppName} · Sign In" : $"{brand.AppName} · {brand.StoreName}")
         .OnSizeChanged((sender, _) =>
         {
@@ -204,133 +202,118 @@ public sealed class AppShell : HookComponent
         var user = session.CurrentSession;
         var roleLabel = user?.Roles.FirstOrDefault() ?? "Staff";
 
-        return new Grid("*", "236,1,*")
-        {
+        return Grid("*", "236,1,*",
             // 236px Command Dock Sidebar
-            new Border
-            {
-                new Grid("Auto,*,Auto", "*")
-                {
+            Border(
+                Grid("Auto,*,Auto", "*",
                     // Brand header
-                    new HStack(spacing: 11)
-                    {
-                        new Border
-                        {
-                            new Image("app_logo.png")
+                    HStack(11,
+                        Border(
+                            Image("app_logo.png")
                                 .Aspect(Aspect.AspectFill)
                                 .WidthRequest(32)
                                 .HeightRequest(32)
-                        }
-                        .StrokeShape(new RoundRectangle().CornerRadius(10))
+                        )
+                        .StrokeShape(RoundRectangle().CornerRadius(10))
                         .StrokeThickness(0)
                         .WidthRequest(36)
                         .HeightRequest(36)
                         .BackgroundColor(Color.FromArgb("#1E293B"))
                         .VCenter(),
 
-                        new VStack(spacing: 1)
-                        {
-                            new Label(brand.AppName)
+                        VStack(1,
+                            Label(brand.AppName)
                                 .TextColor(Colors.White)
                                 .FontSize(15)
                                 .FontAttributes(FontAttributes.Bold),
-                            new Label("Store Command")
+                            Label("Store Command")
                                 .TextColor(BrandTheme.SidebarMutedText)
                                 .FontSize(11)
-                        }
+                        )
                         .VCenter()
-                    }
+                    )
                     .Padding(16, 20, 16, 14)
                     .GridRow(0),
 
                     // Nav groups
-                    new ScrollView
-                    {
-                        new VStack(spacing: 4)
-                        {
+                    ScrollView(
+                        VStack(4,
                             groups.Select(group =>
-                                new VStack(spacing: 2)
-                                {
-                                    new Label(group)
-                                        .TextColor(Color.FromArgb("#94A3B8"))
-                                        .FontSize(10)
-                                        .FontAttributes(FontAttributes.Bold)
-                                        .Margin(12, 14, 12, 4),
+                                VStack(2,
+                                    [
+                                        Label(group)
+                                            .TextColor(Color.FromArgb("#94A3B8"))
+                                            .FontSize(10)
+                                            .FontAttributes(FontAttributes.Bold)
+                                            .Margin(12, 14, 12, 4),
 
-                                    PrimaryTabs.Where(i => i.Group == group).Select(item =>
-                                    {
-                                        var selected = item.Key == activeKey;
-                                        return new Border
+                                        ..PrimaryTabs.Where(i => i.Group == group).Select(item =>
                                         {
-                                            new Grid("Auto", "3,*")
-                                            {
-                                                new BoxView()
-                                                    .WidthRequest(3)
-                                                    .CornerRadius(2)
-                                                    .Color(selected ? BrandTheme.SidebarActiveIndicator : Colors.Transparent)
-                                                    .Margin(0, 6)
-                                                    .GridColumn(0),
+                                            var selected = item.Key == activeKey;
+                                            return Border(
+                                                Grid("Auto", "3,*",
+                                                    BoxView()
+                                                        .WidthRequest(3)
+                                                        .CornerRadius(2)
+                                                        .Color(selected ? BrandTheme.SidebarActiveIndicator : Colors.Transparent)
+                                                        .Margin(0, 6)
+                                                        .GridColumn(0),
 
-                                                new HStack(spacing: 10)
-                                                {
-                                                    new Border
-                                                    {
-                                                        new Label(item.Code)
-                                                            .TextColor(selected ? BrandTheme.PrimarySoftFg : Color.FromArgb("#94A3B8"))
-                                                            .FontSize(9)
-                                                            .FontAttributes(FontAttributes.Bold)
-                                                            .HCenter()
+                                                    HStack(10,
+                                                        Border(
+                                                            Label(item.Code)
+                                                                .TextColor(selected ? BrandTheme.PrimarySoftFg : Color.FromArgb("#94A3B8"))
+                                                                .FontSize(9)
+                                                                .FontAttributes(FontAttributes.Bold)
+                                                                .HCenter()
+                                                                .VCenter()
+                                                        )
+                                                        .WidthRequest(24)
+                                                        .HeightRequest(24)
+                                                        .StrokeThickness(0)
+                                                        .StrokeShape(RoundRectangle().CornerRadius(6))
+                                                        .BackgroundColor(selected ? Color.FromArgb("#1E3A8A") : Color.FromArgb("#111B2E"))
+                                                        .VCenter(),
+
+                                                        Label(item.Label)
+                                                            .TextColor(selected ? Colors.White : Color.FromArgb("#CBD5E1"))
+                                                            .FontSize(13)
+                                                            .FontAttributes(selected ? FontAttributes.Bold : FontAttributes.None)
+                                                            .LineBreakMode(LineBreakMode.TailTruncation)
                                                             .VCenter()
-                                                    }
-                                                    .WidthRequest(24)
-                                                    .HeightRequest(24)
-                                                    .StrokeThickness(0)
-                                                    .StrokeShape(new RoundRectangle().CornerRadius(6))
-                                                    .BackgroundColor(selected ? Color.FromArgb("#1E3A8A") : Color.FromArgb("#111B2E"))
-                                                    .VCenter(),
-
-                                                    new Label(item.Label)
-                                                        .TextColor(selected ? Colors.White : Color.FromArgb("#CBD5E1"))
-                                                        .FontSize(13)
-                                                        .FontAttributes(selected ? FontAttributes.Bold : FontAttributes.None)
-                                                        .LineBreakMode(LineBreakMode.TailTruncation)
-                                                        .VCenter()
-                                                }
-                                                .Padding(10, 8)
-                                                .GridColumn(1)
-                                            }
-                                        }
-                                        .StrokeShape(new RoundRectangle().CornerRadius(BrandTheme.ControlRadius))
-                                        .StrokeThickness(0)
-                                        .BackgroundColor(selected ? BrandTheme.SidebarActiveSurface : Colors.Transparent)
-                                        .OnTapped(() => navigate(item.Key));
-                                    })
-                                })
-                        }
+                                                    )
+                                                    .Padding(10, 8)
+                                                    .GridColumn(1)
+                                                )
+                                            )
+                                            .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ControlRadius))
+                                            .StrokeThickness(0)
+                                            .BackgroundColor(selected ? BrandTheme.SidebarActiveSurface : Colors.Transparent)
+                                            .OnTapped(() => navigate(item.Key));
+                                        })
+                                    ]
+                                ))
+                        )
                         .Padding(10, 0, 10, 12)
-                    }
+                    )
                     .GridRow(1),
 
                     // User Footer with single interior top hairline
-                    new VStack(spacing: 0)
-                    {
-                        new BoxView()
+                    VStack(0,
+                        BoxView()
                             .HeightRequest(1)
                             .Color(BrandTheme.SidebarBorder)
                             .HFill(),
 
-                        new VStack(spacing: 10)
-                        {
-                            new HStack(spacing: 10)
-                            {
+                        VStack(10,
+                            HStack(10,
                                 new Avatar()
                                     .Name(user?.Username ?? "User")
                                     .Size(34)
                                     .ColorFromName(true)
                                     .VCenter(),
-                                new VStack(spacing: 1)
-                                {
-                                    new Label(user?.Username ?? "Operator")
+                                VStack(1,
+                                    Label(user?.Username ?? "Operator")
                                         .TextColor(Colors.White)
                                         .FontSize(12)
                                         .FontAttributes(FontAttributes.Bold)
@@ -339,12 +322,11 @@ public sealed class AppShell : HookComponent
                                         .Text(roleLabel)
                                         .Type(PillType.Info)
                                         .FontSize(9)
-                                }
+                                )
                                 .VCenter()
-                            },
-                            new Grid("Auto", "*,*")
-                            {
-                                new Button(BrandTheme.IsDark ? "Light" : "Dark", toggleTheme)
+                            ),
+                            Grid("Auto", "*,*",
+                                Button(BrandTheme.IsDark ? "Light" : "Dark", toggleTheme)
                                     .BackgroundColor(Color.FromArgb("#162032"))
                                     .TextColor(Colors.White)
                                     .FontSize(11)
@@ -352,80 +334,75 @@ public sealed class AppShell : HookComponent
                                     .HeightRequest(36)
                                     .MinimumWidthRequest(36)
                                     .GridColumn(0),
-                                new Button("Sign Out", () => _ = session.LogoutAsync())
+                                Button("Sign Out", () => _ = session.LogoutAsync())
                                     .BackgroundColor(Color.FromArgb("#450A0A"))
                                     .TextColor(Color.FromArgb("#FCA5A5"))
                                     .FontSize(11)
                                     .CornerRadius(7)
                                     .HeightRequest(36)
                                     .GridColumn(1)
-                            }
+                            )
                             .ColumnSpacing(6)
-                        }
+                        )
                         .Padding(12)
-                    }
+                    )
                     .BackgroundColor(BrandTheme.SidebarBackground)
                     .GridRow(2)
-                }
-            }
+                )
+            )
             .BackgroundColor(BrandTheme.SidebarBackground)
             .StrokeThickness(0)
             .GridColumn(0),
 
             // Single 1px vertical hairline divider
-            new BoxView()
+            BoxView()
                 .WidthRequest(1)
                 .Color(BrandTheme.SidebarBorder)
                 .VFill()
                 .GridColumn(1),
 
             // Main Area
-            new Grid("Auto,1,*", "*")
-            {
-                new Grid("Auto", "*,Auto")
-                {
-                    new VStack(spacing: 1)
-                    {
-                        new Label(activeItem.Label)
+            Grid("Auto,1,*", "*",
+                Grid("Auto", "*,Auto",
+                    VStack(1,
+                        Label(activeItem.Label)
                             .TextColor(BrandTheme.TextPrimary)
                             .FontSize(18)
                             .FontAttributes(FontAttributes.Bold),
-                        new Label(activeItem.Subtitle)
+                        Label(activeItem.Subtitle)
                             .TextColor(BrandTheme.TextSecondary)
                             .FontSize(12)
                             .LineBreakMode(LineBreakMode.TailTruncation)
-                    }
+                    )
                     .VCenter()
                     .GridColumn(0),
 
-                    new HStack(spacing: 8)
-                    {
+                    HStack(8,
                         new PillView().Text(brand.Currency).Type(PillType.Info).FontSize(10).VCenter(),
                         new PillView().Text(OperatingSystem.IsSkia() ? "Skia GPU" : "Native").Type(PillType.Success).FontSize(10).VCenter()
-                    }
+                    )
                     .VCenter()
                     .GridColumn(1)
-                }
+                )
                 .Padding(24, 13)
                 .BackgroundColor(BrandTheme.CardSurface)
                 .GridRow(0),
 
                 // Single 1px bottom hairline under top bar
-                new BoxView()
+                BoxView()
                     .HeightRequest(1)
                     .Color(BrandTheme.CardBorder)
                     .HFill()
                     .GridRow(1),
 
-                new Grid("*", "*")
-                {
+                Grid("*", "*",
                     body
-                }
+                )
                 .BackgroundColor(BrandTheme.WindowBackground)
                 .GridRow(2)
-            }
+            )
             .GridColumn(2)
-        };
+        );
     }
 
     private static VisualNode RenderTabletRailLayout(
@@ -437,21 +414,17 @@ public sealed class AppShell : HookComponent
         Action toggleTheme,
         VisualNode body)
     {
-        return new Grid("*", "84,1,*")
-        {
+        return Grid("*", "84,1,*",
             // 84px Icon Rail
-            new Border
-            {
-                new Grid("Auto,*,Auto", "*")
-                {
-                    new Border
-                    {
-                        new Image("app_logo.png")
+            Border(
+                Grid("Auto,*,Auto", "*",
+                    Border(
+                        Image("app_logo.png")
                             .Aspect(Aspect.AspectFill)
                             .WidthRequest(32)
                             .HeightRequest(32)
-                    }
-                    .StrokeShape(new RoundRectangle().CornerRadius(10))
+                    )
+                    .StrokeShape(RoundRectangle().CornerRadius(10))
                     .StrokeThickness(0)
                     .WidthRequest(40)
                     .HeightRequest(40)
@@ -460,60 +433,54 @@ public sealed class AppShell : HookComponent
                     .Margin(0, 14, 0, 10)
                     .GridRow(0),
 
-                    new ScrollView
-                    {
-                        new VStack(spacing: 6)
-                        {
+                    ScrollView(
+                        VStack(6,
                             PrimaryTabs.Select(item =>
                             {
                                 var selected = item.Key == activeKey;
-                                return new Border
-                                {
-                                    new Grid("Auto", "3,*")
-                                    {
-                                        new BoxView()
+                                return Border(
+                                    Grid("Auto", "3,*",
+                                        BoxView()
                                             .WidthRequest(3)
                                             .CornerRadius(2)
                                             .Color(selected ? BrandTheme.SidebarActiveIndicator : Colors.Transparent)
                                             .Margin(0, 7)
                                             .GridColumn(0),
 
-                                        new VStack(spacing: 3)
-                                        {
-                                            new Label(item.Code)
+                                        VStack(3,
+                                            Label(item.Code)
                                                 .TextColor(selected ? Colors.White : Color.FromArgb("#CBD5E1"))
                                                 .FontSize(12)
                                                 .FontAttributes(FontAttributes.Bold)
                                                 .HCenter(),
-                                            new Label(item.ShortLabel)
+                                            Label(item.ShortLabel)
                                                 .TextColor(selected ? BrandTheme.PrimarySoftFg : Color.FromArgb("#94A3B8"))
                                                 .FontSize(10)
                                                 .MaxLines(1)
                                                 .HCenter()
-                                        }
+                                        )
                                         .Padding(2, 8)
                                         .GridColumn(1)
-                                    }
-                                }
+                                    )
+                                )
                                 .BackgroundColor(selected ? BrandTheme.SidebarActiveSurface : Colors.Transparent)
                                 .StrokeThickness(0)
-                                .StrokeShape(new RoundRectangle().CornerRadius(10))
+                                .StrokeShape(RoundRectangle().CornerRadius(10))
                                 .Margin(6, 0)
                                 .MinimumHeightRequest(48)
                                 .OnTapped(() => navigate(item.Key));
                             })
-                        }
-                    }
+                        )
+                    )
                     .GridRow(1),
 
-                    new VStack(spacing: 6)
-                    {
-                        new BoxView()
+                    VStack(6,
+                        BoxView()
                             .HeightRequest(1)
                             .Color(BrandTheme.SidebarBorder)
                             .HFill()
                             .Margin(0, 0, 0, 4),
-                        new Button(BrandTheme.IsDark ? "Lt" : "Dk", toggleTheme)
+                        Button(BrandTheme.IsDark ? "Lt" : "Dk", toggleTheme)
                             .BackgroundColor(Color.FromArgb("#162032"))
                             .TextColor(Colors.White)
                             .FontSize(11)
@@ -521,7 +488,7 @@ public sealed class AppShell : HookComponent
                             .HeightRequest(44)
                             .MinimumWidthRequest(44)
                             .Margin(12, 0),
-                        new Button("Out", () => _ = session.LogoutAsync())
+                        Button("Out", () => _ = session.LogoutAsync())
                             .BackgroundColor(Color.FromArgb("#450A0A"))
                             .TextColor(Color.FromArgb("#FCA5A5"))
                             .FontSize(11)
@@ -529,52 +496,49 @@ public sealed class AppShell : HookComponent
                             .HeightRequest(44)
                             .MinimumWidthRequest(44)
                             .Margin(12, 0, 12, 12)
-                    }
+                    )
                     .GridRow(2)
-                }
-            }
+                )
+            )
             .BackgroundColor(BrandTheme.SidebarBackground)
             .StrokeThickness(0)
             .GridColumn(0),
 
             // Single 1px vertical hairline divider
-            new BoxView()
+            BoxView()
                 .WidthRequest(1)
                 .Color(BrandTheme.SidebarBorder)
                 .VFill()
                 .GridColumn(1),
 
-            new Grid("Auto,1,*", "*")
-            {
-                new Grid("Auto", "*,Auto")
-                {
-                    new Label(activeItem.Label)
+            Grid("Auto,1,*", "*",
+                Grid("Auto", "*,Auto",
+                    Label(activeItem.Label)
                         .TextColor(BrandTheme.TextPrimary)
                         .FontSize(17)
                         .FontAttributes(FontAttributes.Bold)
                         .VCenter()
                         .GridColumn(0),
                     new PillView().Text(brand.Currency).Type(PillType.Info).FontSize(10).VCenter().GridColumn(1)
-                }
+                )
                 .Padding(20, 13)
                 .BackgroundColor(BrandTheme.CardSurface)
                 .GridRow(0),
 
-                new BoxView()
+                BoxView()
                     .HeightRequest(1)
                     .Color(BrandTheme.CardBorder)
                     .HFill()
                     .GridRow(1),
 
-                new Grid("*", "*")
-                {
+                Grid("*", "*",
                     body
-                }
+                )
                 .BackgroundColor(BrandTheme.WindowBackground)
                 .GridRow(2)
-            }
+            )
             .GridColumn(2)
-        };
+        );
     }
 
     private static VisualNode RenderPhoneLayout(
@@ -590,19 +554,16 @@ public sealed class AppShell : HookComponent
             ? "more"
             : activeKey;
 
-        return new Grid("56,1,*,1,Auto", "*")
-        {
+        return Grid("56,1,*,1,Auto", "*",
             // Compact 56px Top Bar (no 4-sided border)
-            new Grid("*", "Auto,*,Auto")
-            {
-                new Border
-                {
-                    new Image("app_logo.png")
+            Grid("*", "Auto,*,Auto",
+                Border(
+                    Image("app_logo.png")
                         .Aspect(Aspect.AspectFill)
                         .WidthRequest(28)
                         .HeightRequest(28)
-                }
-                .StrokeShape(new RoundRectangle().CornerRadius(8))
+                )
+                .StrokeShape(RoundRectangle().CornerRadius(8))
                 .StrokeThickness(0)
                 .WidthRequest(32)
                 .HeightRequest(32)
@@ -610,22 +571,21 @@ public sealed class AppShell : HookComponent
                 .VCenter()
                 .GridColumn(0),
 
-                new VStack(spacing: 0)
-                {
-                    new Label(activeItem.Label)
+                VStack(0,
+                    Label(activeItem.Label)
                         .TextColor(BrandTheme.TextPrimary)
                         .FontSize(15)
                         .FontAttributes(FontAttributes.Bold)
                         .LineBreakMode(LineBreakMode.TailTruncation),
-                    new Label(brand.AppName)
+                    Label(brand.AppName)
                         .TextColor(BrandTheme.TextMuted)
                         .FontSize(10)
-                }
+                )
                 .Margin(10, 0, 0, 0)
                 .VCenter()
                 .GridColumn(1),
 
-                new Button(BrandTheme.IsDark ? "Light" : "Dark", toggleTheme)
+                Button(BrandTheme.IsDark ? "Light" : "Dark", toggleTheme)
                     .BackgroundColor(BrandTheme.SurfaceSubtle)
                     .TextColor(BrandTheme.TextPrimary)
                     .FontSize(11)
@@ -635,65 +595,61 @@ public sealed class AppShell : HookComponent
                     .MinimumWidthRequest(44)
                     .VCenter()
                     .GridColumn(2)
-            }
+            )
             .Padding(14, 0)
             .BackgroundColor(BrandTheme.CardSurface)
             .GridRow(0),
 
             // Single 1px bottom hairline under top bar
-            new BoxView()
+            BoxView()
                 .HeightRequest(1)
                 .Color(BrandTheme.CardBorder)
                 .HFill()
                 .GridRow(1),
 
-            new Grid("*", "*")
-            {
+            Grid("*", "*",
                 body
-            }
+            )
             .BackgroundColor(BrandTheme.WindowBackground)
             .GridRow(2),
 
             // Single 1px top hairline above bottom nav bar
-            new BoxView()
+            BoxView()
                 .HeightRequest(1)
                 .Color(BrandTheme.CardBorder)
                 .HFill()
                 .GridRow(3),
 
             // 64px 5-tab Bottom Navigation Bar + comfortable bottom padding
-            new Grid("64", "*,*,*,*,*")
-            {
+            Grid("64", "*,*,*,*,*",
                 PhoneTabs.Select((tab, idx) =>
                 {
                     var selected = tab.Key == activeTab;
-                    return new VStack(spacing: 4)
-                    {
-                        new Border
-                        {
-                            new Label(tab.Code)
+                    return VStack(4,
+                        Border(
+                            Label(tab.Code)
                                 .TextColor(selected ? BrandTheme.PrimarySoftFg : BrandTheme.TextMuted)
                                 .FontSize(11)
                                 .FontAttributes(selected ? FontAttributes.Bold : FontAttributes.None)
                                 .MaxLines(1)
                                 .HCenter()
                                 .VCenter()
-                        }
+                        )
                         .WidthRequest(56)
                         .HeightRequest(30)
                         .StrokeThickness(0)
-                        .StrokeShape(new RoundRectangle().CornerRadius(15))
+                        .StrokeShape(RoundRectangle().CornerRadius(15))
                         .BackgroundColor(selected ? BrandTheme.PrimarySoft : Colors.Transparent)
                         .HCenter(),
 
-                        new Label(tab.Label)
+                        Label(tab.Label)
                             .TextColor(selected ? BrandTheme.PrimarySoftFg : BrandTheme.TextMuted)
                             .FontSize(11)
                             .FontAttributes(selected ? FontAttributes.Bold : FontAttributes.None)
                             .MaxLines(1)
                             .LineBreakMode(LineBreakMode.TailTruncation)
                             .HCenter()
-                    }
+                    )
                     .MinimumWidthRequest(44)
                     .MinimumHeightRequest(48)
                     .VCenter()
@@ -710,10 +666,10 @@ public sealed class AppShell : HookComponent
                         }
                     });
                 })
-            }
+            )
             .Padding(4, 4, 4, 10)
             .BackgroundColor(BrandTheme.CardSurface)
             .GridRow(4)
-        };
+        );
     }
 }

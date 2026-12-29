@@ -179,58 +179,50 @@ public sealed class PulseView : HookComponent
             }
         }
 
-        return new ScrollView
-        {
-            new VStack(spacing: compact ? 14 : 20)
-        {
+        return ScrollView(
+            VStack(compact ? 14 : 20,
             // Greeting & Command Header
             UiHelpers.Card(
-                new Grid(compact ? "Auto,Auto" : "Auto", compact ? "*" : "*,Auto")
-                {
-                    new VStack(spacing: 6)
-                    {
-                        new HStack(spacing: 8)
-                        {
+                Grid(compact ? "Auto,Auto" : "Auto", compact ? "*" : "*,Auto",
+                    VStack(6,
+                        HStack(8,
                             new PillView()
                                 .Text(data is not null ? data.BusinessDate.ToString("ddd, MMM d") : DateTime.Today.ToString("ddd, MMM d"))
                                 .Type(PillType.Info)
                                 .FontSize(10),
-                            new Border
-                            {
-                                new HStack(spacing: 5)
-                                {
-                                    new BoxView()
+                            Border(
+                                HStack(5,
+                                    BoxView()
                                         .WidthRequest(7)
                                         .HeightRequest(7)
                                         .CornerRadius(4)
                                         .Color(openDrawers > 0 ? BrandTheme.Success : BrandTheme.Warning)
                                         .VCenter(),
-                                    new Label(totalDrawers > 0 ? $"{openDrawers}/{totalDrawers} drawers open" : "Drawer status ready")
+                                    Label(totalDrawers > 0 ? $"{openDrawers}/{totalDrawers} drawers open" : "Drawer status ready")
                                         .TextColor(BrandTheme.TextSecondary)
                                         .FontSize(11)
                                         .VCenter()
-                                }
+                                )
                                 .Padding(8, 3)
-                            }
+                            )
                             .BackgroundColor(BrandTheme.SurfaceSubtle)
                             .Stroke(BrandTheme.CardBorder)
                             .StrokeThickness(1)
-                            .StrokeShape(new RoundRectangle().CornerRadius(99))
-                        },
-                        new Label($"{UiHelpers.GreetingForNow()}, {username}")
+                            .StrokeShape(RoundRectangle().CornerRadius(99))
+                        ),
+                        Label($"{UiHelpers.GreetingForNow()}, {username}")
                             .TextColor(BrandTheme.TextPrimary)
                             .FontSize(compact ? 19 : 23)
                             .FontAttributes(FontAttributes.Bold),
-                        new Label(data?.LocationName is { Length: > 0 } loc
+                        Label(data?.LocationName is { Length: > 0 } loc
                                 ? $"Live store pulse for {loc}"
                                 : "Real-time sales, cash drawer, stock, and business alerts.")
                             .TextColor(BrandTheme.TextSecondary)
                             .FontSize(13)
-                    }
+                    )
                     .GridColumn(0),
 
-                    new HStack(spacing: 8)
-                    {
+                    HStack(8,
                         new ShinyButton()
                             .Text(loading ? "Refreshing…" : "Refresh")
                             .Type(ButtonType.Secondary)
@@ -244,20 +236,19 @@ public sealed class PulseView : HookComponent
                             .Appearance(ButtonAppearance.Filled)
                             .HeightRequest(38)
                             .OnClicked(() => _onNavigate?.Invoke("pos"))
-                    }
+                    )
                     .VCenter()
                     .Margin(compact ? 0 : 12, compact ? 12 : 0, 0, 0)
                     .GridRow(compact ? 1 : 0)
                     .GridColumn(compact ? 0 : 1)
-                },
+                ),
                 padding: compact ? 16 : 20),
 
             error is not null ? UiHelpers.ErrorBanner(error) : null,
 
             // Live KPI Strip (4-across on wide, 2x2 on compact/tablet)
             wide
-                ? new Grid("Auto", "*,*,*,*")
-                {
+                ? Grid("Auto", "*,*,*,*",
                     UiHelpers.KpiTile("Today's Sales", data is null ? "—" : UiHelpers.ShortMoney(data.TodaySales, currency), data is null ? "Loading…" : $"{data.TodayOrdersCount} orders completed", BrandTheme.Primary).GridColumn(0),
                     UiHelpers.KpiTile("Office Cash", data is null ? "—" : UiHelpers.ShortMoney(data.OfficeCash, currency), data?.BankBalance is { } bank ? $"Bank: {UiHelpers.ShortMoney(bank, currency)}" : "Cash drawer balance", BrandTheme.Success).GridColumn(1),
                     UiHelpers.KpiTile("Stock Alerts", data is null ? "—" : $"{data.OutOfStock} out", data is null ? "Checking levels…" : $"{data.StockAlertsCount} items need restock", data?.OutOfStock > 0 ? BrandTheme.Danger : BrandTheme.Warning).GridColumn(2),
@@ -268,10 +259,9 @@ public sealed class PulseView : HookComponent
                             : $"{data.Items} SKUs",
                         data is null ? "Loading…" : $"{data.Items} items · {data.Stock:0.##} units",
                         BrandTheme.Info).GridColumn(3)
-                }
+                )
                 .ColumnSpacing(12)
-                : new Grid("Auto,Auto", "*,*")
-                {
+                : Grid("Auto,Auto", "*,*",
                     UiHelpers.KpiTile("Today's Sales", data is null ? "—" : UiHelpers.ShortMoney(data.TodaySales, currency), data is null ? "Loading…" : $"{data.TodayOrdersCount} orders", BrandTheme.Primary, compact).GridRow(0).GridColumn(0),
                     UiHelpers.KpiTile("Office Cash", data is null ? "—" : UiHelpers.ShortMoney(data.OfficeCash, currency), data?.BankBalance is { } bank2 ? $"Bank {UiHelpers.ShortMoney(bank2, currency)}" : "Cash on hand", BrandTheme.Success, compact).GridRow(0).GridColumn(1),
                     UiHelpers.KpiTile("Stock Alerts", data is null ? "—" : $"{data.OutOfStock} out", data is null ? "Checking…" : $"{data.StockAlertsCount} low stock", data?.OutOfStock > 0 ? BrandTheme.Danger : BrandTheme.Warning, compact).GridRow(1).GridColumn(0),
@@ -279,40 +269,35 @@ public sealed class PulseView : HookComponent
                         data is null ? "—" : data.StockValue is { } sv2 ? UiHelpers.ShortMoney(sv2, currency) : $"{data.Items} SKUs",
                         data is null ? "Loading…" : $"{data.Stock:0.##} units",
                         BrandTheme.Info, compact).GridRow(1).GridColumn(1)
-                }
+                )
                 .RowSpacing(10)
                 .ColumnSpacing(10),
 
             // Lazy Month Pace Card + Quick Actions Launchpad
             wide
-                ? new Grid("Auto", "1.3*,1*")
-                {
+                ? Grid("Auto", "1.3*,1*",
                     RenderMonthPaceCard(pace?.MonthPace, paceLoading, currency).GridColumn(0),
                     RenderQuickActions(compact).GridColumn(1)
-                }
+                )
                 .ColumnSpacing(14)
-                : new VStack(spacing: 14)
-                {
+                : VStack(14,
                     RenderMonthPaceCard(pace?.MonthPace, paceLoading, currency),
                     RenderQuickActions(compact)
-                },
+                ),
 
             // Segmented Feed Card (Recent Sales | Stock Alerts | Alerts)
             UiHelpers.Card(
-                new VStack(spacing: 14)
-                {
-                    new Grid(compact ? "Auto,Auto" : "Auto", compact ? "*" : "*,Auto")
-                    {
-                        new VStack(spacing: 2)
-                        {
-                            new Label("Store Activity Feed")
+                VStack(14,
+                    Grid(compact ? "Auto,Auto" : "Auto", compact ? "*" : "*,Auto",
+                        VStack(2,
+                            Label("Store Activity Feed")
                                 .TextColor(BrandTheme.TextPrimary)
                                 .FontSize(16)
                                 .FontAttributes(FontAttributes.Bold),
-                            new Label("Recent transactions, low-stock items, and operational alerts.")
+                            Label("Recent transactions, low-stock items, and operational alerts.")
                                 .TextColor(BrandTheme.TextSecondary)
                                 .FontSize(12)
-                        }
+                        )
                         .GridColumn(0),
 
                         UiHelpers.SegmentedTabs(
@@ -326,7 +311,7 @@ public sealed class PulseView : HookComponent
                         .Margin(0, compact ? 10 : 0, 0, 0)
                         .GridRow(compact ? 1 : 0)
                         .GridColumn(compact ? 0 : 1)
-                    },
+                    ),
 
                     feedTab switch
                     {
@@ -334,11 +319,11 @@ public sealed class PulseView : HookComponent
                         "alerts" => RenderBusinessAlertsFeed(alerts),
                         _ => RenderRecentSalesFeed(data?.RecentSales ?? [], currency)
                     }
-                },
+                ),
                 padding: compact ? 14 : 20)
-        }
+        )
         .Padding(compact ? 14 : 24)
-        };
+        );
     }
 
     private VisualNode RenderMonthPaceCard(DashboardMonthPace? pace, bool loading, string currency)
@@ -347,22 +332,19 @@ public sealed class PulseView : HookComponent
         var ratio = coverage / 100.0;
 
         return UiHelpers.Card(
-            new VStack(spacing: 12)
-            {
-                new Grid("Auto", "*,Auto")
-                {
-                    new VStack(spacing: 2)
-                    {
-                        new Label("Month Pace")
+            VStack(12,
+                Grid("Auto", "*,Auto",
+                    VStack(2,
+                        Label("Month Pace")
                             .TextColor(BrandTheme.TextPrimary)
                             .FontSize(15)
                             .FontAttributes(FontAttributes.Bold),
-                        new Label(pace is null
+                        Label(pace is null
                                 ? (loading ? "Calculating projection…" : "Month projection unavailable")
                                 : $"Day {pace.ElapsedCalendarDays} of {pace.TotalCalendarDays} · Avg {UiHelpers.ShortMoney(pace.AverageDailySales, currency)}/day")
                             .TextColor(BrandTheme.TextSecondary)
                             .FontSize(12)
-                    }
+                    )
                     .GridColumn(0),
 
                     pace is not null
@@ -373,55 +355,48 @@ public sealed class PulseView : HookComponent
                             .VCenter()
                             .GridColumn(1)
                         : null
-                },
+                ),
 
                 pace is not null
-                    ? new VStack(spacing: 10)
-                    {
-                        new Grid("Auto", "*,*")
-                        {
-                            new VStack(spacing: 2)
-                            {
-                                new Label("MTD Sales").TextColor(BrandTheme.TextMuted).FontSize(11),
-                                new Label(UiHelpers.ShortMoney(pace.MtdSales, currency))
+                    ? VStack(10,
+                        Grid("Auto", "*,*",
+                            VStack(2,
+                                Label("MTD Sales").TextColor(BrandTheme.TextMuted).FontSize(11),
+                                Label(UiHelpers.ShortMoney(pace.MtdSales, currency))
                                     .TextColor(BrandTheme.TextPrimary)
                                     .FontSize(18)
                                     .FontAttributes(FontAttributes.Bold)
-                            }.GridColumn(0),
-                            new VStack(spacing: 2)
-                            {
-                                new Label("Projected Month").TextColor(BrandTheme.TextMuted).FontSize(11),
-                                new Label(UiHelpers.ShortMoney(pace.ProjectedSales, currency))
+                            ).GridColumn(0),
+                            VStack(2,
+                                Label("Projected Month").TextColor(BrandTheme.TextMuted).FontSize(11),
+                                Label(UiHelpers.ShortMoney(pace.ProjectedSales, currency))
                                     .TextColor(BrandTheme.PrimaryText)
                                     .FontSize(18)
                                     .FontAttributes(FontAttributes.Bold)
-                            }.GridColumn(1)
-                        },
+                            ).GridColumn(1)
+                        ),
 
-                        new VStack(spacing: 5)
-                        {
-                            new Grid("Auto", "*,Auto")
-                            {
-                                new Label("Break-even coverage").TextColor(BrandTheme.TextSecondary).FontSize(12).GridColumn(0),
-                                new Label($"{pace.BreakEvenCoveragePercent:0.#}%").TextColor(BrandTheme.TextPrimary).FontSize(12).FontAttributes(FontAttributes.Bold).GridColumn(1)
-                            },
-                            new Grid("8", $"{Math.Max(ratio, 0.02):0.###}*,{Math.Max(1.0 - ratio, 0.001):0.###}*")
-                            {
-                                new BoxView()
+                        VStack(5,
+                            Grid("Auto", "*,Auto",
+                                Label("Break-even coverage").TextColor(BrandTheme.TextSecondary).FontSize(12).GridColumn(0),
+                                Label($"{pace.BreakEvenCoveragePercent:0.#}%").TextColor(BrandTheme.TextPrimary).FontSize(12).FontAttributes(FontAttributes.Bold).GridColumn(1)
+                            ),
+                            Grid("8", $"{Math.Max(ratio, 0.02):0.###}*,{Math.Max(1.0 - ratio, 0.001):0.###}*",
+                                BoxView()
                                     .Color(pace.BreakEvenReached ? BrandTheme.Success : BrandTheme.Primary)
                                     .CornerRadius(4)
                                     .GridColumn(0),
-                                new BoxView()
+                                BoxView()
                                     .Color(BrandTheme.SurfaceSubtle)
                                     .CornerRadius(4)
                                     .GridColumn(1)
-                            }
-                        }
-                    }
+                            )
+                        )
+                    )
                     : UiHelpers.EmptyState(
                         loading ? "Crunching month pace…" : "No pace snapshot yet",
                         "Sales pace updates automatically once sales are recorded.")
-            },
+            ),
             padding: 18);
     }
 
@@ -438,53 +413,48 @@ public sealed class PulseView : HookComponent
         };
 
         return UiHelpers.Card(
-            new VStack(spacing: 12)
-            {
-                new Label("Quick Actions")
+            VStack(12,
+                Label("Quick Actions")
                     .TextColor(BrandTheme.TextPrimary)
                     .FontSize(15)
                     .FontAttributes(FontAttributes.Bold),
 
-                new Grid("Auto,Auto,Auto", "*,*")
-                {
+                Grid("Auto,Auto,Auto", "*,*",
                     actions.Select((a, idx) =>
-                        new Border
-                        {
-                            new HStack(spacing: 10)
-                            {
-                                new BoxView()
+                        Border(
+                            HStack(10,
+                                BoxView()
                                     .WidthRequest(8)
                                     .HeightRequest(28)
                                     .CornerRadius(4)
                                     .Color(a.Accent)
                                     .VCenter(),
-                                new VStack(spacing: 1)
-                                {
-                                    new Label(a.Title)
+                                VStack(1,
+                                    Label(a.Title)
                                         .TextColor(BrandTheme.TextPrimary)
                                         .FontSize(compact ? 12 : 13)
                                         .FontAttributes(FontAttributes.Bold)
                                         .LineBreakMode(LineBreakMode.TailTruncation),
-                                    new Label(a.Hint)
+                                    Label(a.Hint)
                                         .TextColor(BrandTheme.TextMuted)
                                         .FontSize(10)
                                         .LineBreakMode(LineBreakMode.TailTruncation)
-                                }
+                                )
                                 .VCenter()
-                            }
+                            )
                             .Padding(10, 9)
-                        }
+                        )
                         .BackgroundColor(BrandTheme.CardElevated)
                         .Stroke(BrandTheme.CardBorder)
                         .StrokeThickness(1)
-                        .StrokeShape(new RoundRectangle().CornerRadius(BrandTheme.ControlRadius))
+                        .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ControlRadius))
                         .GridRow(idx / 2)
                         .GridColumn(idx % 2)
                         .OnTapped(() => _onNavigate?.Invoke(a.Key)))
-                }
+                )
                 .RowSpacing(8)
                 .ColumnSpacing(8)
-            },
+            ),
             padding: 18);
     }
 
@@ -495,18 +465,13 @@ public sealed class PulseView : HookComponent
             return UiHelpers.EmptyState("No recent sales", "Completed POS receipts will appear here live.");
         }
 
-        return new VStack(spacing: 8)
-        {
+        return VStack(8,
             sales.Take(10).Select(row =>
-                new Border
-                {
-                    new Grid("Auto", "*,Auto")
-                    {
-                        new VStack(spacing: 2)
-                        {
-                            new HStack(spacing: 8)
-                            {
-                                new Label(row.ReceiptNumber)
+                Border(
+                    Grid("Auto", "*,Auto",
+                        VStack(2,
+                            HStack(8,
+                                Label(row.ReceiptNumber)
                                     .TextColor(BrandTheme.TextPrimary)
                                     .FontSize(13)
                                     .FontAttributes(FontAttributes.Bold),
@@ -514,28 +479,28 @@ public sealed class PulseView : HookComponent
                                     .Text(row.PaymentMethod.ToString())
                                     .Type(PillType.Info)
                                     .FontSize(10)
-                            },
-                            new Label($"{row.Customer} · {row.ItemCount} items · {row.Cashier} · {row.SoldAt.ToLocalTime():HH:mm}")
+                            ),
+                            Label($"{row.Customer} · {row.ItemCount} items · {row.Cashier} · {row.SoldAt.ToLocalTime():HH:mm}")
                                 .TextColor(BrandTheme.TextMuted)
                                 .FontSize(11)
                                 .LineBreakMode(LineBreakMode.TailTruncation)
-                        }
+                        )
                         .GridColumn(0),
 
-                        new Label(UiHelpers.Money(row.Total, currency))
+                        Label(UiHelpers.Money(row.Total, currency))
                             .TextColor(BrandTheme.Success)
                             .FontSize(13)
                             .FontAttributes(FontAttributes.Bold)
                             .VCenter()
                             .GridColumn(1)
-                    }
+                    )
                     .Padding(12, 10)
-                }
+                )
                 .BackgroundColor(BrandTheme.CardElevated)
                 .Stroke(BrandTheme.CardBorder)
                 .StrokeThickness(1)
-                .StrokeShape(new RoundRectangle().CornerRadius(BrandTheme.ControlRadius)))
-        };
+                .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ControlRadius)))
+        );
     }
 
     private static VisualNode RenderStockAlertsFeed(IReadOnlyList<StockAlertItem> items)
@@ -545,25 +510,21 @@ public sealed class PulseView : HookComponent
             return UiHelpers.EmptyState("Stock levels healthy", "No items are currently below reorder threshold.");
         }
 
-        return new VStack(spacing: 8)
-        {
+        return VStack(8,
             items.Take(12).Select(item =>
-                new Border
-                {
-                    new Grid("Auto", "*,Auto")
-                    {
-                        new VStack(spacing: 2)
-                        {
-                            new Label(item.Name)
+                Border(
+                    Grid("Auto", "*,Auto",
+                        VStack(2,
+                            Label(item.Name)
                                 .TextColor(BrandTheme.TextPrimary)
                                 .FontSize(13)
                                 .FontAttributes(FontAttributes.Bold)
                                 .LineBreakMode(LineBreakMode.TailTruncation),
-                            new Label($"{item.Supplier} · {(string.IsNullOrWhiteSpace(item.Barcode) ? "No barcode" : item.Barcode)} · Reorder {item.ReorderLevel}")
+                            Label($"{item.Supplier} · {(string.IsNullOrWhiteSpace(item.Barcode) ? "No barcode" : item.Barcode)} · Reorder {item.ReorderLevel}")
                                 .TextColor(BrandTheme.TextMuted)
                                 .FontSize(11)
                                 .LineBreakMode(LineBreakMode.TailTruncation)
-                        }
+                        )
                         .GridColumn(0),
 
                         new PillView()
@@ -572,14 +533,14 @@ public sealed class PulseView : HookComponent
                             .FontSize(11)
                             .VCenter()
                             .GridColumn(1)
-                    }
+                    )
                     .Padding(12, 10)
-                }
+                )
                 .BackgroundColor(BrandTheme.CardElevated)
                 .Stroke(BrandTheme.CardBorder)
                 .StrokeThickness(1)
-                .StrokeShape(new RoundRectangle().CornerRadius(BrandTheme.ControlRadius)))
-        };
+                .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ControlRadius)))
+        );
     }
 
     private static VisualNode RenderBusinessAlertsFeed(IReadOnlyList<BusinessAlertItem> alerts)
@@ -589,24 +550,20 @@ public sealed class PulseView : HookComponent
             return UiHelpers.EmptyState("All clear", "No operational alerts require attention right now.");
         }
 
-        return new VStack(spacing: 8)
-        {
+        return VStack(8,
             alerts.Take(25).Select(alert =>
-                new Border
-                {
-                    new Grid("Auto", "*,Auto")
-                    {
-                        new VStack(spacing: 2)
-                        {
-                            new Label(alert.Title)
+                Border(
+                    Grid("Auto", "*,Auto",
+                        VStack(2,
+                            Label(alert.Title)
                                 .TextColor(BrandTheme.TextPrimary)
                                 .FontSize(13)
                                 .FontAttributes(FontAttributes.Bold),
-                            new Label(alert.Detail)
+                            Label(alert.Detail)
                                 .TextColor(BrandTheme.TextSecondary)
                                 .FontSize(12)
                                 .LineBreakMode(LineBreakMode.WordWrap)
-                        }
+                        )
                         .GridColumn(0),
 
                         new PillView()
@@ -619,13 +576,13 @@ public sealed class PulseView : HookComponent
                             .FontSize(10)
                             .VCenter()
                             .GridColumn(1)
-                    }
+                    )
                     .Padding(12, 10)
-                }
+                )
                 .BackgroundColor(BrandTheme.CardElevated)
                 .Stroke(BrandTheme.CardBorder)
                 .StrokeThickness(1)
-                .StrokeShape(new RoundRectangle().CornerRadius(BrandTheme.ControlRadius)))
-        };
+                .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ControlRadius)))
+        );
     }
 }

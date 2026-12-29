@@ -139,27 +139,20 @@ public sealed class LoginView : HookComponent
             }
         }
 
-        return new Grid("*", "*")
-        {
-            new ScrollView
-            {
-                new VStack(spacing: 16)
-                {
-                    new Border
-                    {
-                        new VStack(spacing: 18)
-                        {
+        return Grid("*", "*",
+            ScrollView(
+                VStack(16,
+                    Border(
+                        VStack(18,
                             // Brand header
-                            new VStack(spacing: 10)
-                            {
-                                new Border
-                                {
-                                    new Image("app_logo.png")
+                            VStack(10,
+                                Border(
+                                    Image("app_logo.png")
                                         .Aspect(Aspect.AspectFill)
                                         .WidthRequest(44)
                                         .HeightRequest(44)
-                                }
-                                .StrokeShape(new RoundRectangle().CornerRadius(14))
+                                )
+                                .StrokeShape(RoundRectangle().CornerRadius(14))
                                 .Stroke(BrandTheme.CardBorder)
                                 .StrokeThickness(1)
                                 .BackgroundColor(BrandTheme.SidebarBackground)
@@ -167,52 +160,48 @@ public sealed class LoginView : HookComponent
                                 .HeightRequest(56)
                                 .HCenter(),
 
-                                new VStack(spacing: 2)
-                                {
-                                    new Label(brand.AppName)
+                                VStack(2,
+                                    Label(brand.AppName)
                                         .TextColor(BrandTheme.TextPrimary)
                                         .FontSize(22)
                                         .FontAttributes(FontAttributes.Bold)
                                         .HCenter(),
-                                    new Label(mustChangePassword
+                                    Label(mustChangePassword
                                             ? "Update your password to continue"
                                             : "Sign in to your store command terminal")
                                         .TextColor(BrandTheme.TextSecondary)
                                         .FontSize(13)
                                         .HorizontalTextAlignment(TextAlignment.Center)
                                         .HCenter()
-                                },
+                                ),
 
                                 // Locked read-only server badge (Sky soft semantic pair)
-                                new Border
-                                {
-                                    new HStack(spacing: 6)
-                                    {
-                                        new BoxView()
+                                Border(
+                                    HStack(6,
+                                        BoxView()
                                             .WidthRequest(7)
                                             .HeightRequest(7)
                                             .CornerRadius(4)
                                             .Color(BrandTheme.SkySoftFg)
                                             .VCenter(),
-                                        new Label($"Locked · {connection.ServerHost}")
+                                        Label($"Locked · {connection.ServerHost}")
                                             .TextColor(BrandTheme.SkySoftFg)
                                             .FontSize(11)
                                             .FontAttributes(FontAttributes.Bold)
                                             .LineBreakMode(LineBreakMode.TailTruncation)
                                             .VCenter()
-                                    }
+                                    )
                                     .Padding(11, 5)
-                                }
+                                )
                                 .BackgroundColor(BrandTheme.SkySoft)
                                 .Stroke(BrandTheme.SkySoftBorder)
                                 .StrokeThickness(1)
-                                .StrokeShape(new RoundRectangle().CornerRadius(99))
+                                .StrokeShape(RoundRectangle().CornerRadius(99))
                                 .HCenter()
-                            },
+                            ),
 
                             mustChangePassword
-                                ? new VStack(spacing: 12)
-                                {
+                                ? VStack(12,
                                     new TextEntry()
                                         .Placeholder("Current password")
                                         .IsPassword(true)
@@ -254,9 +243,8 @@ public sealed class LoginView : HookComponent
                                         .HeightRequest(44)
                                         .HFill()
                                         .OnClicked(() => _ = session.LogoutAsync())
-                                }
-                                : new VStack(spacing: 12)
-                                {
+                                )
+                                : VStack(12,
                                     new TextEntry()
                                         .Placeholder("Username")
                                         .Text(username)
@@ -283,32 +271,31 @@ public sealed class LoginView : HookComponent
                                         .HFill()
                                         .Margin(0, 4, 0, 0)
                                         .OnClicked(HandleLoginAsync)
-                                },
+                                ),
 
-                            new HStack(spacing: 8)
-                            {
+                            HStack(8,
                                 new PillView().Text(brand.BadgeText).Type(PillType.Info).FontSize(10).VCenter(),
-                                new Label("Your session persists securely on this device.")
+                                Label("Your session persists securely on this device.")
                                     .TextColor(BrandTheme.TextMuted)
                                     .FontSize(11)
                                     .LineBreakMode(LineBreakMode.WordWrap)
                                     .VCenter()
-                            }
+                            )
                             .HCenter()
-                        }
+                        )
                         .Padding(28)
-                    }
+                    )
                     .BackgroundColor(BrandTheme.CardSurface)
                     .Stroke(BrandTheme.CardBorder)
                     .StrokeThickness(1)
-                    .StrokeShape(new RoundRectangle().CornerRadius(BrandTheme.CardRadius))
+                    .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.CardRadius))
                     .MaximumWidthRequest(420)
                     .HCenter()
-                }
+                )
                 .Padding(20, 40)
                 .VCenter()
-            }
-        }
+            )
+        )
         .BackgroundColor(BrandTheme.WindowBackground);
     }
 }
