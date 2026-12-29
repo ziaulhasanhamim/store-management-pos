@@ -23,14 +23,20 @@ public sealed class PosView : HookComponent
 {
     private sealed record CartItem(SalesProduct Product, decimal Quantity, decimal UnitPrice);
 
-    private double _width = 1100;
-    private CancellationTokenSource? _searchCts;
-    private CancellationTokenSource? _customerCts;
+    private LayoutTier _tier = LayoutTier.Desktop;
 
-    public PosView AvailableWidth(double width)
+    public PosView Tier(LayoutTier tier)
     {
-        _width = width;
+        _tier = tier;
         return this;
+    }
+
+    private static int? ResolveDefaultLocation(SalesOptions? opts)
+    {
+        if (opts is null) return null;
+        return opts.DefaultLocationId
+            ?? opts.OpenLocationIds.FirstOrDefault()
+            switch { > 0 and var id => id, _ => opts.Locations.FirstOrDefault()?.Id };
     }
 
     public override VisualNode Render()
@@ -39,18 +45,23 @@ public sealed class PosView : HookComponent
         var session = Component.Services.GetRequiredService<SessionController>();
         var salesClient = Component.Services.GetRequiredService<ISalesClient>();
         var catalogClient = Component.Services.GetRequiredService<ICatalogClient>();
+        var cache = Component.Services.GetRequiredService<AppDataCache>();
         var toaster = Component.Services.GetService<IToaster>();
 
         var currency = session.CurrentSession?.CurrencyCode ?? brand.Currency;
-        var splitLayout = _width >= 768;
+        var splitLayout = _tier != LayoutTier.Phone;
 
-        var (options, setOptions) = UseState<SalesOptions?>(null);
-        var (locationId, setLocationId) = UseState<int?>(null);
-        var (searchText, setSearchText) = UseState(string.Empty);
-        var (products, setProducts) = UseState<IReadOnlyList<SalesProduct>>([]);
+        var cachedOptions = cache.Get<SalesOptions>("pos:options");
+        var initialLocId = ResolveDefaultLocation(cachedOptions);
+        var cachedProducts = initialLocId.HasValue
+            ? cache.Get<IReadOnlyList<SalesProduct>>($"pos:items:{initialLocId.Value}") ?? []
+            : [];
+
+        var (options, setOptions) = UseState<SalesOptions?>(cachedOptions);
+        var (locationId, setLocationId) = UseState<int?>(initialLocId);
+        var (products, setProducts) = UseState<IReadOnlyList<SalesProduct>>(cachedProducts);
         var (searching, setSearching) = UseState(false);
 
-        var (customerQuery, setCustomerQuery) = UseState(string.Empty);
         var (customerResults, setCustomerResults) = UseState<IReadOnlyList<CustomerOption>>([]);
         var (selectedCustomer, setSelectedCustomer) = UseState<CustomerOption?>(null);
 
@@ -64,102 +75,148 @@ public sealed class PosView : HookComponent
         var (error, setError) = UseState<string?>(null);
         var (lastReceipt, setLastReceipt) = UseState<SalesResult?>(null);
 
+        var queryRef = UseRef(string.Empty);
+        var customerQueryRef = UseRef(string.Empty);
+        var mountedRef = UseRef(true);
+        var searchCtsRef = UseRef<CancellationTokenSource?>(null);
+        var customerCtsRef = UseRef<CancellationTokenSource?>(null);
+
+        void SafeSet(Action update)
+        {
+            if (!mountedRef.Current) return;
+            UiHelpers.OnMainThread(() =>
+            {
+                if (mountedRef.Current)
+                {
+                    update();
+                }
+            });
+        }
+
+        void CancelAndDispose(Ref<CancellationTokenSource?> refBox)
+        {
+            var prev = refBox.Current;
+            refBox.Current = null;
+            if (prev is not null)
+            {
+                prev.Cancel();
+                prev.Dispose();
+            }
+        }
+
         async Task LoadProductsAsync(int locId, string query, CancellationToken ct)
         {
-            setSearching(true);
+            SafeSet(() => setSearching(true));
             try
             {
                 var found = await salesClient.SearchAsync(locId, string.IsNullOrWhiteSpace(query) ? null : query.Trim(), ct);
-                if (!ct.IsCancellationRequested)
+                if (ct.IsCancellationRequested) return;
+                if (string.IsNullOrWhiteSpace(query))
                 {
-                    setProducts(found);
+                    cache.Set($"pos:items:{locId}", found);
                 }
+                SafeSet(() => setProducts(found));
             }
             catch (OperationCanceledException) { }
             catch (Exception ex)
             {
                 if (!ct.IsCancellationRequested)
                 {
-                    setError(ex.Message);
+                    SafeSet(() => setError(ex.Message));
                 }
             }
             finally
             {
                 if (!ct.IsCancellationRequested)
                 {
-                    setSearching(false);
+                    SafeSet(() => setSearching(false));
                 }
             }
         }
 
+        async Task DebouncedProductSearchAsync(int locId, string query)
+        {
+            CancelAndDispose(searchCtsRef);
+            var cts = new CancellationTokenSource();
+            searchCtsRef.Current = cts;
+            try
+            {
+                await Task.Delay(220, cts.Token);
+                await LoadProductsAsync(locId, query, cts.Token);
+            }
+            catch (OperationCanceledException) { }
+        }
+
+        async Task DebouncedCustomerSearchAsync(string query)
+        {
+            CancelAndDispose(customerCtsRef);
+            if (string.IsNullOrWhiteSpace(query))
+            {
+                SafeSet(() => setCustomerResults([]));
+                return;
+            }
+            var cts = new CancellationTokenSource();
+            customerCtsRef.Current = cts;
+            try
+            {
+                await Task.Delay(250, cts.Token);
+                var list = await salesClient.SearchCustomersAsync(query.Trim(), cts.Token);
+                if (!cts.Token.IsCancellationRequested)
+                {
+                    SafeSet(() => setCustomerResults(list));
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch { }
+        }
+
         async Task LoadOptionsAsync()
         {
-            setError(null);
+            SafeSet(() => setError(null));
             try
             {
                 var opts = await salesClient.OptionsAsync();
-                setOptions(opts);
-                var defaultLoc = opts.DefaultLocationId
-                    ?? opts.OpenLocationIds.FirstOrDefault()
-                    switch { > 0 and var id => id, _ => opts.Locations.FirstOrDefault()?.Id };
+                cache.Set("pos:options", opts);
+                var defaultLoc = ResolveDefaultLocation(opts);
 
-                if (defaultLoc.HasValue)
+                SafeSet(() =>
                 {
-                    setLocationId(defaultLoc.Value);
-                }
+                    setOptions(opts);
+                    if (defaultLoc.HasValue && !locationId.HasValue)
+                    {
+                        setLocationId(defaultLoc.Value);
+                    }
+                });
             }
             catch (Exception ex)
             {
-                setError($"Unable to load POS options. {ex.Message}");
+                SafeSet(() => setError($"Unable to load POS options. {ex.Message}"));
             }
         }
 
         UseEffect(() =>
         {
+            mountedRef.Current = true;
             _ = LoadOptionsAsync();
+
+            return () =>
+            {
+                mountedRef.Current = false;
+                CancelAndDispose(searchCtsRef);
+                CancelAndDispose(customerCtsRef);
+            };
         }, []);
 
         UseEffect(() =>
         {
             if (!locationId.HasValue) return;
-            _searchCts?.Cancel();
-            var cts = new CancellationTokenSource();
-            _searchCts = cts;
-            _ = Task.Run(async () =>
+            var cached = cache.Get<IReadOnlyList<SalesProduct>>($"pos:items:{locationId.Value}");
+            if (cached is not null && string.IsNullOrWhiteSpace(queryRef.Current))
             {
-                try
-                {
-                    await Task.Delay(220, cts.Token);
-                    await LoadProductsAsync(locationId.Value, searchText, cts.Token);
-                }
-                catch (OperationCanceledException) { }
-            });
-        }, [locationId ?? 0, searchText]);
-
-        UseEffect(() =>
-        {
-            _customerCts?.Cancel();
-            if (string.IsNullOrWhiteSpace(customerQuery))
-            {
-                setCustomerResults([]);
-                return;
+                SafeSet(() => setProducts(cached));
             }
-            var cts = new CancellationTokenSource();
-            _customerCts = cts;
-            _ = Task.Run(async () =>
-            {
-                try
-                {
-                    await Task.Delay(250, cts.Token);
-                    var list = await salesClient.SearchCustomersAsync(customerQuery.Trim(), cts.Token);
-                    if (!cts.IsCancellationRequested)
-                    {
-                        setCustomerResults(list);
-                    }
-                }
-                catch { }
-            });
-        }, [customerQuery]);
+            _ = DebouncedProductSearchAsync(locationId.Value, queryRef.Current);
+        }, [locationId ?? 0]);
 
         void AddToCart(SalesProduct product)
         {
@@ -199,16 +256,16 @@ public sealed class PosView : HookComponent
 
         async Task QuickBarcodeAddAsync()
         {
-            var code = searchText.Trim();
+            var code = queryRef.Current.Trim();
             if (string.IsNullOrEmpty(code) || !locationId.HasValue) return;
-            setError(null);
+            SafeSet(() => setError(null));
 
             var exact = products.FirstOrDefault(p =>
                 string.Equals(p.Barcode, code, StringComparison.OrdinalIgnoreCase));
             if (exact is not null)
             {
-                AddToCart(exact);
-                setSearchText(string.Empty);
+                queryRef.Current = string.Empty;
+                SafeSet(() => AddToCart(exact));
                 if (toaster is not null) await toaster.SuccessAsync($"Added {exact.Name}");
                 return;
             }
@@ -219,18 +276,18 @@ public sealed class PosView : HookComponent
                 if (row is not null)
                 {
                     var salesItem = new SalesProduct(row.Id, row.Name, row.Barcode, row.Unit, row.Price, row.Stock, row.AllowFractionUnit, row.IsNonStocked);
-                    AddToCart(salesItem);
-                    setSearchText(string.Empty);
+                    queryRef.Current = string.Empty;
+                    SafeSet(() => AddToCart(salesItem));
                     if (toaster is not null) await toaster.SuccessAsync($"Added {row.Name}");
                 }
                 else
                 {
-                    setError($"No item matched barcode '{code}'.");
+                    SafeSet(() => setError($"No item matched barcode '{code}'."));
                 }
             }
             catch (Exception ex)
             {
-                setError(ex.Message);
+                SafeSet(() => setError(ex.Message));
             }
         }
 
@@ -248,12 +305,15 @@ public sealed class PosView : HookComponent
             if (checkingOut || !locationId.HasValue) return;
             if (cart.Count == 0)
             {
-                setError("Add at least one item to complete the sale.");
+                SafeSet(() => setError("Add at least one item to complete the sale."));
                 return;
             }
 
-            setCheckingOut(true);
-            setError(null);
+            SafeSet(() =>
+            {
+                setCheckingOut(true);
+                setError(null);
+            });
             try
             {
                 var cmd = new SalesCommand(
@@ -270,29 +330,33 @@ public sealed class PosView : HookComponent
                 };
 
                 var result = await salesClient.SaveAsync(cmd, complete: true);
-                setLastReceipt(result);
-                setCart([]);
-                setDiscountText(string.Empty);
-                setPaymentText(string.Empty);
-                setSelectedCustomer(null);
-                setCustomerQuery(string.Empty);
+                customerQueryRef.Current = string.Empty;
+                SafeSet(() =>
+                {
+                    setLastReceipt(result);
+                    setCart([]);
+                    setDiscountText(string.Empty);
+                    setPaymentText(string.Empty);
+                    setSelectedCustomer(null);
+                    setCustomerResults([]);
+                    if (!splitLayout) setPhonePane("catalog");
+                });
                 if (toaster is not null)
                 {
                     await toaster.SuccessAsync($"Receipt {result.Number} completed · {UiHelpers.Money(result.Total, currency)}");
                 }
-                if (!splitLayout) setPhonePane("catalog");
             }
             catch (InventoryRequestException ex)
             {
-                setError(ex.Message);
+                SafeSet(() => setError(ex.Message));
             }
             catch (Exception ex)
             {
-                setError($"Checkout failed. {ex.Message}");
+                SafeSet(() => setError($"Checkout failed. {ex.Message}"));
             }
             finally
             {
-                setCheckingOut(false);
+                SafeSet(() => setCheckingOut(false));
             }
         }
 
@@ -317,8 +381,15 @@ public sealed class PosView : HookComponent
                 {
                     new TextEntry()
                         .Placeholder("Search product or scan barcode…")
-                        .Text(searchText)
-                        .OnTextChanged((_, e) => setSearchText(e.NewTextValue ?? string.Empty))
+                        .Text(queryRef.Current)
+                        .OnTextChanged((_, e) =>
+                        {
+                            queryRef.Current = e.NewTextValue ?? string.Empty;
+                            if (locationId.HasValue)
+                            {
+                                _ = DebouncedProductSearchAsync(locationId.Value, queryRef.Current);
+                            }
+                        })
                         .HeightRequest(46)
                         .GridColumn(0),
                     new ShinyButton()
@@ -343,7 +414,7 @@ public sealed class PosView : HookComponent
                         ? UiHelpers.EmptyState("No matching items", "Try another search term or scan a barcode.")
                         : new VStack(spacing: 8)
                         {
-                            products.Select(p =>
+                            products.Take(25).Select(p =>
                                 new Border
                                 {
                                     new Grid("Auto", "*,Auto")
@@ -452,8 +523,12 @@ public sealed class PosView : HookComponent
                         {
                             new TextEntry()
                                 .Placeholder("Customer phone or name (optional)…")
-                                .Text(customerQuery)
-                                .OnTextChanged((_, e) => setCustomerQuery(e.NewTextValue ?? string.Empty))
+                                .Text(customerQueryRef.Current)
+                                .OnTextChanged((_, e) =>
+                                {
+                                    customerQueryRef.Current = e.NewTextValue ?? string.Empty;
+                                    _ = DebouncedCustomerSearchAsync(customerQueryRef.Current);
+                                })
                                 .HeightRequest(42),
                             customerResults.Count > 0
                                 ? new VStack(spacing: 4)
@@ -474,8 +549,8 @@ public sealed class PosView : HookComponent
                                         .StrokeShape(new RoundRectangle().CornerRadius(BrandTheme.ChipRadius))
                                         .OnTapped(() =>
                                         {
+                                            customerQueryRef.Current = string.Empty;
                                             setSelectedCustomer(c);
-                                            setCustomerQuery(string.Empty);
                                             setCustomerResults([]);
                                         }))
                                 }
@@ -641,26 +716,44 @@ public sealed class PosView : HookComponent
 
         if (splitLayout)
         {
-            var cartWidth = _width >= 1024 ? 368 : 320;
-            return new Grid("Auto", $"*,{cartWidth}")
+            var cartWidth = _tier == LayoutTier.Desktop ? 368 : 320;
+            return new Grid("*", $"*,{cartWidth}")
             {
-                RenderCatalogPane().GridColumn(0),
-                RenderCartPane().Margin(16, 0, 0, 0).VStart().GridColumn(1)
-            }
-            .Padding(20);
+                new ScrollView
+                {
+                    new VStack { RenderCatalogPane() }.Padding(20, 20, 8, 20)
+                }
+                .GridColumn(0),
+
+                new ScrollView
+                {
+                    new VStack { RenderCartPane() }.VStart().Padding(8, 20, 20, 20)
+                }
+                .GridColumn(1)
+            };
         }
 
-        // Phone layout: Catalog / Cart toggle + sticky checkout bar
-        return new VStack(spacing: 12)
+        // Phone layout: pinned segmented tabs + scrollable active pane + sticky checkout bar
+        return new Grid("Auto,*,Auto", "*")
         {
             UiHelpers.SegmentedTabs(
                 [("catalog", "Catalog"), ("cart", $"Cart ({cart.Count})")],
                 phonePane,
-                setPhonePane),
+                setPhonePane)
+            .Margin(14, 14, 14, 8)
+            .GridRow(0),
 
-            phonePane == "cart"
-                ? RenderCartPane()
-                : RenderCatalogPane(),
+            new ScrollView
+            {
+                new VStack
+                {
+                    phonePane == "cart"
+                        ? RenderCartPane()
+                        : RenderCatalogPane()
+                }
+                .Padding(14, 4, 14, 14)
+            }
+            .GridRow(1),
 
             cart.Count > 0 && phonePane == "catalog"
                 ? new Border
@@ -694,9 +787,10 @@ public sealed class PosView : HookComponent
                 .Stroke(BrandTheme.IsDark ? BrandTheme.CardBorder : Color.FromArgb("#1E293B"))
                 .StrokeThickness(1)
                 .StrokeShape(new RoundRectangle().CornerRadius(BrandTheme.TileRadius))
+                .Margin(14, 0, 14, 12)
+                .GridRow(2)
                 : null
-        }
-        .Padding(14);
+        };
     }
 
     private static VisualNode StepperBtn(string text, Action onTap) =>

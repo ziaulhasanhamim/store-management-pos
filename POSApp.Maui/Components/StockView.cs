@@ -18,13 +18,20 @@ namespace POSApp.Maui.Components;
 
 public sealed class StockView : HookComponent
 {
-    private double _width = 1100;
-    private CancellationTokenSource? _searchCts;
+    private LayoutTier _tier = LayoutTier.Desktop;
 
-    public StockView AvailableWidth(double width)
+    public StockView Tier(LayoutTier tier)
     {
-        _width = width;
+        _tier = tier;
         return this;
+    }
+
+    private static string SanitizeBarcode(string? raw, int itemId)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return $"SKU-{itemId}";
+        var cleaned = new string(raw.Trim().Where(c => c >= 32 && c <= 126).ToArray());
+        if (cleaned.Length == 0) return $"SKU-{itemId}";
+        return cleaned.Length > 32 ? cleaned[..32] : cleaned;
     }
 
     public override VisualNode Render()
@@ -32,109 +39,194 @@ public sealed class StockView : HookComponent
         var brand = Component.Services.GetRequiredService<AppBrandConfig>();
         var session = Component.Services.GetRequiredService<SessionController>();
         var catalogClient = Component.Services.GetRequiredService<ICatalogClient>();
+        var cache = Component.Services.GetRequiredService<AppDataCache>();
 
         var currency = session.CurrentSession?.CurrencyCode ?? brand.Currency;
-        var splitInspector = _width >= 900;
+        var splitInspector = _tier == LayoutTier.Desktop;
 
-        var (search, setSearch) = UseState(string.Empty);
+        var cachedCats = cache.Get<IReadOnlyList<Lookup>>("stock:categories") ?? [];
+        var cachedPage = cache.Get<CatalogPageDto>("stock:page1");
+
         var (stockedOnly, setStockedOnly) = UseState(false);
         var (categoryId, setCategoryId) = UseState<int?>(null);
         var (page, setPage) = UseState(1);
 
-        var (categories, setCategories) = UseState<IReadOnlyList<Lookup>>([]);
-        var (itemsPage, setItemsPage) = UseState<CatalogPageDto?>(null);
+        var (categories, setCategories) = UseState<IReadOnlyList<Lookup>>(cachedCats);
+        var (itemsPage, setItemsPage) = UseState<CatalogPageDto?>(cachedPage);
         var (loading, setLoading) = UseState(false);
         var (error, setError) = UseState<string?>(null);
 
         var (selectedDetail, setSelectedDetail) = UseState<ItemDetail?>(null);
         var (detailLoading, setDetailLoading) = UseState(false);
 
+        var queryRef = UseRef(string.Empty);
+        var mountedRef = UseRef(true);
+        var searchCtsRef = UseRef<CancellationTokenSource?>(null);
+        var detailCtsRef = UseRef<CancellationTokenSource?>(null);
+        var categoriesCtsRef = UseRef<CancellationTokenSource?>(null);
+
         const int pageSize = 20;
+
+        void SafeSet(Action update)
+        {
+            if (!mountedRef.Current) return;
+            UiHelpers.OnMainThread(() =>
+            {
+                if (mountedRef.Current)
+                {
+                    update();
+                }
+            });
+        }
+
+        void CancelAndDispose(Ref<CancellationTokenSource?> refBox)
+        {
+            var prev = refBox.Current;
+            refBox.Current = null;
+            if (prev is not null)
+            {
+                prev.Cancel();
+                prev.Dispose();
+            }
+        }
 
         async Task LoadCategoriesAsync()
         {
+            CancelAndDispose(categoriesCtsRef);
+            var cts = new CancellationTokenSource();
+            categoriesCtsRef.Current = cts;
             try
             {
-                var cats = await catalogClient.GetCategoriesAsync();
-                setCategories(cats);
+                var cats = await catalogClient.GetCategoriesAsync(cts.Token);
+                if (cts.Token.IsCancellationRequested) return;
+                cache.Set("stock:categories", cats);
+                SafeSet(() => setCategories(cats));
             }
+            catch (OperationCanceledException) { }
             catch { }
         }
 
-        async Task LoadItemsAsync(CancellationToken ct)
+        async Task LoadItemsAsync(string q, int targetPage, int? targetCatId, bool targetStockedOnly, CancellationToken ct)
         {
-            setLoading(true);
-            setError(null);
+            SafeSet(() =>
+            {
+                setLoading(true);
+                setError(null);
+            });
             try
             {
+                var trimmed = string.IsNullOrWhiteSpace(q) ? null : q.Trim();
                 var result = await catalogClient.GetItemsAsync(
-                    search: string.IsNullOrWhiteSpace(search) ? null : search.Trim(),
-                    page: page,
+                    search: trimmed,
+                    page: targetPage,
                     pageSize: pageSize,
-                    categoryId: categoryId,
-                    stockedOnly: stockedOnly,
+                    categoryId: targetCatId,
+                    stockedOnly: targetStockedOnly,
                     ct: ct);
-                if (!ct.IsCancellationRequested)
+                if (ct.IsCancellationRequested) return;
+                if (trimmed is null && targetPage == 1 && !targetCatId.HasValue && !targetStockedOnly)
                 {
-                    setItemsPage(result);
+                    cache.Set("stock:page1", result);
                 }
+                SafeSet(() =>
+                {
+                    setPage(targetPage);
+                    setItemsPage(result);
+                });
             }
             catch (OperationCanceledException) { }
             catch (Exception ex)
             {
                 if (!ct.IsCancellationRequested)
                 {
-                    setError($"Unable to load catalog. {ex.Message}");
+                    SafeSet(() => setError($"Unable to load catalog. {ex.Message}"));
                 }
             }
             finally
             {
                 if (!ct.IsCancellationRequested)
                 {
-                    setLoading(false);
+                    SafeSet(() => setLoading(false));
                 }
             }
+        }
+
+        async Task DebouncedLoadItemsAsync(string q, int targetPage, int? targetCatId, bool targetStockedOnly)
+        {
+            CancelAndDispose(searchCtsRef);
+            var cts = new CancellationTokenSource();
+            searchCtsRef.Current = cts;
+            try
+            {
+                await Task.Delay(220, cts.Token);
+                await LoadItemsAsync(q, targetPage, targetCatId, targetStockedOnly, cts.Token);
+            }
+            catch (OperationCanceledException) { }
+        }
+
+        void ApplyFilter(int targetPage, int? targetCatId, bool targetStockedOnly)
+        {
+            setCategoryId(targetCatId);
+            setStockedOnly(targetStockedOnly);
+            setPage(targetPage);
+            CancelAndDispose(searchCtsRef);
+            var cts = new CancellationTokenSource();
+            searchCtsRef.Current = cts;
+            _ = LoadItemsAsync(queryRef.Current, targetPage, targetCatId, targetStockedOnly, cts.Token);
         }
 
         async Task InspectItemAsync(int id)
         {
-            setDetailLoading(true);
-            setError(null);
+            CancelAndDispose(detailCtsRef);
+            var cts = new CancellationTokenSource();
+            detailCtsRef.Current = cts;
+
+            SafeSet(() =>
+            {
+                setDetailLoading(true);
+                setError(null);
+            });
             try
             {
-                var detail = await catalogClient.GetItemAsync(id);
-                setSelectedDetail(detail);
+                var detail = await catalogClient.GetItemAsync(id, cts.Token);
+                if (!cts.Token.IsCancellationRequested)
+                {
+                    SafeSet(() => setSelectedDetail(detail));
+                }
             }
+            catch (OperationCanceledException) { }
             catch (Exception ex)
             {
-                setError($"Unable to load item details. {ex.Message}");
+                if (!cts.Token.IsCancellationRequested)
+                {
+                    SafeSet(() => setError($"Unable to load item details. {ex.Message}"));
+                }
             }
             finally
             {
-                setDetailLoading(false);
+                if (!cts.Token.IsCancellationRequested)
+                {
+                    SafeSet(() => setDetailLoading(false));
+                }
             }
         }
 
         UseEffect(() =>
         {
+            mountedRef.Current = true;
             _ = LoadCategoriesAsync();
-        }, []);
-
-        UseEffect(() =>
-        {
-            _searchCts?.Cancel();
             var cts = new CancellationTokenSource();
-            _searchCts = cts;
-            _ = Task.Run(async () =>
+            searchCtsRef.Current = cts;
+            _ = LoadItemsAsync(queryRef.Current, 1, null, false, cts.Token);
+
+            return () =>
             {
-                try
-                {
-                    await Task.Delay(220, cts.Token);
-                    await LoadItemsAsync(cts.Token);
-                }
-                catch (OperationCanceledException) { }
-            });
-        }, [search, stockedOnly, categoryId ?? 0, page]);
+                mountedRef.Current = false;
+                CancelAndDispose(searchCtsRef);
+                CancelAndDispose(detailCtsRef);
+                CancelAndDispose(categoriesCtsRef);
+            };
+        }, []);
 
         var totalPages = itemsPage is null ? 1 : Math.Max(1, (int)Math.Ceiling(itemsPage.TotalCount / (double)pageSize));
 
@@ -151,7 +243,7 @@ public sealed class StockView : HookComponent
             }
 
             var item = selectedDetail.Item;
-            var codeValue = string.IsNullOrWhiteSpace(item.Barcode) ? $"SKU-{item.Id}" : item.Barcode.Trim();
+            var codeValue = SanitizeBarcode(item.Barcode, item.Id);
 
             return UiHelpers.Card(
                 new VStack(spacing: 14)
@@ -295,11 +387,11 @@ public sealed class StockView : HookComponent
             {
                 new TextEntry()
                     .Placeholder("Search name, barcode, or supplier…")
-                    .Text(search)
+                    .Text(queryRef.Current)
                     .OnTextChanged((_, e) =>
                     {
-                        setSearch(e.NewTextValue ?? string.Empty);
-                        setPage(1);
+                        queryRef.Current = e.NewTextValue ?? string.Empty;
+                        _ = DebouncedLoadItemsAsync(queryRef.Current, 1, categoryId, stockedOnly);
                     })
                     .HeightRequest(46),
 
@@ -307,11 +399,11 @@ public sealed class StockView : HookComponent
                 {
                     new HStack(spacing: 8)
                     {
-                        UiHelpers.Chip("All Stock", !stockedOnly, () => { setStockedOnly(false); setPage(1); }),
-                        UiHelpers.Chip("In Stock Only", stockedOnly, () => { setStockedOnly(true); setPage(1); }),
-                        UiHelpers.Chip("All Categories", !categoryId.HasValue, () => { setCategoryId(null); setPage(1); }),
+                        UiHelpers.Chip("All Stock", !stockedOnly, () => ApplyFilter(1, categoryId, false)),
+                        UiHelpers.Chip("In Stock Only", stockedOnly, () => ApplyFilter(1, categoryId, true)),
+                        UiHelpers.Chip("All Categories", !categoryId.HasValue, () => ApplyFilter(1, null, stockedOnly)),
                         categories.Take(12).Select(cat =>
-                            UiHelpers.Chip(cat.Name, categoryId == cat.Id, () => { setCategoryId(cat.Id); setPage(1); }))
+                            UiHelpers.Chip(cat.Name, categoryId == cat.Id, () => ApplyFilter(1, cat.Id, stockedOnly)))
                     }
                 }
                 .Orientation(ScrollOrientation.Horizontal),
@@ -381,7 +473,7 @@ public sealed class StockView : HookComponent
                             .Appearance(ButtonAppearance.Outlined)
                             .IsEnabled(page > 1)
                             .HeightRequest(36)
-                            .OnClicked(() => setPage(Math.Max(1, page - 1)))
+                            .OnClicked(() => ApplyFilter(Math.Max(1, page - 1), categoryId, stockedOnly))
                             .GridColumn(0),
                         new Label($"Page {page} of {totalPages} · {itemsPage.TotalCount} items")
                             .TextColor(BrandTheme.TextSecondary)
@@ -395,7 +487,7 @@ public sealed class StockView : HookComponent
                             .Appearance(ButtonAppearance.Outlined)
                             .IsEnabled(page < totalPages)
                             .HeightRequest(36)
-                            .OnClicked(() => setPage(Math.Min(totalPages, page + 1)))
+                            .OnClicked(() => ApplyFilter(Math.Min(totalPages, page + 1), categoryId, stockedOnly))
                             .GridColumn(2)
                     }
                     : null
@@ -403,20 +495,31 @@ public sealed class StockView : HookComponent
 
         if (splitInspector)
         {
-            return new Grid("Auto", "*,380")
+            return new Grid("*", "*,380")
             {
-                RenderListPane().GridColumn(0),
-                RenderInspector().Margin(16, 0, 0, 0).VStart().GridColumn(1)
-            }
-            .Padding(20);
+                new ScrollView
+                {
+                    new VStack { RenderListPane() }.Padding(20, 20, 8, 20)
+                }
+                .GridColumn(0),
+
+                new ScrollView
+                {
+                    new VStack { RenderInspector() }.VStart().Padding(8, 20, 20, 20)
+                }
+                .GridColumn(1)
+            };
         }
 
-        return new VStack(spacing: 12)
+        return new ScrollView
         {
-            selectedDetail is not null || detailLoading
-                ? RenderInspector()
-                : RenderListPane()
-        }
-        .Padding(14);
+            new VStack(spacing: 12)
+            {
+                selectedDetail is not null || detailLoading
+                    ? RenderInspector()
+                    : RenderListPane()
+            }
+            .Padding(14)
+        };
     }
 }

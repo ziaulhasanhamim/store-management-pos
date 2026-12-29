@@ -94,15 +94,6 @@ public sealed class SessionStore
 
             try
             {
-                SecureStorage.Default.Remove(StorageKey);
-            }
-            catch
-            {
-                // Ignore SecureStorage errors on ad-hoc signed builds.
-            }
-
-            try
-            {
                 if (File.Exists(_fallbackPath))
                 {
                     File.Delete(_fallbackPath);
@@ -113,6 +104,20 @@ public sealed class SessionStore
                 // Best-effort cleanup.
             }
         }
+
+#if ANDROID || IOS
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                SecureStorage.Default.Remove(StorageKey);
+            }
+            catch
+            {
+                // Ignore SecureStorage errors.
+            }
+        });
+#endif
     }
 
     private void EnsureLoadedLocked()
@@ -127,26 +132,14 @@ public sealed class SessionStore
 
         try
         {
-            raw = SecureStorage.Default.GetAsync(StorageKey).GetAwaiter().GetResult();
+            if (File.Exists(_fallbackPath))
+            {
+                raw = File.ReadAllText(_fallbackPath);
+            }
         }
         catch
         {
-            // Ad-hoc signed macOS builds lack keychain entitlements; fall through to app-data file.
-        }
-
-        if (string.IsNullOrWhiteSpace(raw))
-        {
-            try
-            {
-                if (File.Exists(_fallbackPath))
-                {
-                    raw = File.ReadAllText(_fallbackPath);
-                }
-            }
-            catch
-            {
-                raw = null;
-            }
+            raw = null;
         }
 
         if (string.IsNullOrWhiteSpace(raw))
@@ -175,34 +168,6 @@ public sealed class SessionStore
     private void PersistLocked(PersistedSessionEnvelope envelope)
     {
         var json = JsonSerializer.Serialize(envelope, JsonOptions);
-        var savedSecure = false;
-
-        try
-        {
-            SecureStorage.Default.SetAsync(StorageKey, json).GetAwaiter().GetResult();
-            savedSecure = true;
-        }
-        catch
-        {
-            savedSecure = false;
-        }
-
-        if (savedSecure)
-        {
-            try
-            {
-                if (File.Exists(_fallbackPath))
-                {
-                    File.Delete(_fallbackPath);
-                }
-            }
-            catch
-            {
-                // Ignore cleanup error.
-            }
-
-            return;
-        }
 
         try
         {
@@ -212,16 +177,33 @@ public sealed class SessionStore
                 Directory.CreateDirectory(dir);
             }
 
-            File.WriteAllText(_fallbackPath, json);
+            var tmpPath = $"{_fallbackPath}.{Guid.NewGuid():N}.tmp";
+            File.WriteAllText(tmpPath, json);
 
             if (!OperatingSystem.IsWindows())
             {
-                File.SetUnixFileMode(_fallbackPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+                File.SetUnixFileMode(tmpPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
             }
+
+            File.Move(tmpPath, _fallbackPath, overwrite: true);
         }
         catch
         {
             // Keep running in-memory if filesystem write fails.
         }
+
+#if ANDROID || IOS
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await SecureStorage.Default.SetAsync(StorageKey, json).ConfigureAwait(false);
+            }
+            catch
+            {
+                // Ignore SecureStorage errors; atomic file already persisted.
+            }
+        });
+#endif
     }
 }

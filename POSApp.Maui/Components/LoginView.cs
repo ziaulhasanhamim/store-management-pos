@@ -33,34 +33,59 @@ public sealed class LoginView : HookComponent
         var (confirmPassword, setConfirmPassword) = UseState(string.Empty);
         var (busy, setBusy) = UseState(false);
         var (error, setError) = UseState<string?>(null);
+        var mountedRef = UseRef(true);
+
+        UseEffect(() =>
+        {
+            mountedRef.Current = true;
+            return () =>
+            {
+                mountedRef.Current = false;
+            };
+        }, []);
+
+        void SafeSet(Action update)
+        {
+            if (!mountedRef.Current) return;
+            UiHelpers.OnMainThread(() =>
+            {
+                if (mountedRef.Current)
+                {
+                    update();
+                }
+            });
+        }
 
         async Task HandleLoginAsync()
         {
             if (busy) return;
             if (string.IsNullOrWhiteSpace(username) || string.IsNullOrEmpty(password))
             {
-                setError("Enter both username and password.");
+                SafeSet(() => setError("Enter both username and password."));
                 return;
             }
 
-            setBusy(true);
-            setError(null);
+            SafeSet(() =>
+            {
+                setBusy(true);
+                setError(null);
+            });
             try
             {
                 await session.LoginAsync(username, password);
-                setPassword(string.Empty);
+                SafeSet(() => setPassword(string.Empty));
             }
             catch (InventoryRequestException ex)
             {
-                setError(ex.Message);
+                SafeSet(() => setError(ex.Message));
             }
             catch (Exception ex)
             {
-                setError($"Unable to reach {connection.ServerHost}. {ex.Message}");
+                SafeSet(() => setError($"Unable to reach {connection.ServerHost}. {ex.Message}"));
             }
             finally
             {
-                setBusy(false);
+                SafeSet(() => setBusy(false));
             }
         }
 
@@ -69,42 +94,48 @@ public sealed class LoginView : HookComponent
             if (busy) return;
             if (string.IsNullOrEmpty(currentPassword) || string.IsNullOrEmpty(newPassword))
             {
-                setError("Enter your current and new password.");
+                SafeSet(() => setError("Enter your current and new password."));
                 return;
             }
 
             if (newPassword.Length < 6)
             {
-                setError("New password must be at least 6 characters.");
+                SafeSet(() => setError("New password must be at least 6 characters."));
                 return;
             }
 
             if (!string.Equals(newPassword, confirmPassword, StringComparison.Ordinal))
             {
-                setError("New passwords do not match.");
+                SafeSet(() => setError("New passwords do not match."));
                 return;
             }
 
-            setBusy(true);
-            setError(null);
+            SafeSet(() =>
+            {
+                setBusy(true);
+                setError(null);
+            });
             try
             {
                 await session.ChangePasswordAsync(currentPassword, newPassword);
-                setCurrentPassword(string.Empty);
-                setNewPassword(string.Empty);
-                setConfirmPassword(string.Empty);
+                SafeSet(() =>
+                {
+                    setCurrentPassword(string.Empty);
+                    setNewPassword(string.Empty);
+                    setConfirmPassword(string.Empty);
+                });
             }
             catch (InventoryRequestException ex)
             {
-                setError(ex.Message);
+                SafeSet(() => setError(ex.Message));
             }
             catch (Exception ex)
             {
-                setError($"Could not update password. {ex.Message}");
+                SafeSet(() => setError($"Could not update password. {ex.Message}"));
             }
             finally
             {
-                setBusy(false);
+                SafeSet(() => setBusy(false));
             }
         }
 
@@ -222,7 +253,7 @@ public sealed class LoginView : HookComponent
                                         .Appearance(ButtonAppearance.Outlined)
                                         .HeightRequest(44)
                                         .HFill()
-                                        .OnClicked(async () => await session.LogoutAsync())
+                                        .OnClicked(() => _ = session.LogoutAsync())
                                 }
                                 : new VStack(spacing: 12)
                                 {

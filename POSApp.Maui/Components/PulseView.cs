@@ -18,12 +18,12 @@ namespace POSApp.Maui.Components;
 
 public sealed class PulseView : HookComponent
 {
-    private double _width = 1100;
+    private LayoutTier _tier = LayoutTier.Desktop;
     private Action<string>? _onNavigate;
 
-    public PulseView AvailableWidth(double width)
+    public PulseView Tier(LayoutTier tier)
     {
-        _width = width;
+        _tier = tier;
         return this;
     }
 
@@ -47,35 +47,86 @@ public sealed class PulseView : HookComponent
         var (error, setError) = UseState<string?>(null);
         var (feedTab, setFeedTab) = UseState("sales");
 
+        var mountedRef = UseRef(true);
+        var loadCtsRef = UseRef<CancellationTokenSource?>(null);
+
+        void SafeSet(Action update)
+        {
+            if (!mountedRef.Current) return;
+            UiHelpers.OnMainThread(() =>
+            {
+                if (mountedRef.Current)
+                {
+                    update();
+                }
+            });
+        }
+
         async Task LoadAsync()
         {
-            setLoading(true);
-            setError(null);
+            var prev = loadCtsRef.Current;
+            loadCtsRef.Current = null;
+            if (prev is not null)
+            {
+                prev.Cancel();
+                prev.Dispose();
+            }
+
+            var cts = new CancellationTokenSource();
+            loadCtsRef.Current = cts;
+            var ct = cts.Token;
+
+            SafeSet(() =>
+            {
+                setLoading(true);
+                setError(null);
+            });
             try
             {
-                var fresh = await dashboardClient.GetDashboardAsync();
+                var fresh = await dashboardClient.GetDashboardAsync(ct);
+                if (ct.IsCancellationRequested) return;
                 cache.Set("dashboard", fresh);
-                setData(fresh);
+                SafeSet(() => setData(fresh));
+            }
+            catch (OperationCanceledException)
+            {
+                return;
             }
             catch (InventoryRequestException ex)
             {
-                setError(ex.Message);
+                if (!ct.IsCancellationRequested)
+                {
+                    SafeSet(() => setError(ex.Message));
+                }
             }
             catch (Exception ex)
             {
-                setError($"Unable to load store pulse. {ex.Message}");
+                if (!ct.IsCancellationRequested)
+                {
+                    SafeSet(() => setError($"Unable to load store pulse. {ex.Message}"));
+                }
             }
             finally
             {
-                setLoading(false);
+                if (!ct.IsCancellationRequested)
+                {
+                    SafeSet(() => setLoading(false));
+                }
             }
 
-            setPaceLoading(true);
+            if (ct.IsCancellationRequested) return;
+
+            SafeSet(() => setPaceLoading(true));
             try
             {
-                var paceResult = await dashboardClient.GetMonthPaceAsync();
+                var paceResult = await dashboardClient.GetMonthPaceAsync(ct);
+                if (ct.IsCancellationRequested) return;
                 cache.Set("month_pace", paceResult);
-                setPace(paceResult);
+                SafeSet(() => setPace(paceResult));
+            }
+            catch (OperationCanceledException)
+            {
+                return;
             }
             catch
             {
@@ -83,17 +134,33 @@ public sealed class PulseView : HookComponent
             }
             finally
             {
-                setPaceLoading(false);
+                if (!ct.IsCancellationRequested)
+                {
+                    SafeSet(() => setPaceLoading(false));
+                }
             }
         }
 
         UseEffect(() =>
         {
+            mountedRef.Current = true;
             _ = LoadAsync();
+
+            return () =>
+            {
+                mountedRef.Current = false;
+                var cts = loadCtsRef.Current;
+                loadCtsRef.Current = null;
+                if (cts is not null)
+                {
+                    cts.Cancel();
+                    cts.Dispose();
+                }
+            };
         }, []);
 
-        var compact = _width < 640;
-        var wide = _width >= 960;
+        var compact = _tier == LayoutTier.Phone;
+        var wide = _tier == LayoutTier.Desktop;
         var currency = session.CurrentSession?.CurrencyCode ?? brand.Currency;
         var username = session.CurrentSession?.Username ?? "Operator";
         var openDrawers = data?.OpenDrawersCount ?? 0;
@@ -112,7 +179,9 @@ public sealed class PulseView : HookComponent
             }
         }
 
-        return new VStack(spacing: compact ? 14 : 20)
+        return new ScrollView
+        {
+            new VStack(spacing: compact ? 14 : 20)
         {
             // Greeting & Command Header
             UiHelpers.Card(
@@ -268,7 +337,8 @@ public sealed class PulseView : HookComponent
                 },
                 padding: compact ? 14 : 20)
         }
-        .Padding(compact ? 14 : 24);
+        .Padding(compact ? 14 : 24)
+        };
     }
 
     private VisualNode RenderMonthPaceCard(DashboardMonthPace? pace, bool loading, string currency)
@@ -521,7 +591,7 @@ public sealed class PulseView : HookComponent
 
         return new VStack(spacing: 8)
         {
-            alerts.Select(alert =>
+            alerts.Take(25).Select(alert =>
                 new Border
                 {
                     new Grid("Auto", "*,Auto")

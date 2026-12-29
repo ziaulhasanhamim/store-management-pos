@@ -20,15 +20,15 @@ namespace POSApp.Maui.Components;
 
 public sealed class MoreView : HookComponent
 {
-    private double _width = 1100;
+    private LayoutTier _tier = LayoutTier.Desktop;
     private string _section = "account";
     private string _themeMode = "dark";
     private Action<string>? _onSectionChanged;
     private Action<string>? _onThemeChanged;
 
-    public MoreView AvailableWidth(double width)
+    public MoreView Tier(LayoutTier tier)
     {
-        _width = width;
+        _tier = tier;
         return this;
     }
 
@@ -64,45 +64,99 @@ public sealed class MoreView : HookComponent
         var customerClient = Component.Services.GetRequiredService<ICustomerDirectoryClient>();
         var supplierClient = Component.Services.GetRequiredService<ISupplierDirectoryClient>();
         var reportsClient = Component.Services.GetRequiredService<IReportsClient>();
+        var cache = Component.Services.GetRequiredService<AppDataCache>();
         var dialogs = Component.Services.GetService<IDialogService>();
 
         var currency = session.CurrentSession?.CurrencyCode ?? brand.Currency;
-        var compact = _width < 640;
+        var compact = _tier == LayoutTier.Phone;
 
-        var (custSearch, setCustSearch) = UseState(string.Empty);
-        var (customers, setCustomers) = UseState<CustomerDirectory?>(null);
+        var (customers, setCustomers) = UseState<CustomerDirectory?>(cache.Get<CustomerDirectory>("more:customers"));
         var (selectedCustomer, setSelectedCustomer) = UseState<CustomerAccount?>(null);
 
-        var (suppSearch, setSuppSearch) = UseState(string.Empty);
-        var (suppliers, setSuppliers) = UseState<PagedResult<SupplierRow>?>(null);
+        var (suppliers, setSuppliers) = UseState<PagedResult<SupplierRow>?>(cache.Get<PagedResult<SupplierRow>>("more:suppliers"));
         var (selectedSupplier, setSelectedSupplier) = UseState<SupplierDetail?>(null);
 
         var (reportKind, setReportKind) = UseState("sales");
         var (period, setPeriod) = UseState("month");
-        var (salesReport, setSalesReport) = UseState<ReportPage?>(null);
-        var (purchaseReport, setPurchaseReport) = UseState<ReportPage?>(null);
-        var (categoryReport, setCategoryReport) = UseState<CategoryPerformanceReportData?>(null);
-        var (lossReport, setLossReport) = UseState<StockLossReportPage?>(null);
+        var (salesReport, setSalesReport) = UseState<ReportPage?>(cache.Get<ReportPage>("more:report:sales"));
+        var (purchaseReport, setPurchaseReport) = UseState<ReportPage?>(cache.Get<ReportPage>("more:report:purchases"));
+        var (categoryReport, setCategoryReport) = UseState<CategoryPerformanceReportData?>(cache.Get<CategoryPerformanceReportData>("more:report:categories"));
+        var (lossReport, setLossReport) = UseState<StockLossReportPage?>(cache.Get<StockLossReportPage>("more:report:loss"));
 
         var (loading, setLoading) = UseState(false);
         var (error, setError) = UseState<string?>(null);
 
+        var custSearchRef = UseRef(string.Empty);
+        var suppSearchRef = UseRef(string.Empty);
+        var mountedRef = UseRef(true);
+        var sectionCtsRef = UseRef<CancellationTokenSource?>(null);
+        var detailCtsRef = UseRef<CancellationTokenSource?>(null);
+
+        void SafeSet(Action update)
+        {
+            if (!mountedRef.Current) return;
+            UiHelpers.OnMainThread(() =>
+            {
+                if (mountedRef.Current)
+                {
+                    update();
+                }
+            });
+        }
+
+        void CancelAndDispose(Ref<CancellationTokenSource?> refBox)
+        {
+            var prev = refBox.Current;
+            refBox.Current = null;
+            if (prev is not null)
+            {
+                prev.Cancel();
+                prev.Dispose();
+            }
+        }
+
         async Task LoadSectionAsync()
         {
-            if (_section == "account") return;
-            setLoading(true);
-            setError(null);
+            CancelAndDispose(sectionCtsRef);
+            if (_section == "account")
+            {
+                SafeSet(() => setLoading(false));
+                return;
+            }
+
+            var cts = new CancellationTokenSource();
+            sectionCtsRef.Current = cts;
+            var ct = cts.Token;
+
+            SafeSet(() =>
+            {
+                setLoading(true);
+                setError(null);
+            });
             try
             {
                 switch (_section)
                 {
                     case "customers":
-                        setCustomers(await customerClient.GetCustomersAsync(string.IsNullOrWhiteSpace(custSearch) ? null : custSearch.Trim(), page: 1, pageSize: 25));
+                    {
+                        var q = string.IsNullOrWhiteSpace(custSearchRef.Current) ? null : custSearchRef.Current.Trim();
+                        var res = await customerClient.GetCustomersAsync(q, page: 1, pageSize: 25, ct: ct);
+                        if (ct.IsCancellationRequested) return;
+                        if (q is null) cache.Set("more:customers", res);
+                        SafeSet(() => setCustomers(res));
                         break;
+                    }
                     case "suppliers":
-                        setSuppliers(await supplierClient.GetSuppliersAsync(string.IsNullOrWhiteSpace(suppSearch) ? null : suppSearch.Trim(), page: 1, pageSize: 25));
+                    {
+                        var q = string.IsNullOrWhiteSpace(suppSearchRef.Current) ? null : suppSearchRef.Current.Trim();
+                        var res = await supplierClient.GetSuppliersAsync(q, page: 1, pageSize: 25, ct: ct);
+                        if (ct.IsCancellationRequested) return;
+                        if (q is null) cache.Set("more:suppliers", res);
+                        SafeSet(() => setSuppliers(res));
                         break;
+                    }
                     case "reports":
+                    {
                         var today = DateOnly.FromDateTime(DateTime.Today);
                         var start = period switch
                         {
@@ -112,36 +166,116 @@ public sealed class MoreView : HookComponent
                         };
                         if (reportKind == "purchases")
                         {
-                            setPurchaseReport(await reportsClient.GetPurchasesReportAsync(period: period, start: start, end: today, page: 1, pageSize: 20));
+                            var res = await reportsClient.GetPurchasesReportAsync(period: period, start: start, end: today, page: 1, pageSize: 20, ct: ct);
+                            if (ct.IsCancellationRequested) return;
+                            cache.Set("more:report:purchases", res);
+                            SafeSet(() => setPurchaseReport(res));
                         }
                         else if (reportKind == "categories")
                         {
-                            setCategoryReport(await reportsClient.GetCategoryPerformanceAsync(start, today));
+                            var res = await reportsClient.GetCategoryPerformanceAsync(start, today, ct: ct);
+                            if (ct.IsCancellationRequested) return;
+                            cache.Set("more:report:categories", res);
+                            SafeSet(() => setCategoryReport(res));
                         }
                         else if (reportKind == "loss")
                         {
-                            setLossReport(await reportsClient.GetStockLossReportAsync(period: period, start: start, end: today, page: 1, pageSize: 20));
+                            var res = await reportsClient.GetStockLossReportAsync(period: period, start: start, end: today, page: 1, pageSize: 20, ct: ct);
+                            if (ct.IsCancellationRequested) return;
+                            cache.Set("more:report:loss", res);
+                            SafeSet(() => setLossReport(res));
                         }
                         else
                         {
-                            setSalesReport(await reportsClient.GetSalesReportAsync(period: period, start: start, end: today, page: 1, pageSize: 20));
+                            var res = await reportsClient.GetSalesReportAsync(period: period, start: start, end: today, page: 1, pageSize: 20, ct: ct);
+                            if (ct.IsCancellationRequested) return;
+                            cache.Set("more:report:sales", res);
+                            SafeSet(() => setSalesReport(res));
                         }
                         break;
+                    }
                 }
             }
+            catch (OperationCanceledException) { }
             catch (InventoryRequestException ex)
             {
-                setError(ex.Message);
+                if (!ct.IsCancellationRequested)
+                {
+                    SafeSet(() => setError(ex.Message));
+                }
             }
             catch (Exception ex)
             {
-                setError($"Unable to load {_section}. {ex.Message}");
+                if (!ct.IsCancellationRequested)
+                {
+                    SafeSet(() => setError($"Unable to load {_section}. {ex.Message}"));
+                }
             }
             finally
             {
-                setLoading(false);
+                if (!ct.IsCancellationRequested)
+                {
+                    SafeSet(() => setLoading(false));
+                }
             }
         }
+
+        async Task InspectCustomerAsync(int id)
+        {
+            CancelAndDispose(detailCtsRef);
+            var cts = new CancellationTokenSource();
+            detailCtsRef.Current = cts;
+            try
+            {
+                var detail = await customerClient.GetCustomerAsync(id, ct: cts.Token);
+                if (!cts.Token.IsCancellationRequested)
+                {
+                    SafeSet(() => setSelectedCustomer(detail));
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex)
+            {
+                if (!cts.Token.IsCancellationRequested)
+                {
+                    SafeSet(() => setError(ex.Message));
+                }
+            }
+        }
+
+        async Task InspectSupplierAsync(int id)
+        {
+            CancelAndDispose(detailCtsRef);
+            var cts = new CancellationTokenSource();
+            detailCtsRef.Current = cts;
+            try
+            {
+                var detail = await supplierClient.GetSupplierAsync(id, ct: cts.Token);
+                if (!cts.Token.IsCancellationRequested)
+                {
+                    SafeSet(() => setSelectedSupplier(detail));
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex)
+            {
+                if (!cts.Token.IsCancellationRequested)
+                {
+                    SafeSet(() => setError(ex.Message));
+                }
+            }
+        }
+
+        UseEffect(() =>
+        {
+            mountedRef.Current = true;
+            return () =>
+            {
+                mountedRef.Current = false;
+                CancelAndDispose(sectionCtsRef);
+                CancelAndDispose(detailCtsRef);
+            };
+        }, []);
 
         UseEffect(() =>
         {
@@ -158,39 +292,36 @@ public sealed class MoreView : HookComponent
             await session.LogoutAsync();
         }
 
-        return new VStack(spacing: 16)
+        return new ScrollView
         {
-            new ScrollView
+            new VStack(spacing: 16)
             {
-                UiHelpers.SegmentedTabs(
-                    [
-                        ("account", "Account"),
-                        ("customers", "Customers"),
-                        ("suppliers", "Suppliers"),
-                        ("reports", "Reports")
-                    ],
-                    _section,
-                    key => _onSectionChanged?.Invoke(key))
-            }
-            .Orientation(ScrollOrientation.Horizontal),
-
-            error is not null ? UiHelpers.ErrorBanner(error) : null,
-
-            _section switch
-            {
-                "customers" => RenderCustomers(customers, selectedCustomer, setSelectedCustomer, custSearch, setCustSearch, currency, loading, LoadSectionAsync, async id =>
+                new ScrollView
                 {
-                    try { setSelectedCustomer(await customerClient.GetCustomerAsync(id)); } catch (Exception ex) { setError(ex.Message); }
-                }),
-                "suppliers" => RenderSuppliers(suppliers, selectedSupplier, setSelectedSupplier, suppSearch, setSuppSearch, currency, loading, LoadSectionAsync, async id =>
+                    UiHelpers.SegmentedTabs(
+                        [
+                            ("account", "Account"),
+                            ("customers", "Customers"),
+                            ("suppliers", "Suppliers"),
+                            ("reports", "Reports")
+                        ],
+                        _section,
+                        key => _onSectionChanged?.Invoke(key))
+                }
+                .Orientation(ScrollOrientation.Horizontal),
+
+                error is not null ? UiHelpers.ErrorBanner(error) : null,
+
+                _section switch
                 {
-                    try { setSelectedSupplier(await supplierClient.GetSupplierAsync(id)); } catch (Exception ex) { setError(ex.Message); }
-                }),
-                "reports" => RenderReports(reportKind, setReportKind, period, setPeriod, salesReport, purchaseReport, categoryReport, lossReport, currency, loading),
-                _ => RenderAccount(brand, connection, session, _themeMode, _onThemeChanged, HandleSignOutAsync)
+                    "customers" => RenderCustomers(customers, selectedCustomer, setSelectedCustomer, custSearchRef, currency, loading, LoadSectionAsync, InspectCustomerAsync),
+                    "suppliers" => RenderSuppliers(suppliers, selectedSupplier, setSelectedSupplier, suppSearchRef, currency, loading, LoadSectionAsync, InspectSupplierAsync),
+                    "reports" => RenderReports(reportKind, setReportKind, period, setPeriod, salesReport, purchaseReport, categoryReport, lossReport, currency, loading),
+                    _ => RenderAccount(brand, connection, session, _themeMode, _onThemeChanged, HandleSignOutAsync)
+                }
             }
-        }
-        .Padding(compact ? 14 : 20);
+            .Padding(compact ? 14 : 20)
+        };
     }
 
     private static VisualNode RenderAccount(
@@ -307,8 +438,7 @@ public sealed class MoreView : HookComponent
         CustomerDirectory? directory,
         CustomerAccount? selected,
         Action<CustomerAccount?> setSelected,
-        string search,
-        Action<string> setSearch,
+        Ref<string> searchRef,
         string currency,
         bool loading,
         Func<Task> onSearch,
@@ -372,8 +502,8 @@ public sealed class MoreView : HookComponent
             {
                 new TextEntry()
                     .Placeholder("Search customer name or phone…")
-                    .Text(search)
-                    .OnTextChanged((_, e) => setSearch(e.NewTextValue ?? string.Empty))
+                    .Text(searchRef.Current)
+                    .OnTextChanged((_, e) => searchRef.Current = e.NewTextValue ?? string.Empty)
                     .HeightRequest(44)
                     .GridColumn(0),
                 new ShinyButton()
@@ -400,7 +530,7 @@ public sealed class MoreView : HookComponent
                 ? UiHelpers.EmptyState(loading ? "Loading customers…" : "No customers found", "Customer accounts appear here.")
                 : new VStack(spacing: 8)
                 {
-                    directory.Listing.Items.Select(c =>
+                    directory.Listing.Items.Take(25).Select(c =>
                         new Border
                         {
                             new Grid("Auto", "*,Auto")
@@ -432,8 +562,7 @@ public sealed class MoreView : HookComponent
         PagedResult<SupplierRow>? suppliers,
         SupplierDetail? selected,
         Action<SupplierDetail?> setSelected,
-        string search,
-        Action<string> setSearch,
+        Ref<string> searchRef,
         string currency,
         bool loading,
         Func<Task> onSearch,
@@ -497,8 +626,8 @@ public sealed class MoreView : HookComponent
             {
                 new TextEntry()
                     .Placeholder("Search supplier name or phone…")
-                    .Text(search)
-                    .OnTextChanged((_, e) => setSearch(e.NewTextValue ?? string.Empty))
+                    .Text(searchRef.Current)
+                    .OnTextChanged((_, e) => searchRef.Current = e.NewTextValue ?? string.Empty)
                     .HeightRequest(44)
                     .GridColumn(0),
                 new ShinyButton()
@@ -516,7 +645,7 @@ public sealed class MoreView : HookComponent
                 ? UiHelpers.EmptyState(loading ? "Loading suppliers…" : "No suppliers found", "Active suppliers will appear here.")
                 : new VStack(spacing: 8)
                 {
-                    suppliers.Items.Select(s =>
+                    suppliers.Items.Take(25).Select(s =>
                         new Border
                         {
                             new Grid("Auto", "*,Auto")

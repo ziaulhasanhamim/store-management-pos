@@ -21,11 +21,11 @@ namespace POSApp.Maui.Components;
 
 public sealed class MoneyView : HookComponent
 {
-    private double _width = 1100;
+    private LayoutTier _tier = LayoutTier.Desktop;
 
-    public MoneyView AvailableWidth(double width)
+    public MoneyView Tier(LayoutTier tier)
     {
-        _width = width;
+        _tier = tier;
         return this;
     }
 
@@ -35,14 +35,18 @@ public sealed class MoneyView : HookComponent
         var session = Component.Services.GetRequiredService<SessionController>();
         var drawerClient = Component.Services.GetRequiredService<ICashDrawerClient>();
         var moneyClient = Component.Services.GetRequiredService<IMoneyEntryClient>();
+        var cache = Component.Services.GetRequiredService<AppDataCache>();
         var toaster = Component.Services.GetService<IToaster>();
 
         var currency = session.CurrentSession?.CurrencyCode ?? brand.Currency;
-        var compact = _width < 640;
+        var compact = _tier == LayoutTier.Phone;
+
+        var cachedDrawer = cache.Get<CashDrawerPage>("money:drawer");
+        var cachedExpenses = cache.Get<MoneyEntryPage>("money:expenses");
 
         var (tab, setTab) = UseState("drawer");
-        var (drawer, setDrawer) = UseState<CashDrawerPage?>(null);
-        var (expenses, setExpenses) = UseState<MoneyEntryPage?>(null);
+        var (drawer, setDrawer) = UseState<CashDrawerPage?>(cachedDrawer);
+        var (expenses, setExpenses) = UseState<MoneyEntryPage?>(cachedExpenses);
         var (loading, setLoading) = UseState(false);
         var (saving, setSaving) = UseState(false);
         var (error, setError) = UseState<string?>(null);
@@ -51,45 +55,109 @@ public sealed class MoneyView : HookComponent
         var (countAmount, setCountAmount) = UseState(string.Empty);
         var (countNotes, setCountNotes) = UseState(string.Empty);
 
-        var (expCategoryId, setExpCategoryId) = UseState<int?>(null);
+        var (expCategoryId, setExpCategoryId) = UseState<int?>(cachedExpenses?.Categories.FirstOrDefault(c => !c.IsArchived)?.Id);
         var (expAmount, setExpAmount) = UseState(string.Empty);
         var (expMethod, setExpMethod) = UseState(PaymentMethod.Cash);
         var (expNotes, setExpNotes) = UseState(string.Empty);
 
+        var mountedRef = UseRef(true);
+        var loadCtsRef = UseRef<CancellationTokenSource?>(null);
+
+        void SafeSet(Action update)
+        {
+            if (!mountedRef.Current) return;
+            UiHelpers.OnMainThread(() =>
+            {
+                if (mountedRef.Current)
+                {
+                    update();
+                }
+            });
+        }
+
+        void CancelLoad()
+        {
+            var prev = loadCtsRef.Current;
+            loadCtsRef.Current = null;
+            if (prev is not null)
+            {
+                prev.Cancel();
+                prev.Dispose();
+            }
+        }
+
         async Task LoadAsync()
         {
-            setLoading(true);
-            setError(null);
+            CancelLoad();
+            var cts = new CancellationTokenSource();
+            loadCtsRef.Current = cts;
+            var ct = cts.Token;
+
+            SafeSet(() =>
+            {
+                setLoading(true);
+                setError(null);
+            });
             try
             {
                 if (tab == "expenses")
                 {
-                    var page = await moneyClient.ReadAsync("expenses", page: 1, pageSize: 30);
-                    setExpenses(page);
-                    if (!expCategoryId.HasValue && page.Categories.FirstOrDefault(c => !c.IsArchived) is { } firstCat)
+                    var page = await moneyClient.ReadAsync("expenses", page: 1, pageSize: 25);
+                    if (ct.IsCancellationRequested) return;
+                    cache.Set("money:expenses", page);
+                    SafeSet(() =>
                     {
-                        setExpCategoryId(firstCat.Id);
-                    }
+                        setExpenses(page);
+                        if (!expCategoryId.HasValue && page.Categories.FirstOrDefault(c => !c.IsArchived) is { } firstCat)
+                        {
+                            setExpCategoryId(firstCat.Id);
+                        }
+                    });
                 }
                 else
                 {
-                    var page = await drawerClient.GetCashDrawerAsync();
-                    setDrawer(page);
+                    var page = await drawerClient.GetCashDrawerAsync(ct: ct);
+                    if (ct.IsCancellationRequested) return;
+                    cache.Set("money:drawer", page);
+                    SafeSet(() => setDrawer(page));
                 }
+            }
+            catch (OperationCanceledException)
+            {
+                return;
             }
             catch (InventoryRequestException ex)
             {
-                setError(ex.Message);
+                if (!ct.IsCancellationRequested)
+                {
+                    SafeSet(() => setError(ex.Message));
+                }
             }
             catch (Exception ex)
             {
-                setError($"Unable to load money data. {ex.Message}");
+                if (!ct.IsCancellationRequested)
+                {
+                    SafeSet(() => setError($"Unable to load money data. {ex.Message}"));
+                }
             }
             finally
             {
-                setLoading(false);
+                if (!ct.IsCancellationRequested)
+                {
+                    SafeSet(() => setLoading(false));
+                }
             }
         }
+
+        UseEffect(() =>
+        {
+            mountedRef.Current = true;
+            return () =>
+            {
+                mountedRef.Current = false;
+                CancelLoad();
+            };
+        }, []);
 
         UseEffect(() =>
         {
@@ -101,12 +169,15 @@ public sealed class MoneyView : HookComponent
             if (saving) return;
             if (!decimal.TryParse(openAmount, NumberStyles.Any, CultureInfo.InvariantCulture, out var amount) || amount < 0)
             {
-                setError("Enter a valid opening cash amount.");
+                SafeSet(() => setError("Enter a valid opening cash amount."));
                 return;
             }
 
-            setSaving(true);
-            setError(null);
+            SafeSet(() =>
+            {
+                setSaving(true);
+                setError(null);
+            });
             try
             {
                 await drawerClient.OpenAsync(new OpenCashInput
@@ -114,17 +185,17 @@ public sealed class MoneyView : HookComponent
                     StockLocationId = drawer?.SelectedLocationId ?? drawer?.Locations.FirstOrDefault()?.Id,
                     OpeningCash = amount
                 });
-                setOpenAmount(string.Empty);
+                SafeSet(() => setOpenAmount(string.Empty));
                 if (toaster is not null) await toaster.SuccessAsync("Cash drawer opened.");
                 await LoadAsync();
             }
             catch (Exception ex)
             {
-                setError(ex.Message);
+                SafeSet(() => setError(ex.Message));
             }
             finally
             {
-                setSaving(false);
+                SafeSet(() => setSaving(false));
             }
         }
 
@@ -133,12 +204,15 @@ public sealed class MoneyView : HookComponent
             if (saving || drawer?.Current is null) return;
             if (!decimal.TryParse(countAmount, NumberStyles.Any, CultureInfo.InvariantCulture, out var amount) || amount < 0)
             {
-                setError("Enter a valid counted cash amount.");
+                SafeSet(() => setError("Enter a valid counted cash amount."));
                 return;
             }
 
-            setSaving(true);
-            setError(null);
+            SafeSet(() =>
+            {
+                setSaving(true);
+                setError(null);
+            });
             try
             {
                 await drawerClient.SubmitCountAsync(new CashCountInput
@@ -149,18 +223,21 @@ public sealed class MoneyView : HookComponent
                     ExpectedCash = drawer.Current.Expected,
                     Notes = string.IsNullOrWhiteSpace(countNotes) ? null : countNotes.Trim()
                 });
-                setCountAmount(string.Empty);
-                setCountNotes(string.Empty);
+                SafeSet(() =>
+                {
+                    setCountAmount(string.Empty);
+                    setCountNotes(string.Empty);
+                });
                 if (toaster is not null) await toaster.SuccessAsync("Cash count submitted.");
                 await LoadAsync();
             }
             catch (Exception ex)
             {
-                setError(ex.Message);
+                SafeSet(() => setError(ex.Message));
             }
             finally
             {
-                setSaving(false);
+                SafeSet(() => setSaving(false));
             }
         }
 
@@ -169,17 +246,20 @@ public sealed class MoneyView : HookComponent
             if (saving || expenses is null) return;
             if (!expCategoryId.HasValue)
             {
-                setError("Select an expense category.");
+                SafeSet(() => setError("Select an expense category."));
                 return;
             }
             if (!decimal.TryParse(expAmount, NumberStyles.Any, CultureInfo.InvariantCulture, out var amount) || amount <= 0)
             {
-                setError("Enter a valid expense amount greater than 0.");
+                SafeSet(() => setError("Enter a valid expense amount greater than 0."));
                 return;
             }
 
-            setSaving(true);
-            setError(null);
+            SafeSet(() =>
+            {
+                setSaving(true);
+                setError(null);
+            });
             try
             {
                 var input = new MoneyEntryInput
@@ -192,24 +272,29 @@ public sealed class MoneyView : HookComponent
                     Notes = expNotes.Trim()
                 };
                 await moneyClient.SaveAsync("expenses", new MoneyEntryCommand(Guid.NewGuid(), expenses.WorkingDate, [input]));
-                setExpAmount(string.Empty);
-                setExpNotes(string.Empty);
+                SafeSet(() =>
+                {
+                    setExpAmount(string.Empty);
+                    setExpNotes(string.Empty);
+                });
                 if (toaster is not null) await toaster.SuccessAsync($"Expense logged · {UiHelpers.Money(amount, currency)}");
                 await LoadAsync();
             }
             catch (Exception ex)
             {
-                setError(ex.Message);
+                SafeSet(() => setError(ex.Message));
             }
             finally
             {
-                setSaving(false);
+                SafeSet(() => setSaving(false));
             }
         }
 
-        return new VStack(spacing: 16)
+        return new ScrollView
         {
-            new Grid("Auto", compact ? "*" : "*,Auto")
+            new VStack(spacing: 16)
+            {
+                new Grid(compact ? "Auto,Auto" : "Auto", compact ? "*" : "*,Auto")
             {
                 UiHelpers.SegmentedTabs(
                     [("drawer", "Cash Drawer"), ("expenses", "Expenses")],
@@ -235,7 +320,8 @@ public sealed class MoneyView : HookComponent
                 ? RenderExpensesTab(expenses, currency, expCategoryId, setExpCategoryId, expAmount, setExpAmount, expMethod, setExpMethod, expNotes, setExpNotes, saving, LogExpenseAsync)
                 : RenderDrawerTab(drawer, currency, openAmount, setOpenAmount, countAmount, setCountAmount, countNotes, setCountNotes, saving, OpenDrawerAsync, SubmitCountAsync)
         }
-        .Padding(compact ? 14 : 20);
+        .Padding(compact ? 14 : 20)
+        };
     }
 
     private static VisualNode RenderDrawerTab(
@@ -494,7 +580,7 @@ public sealed class MoneyView : HookComponent
                         ? UiHelpers.EmptyState("No expenses today", "Logged expenses will appear here immediately.")
                         : new VStack(spacing: 6)
                         {
-                            expenses.Rows.Select(row =>
+                            expenses.Rows.Take(25).Select(row =>
                                 new Border
                                 {
                                     new Grid("Auto", "*,Auto")

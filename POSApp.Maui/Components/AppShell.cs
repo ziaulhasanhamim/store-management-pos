@@ -39,10 +39,20 @@ public sealed class AppShell : HookComponent
     ];
 
     private static double ResolveInitialWidth() =>
-        double.TryParse(Environment.GetEnvironmentVariable("SKIA_SNAPSHOT_WIDTH"), out var w) && w > 0 ? w : 1240;
+        double.TryParse(Environment.GetEnvironmentVariable("SKIA_SNAPSHOT_WIDTH"), out var w) && w > 0 ? w : 1280;
 
-    private static double ResolveInitialHeight() =>
-        double.TryParse(Environment.GetEnvironmentVariable("SKIA_SNAPSHOT_HEIGHT"), out var h) && h > 0 ? h : 820;
+    private static string ResolveInitialTab()
+    {
+        var raw = Environment.GetEnvironmentVariable("SKIA_SNAPSHOT_TAB")?.Trim().ToLowerInvariant();
+        return raw is "pulse" or "pos" or "stock" or "money" or "customers" or "suppliers" or "reports" or "account" or "more"
+            ? raw
+            : "pulse";
+    }
+
+    private static string ResolveInitialMoreSection(string initialTab) =>
+        initialTab is "customers" or "suppliers" or "reports" or "account"
+            ? initialTab
+            : "account";
 
     private int _sessionVersion;
 
@@ -52,31 +62,43 @@ public sealed class AppShell : HookComponent
         var connection = Component.Services.GetRequiredService<ConnectionStore>();
         var session = Component.Services.GetRequiredService<SessionController>();
 
+        var initialTab = ResolveInitialTab();
+        var initialTier = UiHelpers.GetTier(ResolveInitialWidth());
+
         var (sessionTick, setSessionTick) = UseState(0);
-        var (activeKey, setActiveKey) = UseState("pulse");
-        var (moreSection, setMoreSection) = UseState("account");
-        var (windowWidth, setWindowWidth) = UseState(ResolveInitialWidth());
+        var (activeKey, setActiveKey) = UseState(initialTab);
+        var (moreSection, setMoreSection) = UseState(ResolveInitialMoreSection(initialTab));
+        var (tier, setTier) = UseState(initialTier);
+        var tierRef = UseRef(initialTier);
+        var mountedRef = UseRef(true);
         var (themeMode, setThemeMode) = UseState(connection.ThemeMode);
 
         // Subscribe to session state changes and validate once on mount
         UseEffect(() =>
         {
+            mountedRef.Current = true;
+
             void OnChanged()
             {
+                if (!mountedRef.Current) return;
                 var next = Interlocked.Increment(ref _sessionVersion);
-                var dispatcher = Microsoft.Maui.Controls.Application.Current?.Dispatcher;
-                if (dispatcher is not null && dispatcher.IsDispatchRequired)
+                UiHelpers.OnMainThread(() =>
                 {
-                    dispatcher.Dispatch(() => setSessionTick(next));
-                }
-                else
-                {
-                    setSessionTick(next);
-                }
+                    if (mountedRef.Current)
+                    {
+                        setSessionTick(next);
+                    }
+                });
             }
 
             session.SessionChanged += OnChanged;
             _ = session.ValidateSessionAsync();
+
+            return () =>
+            {
+                mountedRef.Current = false;
+                session.SessionChanged -= OnChanged;
+            };
         }, []);
 
         // Ensure we re-render whenever session ticks change
@@ -104,10 +126,6 @@ public sealed class AppShell : HookComponent
                 setMoreSection(key);
                 setActiveKey(key);
             }
-            else if (key == "more")
-            {
-                setActiveKey("more");
-            }
             else
             {
                 setActiveKey(key);
@@ -115,34 +133,8 @@ public sealed class AppShell : HookComponent
         }
 
         var showLogin = !session.IsAuthenticated || session.MustChangePassword;
-        var initialW = ResolveInitialWidth();
-        var initialH = ResolveInitialHeight();
-
-        if (showLogin)
-        {
-            return new Window
-            {
-                new ContentPage(brand.AppName)
-                {
-                    new LoginView()
-                }
-                .BackgroundColor(BrandTheme.WindowBackground)
-            }
-            .Title($"{brand.AppName} · Sign In")
-            .Width(initialW)
-            .Height(initialH)
-            .OnSizeChanged((sender, _) =>
-            {
-                if (sender is Microsoft.Maui.Controls.Window win && win.Width > 0)
-                {
-                    setWindowWidth(win.Width);
-                }
-            });
-        }
-
-        var isDesktop = windowWidth >= 1024;
-        var isTablet = windowWidth >= 640 && windowWidth < 1024;
-        var bodyWidth = isDesktop ? windowWidth - 236 : isTablet ? windowWidth - 84 : windowWidth;
+        var isDesktop = tier == LayoutTier.Desktop;
+        var isTablet = tier == LayoutTier.Tablet;
 
         var activeItem = activeKey == "more"
             ? PrimaryTabs.First(t => t.Key == moreSection)
@@ -150,13 +142,13 @@ public sealed class AppShell : HookComponent
 
         VisualNode RenderBody() => activeKey switch
         {
-            "pulse" => new PulseView().AvailableWidth(bodyWidth).OnNavigate(Navigate),
-            "pos" => new PosView().AvailableWidth(bodyWidth),
-            "stock" => new StockView().AvailableWidth(bodyWidth),
-            "money" => new MoneyView().AvailableWidth(bodyWidth),
+            "pulse" => new PulseView().Tier(tier).OnNavigate(Navigate),
+            "pos" => new PosView().Tier(tier),
+            "stock" => new StockView().Tier(tier),
+            "money" => new MoneyView().Tier(tier),
             "customers" or "suppliers" or "reports" or "account" or "more" =>
                 new MoreView()
-                    .AvailableWidth(bodyWidth)
+                    .Tier(tier)
                     .Section(moreSection)
                     .OnSectionChanged(s =>
                     {
@@ -165,14 +157,16 @@ public sealed class AppShell : HookComponent
                     })
                     .ThemeMode(themeMode)
                     .OnThemeChanged(SetTheme),
-            _ => new PulseView().AvailableWidth(bodyWidth).OnNavigate(Navigate)
+            _ => new PulseView().Tier(tier).OnNavigate(Navigate)
         };
 
-        var shellContent = isDesktop
-            ? RenderDesktopLayout(brand, session, activeKey, Navigate, activeItem, ToggleTheme, RenderBody())
-            : isTablet
-                ? RenderTabletRailLayout(brand, session, activeKey, Navigate, activeItem, ToggleTheme, RenderBody())
-                : RenderPhoneLayout(brand, activeKey, moreSection, Navigate, activeItem, ToggleTheme, RenderBody());
+        VisualNode shellContent = showLogin
+            ? new LoginView()
+            : isDesktop
+                ? RenderDesktopLayout(brand, session, activeKey, Navigate, activeItem, ToggleTheme, RenderBody())
+                : isTablet
+                    ? RenderTabletRailLayout(brand, session, activeKey, Navigate, activeItem, ToggleTheme, RenderBody())
+                    : RenderPhoneLayout(brand, activeKey, setActiveKey, Navigate, activeItem, ToggleTheme, RenderBody());
 
         return new Window
         {
@@ -182,14 +176,17 @@ public sealed class AppShell : HookComponent
             }
             .BackgroundColor(BrandTheme.WindowBackground)
         }
-        .Title($"{brand.AppName} · {brand.StoreName}")
-        .Width(initialW)
-        .Height(initialH)
+        .Title(showLogin ? $"{brand.AppName} · Sign In" : $"{brand.AppName} · {brand.StoreName}")
         .OnSizeChanged((sender, _) =>
         {
             if (sender is Microsoft.Maui.Controls.Window win && win.Width > 0)
             {
-                setWindowWidth(win.Width);
+                var nextTier = UiHelpers.GetTier(win.Width);
+                if (nextTier != tierRef.Current)
+                {
+                    tierRef.Current = nextTier;
+                    setTier(nextTier);
+                }
             }
         });
     }
@@ -420,7 +417,7 @@ public sealed class AppShell : HookComponent
                     .HFill()
                     .GridRow(1),
 
-                new ScrollView
+                new Grid("*", "*")
                 {
                     body
                 }
@@ -569,7 +566,7 @@ public sealed class AppShell : HookComponent
                     .HFill()
                     .GridRow(1),
 
-                new ScrollView
+                new Grid("*", "*")
                 {
                     body
                 }
@@ -583,7 +580,7 @@ public sealed class AppShell : HookComponent
     private static VisualNode RenderPhoneLayout(
         AppBrandConfig brand,
         string activeKey,
-        string moreSection,
+        Action<string> setActiveKey,
         Action<string> navigate,
         NavItem activeItem,
         Action toggleTheme,
@@ -650,7 +647,7 @@ public sealed class AppShell : HookComponent
                 .HFill()
                 .GridRow(1),
 
-            new ScrollView
+            new Grid("*", "*")
             {
                 body
             }
@@ -705,8 +702,7 @@ public sealed class AppShell : HookComponent
                     {
                         if (tab.Key == "more")
                         {
-                            navigate(moreSection);
-                            navigate("more");
+                            setActiveKey("more");
                         }
                         else
                         {

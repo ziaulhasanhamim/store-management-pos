@@ -1,6 +1,7 @@
 using MauiReactor;
 using MauiReactor.Shapes;
 using Microsoft.Maui;
+using Microsoft.Maui.ApplicationModel;
 using Microsoft.Maui.Graphics;
 using POSApp.Maui.Controls;
 using POSApp.Maui.Resources.Styles;
@@ -10,8 +11,47 @@ using PillType = Shiny.Maui.Controls.PillType;
 
 namespace POSApp.Maui.Components;
 
+public enum LayoutTier
+{
+    Phone,
+    Tablet,
+    Desktop
+}
+
 internal static class UiHelpers
 {
+    public static LayoutTier GetTier(double width) =>
+        width < 640 ? LayoutTier.Phone : width < 1024 ? LayoutTier.Tablet : LayoutTier.Desktop;
+
+    public static void OnMainThread(Action action)
+    {
+        try
+        {
+            if (MainThread.IsMainThread)
+            {
+                action();
+            }
+            else
+            {
+                MainThread.BeginInvokeOnMainThread(() =>
+                {
+                    try
+                    {
+                        action();
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.Error.WriteLine($"[ui-dispatch] {ex}");
+                    }
+                });
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[ui-dispatch] {ex}");
+        }
+    }
+
     public static string Money(decimal value, string currency = "BDT") =>
         $"{value:N2} {currency}";
 
