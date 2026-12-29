@@ -178,7 +178,7 @@ internal static class UiHelpers
         .StrokeThickness(1)
         .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.TileRadius));
 
-    public static VisualNode Chip(string label, bool selected, Action onTap) =>
+    public static Border Chip(string label, bool selected, Action onTap) =>
         Border(
             Label(label)
                 .TextColor(selected ? Colors.White : BrandTheme.TextSecondary)
