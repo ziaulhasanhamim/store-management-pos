@@ -1,8 +1,8 @@
 using System.Security.Claims;
 using Microsoft.AspNetCore.Components.Authorization;
-using POSApp.Client.DTOs;
-using POSApp.Client.Enums;
-using POSApp.Client.Services;
+using POSApp.Shared.DTOs;
+using POSApp.Shared.Enums;
+using POSApp.Shared.Services;
 
 namespace POSApp.Services;
 

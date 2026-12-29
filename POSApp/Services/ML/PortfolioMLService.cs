@@ -1,6 +1,6 @@
 using Microsoft.ML;
 using Microsoft.ML.Data;
-using POSApp.Client.DTOs;
+using POSApp.Shared.DTOs;
 
 namespace POSApp.Services.ML;
 

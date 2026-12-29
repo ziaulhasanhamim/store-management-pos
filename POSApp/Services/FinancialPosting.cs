@@ -1,7 +1,7 @@
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
-using POSApp.Client.Enums;
+using POSApp.Shared.Enums;
 using POSApp.Persistence;
 using POSApp.Persistence.Entities;
 

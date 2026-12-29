@@ -2,9 +2,9 @@
 @attribute [Authorize(Policy = AppPolicies.ManageInventory)]
 @attribute [StreamRendering]
 @using System.ComponentModel.DataAnnotations
-@using POSApp.Client.DTOs
-@using POSApp.Client.Security
-@using StockStatementDto = POSApp.Client.DTOs.StockStatement
+@using POSApp.Shared.DTOs
+@using POSApp.Shared.Security
+@using StockStatementDto = POSApp.Shared.DTOs.StockStatement
 @inject StatementService Statements
 @inject IConfiguration Configuration
 @inject ILogger<StockStatement> Logger

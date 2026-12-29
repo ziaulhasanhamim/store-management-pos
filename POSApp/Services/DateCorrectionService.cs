@@ -2,7 +2,7 @@ using System.Data;
 using System.ComponentModel.DataAnnotations;
 using System.Security.Claims;
 using Microsoft.EntityFrameworkCore;
-using POSApp.Client.Security;
+using POSApp.Shared.Security;
 using POSApp.Persistence;
 using POSApp.Persistence.Entities;
 

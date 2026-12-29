@@ -1,5 +1,5 @@
-using POSApp.Client.DTOs;
-using POSApp.Client.Security;
+using POSApp.Shared.DTOs;
+using POSApp.Shared.Security;
 using POSApp.Persistence.Entities;
 using POSApp.Security;
 

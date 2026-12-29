@@ -1,5 +1,5 @@
 using System.Collections.Frozen;
-using POSApp.Client.Enums;
+using POSApp.Shared.Enums;
 
 namespace POSApp.Services;
 

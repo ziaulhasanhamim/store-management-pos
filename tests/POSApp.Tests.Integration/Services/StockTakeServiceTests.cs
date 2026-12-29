@@ -1,6 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
-using POSApp.Client.DTOs;
-using POSApp.Client.Enums;
+using POSApp.Shared.DTOs;
+using POSApp.Shared.Enums;
 using POSApp.Services;
 using POSApp.Tests.Integration.Infrastructure;
 

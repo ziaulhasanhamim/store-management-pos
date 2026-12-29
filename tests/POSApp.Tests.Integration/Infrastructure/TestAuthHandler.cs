@@ -3,7 +3,7 @@ using System.Text.Encodings.Web;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
-using POSApp.Client.Security;
+using POSApp.Shared.Security;
 
 namespace POSApp.Tests.Integration.Infrastructure;
 

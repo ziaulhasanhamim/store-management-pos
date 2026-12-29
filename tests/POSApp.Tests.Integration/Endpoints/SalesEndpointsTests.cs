@@ -2,9 +2,9 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Security.Claims;
 using Microsoft.Extensions.DependencyInjection;
-using POSApp.Client.DTOs;
-using POSApp.Client.Enums;
-using POSApp.Client.Security;
+using POSApp.Shared.DTOs;
+using POSApp.Shared.Enums;
+using POSApp.Shared.Security;
 using POSApp.Services;
 using POSApp.Tests.Integration.Infrastructure;
 

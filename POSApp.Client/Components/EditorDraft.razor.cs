@@ -1,7 +1,7 @@
 using System.Text.Json;
 using Microsoft.AspNetCore.Components;
 using Microsoft.JSInterop;
-using POSApp.Client.DTOs;
+using POSApp.Shared.DTOs;
 
 namespace POSApp.Client.Components;
 

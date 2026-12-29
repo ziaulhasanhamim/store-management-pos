@@ -26,7 +26,7 @@
   <ItemGroup>
     <Using Include="TUnit.Assertions.Should" />
     <Using Include="TUnit.Assertions.Should.Extensions" />
-    <Using Include="POSApp.Client.Enums" />
+    <Using Include="POSApp.Shared.Enums" />
     <Using Include="POSApp.Persistence.Entities" />
   </ItemGroup>
 

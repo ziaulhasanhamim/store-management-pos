@@ -1,8 +1,8 @@
 using System.Net;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
-using POSApp.Client.DTOs;
-using POSApp.Client.Enums;
+using POSApp.Shared.DTOs;
+using POSApp.Shared.Enums;
 using POSApp.Persistence;
 using POSApp.Persistence.Entities;
 using POSApp.Services;

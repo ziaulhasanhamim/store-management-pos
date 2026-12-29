@@ -1,5 +1,5 @@
 using Microsoft.EntityFrameworkCore;
-using POSApp.Client.DTOs;
+using POSApp.Shared.DTOs;
 using POSApp.Persistence;
 
 namespace POSApp.Services;

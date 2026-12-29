@@ -1,4 +1,4 @@
-using POSApp.Client.DTOs;
+using POSApp.Shared.DTOs;
 using POSApp.Persistence.Entities;
 using POSApp.Services.ML;
 

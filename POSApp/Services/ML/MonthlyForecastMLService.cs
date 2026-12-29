@@ -1,7 +1,7 @@
 using System.Buffers;
 using Microsoft.ML;
 using Microsoft.ML.Data;
-using POSApp.Client.DTOs;
+using POSApp.Shared.DTOs;
 using POSApp.Persistence.Entities;
 
 namespace POSApp.Services.ML;

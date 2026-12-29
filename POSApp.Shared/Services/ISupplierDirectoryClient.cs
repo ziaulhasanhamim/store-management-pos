@@ -1,0 +1,21 @@
+using POSApp.Shared.DTOs;
+
+namespace POSApp.Shared.Services;
+
+public interface ISupplierDirectoryClient
+{
+    Task<PagedResult<SupplierRow>> GetSuppliersAsync(
+        string? search = null,
+        bool archived = false,
+        int page = 1,
+        int pageSize = 30,
+        CancellationToken ct = default);
+
+    Task<SupplierDetail?> GetSupplierAsync(
+        int id,
+        int page = 1,
+        int pageSize = 30,
+        CancellationToken ct = default);
+
+    Task<int> PayAsync(SupplierPaymentInput input, CancellationToken ct = default);
+}

@@ -2,7 +2,7 @@ using System.Runtime.ExceptionServices;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
-using POSApp.Client.Security;
+using POSApp.Shared.Security;
 using POSApp.Persistence;
 using POSApp.Persistence.Entities;
 using POSApp.Services;

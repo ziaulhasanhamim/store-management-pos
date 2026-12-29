@@ -5,8 +5,8 @@ using System.Globalization;
 using System.Security.Claims;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
-using POSApp.Client.DTOs;
-using POSApp.Client.Services;
+using POSApp.Shared.DTOs;
+using POSApp.Shared.Services;
 using POSApp.Persistence;
 using POSApp.Persistence.Entities;
 

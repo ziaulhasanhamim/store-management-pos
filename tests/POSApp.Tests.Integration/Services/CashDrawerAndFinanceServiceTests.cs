@@ -2,8 +2,8 @@ using System.ComponentModel.DataAnnotations;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
-using POSApp.Client.DTOs;
-using POSApp.Client.Enums;
+using POSApp.Shared.DTOs;
+using POSApp.Shared.Enums;
 using POSApp.Persistence;
 using POSApp.Persistence.Entities;
 using POSApp.Services;
@@ -1933,14 +1933,14 @@ public class CashDrawerAndFinanceServiceTests : PosIntegrationTestBase
             var granted = new HashSet<(string RoleName, string PolicyName)>();
             foreach (var row in originalMatrix)
             {
-                if (row.CashierGranted) granted.Add((POSApp.Client.Security.AppRoles.InventoryManager, row.PolicyName));
-                if (row.SalesAssociateGranted) granted.Add((POSApp.Client.Security.AppRoles.SalesAssociate, row.PolicyName));
-                if (row.InventoryViewerGranted) granted.Add((POSApp.Client.Security.AppRoles.InventoryViewer, row.PolicyName));
+                if (row.CashierGranted) granted.Add((POSApp.Shared.Security.AppRoles.InventoryManager, row.PolicyName));
+                if (row.SalesAssociateGranted) granted.Add((POSApp.Shared.Security.AppRoles.SalesAssociate, row.PolicyName));
+                if (row.InventoryViewerGranted) granted.Add((POSApp.Shared.Security.AppRoles.InventoryViewer, row.PolicyName));
             }
-            granted.Add((POSApp.Client.Security.AppRoles.SalesAssociate, POSApp.Security.AppPolicies.RecordExpense));
-            granted.Add((POSApp.Client.Security.AppRoles.SalesAssociate, POSApp.Security.AppPolicies.ManagePayroll));
-            granted.Add((POSApp.Client.Security.AppRoles.SalesAssociate, POSApp.Security.AppPolicies.ManagePaymentClearing));
-            granted.Add((POSApp.Client.Security.AppRoles.SalesAssociate, POSApp.Security.AppPolicies.ViewFinancialReports));
+            granted.Add((POSApp.Shared.Security.AppRoles.SalesAssociate, POSApp.Security.AppPolicies.RecordExpense));
+            granted.Add((POSApp.Shared.Security.AppRoles.SalesAssociate, POSApp.Security.AppPolicies.ManagePayroll));
+            granted.Add((POSApp.Shared.Security.AppRoles.SalesAssociate, POSApp.Security.AppPolicies.ManagePaymentClearing));
+            granted.Add((POSApp.Shared.Security.AppRoles.SalesAssociate, POSApp.Security.AppPolicies.ViewFinancialReports));
             await POSApp.Security.RolePermissionService.SaveMatrixAsync(db, 1, granted);
 
             var empId = await employees.SaveAsync(SalesUser, new EmployeeInput { Name = $"Custom Staff {Guid.NewGuid():N}"[..24], MonthlySalary = 15000m });
@@ -1963,9 +1963,9 @@ public class CashDrawerAndFinanceServiceTests : PosIntegrationTestBase
             var restore = new HashSet<(string RoleName, string PolicyName)>();
             foreach (var row in originalMatrix)
             {
-                if (row.CashierGranted) restore.Add((POSApp.Client.Security.AppRoles.InventoryManager, row.PolicyName));
-                if (row.SalesAssociateGranted) restore.Add((POSApp.Client.Security.AppRoles.SalesAssociate, row.PolicyName));
-                if (row.InventoryViewerGranted) restore.Add((POSApp.Client.Security.AppRoles.InventoryViewer, row.PolicyName));
+                if (row.CashierGranted) restore.Add((POSApp.Shared.Security.AppRoles.InventoryManager, row.PolicyName));
+                if (row.SalesAssociateGranted) restore.Add((POSApp.Shared.Security.AppRoles.SalesAssociate, row.PolicyName));
+                if (row.InventoryViewerGranted) restore.Add((POSApp.Shared.Security.AppRoles.InventoryViewer, row.PolicyName));
             }
             await POSApp.Security.RolePermissionService.SaveMatrixAsync(db, 1, restore);
         }

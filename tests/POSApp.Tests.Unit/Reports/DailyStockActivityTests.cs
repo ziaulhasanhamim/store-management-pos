@@ -1,7 +1,7 @@
 using System.IO;
 using ClosedXML.Excel;
-using POSApp.Client.DTOs;
-using POSApp.Client.Enums;
+using POSApp.Shared.DTOs;
+using POSApp.Shared.Enums;
 using POSApp.Services;
 
 namespace POSApp.Tests.Unit.Reports;

@@ -4,7 +4,7 @@ using System.Security.Claims;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.EntityFrameworkCore;
-using POSApp.Client.Services;
+using POSApp.Shared.Services;
 using POSApp.Persistence;
 using POSApp.Persistence.Entities;
 

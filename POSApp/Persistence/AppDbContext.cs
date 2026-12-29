@@ -2,7 +2,7 @@ using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
-using POSApp.Client.Enums;
+using POSApp.Shared.Enums;
 using POSApp.Persistence.Entities;
 using POSApp.Services;
 

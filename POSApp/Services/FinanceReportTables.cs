@@ -1,5 +1,5 @@
-using POSApp.Client.DTOs;
-using POSApp.Client.Enums;
+using POSApp.Shared.DTOs;
+using POSApp.Shared.Enums;
 
 namespace POSApp.Services;
 

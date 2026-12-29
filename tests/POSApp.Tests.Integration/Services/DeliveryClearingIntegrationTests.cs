@@ -1,7 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
-using POSApp.Client.DTOs;
-using POSApp.Client.Enums;
+using POSApp.Shared.DTOs;
+using POSApp.Shared.Enums;
 using POSApp.Persistence;
 using POSApp.Persistence.Entities;
 using POSApp.Services;
@@ -14,7 +14,7 @@ public class DeliveryClearingIntegrationTests : PosIntegrationTestBase
 {
     private static Task EnableDeliveryAsync(AsyncServiceScope scope) =>
         scope.ServiceProvider.GetRequiredService<AppSettingsService>()
-            .SaveAsync(CreatePrincipal(1, "Admin", Client.Security.AppRoles.Admin),
+            .SaveAsync(CreatePrincipal(1, "Admin", Shared.Security.AppRoles.Admin),
                 new AppCustomizationInput { OnlineDeliveryEnabled = true, DefaultDeliveryCharge = 0m });
 
     [Test]

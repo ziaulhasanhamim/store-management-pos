@@ -1,5 +1,5 @@
 using System.Security.Claims;
-using POSApp.Client.Services;
+using POSApp.Shared.Services;
 
 namespace POSApp.Services;
 

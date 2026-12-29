@@ -179,6 +179,11 @@ app.MapGroup("/api/entries").MapMoneyEntryEndpoints();
 app.MapGroup("/api/imports").MapImportEndpoints();
 app.MapGroup("/api/drafts").MapDraftEndpoints();
 app.MapGroup("/api/reports").MapReportEndpoints();
+app.MapGroup("/api/auth").MapAuthEndpoints();
+app.MapGroup("/api/dashboard").MapDashboardEndpoints();
+app.MapGroup("/api/catalog").MapCatalogEndpoints();
+app.MapGroup("/api/customers").MapCustomerEndpoints();
+app.MapGroup("/api/suppliers").MapSupplierDirectoryEndpoints();
 // Public CSS, JavaScript and Auto's WebAssembly downloads don't need cookie validation.
 app.MapStaticAssets().ShortCircuit();
 app.MapRazorComponents<App>()

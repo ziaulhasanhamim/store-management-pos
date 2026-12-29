@@ -2,7 +2,7 @@
 @page "/users/{Id:int}/edit"
 @attribute [Authorize(Policy = AppPolicies.ManageUsers)]
 @using Microsoft.AspNetCore.Identity
-@using POSApp.Client.DTOs
+@using POSApp.Shared.DTOs
 @using POSApp.Persistence.Entities
 @using POSApp.Services
 @inject UserAdministration Administration

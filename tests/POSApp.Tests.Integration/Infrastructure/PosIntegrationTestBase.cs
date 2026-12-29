@@ -1,7 +1,7 @@
 using System.Security.Claims;
 using Microsoft.Extensions.Caching.Hybrid;
 using Microsoft.Extensions.DependencyInjection;
-using POSApp.Client.Security;
+using POSApp.Shared.Security;
 using POSApp.Services;
 
 [assembly: NotInParallel]

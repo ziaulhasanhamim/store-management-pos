@@ -10,11 +10,135 @@ public static class ReportEndpoints
 {
     public static RouteGroupBuilder MapReportEndpoints(this RouteGroupBuilder group)
     {
-        group.RequireAuthorization(AppPolicies.MakeSales);
+        group.RequireAuthorization();
         group.AddEndpointFilter<StoreRequestFilter>();
-        group.MapGet("/export/{kind}", ExportAsync);
+        group.MapGet("/export/{kind}", ExportAsync).RequireAuthorization(AppPolicies.MakeSales);
+        group.MapGet("/sales", GetSalesReportAsync).RequireAuthorization(AppPolicies.MakeSales);
+        group.MapGet("/purchases", GetPurchasesReportAsync).RequireAuthorization(AppPolicies.ManageInventory);
+        group.MapGet("/categories", GetCategoryPerformanceAsync).RequireAuthorization(AppPolicies.ViewFinancialReports);
+        group.MapGet("/stock-loss", GetStockLossReportAsync).RequireAuthorization(AppPolicies.ManageInventory);
+        group.MapGet("/purchase-items", GetPurchaseItemsReportAsync).RequireAuthorization(AppPolicies.ManageInventory);
+        group.MapGet("/stock-intelligence", GetStockIntelligenceAsync).RequireAuthorization(AppPolicies.ManageInventory);
         return group;
     }
+
+    public static Task<ReportPage> GetSalesReportAsync(
+        string? period,
+        DateOnly? start,
+        DateOnly? end,
+        int? page,
+        int? pageSize,
+        string? search,
+        int? locationId,
+        HttpContext context,
+        ReportService reports) =>
+        reports.ReadAsync(
+            context.User,
+            sales: true,
+            period,
+            start,
+            end,
+            Math.Max(1, page ?? 1),
+            context.RequestAborted,
+            search: search,
+            locationId: locationId,
+            pageSize: Math.Clamp(pageSize ?? 30, 1, 250));
+
+    public static Task<ReportPage> GetPurchasesReportAsync(
+        string? period,
+        DateOnly? start,
+        DateOnly? end,
+        int? page,
+        int? pageSize,
+        string? search,
+        int? locationId,
+        HttpContext context,
+        ReportService reports) =>
+        reports.ReadAsync(
+            context.User,
+            sales: false,
+            period,
+            start,
+            end,
+            Math.Max(1, page ?? 1),
+            context.RequestAborted,
+            search: search,
+            locationId: locationId,
+            pageSize: Math.Clamp(pageSize ?? 30, 1, 250));
+
+    public static Task<CategoryPerformanceReportData> GetCategoryPerformanceAsync(
+        DateOnly startDate,
+        DateOnly endDate,
+        int? locationId,
+        string? search,
+        HttpContext context,
+        AnalyticsService analytics) =>
+        analytics.GetCategoryPerformanceAsync(
+            context.User,
+            startDate,
+            endDate,
+            locationId,
+            context.RequestAborted,
+            search: search);
+
+    public static Task<StockLossReportPage> GetStockLossReportAsync(
+        string? period,
+        DateOnly? start,
+        DateOnly? end,
+        int? locationId,
+        string? search,
+        int? page,
+        int? pageSize,
+        HttpContext context,
+        ReportService reports) =>
+        reports.StockLossReportAsync(
+            context.User,
+            period,
+            start,
+            end,
+            locationId,
+            search,
+            Math.Max(1, page ?? 1),
+            Math.Clamp(pageSize ?? 30, 1, 250),
+            context.RequestAborted);
+
+    public static Task<PurchaseItemsReport> GetPurchaseItemsReportAsync(
+        string? period,
+        DateOnly? start,
+        DateOnly? end,
+        int? locationId,
+        int? supplierId,
+        int? categoryId,
+        string? search,
+        string? sort,
+        int? page,
+        int? pageSize,
+        HttpContext context,
+        ReceivingReportService receiving) =>
+        receiving.ItemsAsync(
+            context.User,
+            period,
+            start,
+            end,
+            locationId,
+            page: Math.Max(1, page ?? 1),
+            ct: context.RequestAborted,
+            search: search,
+            sort: sort,
+            pageSize: Math.Clamp(pageSize ?? 30, 1, 250),
+            supplierId: supplierId,
+            categoryId: categoryId);
+
+    public static Task<StockIntelligenceReportData> GetStockIntelligenceAsync(
+        int? locationId,
+        bool? forceRefresh,
+        HttpContext context,
+        StockIntelligenceService intelligence) =>
+        intelligence.GetStockIntelligenceAsync(
+            context.User,
+            locationId,
+            forceRefresh == true,
+            context.RequestAborted);
 
     public static async Task<IResult> ExportAsync(string kind, string? period, DateOnly? start, DateOnly? end,
         int? locationId, int? supplierId, int? categoryId, string? search, string? sort, HttpContext context, ReportService reports,

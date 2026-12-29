@@ -1,4 +1,4 @@
-using POSApp.Client.Enums;
+using POSApp.Shared.Enums;
 using POSApp.Services;
 
 namespace POSApp.Tests.Unit.Reports;

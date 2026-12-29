@@ -2,9 +2,9 @@ using System.ComponentModel.DataAnnotations;
 using System.Security.Claims;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Hybrid;
-using POSApp.Client.DTOs;
-using POSApp.Client.Enums;
-using POSApp.Client.Security;
+using POSApp.Shared.DTOs;
+using POSApp.Shared.Enums;
+using POSApp.Shared.Security;
 using POSApp.Persistence;
 using POSApp.Persistence.Entities;
 

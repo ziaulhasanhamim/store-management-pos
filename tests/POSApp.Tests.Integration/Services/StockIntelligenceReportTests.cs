@@ -1,7 +1,7 @@
 using System.Net;
 using System.Security.Claims;
 using Microsoft.Extensions.Configuration;
-using POSApp.Client.DTOs;
+using POSApp.Shared.DTOs;
 using Microsoft.Extensions.DependencyInjection;
 using POSApp.Persistence;
 using POSApp.Persistence.Entities;

@@ -1,4 +1,4 @@
-using POSApp.Client.Services;
+using POSApp.Shared.Services;
 
 namespace POSApp.Tests.Unit.Services;
 

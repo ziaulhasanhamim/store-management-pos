@@ -1,9 +1,9 @@
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.JSInterop;
-using POSApp.Client.DTOs;
-using POSApp.Client.Enums;
-using POSApp.Client.Services;
+using POSApp.Shared.DTOs;
+using POSApp.Shared.Enums;
+using POSApp.Shared.Services;
 
 namespace POSApp.Client.Components;
 

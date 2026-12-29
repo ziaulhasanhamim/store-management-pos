@@ -9,3 +9,5 @@
 build.binlog
 *.md
 docs/
+POSApp.Maui/
+.agents/

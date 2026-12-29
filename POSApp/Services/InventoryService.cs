@@ -3,7 +3,7 @@ using System.Data;
 using System.Security.Claims;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Hybrid;
-using POSApp.Client.DTOs;
+using POSApp.Shared.DTOs;
 using POSApp.Persistence;
 using POSApp.Persistence.Entities;
 using POSApp.Security;

@@ -2,7 +2,7 @@
 @attribute [Authorize(Policy = AppPolicies.ManagePaymentClearing)]
 @attribute [StreamRendering]
 @using POSApp.Client.Components
-@using POSApp.Client.DTOs
+@using POSApp.Shared.DTOs
 @using POSApp.Services
 @inject PaymentClearingService ClearingService
 @inject AppSettingsService AppSettings

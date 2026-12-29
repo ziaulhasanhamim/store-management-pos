@@ -1,5 +1,5 @@
 using Microsoft.AspNetCore.Antiforgery;
-using POSApp.Client.DTOs;
+using POSApp.Shared.DTOs;
 using POSApp.Services;
 
 namespace POSApp.Endpoints;

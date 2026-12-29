@@ -1,4 +1,4 @@
-using POSApp.Client.DTOs;
+using POSApp.Shared.DTOs;
 using POSApp.Services.Calculations;
 
 namespace POSApp.Tests.Unit.Administration;

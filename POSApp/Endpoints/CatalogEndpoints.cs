@@ -1,0 +1,88 @@
+using Microsoft.EntityFrameworkCore;
+using POSApp.Persistence;
+using POSApp.Services;
+using POSApp.Shared.DTOs;
+
+namespace POSApp.Endpoints;
+
+public static class CatalogEndpoints
+{
+    public static RouteGroupBuilder MapCatalogEndpoints(this RouteGroupBuilder group)
+    {
+        group.RequireAuthorization();
+        group.AddEndpointFilter<StoreRequestFilter>();
+        group.MapGet("/items", GetItemsAsync);
+        group.MapGet("/items/{id:int}", GetItemAsync);
+        group.MapGet("/barcode/{code}", FindByBarcodeAsync);
+        group.MapGet("/categories", GetCategoriesAsync);
+        group.MapGet("/locations", GetLocationsAsync);
+        return group;
+    }
+
+    public static async Task<CatalogPageDto> GetItemsAsync(
+        string? search,
+        int? page,
+        int? pageSize,
+        int? locationId,
+        int? categoryId,
+        bool? stockedOnly,
+        string? sort,
+        HttpContext context,
+        InventoryService inventory)
+    {
+        var effectivePage = Math.Max(1, page ?? 1);
+        var effectivePageSize = Math.Clamp(pageSize ?? 30, 1, 250);
+        var ct = context.RequestAborted;
+        var items = await inventory.ListAsync(
+            context.User,
+            search,
+            effectivePage,
+            ct,
+            locationId: locationId,
+            stockedOnly: stockedOnly == true,
+            sort: sort,
+            pageSize: effectivePageSize,
+            categoryId: categoryId);
+        var totalCount = await inventory.CountAsync(
+            context.User,
+            search,
+            ct,
+            locationId: locationId,
+            stockedOnly: stockedOnly == true,
+            categoryId: categoryId);
+        return new CatalogPageDto(items, totalCount, effectivePage, effectivePageSize);
+    }
+
+    public static async Task<IResult> GetItemAsync(int id, HttpContext context, InventoryService inventory)
+    {
+        var item = await inventory.FindAsync(context.User, id, context.RequestAborted);
+        return item is null
+            ? Results.NotFound(new InventoryApiError("Item not found."))
+            : Results.Ok(item);
+    }
+
+    public static async Task<IResult> FindByBarcodeAsync(string code, HttpContext context, InventoryService inventory)
+    {
+        var trimmed = code.Trim();
+        if (string.IsNullOrEmpty(trimmed))
+        {
+            return Results.NotFound(new InventoryApiError("Item not found."));
+        }
+
+        var matches = await inventory.ListAsync(context.User, trimmed, page: 1, ct: context.RequestAborted, pageSize: 20);
+        var exact = matches.FirstOrDefault(item => string.Equals(item.Barcode, trimmed, StringComparison.OrdinalIgnoreCase));
+        return exact is null
+            ? Results.NotFound(new InventoryApiError("Item not found."))
+            : Results.Ok(exact);
+    }
+
+    public static async Task<IReadOnlyList<Lookup>> GetCategoriesAsync(AppDbContext db, CancellationToken ct) =>
+        await db.Categories.AsNoTracking()
+            .Where(category => !category.IsDeleted)
+            .OrderBy(category => category.Name)
+            .Select(category => new Lookup(category.Id, category.Name))
+            .ToListAsync(ct);
+
+    public static Task<ItemLocationOptions> GetLocationsAsync(HttpContext context, InventoryService inventory) =>
+        inventory.ItemLocationsAsync(context.User, context.RequestAborted);
+}

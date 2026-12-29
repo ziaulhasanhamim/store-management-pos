@@ -1,10 +1,10 @@
 using System.Security.Claims;
 using System.Text;
 using Microsoft.EntityFrameworkCore;
-using POSApp.Client.DTOs;
-using POSApp.Client.Enums;
-using POSApp.Client.Security;
-using POSApp.Client.Services;
+using POSApp.Shared.DTOs;
+using POSApp.Shared.Enums;
+using POSApp.Shared.Security;
+using POSApp.Shared.Services;
 using POSApp.Persistence;
 
 namespace POSApp.Services;

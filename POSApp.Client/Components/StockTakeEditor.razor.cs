@@ -3,8 +3,8 @@ using System.Globalization;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.JSInterop;
-using POSApp.Client.DTOs;
-using POSApp.Client.Services;
+using POSApp.Shared.DTOs;
+using POSApp.Shared.Services;
 
 namespace POSApp.Client.Components;
 

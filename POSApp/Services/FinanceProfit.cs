@@ -1,4 +1,4 @@
-using POSApp.Client.DTOs;
+using POSApp.Shared.DTOs;
 
 namespace POSApp.Services;
 

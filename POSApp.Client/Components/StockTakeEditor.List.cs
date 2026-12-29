@@ -1,6 +1,6 @@
 using Microsoft.JSInterop;
 using Microsoft.AspNetCore.Components;
-using POSApp.Client.DTOs;
+using POSApp.Shared.DTOs;
 
 namespace POSApp.Client.Components;
 

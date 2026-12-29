@@ -1,5 +1,5 @@
-using POSApp.Client.DTOs;
-using POSApp.Client.Enums;
+using POSApp.Shared.DTOs;
+using POSApp.Shared.Enums;
 using POSApp.Services;
 
 namespace POSApp.Endpoints;
@@ -14,8 +14,38 @@ public static class FinanceEndpoints
         group.MapGet("/summary.xlsx", ExportClosingExcelAsync).RequireAuthorization(AppPolicies.ViewFinancialReports);
         group.MapGet("/closing.xlsx", ExportClosingExcelAsync).RequireAuthorization(AppPolicies.ViewFinancialReports);
         group.MapGet("/cash-drawer/expected-at", GetHistoricalExpectedCashAsync).RequireAuthorization(AppPolicies.ManageDrawer);
+        group.MapGet("/cash-drawer", GetCashDrawerAsync).RequireAuthorization(AppPolicies.ManageDrawer);
+        group.MapPost("/cash-drawer/open", OpenCashDrawerAsync).RequireAuthorization(AppPolicies.ManageDrawer);
+        group.MapPost("/cash-drawer/count", SubmitCashCountAsync).RequireAuthorization(AppPolicies.ManageDrawer);
         return group;
     }
+
+    public static Task<CashDrawerPage> GetCashDrawerAsync(
+        int? sessionId,
+        int? movementPage,
+        int? sessionPage,
+        int? pageSize,
+        HttpContext context,
+        CashDrawerService drawerService) =>
+        drawerService.ReadAsync(
+            context.User,
+            sessionId,
+            context.RequestAborted,
+            movementPage: Math.Max(1, movementPage ?? 1),
+            sessionPage: Math.Max(1, sessionPage ?? 1),
+            pageSize: Math.Clamp(pageSize ?? 30, 1, 250));
+
+    public static Task<int> OpenCashDrawerAsync(
+        OpenCashInput input,
+        HttpContext context,
+        CashDrawerService drawerService) =>
+        drawerService.OpenAsync(context.User, input, context.RequestAborted);
+
+    public static Task<int> SubmitCashCountAsync(
+        CashCountInput input,
+        HttpContext context,
+        CashDrawerService drawerService) =>
+        drawerService.SubmitCountAsync(context.User, input, context.RequestAborted);
 
     public static async Task<IResult> GetHistoricalExpectedCashAsync(
         int? locationId, string asOf, HttpContext context, CashDrawerService drawerService, IConfiguration config)
@@ -75,7 +105,7 @@ public static class FinanceEndpoints
         var settings = await appSettings.GetAsync(context.RequestAborted);
         var data = await closings.ReadAsync(context.User, date, kind, context.RequestAborted, locationId);
         var currency = configuration["CurrencyCode"] ?? "BDT";
-        var storeName = configuration["StoreName"] ?? "JAS International";
+        var storeName = configuration["StoreName"] ?? "RetailPOS";
         var bytes = kind == ClosingKind.Month
             ? FinanceExportService.GenerateMonthExcel(data, currency, storeName, settings.OnlineDeliveryEnabled)
             : FinanceExportService.GenerateDayExcel(data, currency, storeName, settings.OnlineDeliveryEnabled);

@@ -1,6 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
-using POSApp.Client.DTOs;
+using POSApp.Shared.DTOs;
 using POSApp.Tests.Integration.Infrastructure;
 
 namespace POSApp.Tests.Integration.Endpoints;

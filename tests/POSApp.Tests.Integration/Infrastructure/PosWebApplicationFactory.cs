@@ -6,7 +6,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
-using POSApp.Client.Security;
+using POSApp.Shared.Security;
 using POSApp.Persistence;
 using TUnit.AspNetCore;
 

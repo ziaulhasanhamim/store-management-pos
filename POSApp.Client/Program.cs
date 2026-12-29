@@ -1,5 +1,5 @@
 using Microsoft.AspNetCore.Components.WebAssembly.Hosting;
-using POSApp.Client.Services;
+using POSApp.Shared.Services;
 
 var builder = WebAssemblyHostBuilder.CreateDefault(args);
 

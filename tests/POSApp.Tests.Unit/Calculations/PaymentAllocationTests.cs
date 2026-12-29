@@ -1,6 +1,6 @@
 using System.ComponentModel.DataAnnotations;
-using POSApp.Client.DTOs;
-using POSApp.Client.Enums;
+using POSApp.Shared.DTOs;
+using POSApp.Shared.Enums;
 using POSApp.Persistence.Entities;
 using POSApp.Services;
 

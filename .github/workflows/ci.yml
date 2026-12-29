@@ -35,9 +35,15 @@ jobs:
       - name: Build CSS
         run: npm run css:build
       - name: Restore dependencies
-        run: dotnet restore POSApp.sln
-      - name: Build solution
-        run: dotnet build POSApp.sln --no-restore --configuration Release
+        run: |
+          dotnet restore POSApp/POSApp.csproj
+          dotnet restore tests/POSApp.Tests.Unit/POSApp.Tests.Unit.csproj
+          dotnet restore tests/POSApp.Tests.Integration/POSApp.Tests.Integration.csproj
+      - name: Build web and test projects
+        run: |
+          dotnet build POSApp/POSApp.csproj --no-restore --configuration Release
+          dotnet build tests/POSApp.Tests.Unit/POSApp.Tests.Unit.csproj --no-restore --configuration Release
+          dotnet build tests/POSApp.Tests.Integration/POSApp.Tests.Integration.csproj --no-restore --configuration Release
       - name: Run unit tests
         run: dotnet run --project tests/POSApp.Tests.Unit/POSApp.Tests.Unit.csproj --no-build --configuration Release
       - name: Run PostgreSQL integration tests

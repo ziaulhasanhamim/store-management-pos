@@ -18,12 +18,12 @@ public sealed class SupplierService(IServiceScopeFactory scopes, IConfiguration?
     }
 
     public async Task<PagedResult<SupplierRow>> PageAsync(ClaimsPrincipal actor, string? search = null,
-        int page = 1, int pageSize = 30, CancellationToken ct = default)
+        int page = 1, int pageSize = 30, CancellationToken ct = default, bool archived = false)
     {
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         await StoreAccess.RequireAsync(db, actor, AppRoles.InventoryManager, ct);
-        return await DirectoryQuery(db, search).ToPageAsync(page, pageSize, ct);
+        return await DirectoryQuery(db, search, archived).ToPageAsync(page, pageSize, ct);
     }
 
     private static IQueryable<SupplierRow> DirectoryQuery(AppDbContext db, string? search, bool archived = false)

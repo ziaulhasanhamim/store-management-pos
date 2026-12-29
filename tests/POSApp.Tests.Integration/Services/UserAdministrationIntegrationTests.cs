@@ -3,7 +3,7 @@ using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
-using POSApp.Client.Security;
+using POSApp.Shared.Security;
 using POSApp.Services;
 using POSApp.Tests.Integration.Infrastructure;
 

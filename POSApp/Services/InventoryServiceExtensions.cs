@@ -1,5 +1,5 @@
 using Microsoft.Extensions.Caching.Hybrid;
-using POSApp.Client.Services;
+using POSApp.Shared.Services;
 using POSApp.Services.ML;
 
 namespace POSApp.Services;

@@ -1,6 +1,6 @@
 using System.ComponentModel.DataAnnotations;
 using Microsoft.EntityFrameworkCore;
-using POSApp.Client.Services;
+using POSApp.Shared.Services;
 using POSApp.Persistence;
 
 namespace POSApp.Services;

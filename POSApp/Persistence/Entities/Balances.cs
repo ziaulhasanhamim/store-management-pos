@@ -1,4 +1,4 @@
-using POSApp.Client.Enums;
+using POSApp.Shared.Enums;
 
 namespace POSApp.Persistence.Entities;
 
