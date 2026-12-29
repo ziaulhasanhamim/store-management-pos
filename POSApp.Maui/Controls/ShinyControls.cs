@@ -15,7 +15,32 @@ partial class TextEntry { }
 partial class PillView { }
 
 [Scaffold(typeof(Shiny.Maui.Controls.BadgeView))]
-partial class BadgeView { }
+partial class BadgeView
+{
+    protected override void OnAddChild(VisualNode widget, Microsoft.Maui.Controls.BindableObject childControl)
+    {
+        if (NativeControl is not null && childControl is Microsoft.Maui.Controls.View view)
+        {
+            NativeControl.Content = view;
+        }
+        else
+        {
+            base.OnAddChild(widget, childControl);
+        }
+    }
+
+    protected override void OnRemoveChild(VisualNode widget, Microsoft.Maui.Controls.BindableObject childControl)
+    {
+        if (NativeControl is not null && ReferenceEquals(NativeControl.Content, childControl))
+        {
+            NativeControl.Content = null;
+        }
+        else
+        {
+            base.OnRemoveChild(widget, childControl);
+        }
+    }
+}
 
 [Scaffold(typeof(Shiny.Maui.Controls.Avatar))]
 partial class Avatar { }
@@ -26,14 +51,50 @@ partial class ChipGroup { }
 [Scaffold(typeof(Shiny.Maui.Controls.ButtonGroup))]
 partial class ButtonGroup { }
 
-// Note: DataGrid exposes syntax unsupported by MauiReactor.ScaffoldGenerator 5.0.0-beta.3;
-// wrap it manually when tabular report screens are implemented.
+// Note: DataGrid & VirtualizedGrid are wrapped manually (AOT-safe ValueGetter + migration-safe state bags) in ShinyDataControls.cs.
 
 [Scaffold(typeof(Shiny.Maui.Controls.Expander))]
 partial class Expander { }
 
 [Scaffold(typeof(Shiny.Maui.Controls.Gauge))]
 partial class Gauge { }
+
+[Scaffold(typeof(Shiny.Maui.Controls.SkeletonView))]
+partial class SkeletonView
+{
+    protected override void OnAddChild(VisualNode widget, Microsoft.Maui.Controls.BindableObject childControl)
+    {
+        if (NativeControl is not null && childControl is Microsoft.Maui.Controls.View view)
+        {
+            NativeControl.Content = view;
+        }
+        else
+        {
+            base.OnAddChild(widget, childControl);
+        }
+    }
+
+    protected override void OnRemoveChild(VisualNode widget, Microsoft.Maui.Controls.BindableObject childControl)
+    {
+        if (NativeControl is not null && ReferenceEquals(NativeControl.Content, childControl))
+        {
+            NativeControl.Content = null;
+        }
+        else
+        {
+            base.OnRemoveChild(widget, childControl);
+        }
+    }
+}
+
+// Note: ProgressBar exposes EventHandler<double> which trips MauiReactor.ScaffoldGenerator 5.0.0-beta.3;
+// wrapped manually as ShinyProgressBar in ShinyDataControls.cs.
+
+[Scaffold(typeof(Shiny.Maui.Controls.ProgressLine))]
+partial class ProgressLine { }
+
+[Scaffold(typeof(Shiny.Maui.Controls.FrostedGlassView))]
+partial class FrostedGlassView { }
 
 [Scaffold(typeof(Shiny.Maui.Controls.FloatingPanel.FloatingPanel))]
 partial class FloatingPanel { }

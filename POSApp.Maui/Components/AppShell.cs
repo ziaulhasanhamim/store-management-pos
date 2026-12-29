@@ -6,8 +6,10 @@ using Microsoft.Maui.Graphics;
 using POSApp.Maui.Controls;
 using POSApp.Maui.Resources.Styles;
 using POSApp.Maui.Services;
+using Shiny.Maui.Controls.Dialogs;
 using Aspect = Microsoft.Maui.Aspect;
 using FontAttributes = Microsoft.Maui.Controls.FontAttributes;
+using IKeyboardShortcutService = Shiny.Maui.Controls.IKeyboardShortcutService;
 using LineBreakMode = Microsoft.Maui.LineBreakMode;
 using PillType = Shiny.Maui.Controls.PillType;
 
@@ -61,6 +63,9 @@ public sealed class AppShell : HookComponent
         var brand = Component.Services.GetRequiredService<AppBrandConfig>();
         var connection = Component.Services.GetRequiredService<ConnectionStore>();
         var session = Component.Services.GetRequiredService<SessionController>();
+        var essentials = Component.Services.GetRequiredService<DeviceEssentials>();
+        var dialogs = Component.Services.GetService<IDialogService>();
+        var shortcuts = Component.Services.GetService<IKeyboardShortcutService>();
 
         var initialTab = ResolveInitialTab();
         var initialTier = UiHelpers.GetTier(ResolveInitialWidth());
@@ -69,40 +74,11 @@ public sealed class AppShell : HookComponent
         var (activeKey, setActiveKey) = UseState(initialTab);
         var (moreSection, setMoreSection) = UseState(ResolveInitialMoreSection(initialTab));
         var (tier, setTier) = UseState(initialTier);
+        var (isOnline, setIsOnline) = UseState(essentials.IsOnline);
+        var (connLabel, setConnLabel) = UseState(essentials.ConnectionStatusLabel);
         var tierRef = UseRef(initialTier);
         var mountedRef = UseRef(true);
         var (themeMode, setThemeMode) = UseState(connection.ThemeMode);
-
-        // Subscribe to session state changes and validate once on mount
-        UseEffect(() =>
-        {
-            mountedRef.Current = true;
-
-            void OnChanged()
-            {
-                if (!mountedRef.Current) return;
-                var next = Interlocked.Increment(ref _sessionVersion);
-                UiHelpers.OnMainThread(() =>
-                {
-                    if (mountedRef.Current)
-                    {
-                        setSessionTick(next);
-                    }
-                });
-            }
-
-            session.SessionChanged += OnChanged;
-            _ = session.ValidateSessionAsync();
-
-            return () =>
-            {
-                mountedRef.Current = false;
-                session.SessionChanged -= OnChanged;
-            };
-        }, []);
-
-        // Ensure we re-render whenever session ticks change
-        _ = sessionTick;
 
         void ToggleTheme()
         {
@@ -131,6 +107,115 @@ public sealed class AppShell : HookComponent
                 setActiveKey(key);
             }
         }
+
+        async Task ConfirmSignOutAsync()
+        {
+            if (dialogs is not null)
+            {
+                var confirmed = await dialogs.Confirm(
+                    "Sign out",
+                    "Sign out of this device and clear cached credentials?",
+                    "Sign out",
+                    "Cancel");
+                if (!confirmed) return;
+            }
+            await session.LogoutAsync();
+        }
+
+        var navigateRef = UseRef<Action<string>>(Navigate);
+        var toggleThemeRef = UseRef<Action>(ToggleTheme);
+        navigateRef.Current = Navigate;
+        toggleThemeRef.Current = ToggleTheme;
+
+        // Subscribe to session state changes and live connectivity updates once on mount
+        UseEffect(() =>
+        {
+            mountedRef.Current = true;
+
+            void OnChanged()
+            {
+                if (!mountedRef.Current) return;
+                var next = Interlocked.Increment(ref _sessionVersion);
+                UiHelpers.OnMainThread(() =>
+                {
+                    if (mountedRef.Current)
+                    {
+                        setSessionTick(next);
+                    }
+                });
+            }
+
+            void OnConnectivityChanged(bool online, string label)
+            {
+                if (!mountedRef.Current) return;
+                UiHelpers.OnMainThread(() =>
+                {
+                    if (mountedRef.Current)
+                    {
+                        setIsOnline(online);
+                        setConnLabel(label);
+                    }
+                });
+            }
+
+            session.SessionChanged += OnChanged;
+            essentials.ConnectivityChanged += OnConnectivityChanged;
+            _ = session.ValidateSessionAsync();
+
+            var shortcutHandles = new List<IDisposable>();
+            if (shortcuts is not null)
+            {
+                try
+                {
+                    if (shortcuts.IsSupported)
+                    {
+                        void Reg(string gesture, Action action)
+                        {
+                            shortcutHandles.Add(shortcuts.Register(
+                                gesture,
+                                _ =>
+                                {
+                                    if (!mountedRef.Current) return;
+                                    UiHelpers.OnMainThread(() =>
+                                    {
+                                        if (mountedRef.Current)
+                                        {
+                                            action();
+                                        }
+                                    });
+                                },
+                                configure: null,
+                                window: null));
+                        }
+
+                        Reg("Primary+1", () => navigateRef.Current("pulse"));
+                        Reg("Primary+2", () => navigateRef.Current("pos"));
+                        Reg("Primary+3", () => navigateRef.Current("stock"));
+                        Reg("Primary+4", () => navigateRef.Current("money"));
+                        Reg("Primary+5", () => navigateRef.Current(tierRef.Current == LayoutTier.Phone ? "more" : "reports"));
+                        Reg("Primary+D", () => toggleThemeRef.Current());
+                    }
+                }
+                catch
+                {
+                    // Global shortcuts may not be supported on all platforms/backends.
+                }
+            }
+
+            return () =>
+            {
+                mountedRef.Current = false;
+                session.SessionChanged -= OnChanged;
+                essentials.ConnectivityChanged -= OnConnectivityChanged;
+                foreach (var handle in shortcutHandles)
+                {
+                    try { handle.Dispose(); } catch { }
+                }
+            };
+        }, []);
+
+        // Ensure we re-render whenever session ticks change
+        _ = sessionTick;
 
         var showLogin = !session.IsAuthenticated || session.MustChangePassword;
         var isDesktop = tier == LayoutTier.Desktop;
@@ -163,10 +248,10 @@ public sealed class AppShell : HookComponent
         VisualNode shellContent = showLogin
             ? new LoginView()
             : isDesktop
-                ? RenderDesktopLayout(brand, session, activeKey, Navigate, activeItem, ToggleTheme, RenderBody())
+                ? RenderDesktopLayout(brand, session, activeKey, Navigate, activeItem, ToggleTheme, () => _ = ConfirmSignOutAsync(), isOnline, connLabel, RenderBody())
                 : isTablet
-                    ? RenderTabletRailLayout(brand, session, activeKey, Navigate, activeItem, ToggleTheme, RenderBody())
-                    : RenderPhoneLayout(brand, activeKey, setActiveKey, Navigate, activeItem, ToggleTheme, RenderBody());
+                    ? RenderTabletRailLayout(brand, activeKey, Navigate, activeItem, ToggleTheme, () => _ = ConfirmSignOutAsync(), isOnline, connLabel, RenderBody())
+                    : RenderPhoneLayout(brand, activeKey, setActiveKey, Navigate, activeItem, ToggleTheme, isOnline, connLabel, RenderBody());
 
         return Window(
             ContentPage(brand.AppName,
@@ -189,6 +274,45 @@ public sealed class AppShell : HookComponent
         });
     }
 
+    private static PillView RenderConnectivityPill(bool isOnline, string connLabel)
+    {
+        var pillType = !isOnline
+            ? PillType.Critical
+            : string.Equals(connLabel, "Limited", StringComparison.OrdinalIgnoreCase)
+              || string.Equals(connLabel, "Local only", StringComparison.OrdinalIgnoreCase)
+                ? PillType.Warning
+                : PillType.Success;
+
+        return new PillView()
+            .Text($"● {connLabel}")
+            .Type(pillType)
+            .FontSize(10)
+            .VCenter();
+    }
+
+    private static VisualNode RenderOfflineStrip(string connLabel) =>
+        Border(
+            HStack(8,
+                BoxView()
+                    .WidthRequest(6)
+                    .HeightRequest(6)
+                    .CornerRadius(3)
+                    .Color(BrandTheme.DangerSoftFg)
+                    .VCenter(),
+                Label($"No live connection ({connLabel}) — showing cached data where available.")
+                    .TextColor(BrandTheme.DangerSoftFg)
+                    .FontSize(11)
+                    .FontAttributes(FontAttributes.Bold)
+                    .LineBreakMode(LineBreakMode.TailTruncation)
+                    .VCenter()
+            )
+            .Padding(16, 6)
+        )
+        .BackgroundColor(BrandTheme.DangerSoft)
+        .Stroke(BrandTheme.DangerSoftBorder)
+        .StrokeThickness(0)
+        .HFill();
+
     private static VisualNode RenderDesktopLayout(
         AppBrandConfig brand,
         SessionController session,
@@ -196,6 +320,9 @@ public sealed class AppShell : HookComponent
         Action<string> navigate,
         NavItem activeItem,
         Action toggleTheme,
+        Action onSignOut,
+        bool isOnline,
+        string connLabel,
         VisualNode body)
     {
         var groups = PrimaryTabs.Select(i => i.Group).Distinct().ToList();
@@ -334,7 +461,7 @@ public sealed class AppShell : HookComponent
                                     .HeightRequest(36)
                                     .MinimumWidthRequest(36)
                                     .GridColumn(0),
-                                Button("Sign Out", () => _ = session.LogoutAsync())
+                                Button("Sign out", onSignOut)
                                     .BackgroundColor(Color.FromArgb("#450A0A"))
                                     .TextColor(Color.FromArgb("#FCA5A5"))
                                     .FontSize(11)
@@ -362,7 +489,7 @@ public sealed class AppShell : HookComponent
                 .GridColumn(1),
 
             // Main Area
-            Grid("Auto,1,*", "*",
+            Grid("Auto,Auto,1,*", "*",
                 Grid("Auto", "*,Auto",
                     VStack(1,
                         Label(activeItem.Label)
@@ -379,7 +506,7 @@ public sealed class AppShell : HookComponent
 
                     HStack(8,
                         new PillView().Text(brand.Currency).Type(PillType.Info).FontSize(10).VCenter(),
-                        new PillView().Text(OperatingSystem.IsSkia() ? "Skia GPU" : "Native").Type(PillType.Success).FontSize(10).VCenter()
+                        RenderConnectivityPill(isOnline, connLabel)
                     )
                     .VCenter()
                     .GridColumn(1)
@@ -388,18 +515,20 @@ public sealed class AppShell : HookComponent
                 .BackgroundColor(BrandTheme.CardSurface)
                 .GridRow(0),
 
+                !isOnline ? RenderOfflineStrip(connLabel).GridRow(1) : null,
+
                 // Single 1px bottom hairline under top bar
                 BoxView()
                     .HeightRequest(1)
                     .Color(BrandTheme.CardBorder)
                     .HFill()
-                    .GridRow(1),
+                    .GridRow(2),
 
                 Grid("*", "*",
                     body
                 )
                 .BackgroundColor(BrandTheme.WindowBackground)
-                .GridRow(2)
+                .GridRow(3)
             )
             .GridColumn(2)
         );
@@ -407,11 +536,13 @@ public sealed class AppShell : HookComponent
 
     private static VisualNode RenderTabletRailLayout(
         AppBrandConfig brand,
-        SessionController session,
         string activeKey,
         Action<string> navigate,
         NavItem activeItem,
         Action toggleTheme,
+        Action onSignOut,
+        bool isOnline,
+        string connLabel,
         VisualNode body)
     {
         return Grid("*", "84,1,*",
@@ -488,7 +619,7 @@ public sealed class AppShell : HookComponent
                             .HeightRequest(44)
                             .MinimumWidthRequest(44)
                             .Margin(12, 0),
-                        Button("Out", () => _ = session.LogoutAsync())
+                        Button("Out", onSignOut)
                             .BackgroundColor(Color.FromArgb("#450A0A"))
                             .TextColor(Color.FromArgb("#FCA5A5"))
                             .FontSize(11)
@@ -511,7 +642,7 @@ public sealed class AppShell : HookComponent
                 .VFill()
                 .GridColumn(1),
 
-            Grid("Auto,1,*", "*",
+            Grid("Auto,Auto,1,*", "*",
                 Grid("Auto", "*,Auto",
                     Label(activeItem.Label)
                         .TextColor(BrandTheme.TextPrimary)
@@ -519,23 +650,30 @@ public sealed class AppShell : HookComponent
                         .FontAttributes(FontAttributes.Bold)
                         .VCenter()
                         .GridColumn(0),
-                    new PillView().Text(brand.Currency).Type(PillType.Info).FontSize(10).VCenter().GridColumn(1)
+                    HStack(8,
+                        new PillView().Text(brand.Currency).Type(PillType.Info).FontSize(10).VCenter(),
+                        RenderConnectivityPill(isOnline, connLabel)
+                    )
+                    .VCenter()
+                    .GridColumn(1)
                 )
                 .Padding(20, 13)
                 .BackgroundColor(BrandTheme.CardSurface)
                 .GridRow(0),
 
+                !isOnline ? RenderOfflineStrip(connLabel).GridRow(1) : null,
+
                 BoxView()
                     .HeightRequest(1)
                     .Color(BrandTheme.CardBorder)
                     .HFill()
-                    .GridRow(1),
+                    .GridRow(2),
 
                 Grid("*", "*",
                     body
                 )
                 .BackgroundColor(BrandTheme.WindowBackground)
-                .GridRow(2)
+                .GridRow(3)
             )
             .GridColumn(2)
         );
@@ -548,15 +686,17 @@ public sealed class AppShell : HookComponent
         Action<string> navigate,
         NavItem activeItem,
         Action toggleTheme,
+        bool isOnline,
+        string connLabel,
         VisualNode body)
     {
         var activeTab = activeKey is "customers" or "suppliers" or "reports" or "account" or "more"
             ? "more"
             : activeKey;
 
-        return Grid("56,1,*,1,Auto", "*",
+        return Grid("56,Auto,1,*,1,Auto", "*",
             // Compact 56px Top Bar (no 4-sided border)
-            Grid("*", "Auto,*,Auto",
+            Grid("*", "Auto,*,Auto,Auto",
                 Border(
                     Image("app_logo.png")
                         .Aspect(Aspect.AspectFill)
@@ -585,6 +725,10 @@ public sealed class AppShell : HookComponent
                 .VCenter()
                 .GridColumn(1),
 
+                RenderConnectivityPill(isOnline, connLabel)
+                    .Margin(0, 0, 8, 0)
+                    .GridColumn(2),
+
                 Button(BrandTheme.IsDark ? "Light" : "Dark", toggleTheme)
                     .BackgroundColor(BrandTheme.SurfaceSubtle)
                     .TextColor(BrandTheme.TextPrimary)
@@ -594,31 +738,33 @@ public sealed class AppShell : HookComponent
                     .HeightRequest(44)
                     .MinimumWidthRequest(44)
                     .VCenter()
-                    .GridColumn(2)
+                    .GridColumn(3)
             )
             .Padding(14, 0)
             .BackgroundColor(BrandTheme.CardSurface)
             .GridRow(0),
+
+            !isOnline ? RenderOfflineStrip(connLabel).GridRow(1) : null,
 
             // Single 1px bottom hairline under top bar
             BoxView()
                 .HeightRequest(1)
                 .Color(BrandTheme.CardBorder)
                 .HFill()
-                .GridRow(1),
+                .GridRow(2),
 
             Grid("*", "*",
                 body
             )
             .BackgroundColor(BrandTheme.WindowBackground)
-            .GridRow(2),
+            .GridRow(3),
 
             // Single 1px top hairline above bottom nav bar
             BoxView()
                 .HeightRequest(1)
                 .Color(BrandTheme.CardBorder)
                 .HFill()
-                .GridRow(3),
+                .GridRow(4),
 
             // 64px 5-tab Bottom Navigation Bar + comfortable bottom padding
             Grid("64", "*,*,*,*,*",
@@ -669,7 +815,7 @@ public sealed class AppShell : HookComponent
             )
             .Padding(4, 4, 4, 10)
             .BackgroundColor(BrandTheme.CardSurface)
-            .GridRow(4)
+            .GridRow(5)
         );
     }
 }

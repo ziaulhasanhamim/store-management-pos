@@ -10,10 +10,13 @@ using POSApp.Maui.Services;
 using POSApp.Shared.DTOs;
 using POSApp.Shared.Enums;
 using POSApp.Shared.Services;
+using Shiny.Maui.Controls.Dialogs;
 using Shiny.Maui.Controls.Toast;
+using BadgePosition = Shiny.Maui.Controls.BadgePosition;
 using ButtonAppearance = Shiny.Maui.Controls.ButtonAppearance;
 using ButtonType = Shiny.Maui.Controls.ButtonType;
 using FontAttributes = Microsoft.Maui.Controls.FontAttributes;
+using IKeyboardShortcutService = Shiny.Maui.Controls.IKeyboardShortcutService;
 using LineBreakMode = Microsoft.Maui.LineBreakMode;
 using PillType = Shiny.Maui.Controls.PillType;
 
@@ -22,6 +25,17 @@ namespace POSApp.Maui.Components;
 public sealed class PosView : HookComponent
 {
     private sealed record CartItem(SalesProduct Product, decimal Quantity, decimal UnitPrice);
+
+    private sealed class ProductCellRefs
+    {
+        public required Microsoft.Maui.Controls.Border Root;
+        public required Microsoft.Maui.Controls.Label NameLabel;
+        public required Microsoft.Maui.Controls.Label MetaLabel;
+        public required Microsoft.Maui.Controls.Border StockPill;
+        public required Microsoft.Maui.Controls.Label StockLabel;
+        public required Microsoft.Maui.Controls.Label PriceLabel;
+        public required Microsoft.Maui.Controls.Label AddLabel;
+    }
 
     private LayoutTier _tier = LayoutTier.Desktop;
 
@@ -46,6 +60,9 @@ public sealed class PosView : HookComponent
         var salesClient = Component.Services.GetRequiredService<ISalesClient>();
         var catalogClient = Component.Services.GetRequiredService<ICatalogClient>();
         var cache = Component.Services.GetRequiredService<AppDataCache>();
+        var essentials = Component.Services.GetRequiredService<DeviceEssentials>();
+        var dialogs = Component.Services.GetService<IDialogService>();
+        var shortcuts = Component.Services.GetService<IKeyboardShortcutService>();
         var toaster = Component.Services.GetService<IToaster>();
 
         var currency = session.CurrentSession?.CurrencyCode ?? brand.Currency;
@@ -194,29 +211,18 @@ public sealed class PosView : HookComponent
             }
         }
 
-        UseEffect(() =>
+        void RefreshProducts()
         {
-            mountedRef.Current = true;
-            _ = LoadOptionsAsync();
-
-            return () =>
+            if (!locationId.HasValue)
             {
-                mountedRef.Current = false;
-                CancelAndDispose(searchCtsRef);
-                CancelAndDispose(customerCtsRef);
-            };
-        }, []);
-
-        UseEffect(() =>
-        {
-            if (!locationId.HasValue) return;
-            var cached = cache.Get<IReadOnlyList<SalesProduct>>($"pos:items:{locationId.Value}");
-            if (cached is not null && string.IsNullOrWhiteSpace(queryRef.Current))
-            {
-                SafeSet(() => setProducts(cached));
+                _ = LoadOptionsAsync();
+                return;
             }
-            _ = DebouncedProductSearchAsync(locationId.Value, queryRef.Current);
-        }, [locationId ?? 0]);
+            CancelAndDispose(searchCtsRef);
+            var cts = new CancellationTokenSource();
+            searchCtsRef.Current = cts;
+            _ = LoadProductsAsync(locationId.Value, queryRef.Current, cts.Token);
+        }
 
         void AddToCart(SalesProduct product)
         {
@@ -254,6 +260,17 @@ public sealed class PosView : HookComponent
             setCart(next);
         }
 
+        async Task ConfirmClearCartAsync()
+        {
+            if (cart.Count == 0) return;
+            if (dialogs is not null)
+            {
+                var ok = await dialogs.Confirm("Clear cart?", "Remove all items from the current cart?", "Clear", "Keep");
+                if (!ok) return;
+            }
+            SafeSet(() => setCart([]));
+        }
+
         async Task QuickBarcodeAddAsync()
         {
             var code = queryRef.Current.Trim();
@@ -265,6 +282,7 @@ public sealed class PosView : HookComponent
             if (exact is not null)
             {
                 queryRef.Current = string.Empty;
+                essentials.HapticClick();
                 SafeSet(() => AddToCart(exact));
                 if (toaster is not null) await toaster.SuccessAsync($"Added {exact.Name}");
                 return;
@@ -277,6 +295,7 @@ public sealed class PosView : HookComponent
                 {
                     var salesItem = new SalesProduct(row.Id, row.Name, row.Barcode, row.Unit, row.Price, row.Stock, row.AllowFractionUnit, row.IsNonStocked);
                     queryRef.Current = string.Empty;
+                    essentials.HapticClick();
                     SafeSet(() => AddToCart(salesItem));
                     if (toaster is not null) await toaster.SuccessAsync($"Added {row.Name}");
                 }
@@ -299,6 +318,7 @@ public sealed class PosView : HookComponent
             : (decimal.TryParse(paymentText, NumberStyles.Any, CultureInfo.InvariantCulture, out var pVal) && pVal >= 0 ? pVal : 0m);
         var balance = tendered - grandTotal;
         var totalUnits = cart.Sum(c => c.Quantity);
+        var badgeText = totalUnits > 0 ? ((int)Math.Ceiling(totalUnits)).ToString() : string.Empty;
 
         async Task CheckoutAsync()
         {
@@ -331,6 +351,7 @@ public sealed class PosView : HookComponent
 
                 var result = await salesClient.SaveAsync(cmd, complete: true);
                 customerQueryRef.Current = string.Empty;
+                essentials.HapticLongPress();
                 SafeSet(() =>
                 {
                     setLastReceipt(result);
@@ -360,9 +381,325 @@ public sealed class PosView : HookComponent
             }
         }
 
-        VisualNode RenderCatalogPane() =>
-            VStack(12,
-                // Location selector chips
+        // Latest callback refs for POS keyboard shortcuts
+        var refreshRef = UseRef<Action>(RefreshProducts);
+        var checkoutRef = UseRef<Action>(() =>
+        {
+            if (cart.Count > 0 && !checkingOut)
+            {
+                _ = CheckoutAsync();
+            }
+        });
+        var dismissReceiptRef = UseRef<Action>(() =>
+        {
+            if (lastReceipt is not null)
+            {
+                setLastReceipt(null);
+            }
+        });
+
+        refreshRef.Current = RefreshProducts;
+        checkoutRef.Current = () =>
+        {
+            if (cart.Count > 0 && !checkingOut)
+            {
+                _ = CheckoutAsync();
+            }
+        };
+        dismissReceiptRef.Current = () =>
+        {
+            if (lastReceipt is not null)
+            {
+                setLastReceipt(null);
+            }
+        };
+
+        UseEffect(() =>
+        {
+            mountedRef.Current = true;
+            _ = LoadOptionsAsync();
+
+            var shortcutHandles = new List<IDisposable>();
+            if (shortcuts is not null)
+            {
+                try
+                {
+                    if (shortcuts.IsSupported)
+                    {
+                        void Reg(string gesture, Action action)
+                        {
+                            shortcutHandles.Add(shortcuts.Register(
+                                gesture,
+                                _ =>
+                                {
+                                    if (!mountedRef.Current) return;
+                                    UiHelpers.OnMainThread(() =>
+                                    {
+                                        if (mountedRef.Current)
+                                        {
+                                            action();
+                                        }
+                                    });
+                                },
+                                configure: null,
+                                window: null));
+                        }
+
+                        Reg("Primary+R", () => refreshRef.Current());
+                        Reg("Primary+Enter", () => checkoutRef.Current());
+                        Reg("Escape", () => dismissReceiptRef.Current());
+                    }
+                }
+                catch
+                {
+                    // Keyboard shortcuts optional on non-desktop hosts.
+                }
+            }
+
+            return () =>
+            {
+                mountedRef.Current = false;
+                CancelAndDispose(searchCtsRef);
+                CancelAndDispose(customerCtsRef);
+                foreach (var handle in shortcutHandles)
+                {
+                    try { handle.Dispose(); } catch { }
+                }
+            };
+        }, []);
+
+        UseEffect(() =>
+        {
+            if (!locationId.HasValue) return;
+            var cached = cache.Get<IReadOnlyList<SalesProduct>>($"pos:items:{locationId.Value}");
+            if (cached is not null && string.IsNullOrWhiteSpace(queryRef.Current))
+            {
+                SafeSet(() => setProducts(cached));
+            }
+            _ = DebouncedProductSearchAsync(locationId.Value, queryRef.Current);
+        }, [locationId ?? 0]);
+
+        Microsoft.Maui.Controls.View CreateProductCell()
+        {
+            var nameLabel = new Microsoft.Maui.Controls.Label
+            {
+                FontSize = 13,
+                FontAttributes = FontAttributes.Bold,
+                LineBreakMode = LineBreakMode.TailTruncation
+            };
+
+            var metaLabel = new Microsoft.Maui.Controls.Label
+            {
+                FontSize = 11,
+                LineBreakMode = LineBreakMode.TailTruncation,
+                VerticalOptions = Microsoft.Maui.Controls.LayoutOptions.Center
+            };
+
+            var stockLabel = new Microsoft.Maui.Controls.Label
+            {
+                FontSize = 10,
+                FontAttributes = FontAttributes.Bold
+            };
+
+            var stockPill = new Microsoft.Maui.Controls.Border
+            {
+                Padding = new Thickness(7, 2),
+                StrokeThickness = 1,
+                StrokeShape = new Microsoft.Maui.Controls.Shapes.RoundRectangle { CornerRadius = new CornerRadius(99) },
+                VerticalOptions = Microsoft.Maui.Controls.LayoutOptions.Center,
+                Content = stockLabel
+            };
+
+            var priceLabel = new Microsoft.Maui.Controls.Label
+            {
+                FontSize = 13,
+                FontAttributes = FontAttributes.Bold,
+                HorizontalTextAlignment = TextAlignment.End
+            };
+
+            var addLabel = new Microsoft.Maui.Controls.Label
+            {
+                Text = "+ Add",
+                FontSize = 11,
+                FontAttributes = FontAttributes.Bold,
+                HorizontalTextAlignment = TextAlignment.End
+            };
+
+            var metaRow = new Microsoft.Maui.Controls.HorizontalStackLayout
+            {
+                Spacing = 8,
+                Children = { metaLabel, stockPill }
+            };
+
+            var leftCol = new Microsoft.Maui.Controls.VerticalStackLayout
+            {
+                Spacing = 3,
+                VerticalOptions = Microsoft.Maui.Controls.LayoutOptions.Center,
+                Children = { nameLabel, metaRow }
+            };
+
+            var rightCol = new Microsoft.Maui.Controls.VerticalStackLayout
+            {
+                Spacing = 2,
+                VerticalOptions = Microsoft.Maui.Controls.LayoutOptions.Center,
+                Margin = new Thickness(10, 0, 0, 0),
+                Children = { priceLabel, addLabel }
+            };
+
+            var layout = new Microsoft.Maui.Controls.Grid
+            {
+                ColumnDefinitions =
+                {
+                    new Microsoft.Maui.Controls.ColumnDefinition(GridLength.Star),
+                    new Microsoft.Maui.Controls.ColumnDefinition(GridLength.Auto)
+                },
+                Padding = new Thickness(12, 10)
+            };
+            Microsoft.Maui.Controls.Grid.SetColumn(leftCol, 0);
+            layout.Children.Add(leftCol);
+            Microsoft.Maui.Controls.Grid.SetColumn(rightCol, 1);
+            layout.Children.Add(rightCol);
+
+            var root = new Microsoft.Maui.Controls.Border
+            {
+                StrokeThickness = 1,
+                StrokeShape = new Microsoft.Maui.Controls.Shapes.RoundRectangle { CornerRadius = new CornerRadius(BrandTheme.TileRadius) },
+                Content = layout
+            };
+
+            root.AutomationId = nameof(ProductCellRefs);
+            root.StyleId = string.Empty;
+            // Stash typed references via Resources to avoid reflection or wrapper allocations.
+            root.Resources["refs"] = new ProductCellRefs
+            {
+                Root = root,
+                NameLabel = nameLabel,
+                MetaLabel = metaLabel,
+                StockPill = stockPill,
+                StockLabel = stockLabel,
+                PriceLabel = priceLabel,
+                AddLabel = addLabel
+            };
+
+            return root;
+        }
+
+        void BindProductCell(Microsoft.Maui.Controls.View view, SalesProduct p)
+        {
+            if (view is not Microsoft.Maui.Controls.Border border
+                || !border.Resources.TryGetValue("refs", out var obj)
+                || obj is not ProductCellRefs r)
+            {
+                return;
+            }
+
+            r.Root.BackgroundColor = BrandTheme.CardSurface;
+            r.Root.Stroke = BrandTheme.CardBorder;
+            r.NameLabel.Text = p.Name;
+            r.NameLabel.TextColor = BrandTheme.TextPrimary;
+            r.MetaLabel.Text = string.IsNullOrWhiteSpace(p.Barcode) ? p.Unit : $"{p.Barcode} · {p.Unit}";
+            r.MetaLabel.TextColor = BrandTheme.TextMuted;
+
+            r.StockLabel.Text = UiHelpers.StockLabel(p.Available, p.Unit, p.IsNonStocked);
+            if (p.IsNonStocked)
+            {
+                r.StockPill.BackgroundColor = BrandTheme.SkySoft;
+                r.StockPill.Stroke = BrandTheme.SkySoftBorder;
+                r.StockLabel.TextColor = BrandTheme.SkySoftFg;
+            }
+            else if (p.Available <= 0)
+            {
+                r.StockPill.BackgroundColor = BrandTheme.DangerSoft;
+                r.StockPill.Stroke = BrandTheme.DangerSoftBorder;
+                r.StockLabel.TextColor = BrandTheme.DangerSoftFg;
+            }
+            else if (p.Available <= 5)
+            {
+                r.StockPill.BackgroundColor = BrandTheme.WarningSoft;
+                r.StockPill.Stroke = BrandTheme.WarningSoftBorder;
+                r.StockLabel.TextColor = BrandTheme.WarningSoftFg;
+            }
+            else
+            {
+                r.StockPill.BackgroundColor = BrandTheme.SuccessSoft;
+                r.StockPill.Stroke = BrandTheme.SuccessSoftBorder;
+                r.StockLabel.TextColor = BrandTheme.SuccessSoftFg;
+            }
+
+            r.PriceLabel.Text = UiHelpers.Money(p.Price, currency);
+            r.PriceLabel.TextColor = BrandTheme.PrimaryText;
+            r.AddLabel.TextColor = BrandTheme.Success;
+        }
+
+        VisualNode RenderReceiptCard(SalesResult receipt) =>
+            Border(
+                VStack(8,
+                    HStack(8,
+                        BoxView()
+                            .WidthRequest(4)
+                            .CornerRadius(2)
+                            .Color(BrandTheme.SuccessSoftFg)
+                            .VFill(),
+                        VStack(2,
+                            Label($"Sale completed · Receipt #{receipt.Number}")
+                                .TextColor(BrandTheme.SuccessSoftFg)
+                                .FontSize(13)
+                                .FontAttributes(FontAttributes.Bold),
+                            Label($"Total {UiHelpers.Money(receipt.Total, currency)} · Paid {UiHelpers.Money(receipt.Paid, currency)}")
+                                .TextColor(BrandTheme.SuccessSoftFg)
+                                .FontSize(11)
+                        )
+                        .VCenter()
+                    ),
+
+                    HStack(8,
+                        new ShinyButton()
+                            .Text("Copy #")
+                            .Type(ButtonType.Secondary)
+                            .Appearance(ButtonAppearance.Outlined)
+                            .HeightRequest(32)
+                            .OnClicked(async () =>
+                            {
+                                await essentials.CopyTextAsync(receipt.Number);
+                                if (toaster is not null)
+                                {
+                                    await toaster.InfoAsync($"Copied {receipt.Number}");
+                                }
+                            }),
+
+                        new ShinyButton()
+                            .Text("Share Receipt")
+                            .Type(ButtonType.Primary)
+                            .Appearance(ButtonAppearance.Tonal)
+                            .HeightRequest(32)
+                            .OnClicked(async () =>
+                            {
+                                var summary = $"{brand.StoreName}\nReceipt #{receipt.Number}\nTotal: {UiHelpers.Money(receipt.Total, currency)}\nPaid: {UiHelpers.Money(receipt.Paid, currency)}\nDue: {UiHelpers.Money(receipt.Due, currency)}";
+                                var shared = await essentials.ShareTextAsync($"Receipt {receipt.Number}", summary);
+                                if (toaster is not null)
+                                {
+                                    await toaster.InfoAsync(shared ? "Receipt shared" : "Receipt copied to clipboard");
+                                }
+                            }),
+
+                        new ShinyButton()
+                            .Text("Dismiss")
+                            .Type(ButtonType.Secondary)
+                            .Appearance(ButtonAppearance.Text)
+                            .HeightRequest(32)
+                            .OnClicked(() => setLastReceipt(null))
+                    )
+                )
+                .Padding(12, 10)
+            )
+            .BackgroundColor(BrandTheme.SuccessSoft)
+            .Stroke(BrandTheme.SuccessSoftBorder)
+            .StrokeThickness(1)
+            .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ControlRadius));
+
+        VisualNode RenderCatalogPane(Thickness padding) =>
+            Grid("Auto,Auto,Auto,*", "*",
+                // Row 0: Location selector chips
                 options is { Locations.Length: > 0 }
                     ? HScrollView(
                         HStack(8,
@@ -370,9 +707,10 @@ public sealed class PosView : HookComponent
                                 UiHelpers.Chip(loc.Name, locationId == loc.Id, () => setLocationId(loc.Id)))
                         )
                     )
+                    .GridRow(0)
                     : null,
 
-                // Search & Barcode Quick-Add row
+                // Row 1: Search & Barcode Quick-Add row
                 Grid("Auto", "*,Auto",
                     new TextEntry()
                         .Placeholder("Search product or scan barcode…")
@@ -395,82 +733,67 @@ public sealed class PosView : HookComponent
                         .Margin(8, 0, 0, 0)
                         .OnClicked(QuickBarcodeAddAsync)
                         .GridColumn(1)
-                ),
+                )
+                .GridRow(1),
 
-                lastReceipt is not null
-                    ? UiHelpers.SuccessBanner($"Sale completed · Receipt #{lastReceipt.Number} · Total {UiHelpers.Money(lastReceipt.Total, currency)} (Paid {UiHelpers.Money(lastReceipt.Paid, currency)})")
+                // Row 2: Banners (receipt / error)
+                lastReceipt is not null || error is not null
+                    ? VStack(8,
+                        lastReceipt is not null ? RenderReceiptCard(lastReceipt) : null,
+                        error is not null ? UiHelpers.ErrorBanner(error) : null
+                    )
+                    .GridRow(2)
                     : null,
 
-                error is not null ? UiHelpers.ErrorBanner(error) : null,
-
-                searching && products.Count == 0
-                    ? UiHelpers.EmptyState("Searching catalog…", "Fetching products for selected location.")
-                    : products.Count == 0
-                        ? UiHelpers.EmptyState("No matching items", "Try another search term or scan a barcode.")
-                        : VStack(8,
-                            products.Take(25).Select(p =>
-                                Border(
-                                    Grid("Auto", "*,Auto",
-                                        VStack(3,
-                                            Label(p.Name)
-                                                .TextColor(BrandTheme.TextPrimary)
-                                                .FontSize(13)
-                                                .FontAttributes(FontAttributes.Bold)
-                                                .LineBreakMode(LineBreakMode.TailTruncation),
-                                            HStack(8,
-                                                Label(string.IsNullOrWhiteSpace(p.Barcode) ? p.Unit : $"{p.Barcode} · {p.Unit}")
-                                                    .TextColor(BrandTheme.TextMuted)
-                                                    .FontSize(11)
-                                                    .LineBreakMode(LineBreakMode.TailTruncation),
-                                                new PillView()
-                                                    .Text(UiHelpers.StockLabel(p.Available, p.Unit, p.IsNonStocked))
-                                                    .Type(UiHelpers.PillForStock(p.Available, 0, p.IsNonStocked))
-                                                    .FontSize(10)
-                                            )
-                                        )
-                                        .GridColumn(0),
-
-                                        VStack(2,
-                                            Label(UiHelpers.Money(p.Price, currency))
-                                                .TextColor(BrandTheme.PrimaryText)
-                                                .FontSize(13)
-                                                .FontAttributes(FontAttributes.Bold)
-                                                .HorizontalTextAlignment(TextAlignment.End),
-                                            Label("+ Add")
-                                                .TextColor(BrandTheme.Success)
-                                                .FontSize(11)
-                                                .FontAttributes(FontAttributes.Bold)
-                                                .HorizontalTextAlignment(TextAlignment.End)
-                                        )
-                                        .VCenter()
-                                        .Margin(10, 0, 0, 0)
-                                        .GridColumn(1)
-                                    )
-                                    .Padding(12, 10)
-                                )
-                                .BackgroundColor(BrandTheme.CardSurface)
-                                .Stroke(BrandTheme.CardBorder)
-                                .StrokeThickness(1)
-                                .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.TileRadius))
-                                .OnTapped(() => AddToCart(p)))
-                        )
-            );
+                // Row 3: Virtualized product catalog (NO .Take cap, bounded '*' height)
+                new ShinyVirtualizedGrid<SalesProduct>()
+                    .ItemsSource(products)
+                    .ColumnCount(splitLayout ? 2 : 1)
+                    .ItemSpacing(8)
+                    .CellPadding(new Thickness(0))
+                    .EmptyText(searching ? "Searching catalog…" : "No matching items")
+                    .ItemCell(CreateProductCell, BindProductCell)
+                    .OnItemSelected(product =>
+                    {
+                        essentials.HapticClick();
+                        AddToCart(product);
+                    })
+                    .GridRow(3)
+            )
+            .RowSpacing(10)
+            .Padding(padding);
 
         Border RenderCartPane() =>
             UiHelpers.Card(
                 VStack(12,
                     Grid("Auto", "*,Auto",
-                        Label($"Cart ({cart.Count} lines · {totalUnits:0.##} qty)")
-                            .TextColor(BrandTheme.TextPrimary)
-                            .FontSize(15)
-                            .FontAttributes(FontAttributes.Bold)
-                            .GridColumn(0),
+                        HStack(8,
+                            Label($"Cart ({cart.Count} lines)")
+                                .TextColor(BrandTheme.TextPrimary)
+                                .FontSize(15)
+                                .FontAttributes(FontAttributes.Bold)
+                                .VCenter(),
+                            new BadgeView(
+                            [
+                                new PillView()
+                                    .Text($"{totalUnits:0.##} qty")
+                                    .Type(PillType.Info)
+                                    .FontSize(10)
+                            ])
+                            .Text(badgeText)
+                            .MaxCount(99)
+                            .BadgeColor(BrandTheme.Primary)
+                            .Position(BadgePosition.TopRight)
+                            .VCenter()
+                        )
+                        .GridColumn(0),
                         cart.Count > 0
                             ? Label("Clear")
                                 .TextColor(BrandTheme.Danger)
                                 .FontSize(12)
                                 .FontAttributes(FontAttributes.Bold)
-                                .OnTapped(() => setCart([]))
+                                .VCenter()
+                                .OnTapped(() => _ = ConfirmClearCartAsync())
                                 .GridColumn(1)
                             : null
                     ),
@@ -505,7 +828,7 @@ public sealed class PosView : HookComponent
                         .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ControlRadius))
                         : VStack(6,
                             new TextEntry()
-                                .Placeholder("Customer phone or name (optional)…")
+                                .Placeholder("Customer name or phone…")
                                 .Text(customerQueryRef.Current)
                                 .OnTextChanged((_, e) =>
                                 {
@@ -682,36 +1005,71 @@ public sealed class PosView : HookComponent
         {
             var cartWidth = _tier == LayoutTier.Desktop ? 368 : 320;
             return Grid("*", $"*,{cartWidth}",
-                ScrollView(
-                    VStack( RenderCatalogPane() ).Padding(20, 20, 8, 20)
-                )
-                .GridColumn(0),
+                RenderCatalogPane(new Thickness(20, 20, 8, 20))
+                    .GridColumn(0),
 
                 ScrollView(
-                    VStack( RenderCartPane() ).VStart().Padding(8, 20, 20, 20)
+                    VStack(RenderCartPane()).VStart().Padding(8, 20, 20, 20)
                 )
                 .GridColumn(1)
             );
         }
 
-        // Phone layout: pinned segmented tabs + scrollable active pane + sticky checkout bar
+        // Phone layout: pinned segmented tabs (Cart wrapped in Shiny BadgeView) + active pane + sticky checkout bar
         return Grid("Auto,*,Auto", "*",
-            UiHelpers.SegmentedTabs(
-                [("catalog", "Catalog"), ("cart", $"Cart ({cart.Count})")],
-                phonePane,
-                setPhonePane)
+            Border(
+                Grid("Auto", "*,*",
+                    Border(
+                        Label("Catalog")
+                            .TextColor(phonePane == "catalog" ? Colors.White : BrandTheme.TextSecondary)
+                            .FontSize(12)
+                            .FontAttributes(phonePane == "catalog" ? FontAttributes.Bold : FontAttributes.None)
+                            .Padding(12, 8)
+                            .HCenter()
+                    )
+                    .BackgroundColor(phonePane == "catalog" ? BrandTheme.Primary : Colors.Transparent)
+                    .StrokeThickness(0)
+                    .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ChipRadius))
+                    .OnTapped(() => setPhonePane("catalog"))
+                    .GridColumn(0),
+
+                    new BadgeView(
+                    [
+                        Border(
+                            Label("Cart")
+                                .TextColor(phonePane == "cart" ? Colors.White : BrandTheme.TextSecondary)
+                                .FontSize(12)
+                                .FontAttributes(phonePane == "cart" ? FontAttributes.Bold : FontAttributes.None)
+                                .Padding(12, 8)
+                                .HCenter()
+                        )
+                        .BackgroundColor(phonePane == "cart" ? BrandTheme.Primary : Colors.Transparent)
+                        .StrokeThickness(0)
+                        .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ChipRadius))
+                        .OnTapped(() => setPhonePane("cart"))
+                    ])
+                    .Text(badgeText)
+                    .MaxCount(99)
+                    .BadgeColor(BrandTheme.Primary)
+                    .Position(BadgePosition.TopRight)
+                    .GridColumn(1)
+                )
+                .ColumnSpacing(4)
+                .Padding(4)
+            )
+            .BackgroundColor(BrandTheme.SurfaceSubtle)
+            .Stroke(BrandTheme.CardBorder)
+            .StrokeThickness(1)
+            .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ControlRadius))
             .Margin(14, 14, 14, 8)
             .GridRow(0),
 
-            ScrollView(
-                VStack(
-                    phonePane == "cart"
-                        ? RenderCartPane()
-                        : RenderCatalogPane()
+            (phonePane == "cart"
+                ? ScrollView(
+                    VStack(RenderCartPane()).Padding(14, 4, 14, 14)
                 )
-                .Padding(14, 4, 14, 14)
-            )
-            .GridRow(1),
+                : RenderCatalogPane(new Thickness(14, 4, 14, 14)))
+                .GridRow(1),
 
             cart.Count > 0 && phonePane == "catalog"
                 ? Border(

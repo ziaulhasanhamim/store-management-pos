@@ -7,9 +7,17 @@ using POSApp.Maui.Controls;
 using POSApp.Maui.Resources.Styles;
 using POSApp.Maui.Services;
 using POSApp.Shared.DTOs;
+using POSApp.Shared.Security;
 using POSApp.Shared.Services;
+using Shiny.Maui.Controls.Toast;
 using ButtonAppearance = Shiny.Maui.Controls.ButtonAppearance;
 using ButtonType = Shiny.Maui.Controls.ButtonType;
+using DataGridCellAlignment = Shiny.Maui.Controls.DataGrid.DataGridCellAlignment;
+using DataGridCellStyle = Shiny.Maui.Controls.DataGrid.DataGridCellStyle;
+using DataGridColumn = Shiny.Maui.Controls.DataGrid.DataGridColumn;
+using DataGridFilterMode = Shiny.Maui.Controls.DataGrid.DataGridFilterMode;
+using DataGridSelectionMode = Shiny.Maui.Controls.DataGrid.DataGridSelectionMode;
+using DataGridSortMode = Shiny.Maui.Controls.DataGrid.DataGridSortMode;
 using FontAttributes = Microsoft.Maui.Controls.FontAttributes;
 using LineBreakMode = Microsoft.Maui.LineBreakMode;
 using PillType = Shiny.Maui.Controls.PillType;
@@ -40,6 +48,8 @@ public sealed class StockView : HookComponent
         var session = Component.Services.GetRequiredService<SessionController>();
         var catalogClient = Component.Services.GetRequiredService<ICatalogClient>();
         var cache = Component.Services.GetRequiredService<AppDataCache>();
+        var essentials = Component.Services.GetRequiredService<DeviceEssentials>();
+        var toaster = Component.Services.GetService<IToaster>();
 
         var currency = session.CurrentSession?.CurrencyCode ?? brand.Currency;
         var splitInspector = _tier == LayoutTier.Desktop;
@@ -66,6 +76,9 @@ public sealed class StockView : HookComponent
         var categoriesCtsRef = UseRef<CancellationTokenSource?>(null);
 
         const int pageSize = 20;
+
+        var canViewCost = (itemsPage?.Items.Any(i => i.Cost.HasValue) == true)
+            || (session.CurrentSession?.Roles.Contains(AppRoles.Admin, StringComparer.OrdinalIgnoreCase) == true);
 
         void SafeSet(Action update)
         {
@@ -175,7 +188,7 @@ public sealed class StockView : HookComponent
             _ = LoadItemsAsync(queryRef.Current, targetPage, targetCatId, targetStockedOnly, cts.Token);
         }
 
-        async Task InspectItemAsync(int id)
+        async Task LoadDetailAsync(int id)
         {
             CancelAndDispose(detailCtsRef);
             var cts = new CancellationTokenSource();
@@ -230,13 +243,85 @@ public sealed class StockView : HookComponent
 
         var totalPages = itemsPage is null ? 1 : Math.Max(1, (int)Math.Ceiling(itemsPage.TotalCount / (double)pageSize));
 
-        Border RenderInspector()
+        IReadOnlyList<DataGridColumn> BuildColumns()
         {
-            if (detailLoading)
+            var cols = new List<DataGridColumn>
             {
-                return UiHelpers.EmptyState("Loading product…", "Fetching stock locations and barcode preview.");
+                new()
+                {
+                    Title = "Product",
+                    PropertyName = nameof(ItemRow.Name),
+                    Width = new GridLength(2, GridUnitType.Star),
+                    ValueGetter = x => ((ItemRow)x).Name
+                }
+            };
+
+            if (_tier != LayoutTier.Phone)
+            {
+                cols.Add(new()
+                {
+                    Title = "Category",
+                    PropertyName = nameof(ItemRow.Category),
+                    Width = new GridLength(1.1, GridUnitType.Star),
+                    NullText = "—",
+                    ValueGetter = x => ((ItemRow)x).Category
+                });
+                cols.Add(new()
+                {
+                    Title = "Barcode",
+                    PropertyName = nameof(ItemRow.Barcode),
+                    Width = new GridLength(1.1, GridUnitType.Star),
+                    NullText = "—",
+                    ValueGetter = x => ((ItemRow)x).Barcode
+                });
             }
 
+            cols.Add(new()
+            {
+                Title = "Stock",
+                PropertyName = nameof(ItemRow.Stock),
+                Width = new GridLength(0.9, GridUnitType.Star),
+                Alignment = DataGridCellAlignment.End,
+                ValueGetter = x => ((ItemRow)x).IsNonStocked ? (object)"Service" : ((ItemRow)x).Stock,
+                TextFormatter = v => v is decimal d ? $"{d:0.##}" : v?.ToString() ?? "—",
+                CellStyle = x => x is ItemRow r && !r.IsNonStocked
+                    ? new DataGridCellStyle
+                    {
+                        TextColor = r.Stock <= 0 ? BrandTheme.Danger : BrandTheme.Success,
+                        FontAttributes = FontAttributes.Bold
+                    }
+                    : null
+            });
+
+            cols.Add(new()
+            {
+                Title = "Price",
+                PropertyName = nameof(ItemRow.Price),
+                Width = new GridLength(1.0, GridUnitType.Star),
+                Alignment = DataGridCellAlignment.End,
+                ValueGetter = x => ((ItemRow)x).Price,
+                TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—"
+            });
+
+            if (_tier == LayoutTier.Desktop && canViewCost)
+            {
+                cols.Add(new()
+                {
+                    Title = "Cost",
+                    PropertyName = nameof(ItemRow.Cost),
+                    Width = new GridLength(0.9, GridUnitType.Star),
+                    Alignment = DataGridCellAlignment.End,
+                    NullText = "—",
+                    ValueGetter = x => ((ItemRow)x).Cost,
+                    TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—"
+                });
+            }
+
+            return cols;
+        }
+
+        VisualNode RenderInspectorBody()
+        {
             if (selectedDetail is null)
             {
                 return UiHelpers.EmptyState("Select a product", "Tap any SKU to inspect per-location stock and drawn barcode labels.");
@@ -336,6 +421,41 @@ public sealed class StockView : HookComponent
                     .StrokeThickness(1)
                     .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.TileRadius)),
 
+                    Grid("Auto", "*,*",
+                        new ShinyButton()
+                            .Text("Copy Barcode")
+                            .Type(ButtonType.Secondary)
+                            .Appearance(ButtonAppearance.Tonal)
+                            .HeightRequest(38)
+                            .OnClicked(async () =>
+                            {
+                                var ok = await essentials.CopyTextAsync(codeValue);
+                                if (toaster is not null)
+                                {
+                                    if (ok) await toaster.SuccessAsync($"Copied {codeValue}");
+                                    else await toaster.DangerAsync("Unable to copy barcode");
+                                }
+                            })
+                            .GridColumn(0),
+
+                        new ShinyButton()
+                            .Text("Share Item")
+                            .Type(ButtonType.Primary)
+                            .Appearance(ButtonAppearance.Outlined)
+                            .HeightRequest(38)
+                            .OnClicked(async () =>
+                            {
+                                var summary = $"{item.Name}\nBarcode/SKU: {codeValue}\nPrice: {UiHelpers.Money(item.Price, currency)}\nStock: {UiHelpers.StockLabel(item.Stock, item.Unit, item.IsNonStocked)}\nSupplier: {item.Supplier}";
+                                var shared = await essentials.ShareTextAsync(item.Name, summary);
+                                if (toaster is not null)
+                                {
+                                    await toaster.InfoAsync(shared ? "Item details shared" : "Item details copied to clipboard");
+                                }
+                            })
+                            .GridColumn(1)
+                    )
+                    .ColumnSpacing(8),
+
                     // Per-location breakdown
                     VStack(6,
                         Label("Stock by Location")
@@ -370,8 +490,15 @@ public sealed class StockView : HookComponent
                 padding: 18);
         }
 
-        VisualNode RenderListPane() =>
-            VStack(12,
+        VisualNode RenderInspector() =>
+            new SkeletonView([RenderInspectorBody()])
+                .IsBusy(detailLoading)
+                .ItemCount(5)
+                .BaseColor(BrandTheme.SurfaceSubtle)
+                .MinimumHeightRequest(detailLoading ? 320 : 0);
+
+        VisualNode RenderBoundedListPane(Thickness padding) =>
+            Grid("Auto,Auto,Auto,*,Auto", "*",
                 new TextEntry()
                     .Placeholder("Search name, barcode, or supplier…")
                     .Text(queryRef.Current)
@@ -380,7 +507,8 @@ public sealed class StockView : HookComponent
                         queryRef.Current = e.NewTextValue ?? string.Empty;
                         _ = DebouncedLoadItemsAsync(queryRef.Current, 1, categoryId, stockedOnly);
                     })
-                    .HeightRequest(46),
+                    .HeightRequest(46)
+                    .GridRow(0),
 
                 HScrollView(
                     HStack(8,
@@ -392,57 +520,30 @@ public sealed class StockView : HookComponent
                                 UiHelpers.Chip(cat.Name, categoryId == cat.Id, () => ApplyFilter(1, cat.Id, stockedOnly)))
                         ]
                     )
-                ),
+                )
+                .GridRow(1),
 
-                error is not null ? UiHelpers.ErrorBanner(error) : null,
+                error is not null ? UiHelpers.ErrorBanner(error).GridRow(2) : null,
 
-                loading && itemsPage is null
-                    ? UiHelpers.EmptyState("Loading inventory…", "Querying catalog items from server.")
-                    : itemsPage is null || itemsPage.Items.Count == 0
-                        ? UiHelpers.EmptyState("No items found", "Adjust your search or category filter.")
-                        : VStack(8,
-                            itemsPage.Items.Select(item =>
-                            {
-                                var isSelected = selectedDetail?.Item.Id == item.Id;
-                                return Border(
-                                    Grid("Auto", "*,Auto",
-                                        VStack(3,
-                                            Label(item.Name)
-                                                .TextColor(BrandTheme.TextPrimary)
-                                                .FontSize(13)
-                                                .FontAttributes(FontAttributes.Bold)
-                                                .LineBreakMode(LineBreakMode.TailTruncation),
-                                            Label($"{item.Category ?? "General"} · {(string.IsNullOrWhiteSpace(item.Barcode) ? "No barcode" : item.Barcode)} · {item.Supplier}")
-                                                .TextColor(BrandTheme.TextMuted)
-                                                .FontSize(11)
-                                                .LineBreakMode(LineBreakMode.TailTruncation)
-                                        )
-                                        .GridColumn(0),
-
-                                        VStack(4,
-                                            Label(UiHelpers.Money(item.Price, currency))
-                                                .TextColor(BrandTheme.TextPrimary)
-                                                .FontSize(13)
-                                                .FontAttributes(FontAttributes.Bold)
-                                                .HorizontalTextAlignment(TextAlignment.End),
-                                            new PillView()
-                                                .Text(UiHelpers.StockLabel(item.Stock, item.Unit, item.IsNonStocked))
-                                                .Type(UiHelpers.PillForStock(item.Stock, item.ReorderLevel, item.IsNonStocked))
-                                                .FontSize(10)
-                                        )
-                                        .Margin(10, 0, 0, 0)
-                                        .VCenter()
-                                        .GridColumn(1)
-                                    )
-                                    .Padding(12, 10)
-                                )
-                                .BackgroundColor(isSelected ? BrandTheme.PrimarySoft : BrandTheme.CardSurface)
-                                .Stroke(isSelected ? BrandTheme.Primary : BrandTheme.CardBorder)
-                                .StrokeThickness(1)
-                                .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.TileRadius))
-                                .OnTapped(() => _ = InspectItemAsync(item.Id));
-                            })
-                        ),
+                new ShinyDataGrid<ItemRow>()
+                    .ItemsSource(itemsPage?.Items ?? [])
+                    .Columns($"stock:{_tier}:{canViewCost}:{currency}:{BrandTheme.IsDark}", BuildColumns)
+                    .SortMode(DataGridSortMode.Single)
+                    .FilterMode(DataGridFilterMode.Toolbar)
+                    .SelectionMode(DataGridSelectionMode.Single)
+                    .Striped(true)
+                    .Bordered(true)
+                    .Dense(_tier == LayoutTier.Phone)
+                    .IsLoading(loading)
+                    .EmptyText("No products found")
+                    .OnItemSelected(item =>
+                    {
+                        if (item is not null)
+                        {
+                            _ = LoadDetailAsync(item.Id);
+                        }
+                    })
+                    .GridRow(3),
 
                 // Pagination footer
                 itemsPage is not null
@@ -470,31 +571,33 @@ public sealed class StockView : HookComponent
                             .OnClicked(() => ApplyFilter(Math.Min(totalPages, page + 1), categoryId, stockedOnly))
                             .GridColumn(2)
                     )
+                    .GridRow(4)
                     : null
-            );
+            )
+            .RowSpacing(10)
+            .Padding(padding);
 
         if (splitInspector)
         {
             return Grid("*", "*,380",
-                ScrollView(
-                    VStack( RenderListPane() ).Padding(20, 20, 8, 20)
-                )
-                .GridColumn(0),
+                RenderBoundedListPane(new Thickness(20, 20, 8, 20))
+                    .GridColumn(0),
 
                 ScrollView(
-                    VStack( RenderInspector() ).VStart().Padding(8, 20, 20, 20)
+                    VStack(RenderInspector()).VStart().Padding(8, 20, 20, 20)
                 )
                 .GridColumn(1)
             );
         }
 
-        return ScrollView(
-            VStack(12,
-                selectedDetail is not null || detailLoading
-                    ? RenderInspector()
-                    : RenderListPane()
-            )
-            .Padding(14)
-        );
+        if (selectedDetail is not null || detailLoading)
+        {
+            return ScrollView(
+                VStack(12, RenderInspector())
+                    .Padding(14)
+            );
+        }
+
+        return RenderBoundedListPane(new Thickness(14));
     }
 }

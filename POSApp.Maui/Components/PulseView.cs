@@ -9,6 +9,7 @@ using POSApp.Maui.Services;
 using POSApp.Shared.DTOs;
 using POSApp.Shared.Services;
 using ButtonAppearance = Shiny.Maui.Controls.ButtonAppearance;
+using ButtonGroupSelectionMode = Shiny.Maui.Controls.ButtonGroupSelectionMode;
 using ButtonType = Shiny.Maui.Controls.ButtonType;
 using FontAttributes = Microsoft.Maui.Controls.FontAttributes;
 using LineBreakMode = Microsoft.Maui.LineBreakMode;
@@ -179,6 +180,13 @@ public sealed class PulseView : HookComponent
             }
         }
 
+        var feedIndex = feedTab switch
+        {
+            "stock" => 1,
+            "alerts" => 2,
+            _ => 0
+        };
+
         return ScrollView(
             VStack(compact ? 14 : 20,
             // Greeting & Command Header
@@ -300,25 +308,51 @@ public sealed class PulseView : HookComponent
                         )
                         .GridColumn(0),
 
-                        UiHelpers.SegmentedTabs(
-                            [
-                                ("sales", $"Sales ({data?.RecentSales.Count ?? 0})"),
-                                ("stock", $"Stock ({data?.StockAlerts.Count ?? 0})"),
-                                ("alerts", $"Alerts ({alerts.Count})")
-                            ],
-                            feedTab,
-                            setFeedTab)
+                        new ButtonGroup(
+                        [
+                            new ShinyButton()
+                                .Text($"Sales ({data?.RecentSales.Count ?? 0})")
+                                .HeightRequest(34),
+                            new ShinyButton()
+                                .Text($"Stock ({data?.StockAlerts.Count ?? 0})")
+                                .HeightRequest(34),
+                            new ShinyButton()
+                                .Text($"Alerts ({alerts.Count})")
+                                .HeightRequest(34)
+                        ])
+                        .SelectionMode(ButtonGroupSelectionMode.Single)
+                        .SelectedIndex(feedIndex)
+                        .OnSelectionChanged((_, e) =>
+                        {
+                            var next = e.SelectedIndex switch
+                            {
+                                1 => "stock",
+                                2 => "alerts",
+                                _ => "sales"
+                            };
+                            if (next != feedTab)
+                            {
+                                setFeedTab(next);
+                            }
+                        })
                         .Margin(0, compact ? 10 : 0, 0, 0)
                         .GridRow(compact ? 1 : 0)
                         .GridColumn(compact ? 0 : 1)
                     ),
 
-                    feedTab switch
-                    {
-                        "stock" => RenderStockAlertsFeed(data?.StockAlerts ?? []),
-                        "alerts" => RenderBusinessAlertsFeed(alerts),
-                        _ => RenderRecentSalesFeed(data?.RecentSales ?? [], currency)
-                    }
+                    new SkeletonView(
+                    [
+                        feedTab switch
+                        {
+                            "stock" => RenderStockAlertsFeed(data?.StockAlerts ?? []),
+                            "alerts" => RenderBusinessAlertsFeed(alerts),
+                            _ => RenderRecentSalesFeed(data?.RecentSales ?? [], currency)
+                        }
+                    ])
+                    .IsBusy(loading && data is null)
+                    .ItemCount(4)
+                    .BaseColor(BrandTheme.SurfaceSubtle)
+                    .MinimumHeightRequest(loading && data is null ? 210 : 0)
                 ),
                 padding: compact ? 14 : 20)
         )
@@ -326,10 +360,10 @@ public sealed class PulseView : HookComponent
         );
     }
 
-    private VisualNode RenderMonthPaceCard(DashboardMonthPace? pace, bool loading, string currency)
+    private VisualNode RenderMonthPaceCard(DashboardMonthPace? mp, bool loading, string currency)
     {
-        var coverage = pace is null ? 0 : Math.Clamp((double)pace.BreakEvenCoveragePercent, 0, 100);
-        var ratio = coverage / 100.0;
+        var barValue = mp is null ? 0 : Math.Clamp((double)mp.BreakEvenCoveragePercent, 0, 100);
+        var gaugeValue = mp is null ? 0 : Math.Clamp((double)mp.BreakEvenCoveragePercent, 0, 150);
 
         return UiHelpers.Card(
             VStack(12,
@@ -339,58 +373,80 @@ public sealed class PulseView : HookComponent
                             .TextColor(BrandTheme.TextPrimary)
                             .FontSize(15)
                             .FontAttributes(FontAttributes.Bold),
-                        Label(pace is null
+                        Label(mp is null
                                 ? (loading ? "Calculating projection…" : "Month projection unavailable")
-                                : $"Day {pace.ElapsedCalendarDays} of {pace.TotalCalendarDays} · Avg {UiHelpers.ShortMoney(pace.AverageDailySales, currency)}/day")
+                                : $"Day {mp.ElapsedCalendarDays} of {mp.TotalCalendarDays} · Avg {UiHelpers.ShortMoney(mp.AverageDailySales, currency)}/day")
                             .TextColor(BrandTheme.TextSecondary)
                             .FontSize(12)
                     )
                     .GridColumn(0),
 
-                    pace is not null
+                    mp is not null
                         ? new PillView()
-                            .Text(pace.HealthLabel)
-                            .Type(pace.BreakEvenReached ? PillType.Success : PillType.Warning)
+                            .Text(mp.HealthLabel)
+                            .Type(mp.BreakEvenReached ? PillType.Success : PillType.Warning)
                             .FontSize(10)
                             .VCenter()
                             .GridColumn(1)
                         : null
                 ),
 
-                pace is not null
-                    ? VStack(10,
-                        Grid("Auto", "*,*",
-                            VStack(2,
-                                Label("MTD Sales").TextColor(BrandTheme.TextMuted).FontSize(11),
-                                Label(UiHelpers.ShortMoney(pace.MtdSales, currency))
-                                    .TextColor(BrandTheme.TextPrimary)
-                                    .FontSize(18)
-                                    .FontAttributes(FontAttributes.Bold)
-                            ).GridColumn(0),
-                            VStack(2,
-                                Label("Projected Month").TextColor(BrandTheme.TextMuted).FontSize(11),
-                                Label(UiHelpers.ShortMoney(pace.ProjectedSales, currency))
-                                    .TextColor(BrandTheme.PrimaryText)
-                                    .FontSize(18)
-                                    .FontAttributes(FontAttributes.Bold)
-                            ).GridColumn(1)
+                mp is not null
+                    ? VStack(12,
+                        Grid("Auto", "Auto,*",
+                            new Gauge()
+                                .Minimum(0)
+                                .Maximum(150)
+                                .Value(gaugeValue)
+                                .StartAngle(-120)
+                                .SweepAngle(240)
+                                .Units("%")
+                                .Title("Break-even")
+                                .ReadoutDecimals(0)
+                                .SweepOnLoad(true)
+                                .WidthRequest(150)
+                                .HeightRequest(132)
+                                .ValueArcColor(mp.BreakEvenReached ? BrandTheme.Success : BrandTheme.Warning)
+                                .TrackColor(BrandTheme.SurfaceSubtle)
+                                .TextColor(BrandTheme.TextPrimary)
+                                .VCenter()
+                                .GridColumn(0),
+
+                            VStack(10,
+                                VStack(2,
+                                    Label("MTD Sales").TextColor(BrandTheme.TextMuted).FontSize(11),
+                                    Label(UiHelpers.ShortMoney(mp.MtdSales, currency))
+                                        .TextColor(BrandTheme.TextPrimary)
+                                        .FontSize(18)
+                                        .FontAttributes(FontAttributes.Bold)
+                                ),
+                                VStack(2,
+                                    Label("Projected Month").TextColor(BrandTheme.TextMuted).FontSize(11),
+                                    Label(UiHelpers.ShortMoney(mp.ProjectedSales, currency))
+                                        .TextColor(BrandTheme.PrimaryText)
+                                        .FontSize(18)
+                                        .FontAttributes(FontAttributes.Bold)
+                                )
+                            )
+                            .VCenter()
+                            .Margin(12, 0, 0, 0)
+                            .GridColumn(1)
                         ),
 
-                        VStack(5,
+                        VStack(6,
                             Grid("Auto", "*,Auto",
                                 Label("Break-even coverage").TextColor(BrandTheme.TextSecondary).FontSize(12).GridColumn(0),
-                                Label($"{pace.BreakEvenCoveragePercent:0.#}%").TextColor(BrandTheme.TextPrimary).FontSize(12).FontAttributes(FontAttributes.Bold).GridColumn(1)
+                                Label($"{mp.BreakEvenCoveragePercent:0.#}%").TextColor(BrandTheme.TextPrimary).FontSize(12).FontAttributes(FontAttributes.Bold).GridColumn(1)
                             ),
-                            Grid("8", $"{Math.Max(ratio, 0.02):0.###}*,{Math.Max(1.0 - ratio, 0.001):0.###}*",
-                                BoxView()
-                                    .Color(pace.BreakEvenReached ? BrandTheme.Success : BrandTheme.Primary)
-                                    .CornerRadius(4)
-                                    .GridColumn(0),
-                                BoxView()
-                                    .Color(BrandTheme.SurfaceSubtle)
-                                    .CornerRadius(4)
-                                    .GridColumn(1)
-                            )
+                            new ShinyProgressBar()
+                                .Value(barValue)
+                                .Maximum(100)
+                                .TrackHeight(8)
+                                .CornerRadius(4)
+                                .UseGradient(true)
+                                .GradientStartColor(BrandTheme.Primary)
+                                .GradientEndColor(BrandTheme.Success)
+                                .TrackColor(BrandTheme.SurfaceSubtle)
                         )
                     )
                     : UiHelpers.EmptyState(
