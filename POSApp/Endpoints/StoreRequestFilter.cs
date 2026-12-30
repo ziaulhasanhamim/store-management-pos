@@ -34,6 +34,12 @@ public sealed class StoreRequestFilter : IEndpointFilter
         catch (Exception exception) when (exception is DbUpdateException or DbException)
         {
             var logger = context.HttpContext.RequestServices.GetRequiredService<ILogger<StoreRequestFilter>>();
+            if (HttpMethods.IsGet(context.HttpContext.Request.Method) || HttpMethods.IsHead(context.HttpContext.Request.Method))
+            {
+                logger.LogError(exception, "Store read request failed.");
+                return Results.Json(new InventoryApiError("Unable to load data from the database. Please try again."), statusCode: 500);
+            }
+
             logger.LogError(exception, "Store request could not commit.");
             return Results.Conflict(new InventoryApiError("Could not save. Retry the same request; it won't be recorded twice."));
         }
