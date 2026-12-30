@@ -93,7 +93,7 @@ public sealed class ClearingView : HookComponent
             });
             try
             {
-                var res = await client.ReadAsync(locationFilter, methodFilter, ct);
+                var res = await client.ReadAsync(locationFilter, methodFilter, CancellationToken.None);
                 if (ct.IsCancellationRequested) return;
                 if (!locationFilter.HasValue && !methodFilter.HasValue)
                 {

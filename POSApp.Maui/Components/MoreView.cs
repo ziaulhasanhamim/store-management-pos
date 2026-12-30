@@ -164,7 +164,7 @@ public sealed class MoreView : HookComponent
                     case "customers":
                     {
                         var q = string.IsNullOrWhiteSpace(custSearchRef.Current) ? null : custSearchRef.Current.Trim();
-                        var res = await customerClient.GetCustomersAsync(q, page: 1, pageSize: 50, ct: ct);
+                        var res = await customerClient.GetCustomersAsync(q, page: 1, pageSize: 50, ct: CancellationToken.None);
                         if (ct.IsCancellationRequested) return;
                         if (q is null) cache.Set("more:customers", res);
                         SafeSet(() => setCustomers(res));
@@ -173,7 +173,7 @@ public sealed class MoreView : HookComponent
                     case "suppliers":
                     {
                         var q = string.IsNullOrWhiteSpace(suppSearchRef.Current) ? null : suppSearchRef.Current.Trim();
-                        var res = await supplierClient.GetSuppliersAsync(q, archived: showArchivedSuppliers, page: 1, pageSize: 50, ct: ct);
+                        var res = await supplierClient.GetSuppliersAsync(q, archived: showArchivedSuppliers, page: 1, pageSize: 50, ct: CancellationToken.None);
                         if (ct.IsCancellationRequested) return;
                         if (q is null && !showArchivedSuppliers) cache.Set("more:suppliers", res);
                         SafeSet(() => setSuppliers(res));
@@ -212,7 +212,7 @@ public sealed class MoreView : HookComponent
             var cts = RequestCancellation.Replace(detailCtsRef, out var ct);
             try
             {
-                var detail = await customerClient.GetCustomerAsync(id, ct: ct);
+                var detail = await customerClient.GetCustomerAsync(id, ct: CancellationToken.None);
                 if (!ct.IsCancellationRequested)
                 {
                     SafeSet(() => setSelectedCustomer(detail));
@@ -238,7 +238,7 @@ public sealed class MoreView : HookComponent
             var cts = RequestCancellation.Replace(detailCtsRef, out var ct);
             try
             {
-                var detail = await supplierClient.GetSupplierAsync(id, ct: ct);
+                var detail = await supplierClient.GetSupplierAsync(id, ct: CancellationToken.None);
                 if (!ct.IsCancellationRequested)
                 {
                     SafeSet(() => setSelectedSupplier(detail));
@@ -273,8 +273,8 @@ public sealed class MoreView : HookComponent
             try
             {
                 var report = isSupplier
-                    ? await supplierClient.GetLedgerAsync(id, period: targetPeriod, ct: ct)
-                    : await customerClient.GetLedgerAsync(id, period: targetPeriod, ct: ct);
+                    ? await supplierClient.GetLedgerAsync(id, period: targetPeriod, ct: CancellationToken.None)
+                    : await customerClient.GetLedgerAsync(id, period: targetPeriod, ct: CancellationToken.None);
                 if (!ct.IsCancellationRequested)
                 {
                     SafeSet(() => setLedgerReport(report));

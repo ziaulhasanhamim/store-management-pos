@@ -139,19 +139,19 @@ public sealed class StockManageView : HookComponent
                 {
                     case "categories":
                     {
-                        var rows = await catalogClient.GetCategoryRowsAsync(ct);
+                        var rows = await catalogClient.GetCategoryRowsAsync(CancellationToken.None);
                         if (!ct.IsCancellationRequested) SafeSet(() => setCategories(rows));
                         break;
                     }
                     case "attributes":
                     {
-                        var rows = await attrClient.ReadAsync(ct);
+                        var rows = await attrClient.ReadAsync(CancellationToken.None);
                         if (!ct.IsCancellationRequested) SafeSet(() => setAttributes(rows));
                         break;
                     }
                     case "locations":
                     {
-                        var rows = await catalogClient.GetLocationRowsAsync(ct);
+                        var rows = await catalogClient.GetLocationRowsAsync(CancellationToken.None);
                         if (!ct.IsCancellationRequested) SafeSet(() =>
                         {
                             setLocations(rows);
@@ -169,8 +169,8 @@ public sealed class StockManageView : HookComponent
                             page: 1,
                             pageSize: 60,
                             archive: bulkArchiveFilter,
-                            ct: ct);
-                        var catsTask = categories.Count == 0 ? catalogClient.GetCategoryRowsAsync(ct) : Task.FromResult(categories);
+                            ct: CancellationToken.None);
+                        var catsTask = categories.Count == 0 ? catalogClient.GetCategoryRowsAsync(CancellationToken.None) : Task.FromResult(categories);
                         Task<ReceivingOptions?> optsTask = bulkSuppliers.Count == 0
                             ? FetchOptsAsync(receivingClient)
                             : Task.FromResult<ReceivingOptions?>(null);
@@ -193,8 +193,8 @@ public sealed class StockManageView : HookComponent
                     }
                     case "import":
                     {
-                        var historyTask = importClient.ReadAsync(importKind, ct);
-                        var locTask = locations.Count == 0 ? catalogClient.GetLocationRowsAsync(ct) : Task.FromResult(locations);
+                        var historyTask = importClient.ReadAsync(importKind, CancellationToken.None);
+                        var locTask = locations.Count == 0 ? catalogClient.GetLocationRowsAsync(CancellationToken.None) : Task.FromResult(locations);
                         await Task.WhenAll(historyTask, locTask);
                         if (ct.IsCancellationRequested) return;
                         var history = await historyTask;

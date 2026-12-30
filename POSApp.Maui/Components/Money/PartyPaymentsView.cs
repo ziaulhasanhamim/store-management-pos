@@ -165,8 +165,8 @@ public sealed class PartyPaymentsView : HookComponent
             {
                 try
                 {
-                    await Task.Delay(220, ct);
-                    var found = await moneyClient.SearchCustomersAsync(q, ct);
+                    if (!await RequestCancellation.DelayAsync(220, ct)) return;
+                    var found = await moneyClient.SearchCustomersAsync(q, CancellationToken.None);
                     if (!ct.IsCancellationRequested)
                     {
                         SafeSet(() => setCustomerMatches(found));

@@ -105,7 +105,7 @@ public sealed class CodDeliveryView : HookComponent
             });
             try
             {
-                var res = await client.ReadAsync(locationFilter, ct);
+                var res = await client.ReadAsync(locationFilter, CancellationToken.None);
                 if (ct.IsCancellationRequested) return;
                 if (!locationFilter.HasValue) cache.Set("money:cod", res);
                 SafeSet(() =>
@@ -123,7 +123,7 @@ public sealed class CodDeliveryView : HookComponent
 
                 if (subView == "margin")
                 {
-                    var m = await client.GetDeliveryMarginReportAsync(locationId: locationFilter, ct: ct);
+                    var m = await client.GetDeliveryMarginReportAsync(locationId: locationFilter, ct: CancellationToken.None);
                     if (ct.IsCancellationRequested) return;
                     if (!locationFilter.HasValue) cache.Set("money:cod:margin", m);
                     SafeSet(() => setMarginReport(m));

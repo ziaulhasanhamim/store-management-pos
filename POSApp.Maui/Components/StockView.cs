@@ -137,7 +137,7 @@ public sealed class StockView : HookComponent
             var cts = RequestCancellation.Replace(categoriesCtsRef, out var ct);
             try
             {
-                var cats = await catalogClient.GetCategoriesAsync(ct);
+                var cats = await catalogClient.GetCategoriesAsync(CancellationToken.None);
                 if (ct.IsCancellationRequested) return;
                 cache.Set("stock:categories", cats);
                 SafeSet(() => setCategories(cats));
@@ -168,7 +168,7 @@ public sealed class StockView : HookComponent
                     categoryId: targetCatId,
                     stockedOnly: targetStockedOnly,
                     archive: targetArchive,
-                    ct: ct);
+                    ct: CancellationToken.None);
                 if (ct.IsCancellationRequested) return;
                 if (trimmed is null && targetPage == 1 && !targetCatId.HasValue && !targetStockedOnly && targetArchive is null)
                 {
@@ -203,7 +203,7 @@ public sealed class StockView : HookComponent
             var cts = RequestCancellation.Replace(searchCtsRef, out var ct);
             try
             {
-                await Task.Delay(220, ct);
+                if (!await RequestCancellation.DelayAsync(220, ct)) return;
                 await LoadItemsAsync(q, targetPage, targetCatId, targetStockedOnly, targetArchive, ct);
             }
             catch (OperationCanceledException) { }
@@ -247,7 +247,7 @@ public sealed class StockView : HookComponent
             });
             try
             {
-                var detail = await catalogClient.GetItemAsync(id, ct);
+                var detail = await catalogClient.GetItemAsync(id, CancellationToken.None);
                 if (!ct.IsCancellationRequested)
                 {
                     SafeSet(() =>

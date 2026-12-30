@@ -104,7 +104,7 @@ public sealed class SaleBillPanel : HookComponent
             });
             try
             {
-                var loaded = await salesClient.BillAsync(id, ct);
+                var loaded = await salesClient.BillAsync(id, CancellationToken.None);
                 if (ct.IsCancellationRequested) return;
                 if (loaded is null)
                 {

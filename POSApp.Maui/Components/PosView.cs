@@ -156,7 +156,7 @@ public sealed class PosView : HookComponent
             SafeSet(() => setSearching(true));
             try
             {
-                var found = await salesClient.SearchAsync(locId, string.IsNullOrWhiteSpace(query) ? null : query.Trim(), ct);
+                var found = await salesClient.SearchAsync(locId, string.IsNullOrWhiteSpace(query) ? null : query.Trim(), CancellationToken.None);
                 if (ct.IsCancellationRequested) return;
                 if (string.IsNullOrWhiteSpace(query))
                 {
@@ -187,7 +187,7 @@ public sealed class PosView : HookComponent
             var cts = RequestCancellation.Replace(searchCtsRef, out var ct);
             try
             {
-                await Task.Delay(220, ct);
+                if (!await RequestCancellation.DelayAsync(220, ct)) return;
                 await LoadProductsAsync(locId, query, ct);
             }
             catch (OperationCanceledException) { }
@@ -222,8 +222,8 @@ public sealed class PosView : HookComponent
             var cts = RequestCancellation.Replace(customerCtsRef, out var ct);
             try
             {
-                await Task.Delay(250, ct);
-                var list = await salesClient.SearchCustomersAsync(query.Trim(), ct);
+                if (!await RequestCancellation.DelayAsync(250, ct)) return;
+                var list = await salesClient.SearchCustomersAsync(query.Trim(), CancellationToken.None);
                 if (!ct.IsCancellationRequested)
                 {
                     SafeSet(() => setCustomerResults(list));
@@ -255,6 +255,7 @@ public sealed class PosView : HookComponent
                     }
                 });
             }
+            catch (OperationCanceledException) { }
             catch (Exception ex)
             {
                 SafeSet(() => setError($"Unable to load POS options. {ex.Message}"));

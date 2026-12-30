@@ -80,7 +80,7 @@ public sealed class PurchaseItemsReportPage : HookComponent
             });
             try
             {
-                var data = await reportsClient.GetPurchaseItemsReportAsync(period: p, page: 1, pageSize: 100, ct: token);
+                var data = await reportsClient.GetPurchaseItemsReportAsync(period: p, page: 1, pageSize: 100, ct: CancellationToken.None);
                 if (!token.IsCancellationRequested)
                 {
                     cache.Set(CacheKey(p), data);

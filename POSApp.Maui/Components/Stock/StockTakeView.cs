@@ -111,6 +111,7 @@ public sealed class StockTakeView : HookComponent
                 var paged = await stockTakeClient.HistoryAsync(1, 50);
                 SafeSet(() => setHistory(paged.Items));
             }
+            catch (OperationCanceledException) { }
             catch (Exception ex)
             {
                 SafeSet(() => setError($"Unable to load stock takes. {ex.Message}"));
@@ -135,7 +136,7 @@ public sealed class StockTakeView : HookComponent
         {
             try
             {
-                var res = await stockTakeClient.BrowseAsync(takeId, q, status == "all" ? "" : status, null, "name", 1, 200, ct);
+                var res = await stockTakeClient.BrowseAsync(takeId, q, status == "all" ? "" : status, null, "name", 1, 200, CancellationToken.None);
                 if (!ct.IsCancellationRequested)
                 {
                     SafeSet(() => setListData(res));
@@ -172,6 +173,7 @@ public sealed class StockTakeView : HookComponent
                     setListData(list);
                 });
             }
+            catch (OperationCanceledException) { }
             catch (Exception ex)
             {
                 SafeSet(() => setError($"Unable to open stock take #{takeId}. {ex.Message}"));
@@ -213,7 +215,7 @@ public sealed class StockTakeView : HookComponent
             var cts = RequestCancellation.Replace(searchCtsRef, out var ct);
             try
             {
-                await Task.Delay(200, ct);
+                if (!await RequestCancellation.DelayAsync(200, ct)) return;
                 await BrowseAsync(takeId, q, status, ct);
             }
             catch (OperationCanceledException) { }

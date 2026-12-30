@@ -114,7 +114,7 @@ public sealed class ReceivingView : HookComponent
             });
             try
             {
-                var list = await receivingClient.ReceiptsAsync(ct);
+                var list = await receivingClient.ReceiptsAsync(CancellationToken.None);
                 if (!ct.IsCancellationRequested)
                 {
                     SafeSet(() => setRecentReceipts(list));
@@ -157,6 +157,7 @@ public sealed class ReceivingView : HookComponent
                     }
                 });
             }
+            catch (OperationCanceledException) { }
             catch (Exception ex)
             {
                 SafeSet(() => setError($"Unable to load receiving options. {ex.Message}"));
@@ -168,7 +169,7 @@ public sealed class ReceivingView : HookComponent
             SafeSet(() => setSearching(true));
             try
             {
-                var found = await receivingClient.SearchAsync(q.Trim(), ct, locationId: null, receivableOnly: true);
+                var found = await receivingClient.SearchAsync(q.Trim(), CancellationToken.None, locationId: null, receivableOnly: true);
                 if (!ct.IsCancellationRequested)
                 {
                     SafeSet(() => setSearchResults(found));
@@ -197,7 +198,7 @@ public sealed class ReceivingView : HookComponent
             var cts = RequestCancellation.Replace(searchCtsRef, out var ct);
             try
             {
-                await Task.Delay(220, ct);
+                if (!await RequestCancellation.DelayAsync(220, ct)) return;
                 await SearchProductsAsync(q, ct);
             }
             catch (OperationCanceledException) { }

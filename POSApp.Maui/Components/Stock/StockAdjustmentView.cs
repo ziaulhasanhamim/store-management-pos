@@ -126,6 +126,7 @@ public sealed class StockAdjustmentView : HookComponent
                     }
                 });
             }
+            catch (OperationCanceledException) { }
             catch (Exception ex)
             {
                 SafeSet(() => setError($"Unable to load locations. {ex.Message}"));
@@ -152,7 +153,7 @@ public sealed class StockAdjustmentView : HookComponent
             SafeSet(() => setSearching(true));
             try
             {
-                var found = await adjClient.SearchAsync(locId, q.Trim(), ct);
+                var found = await adjClient.SearchAsync(locId, q.Trim(), CancellationToken.None);
                 if (!ct.IsCancellationRequested)
                 {
                     SafeSet(() => setSearchResults(found));
@@ -181,7 +182,7 @@ public sealed class StockAdjustmentView : HookComponent
             var cts = RequestCancellation.Replace(searchCtsRef, out var ct);
             try
             {
-                await Task.Delay(220, ct);
+                if (!await RequestCancellation.DelayAsync(220, ct)) return;
                 await SearchProductsAsync(locId, q, ct);
             }
             catch (OperationCanceledException) { }

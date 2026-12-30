@@ -81,4 +81,22 @@ internal static class RequestCancellation
         {
         }
     }
+
+    /// <summary>
+    /// Waits for <paramref name="delayMs"/> without throwing <see cref="TaskCanceledException"/>
+    /// when <paramref name="token"/> is cancelled. Returns <c>true</c> if the full delay elapsed.
+    /// </summary>
+    public static async Task<bool> DelayAsync(int delayMs, CancellationToken token)
+    {
+        if (token.IsCancellationRequested)
+        {
+            return false;
+        }
+
+        var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var reg = token.Register(static state => ((TaskCompletionSource<bool>)state!).TrySetResult(false), tcs);
+        var delayTask = Task.Delay(delayMs);
+        var winner = await Task.WhenAny(delayTask, tcs.Task).ConfigureAwait(false);
+        return ReferenceEquals(winner, delayTask) && !token.IsCancellationRequested;
+    }
 }

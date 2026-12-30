@@ -100,7 +100,7 @@ public sealed class StockTransferView : HookComponent
             });
             try
             {
-                var res = await receivingClient.TransferHistoryAsync(page: pageNum, pageSize: 30, ct: ct);
+                var res = await receivingClient.TransferHistoryAsync(page: pageNum, pageSize: 30, ct: CancellationToken.None);
                 if (!ct.IsCancellationRequested)
                 {
                     SafeSet(() =>
@@ -134,7 +134,7 @@ public sealed class StockTransferView : HookComponent
             SafeSet(() => setSearching(true));
             try
             {
-                var found = await receivingClient.SearchAsync(query.Trim(), ct, locationId: locId, receivableOnly: false);
+                var found = await receivingClient.SearchAsync(query.Trim(), CancellationToken.None, locationId: locId, receivableOnly: false);
                 if (!ct.IsCancellationRequested)
                 {
                     SafeSet(() => setSearchResults(found));
@@ -163,7 +163,7 @@ public sealed class StockTransferView : HookComponent
             var cts = RequestCancellation.Replace(searchCtsRef, out var ct);
             try
             {
-                await Task.Delay(220, ct);
+                if (!await RequestCancellation.DelayAsync(220, ct)) return;
                 await LoadSourceItemsAsync(locId, query, ct);
             }
             catch (OperationCanceledException) { }

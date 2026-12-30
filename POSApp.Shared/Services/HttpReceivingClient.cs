@@ -94,13 +94,13 @@ public sealed class HttpReceivingClient(HttpClient http) : IReceivingClient
 
     public async Task<T> ReadAsync<T>(string path, CancellationToken cancellationToken = default)
     {
-        using var response = await http.GetAsync(path, cancellationToken);
+        using var response = await GetSafeAsync(path, cancellationToken);
         return await ReadResponseAsync<T>(response, cancellationToken);
     }
 
     public async Task<T?> ReadOptionalAsync<T>(string path, CancellationToken cancellationToken = default) where T : class
     {
-        using var response = await http.GetAsync(path, cancellationToken);
+        using var response = await GetSafeAsync(path, cancellationToken);
         if (response.StatusCode == HttpStatusCode.NoContent)
         {
             return null;
@@ -110,7 +110,7 @@ public sealed class HttpReceivingClient(HttpClient http) : IReceivingClient
 
     public async Task<T?> ReadOrNotFoundAsync<T>(string path, CancellationToken cancellationToken = default) where T : class
     {
-        using var response = await http.GetAsync(path, cancellationToken);
+        using var response = await GetSafeAsync(path, cancellationToken);
         if (response.StatusCode is HttpStatusCode.NoContent or HttpStatusCode.NotFound)
         {
             return null;
@@ -127,7 +127,7 @@ public sealed class HttpReceivingClient(HttpClient http) : IReceivingClient
         request.Content = JsonContent.Create(input);
         request.Headers.Add("X-CSRF-TOKEN", token);
 
-        using var response = await http.SendAsync(request);
+        using var response = await SendSafeAsync(request);
         if (!response.IsSuccessStatusCode)
         {
             _cachedToken = null;
@@ -143,7 +143,7 @@ public sealed class HttpReceivingClient(HttpClient http) : IReceivingClient
         request.Content = JsonContent.Create(input);
         request.Headers.Add("X-CSRF-TOKEN", token);
 
-        using var response = await http.SendAsync(request);
+        using var response = await SendSafeAsync(request);
         if (!response.IsSuccessStatusCode)
         {
             _cachedToken = null;
@@ -159,7 +159,7 @@ public sealed class HttpReceivingClient(HttpClient http) : IReceivingClient
         request.Content = JsonContent.Create(input);
         request.Headers.Add("X-CSRF-TOKEN", token);
 
-        using var response = await http.SendAsync(request);
+        using var response = await SendSafeAsync(request);
         if (!response.IsSuccessStatusCode)
         {
             _cachedToken = null;
@@ -173,11 +173,35 @@ public sealed class HttpReceivingClient(HttpClient http) : IReceivingClient
 
         using var request = new HttpRequestMessage(HttpMethod.Delete, path);
         request.Headers.Add("X-CSRF-TOKEN", token);
-        using var response = await http.SendAsync(request);
+        using var response = await SendSafeAsync(request);
         if (!response.IsSuccessStatusCode)
         {
             _cachedToken = null;
             await ReadResponseAsync<object>(response, allowEmpty: true);
+        }
+    }
+
+    private async Task<HttpResponseMessage> GetSafeAsync(string path, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await http.GetAsync(path, cancellationToken);
+        }
+        catch (TaskCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new InventoryRequestException("The request timed out. Please try again.");
+        }
+    }
+
+    private async Task<HttpResponseMessage> SendSafeAsync(HttpRequestMessage request, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            return await http.SendAsync(request, cancellationToken);
+        }
+        catch (TaskCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new InventoryRequestException("The request timed out. Please try again.");
         }
     }
 

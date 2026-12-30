@@ -108,7 +108,7 @@ public sealed class MoneyView : HookComponent
                 }
                 else
                 {
-                    var page = await drawerClient.GetCashDrawerAsync(ct: ct);
+                    var page = await drawerClient.GetCashDrawerAsync(ct: CancellationToken.None);
                     if (ct.IsCancellationRequested) return;
                     cache.Set("money:drawer", page);
                     SafeSet(() =>

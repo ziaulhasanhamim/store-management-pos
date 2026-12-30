@@ -71,7 +71,7 @@ public sealed class StockIntelligenceReportPage : HookComponent
             });
             try
             {
-                var data = await reportsClient.GetStockIntelligenceAsync(forceRefresh: forceRefresh, ct: token);
+                var data = await reportsClient.GetStockIntelligenceAsync(forceRefresh: forceRefresh, ct: CancellationToken.None);
                 if (!token.IsCancellationRequested)
                 {
                     cache.Set(CacheKey, data);

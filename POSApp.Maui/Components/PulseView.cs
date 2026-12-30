@@ -76,7 +76,7 @@ public sealed class PulseView : HookComponent
             {
                 try
                 {
-                    var fresh = await dashboardClient.GetDashboardAsync(ct);
+                    var fresh = await dashboardClient.GetDashboardAsync(CancellationToken.None);
                     if (ct.IsCancellationRequested) return;
                     cache.Set("dashboard", fresh);
                     SafeSet(() => setData(fresh));
@@ -115,7 +115,7 @@ public sealed class PulseView : HookComponent
                 SafeSet(() => setPaceLoading(true));
                 try
                 {
-                    var paceResult = await dashboardClient.GetMonthPaceAsync(ct);
+                    var paceResult = await dashboardClient.GetMonthPaceAsync(CancellationToken.None);
                     if (ct.IsCancellationRequested) return;
                     cache.Set("month_pace", paceResult);
                     SafeSet(() => setPace(paceResult));

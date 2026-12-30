@@ -118,7 +118,7 @@ public static class MauiProgram
             return new HttpClient(handler, disposeHandler: false)
             {
                 BaseAddress = connection.ServerUri,
-                Timeout = TimeSpan.FromSeconds(30)
+                Timeout = TimeSpan.FromSeconds(45)
             };
         });
 

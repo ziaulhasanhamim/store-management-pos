@@ -81,7 +81,7 @@ public sealed class CategoryPerformanceReportPage : HookComponent
             try
             {
                 var (start, end) = ReportPageChrome.ResolveDateRange(p);
-                var data = await reportsClient.GetCategoryPerformanceAsync(start, end, ct: token);
+                var data = await reportsClient.GetCategoryPerformanceAsync(start, end, ct: CancellationToken.None);
                 if (!token.IsCancellationRequested)
                 {
                     cache.Set(CacheKey(p), data);
