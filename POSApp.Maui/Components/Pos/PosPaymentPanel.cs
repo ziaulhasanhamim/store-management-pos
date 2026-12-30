@@ -4,6 +4,7 @@ using static MauiReactor.Component;
 using MauiReactor.Shapes;
 using Microsoft.Maui;
 using Microsoft.Maui.Graphics;
+using Microsoft.Maui.Layouts;
 using POSApp.Maui.Controls;
 using POSApp.Maui.Resources.Styles;
 using POSApp.Shared.DTOs;
@@ -189,37 +190,39 @@ internal static class PosPaymentPanel
                         .OnTextChanged((_, e) => onSetPaymentText(e.NewTextValue ?? string.Empty))
                         .HeightRequest(42),
 
-                    HScrollView(
-                        HStack(6,
-                            MethodChoices.Select(m =>
-                                UiHelpers.Chip(m.Label, paymentMethod == m.Method, () => onSetPaymentMethod(m.Method)))
-                        )
-                    ),
+                    new ShinyFlexLayout([
+                        ..MethodChoices.Select(m =>
+                            UiHelpers.Chip(m.Label, paymentMethod == m.Method, () => onSetPaymentMethod(m.Method)))
+                    ])
+                    .Wrap(FlexWrap.Wrap)
+                    .ColumnSpacing(6)
+                    .RowSpacing(6),
 
-                    HScrollView(
-                        HStack(6,
-                            UiHelpers.Chip("Exact", string.IsNullOrWhiteSpace(paymentText) || singleTendered == grandTotal,
-                                () => onSetPaymentText(Math.Max(0m, grandTotal).ToString("0.##", CultureInfo.InvariantCulture))),
-                            UiHelpers.Chip("+100", false, () =>
-                            {
-                                var baseAmt = string.IsNullOrWhiteSpace(paymentText) ? 0m : singleTendered;
-                                onSetPaymentText((baseAmt + 100m).ToString("0.##", CultureInfo.InvariantCulture));
-                            }),
-                            UiHelpers.Chip("+500", false, () =>
-                            {
-                                var baseAmt = string.IsNullOrWhiteSpace(paymentText) ? 0m : singleTendered;
-                                onSetPaymentText((baseAmt + 500m).ToString("0.##", CultureInfo.InvariantCulture));
-                            }),
-                            UiHelpers.Chip("+1000", false, () =>
-                            {
-                                var baseAmt = string.IsNullOrWhiteSpace(paymentText) ? 0m : singleTendered;
-                                onSetPaymentText((baseAmt + 1000m).ToString("0.##", CultureInfo.InvariantCulture));
-                            }),
-                            !string.IsNullOrWhiteSpace(paymentText) && singleTendered > 0m
-                                ? UiHelpers.Chip("Clear", false, () => onSetPaymentText(string.Empty))
-                                : null
-                        )
-                    ),
+                    new ShinyFlexLayout([
+                        UiHelpers.Chip("Exact", string.IsNullOrWhiteSpace(paymentText) || singleTendered == grandTotal,
+                            () => onSetPaymentText(Math.Max(0m, grandTotal).ToString("0.##", CultureInfo.InvariantCulture))),
+                        UiHelpers.Chip("+100", false, () =>
+                        {
+                            var baseAmt = string.IsNullOrWhiteSpace(paymentText) ? 0m : singleTendered;
+                            onSetPaymentText((baseAmt + 100m).ToString("0.##", CultureInfo.InvariantCulture));
+                        }),
+                        UiHelpers.Chip("+500", false, () =>
+                        {
+                            var baseAmt = string.IsNullOrWhiteSpace(paymentText) ? 0m : singleTendered;
+                            onSetPaymentText((baseAmt + 500m).ToString("0.##", CultureInfo.InvariantCulture));
+                        }),
+                        UiHelpers.Chip("+1000", false, () =>
+                        {
+                            var baseAmt = string.IsNullOrWhiteSpace(paymentText) ? 0m : singleTendered;
+                            onSetPaymentText((baseAmt + 1000m).ToString("0.##", CultureInfo.InvariantCulture));
+                        }),
+                        !string.IsNullOrWhiteSpace(paymentText) && singleTendered > 0m
+                            ? UiHelpers.Chip("Clear", false, () => onSetPaymentText(string.Empty))
+                            : null
+                    ])
+                    .Wrap(FlexWrap.Wrap)
+                    .ColumnSpacing(6)
+                    .RowSpacing(6),
 
                     // Change Due / Balance Due inset panel
                     Border(
@@ -247,7 +250,7 @@ internal static class PosPaymentPanel
                 : VStack(8,
                     splitRows.Count == 0
                         ? UiHelpers.EmptyState("No split tenders", "Add a payment method below or tap Fill Remaining.")
-                        : VStack(6,
+                        : VStack(8,
                             splitRows.Select(row =>
                                 Border(
                                     Grid("Auto", "Auto,*,Auto",
@@ -262,8 +265,9 @@ internal static class PosPaymentPanel
                                             .Placeholder("Amount")
                                             .Text(row.AmountText)
                                             .OnTextChanged((_, e) => UpdateSplitRow(row.Id, e.NewTextValue ?? string.Empty))
-                                            .HeightRequest(38)
+                                            .HeightRequest(40)
                                             .Margin(8, 0)
+                                            .VCenter()
                                             .GridColumn(1),
 
                                         Border(
@@ -275,7 +279,7 @@ internal static class PosPaymentPanel
                                                 .VCenter()
                                         )
                                         .WidthRequest(32)
-                                        .HeightRequest(32)
+                                        .HeightRequest(36)
                                         .BackgroundColor(BrandTheme.DangerSoft)
                                         .Stroke(BrandTheme.DangerSoftBorder)
                                         .StrokeThickness(1)
@@ -292,20 +296,19 @@ internal static class PosPaymentPanel
                                 .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ControlRadius)))
                         ),
 
-                    HScrollView(
-                        HStack(6,
-                            [
-                                new ShinyButton()
-                                    .Text("Fill Remaining")
-                                    .Type(ButtonType.Primary)
-                                    .Appearance(ButtonAppearance.Tonal)
-                                    .HeightRequest(32)
-                                    .OnClicked(FillRemaining),
-                                ..MethodChoices.Select(m =>
-                                    UiHelpers.Chip($"+ {m.Label}", false, () => AddSplitRow(m.Method)))
-                            ]
-                        )
-                    ),
+                    new ShinyFlexLayout([
+                        new ShinyButton()
+                            .Text("Fill Remaining")
+                            .Type(ButtonType.Primary)
+                            .Appearance(ButtonAppearance.Tonal)
+                            .HeightRequest(32)
+                            .OnClicked(FillRemaining),
+                        ..MethodChoices.Select(m =>
+                            UiHelpers.Chip($"+ {m.Label}", false, () => AddSplitRow(m.Method)))
+                    ])
+                    .Wrap(FlexWrap.Wrap)
+                    .ColumnSpacing(6)
+                    .RowSpacing(6),
 
                     // Live Paid / Remaining / Change Due bar
                     Border(

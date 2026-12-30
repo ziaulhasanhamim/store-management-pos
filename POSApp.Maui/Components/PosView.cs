@@ -1532,7 +1532,7 @@ public sealed class PosView : HookComponent
                                 {
                                     var isReturnLine = item.Quantity < 0m;
                                     return Border(
-                                        VStack(5,
+                                        VStack(6,
                                             Grid("Auto", "*,Auto",
                                                 HStack(6,
                                                     isReturnLine
@@ -1583,7 +1583,8 @@ public sealed class PosView : HookComponent
                                                     .Placeholder("Unit price")
                                                     .Text(item.PriceText)
                                                     .OnTextChanged((_, e) => UpdateUnitPrice(idx, e.NewTextValue ?? string.Empty))
-                                                    .HeightRequest(36)
+                                                    .HeightRequest(40)
+                                                    .VCenter()
                                                     .GridColumn(4),
                                                 Button("×", () => RemoveLineAt(idx))
                                                     .BackgroundColor(BrandTheme.DangerSoft)
@@ -1591,7 +1592,8 @@ public sealed class PosView : HookComponent
                                                     .FontSize(14)
                                                     .CornerRadius(8)
                                                     .WidthRequest(32)
-                                                    .HeightRequest(36)
+                                                    .HeightRequest(40)
+                                                    .VCenter()
                                                     .GridColumn(5)
                                             )
                                             .ColumnSpacing(4)
@@ -1816,7 +1818,8 @@ public sealed class PosView : HookComponent
         .StrokeThickness(1)
         .StrokeShape(RoundRectangle().CornerRadius(8))
         .WidthRequest(34)
-        .HeightRequest(36)
+        .HeightRequest(40)
+        .VCenter()
         .OnTapped(onTap);
 
     private static VisualNode SummaryRow(string label, string value, Color valueColor, bool bold = false, double size = 13) =>
