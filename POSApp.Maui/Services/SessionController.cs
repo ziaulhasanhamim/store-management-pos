@@ -91,9 +91,13 @@ public sealed class SessionController
         {
             // Preserve cached session while offline or server restarting.
         }
-        catch (TaskCanceledException)
+        catch (OperationCanceledException)
         {
-            // Preserve cached session on timeout.
+            // Preserve cached session on timeout/cancel.
+        }
+        catch (ObjectDisposedException)
+        {
+            // Preserve cached session if cancelled source was disposed.
         }
         finally
         {

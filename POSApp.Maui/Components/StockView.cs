@@ -132,31 +132,23 @@ public sealed class StockView : HookComponent
             });
         }
 
-        void CancelAndDispose(Ref<CancellationTokenSource?> refBox)
-        {
-            var prev = refBox.Current;
-            refBox.Current = null;
-            if (prev is not null)
-            {
-                prev.Cancel();
-                prev.Dispose();
-            }
-        }
-
         async Task LoadCategoriesAsync()
         {
-            CancelAndDispose(categoriesCtsRef);
-            var cts = new CancellationTokenSource();
-            categoriesCtsRef.Current = cts;
+            var cts = RequestCancellation.Replace(categoriesCtsRef, out var ct);
             try
             {
-                var cats = await catalogClient.GetCategoriesAsync(cts.Token);
-                if (cts.Token.IsCancellationRequested) return;
+                var cats = await catalogClient.GetCategoriesAsync(ct);
+                if (ct.IsCancellationRequested) return;
                 cache.Set("stock:categories", cats);
                 SafeSet(() => setCategories(cats));
             }
             catch (OperationCanceledException) { }
+            catch (ObjectDisposedException) { }
             catch { }
+            finally
+            {
+                RequestCancellation.ReleaseOwned(categoriesCtsRef, cts);
+            }
         }
 
         async Task LoadItemsAsync(string q, int targetPage, int? targetCatId, bool targetStockedOnly, string? targetArchive, CancellationToken ct)
@@ -189,6 +181,7 @@ public sealed class StockView : HookComponent
                 });
             }
             catch (OperationCanceledException) { }
+            catch (ObjectDisposedException) { }
             catch (Exception ex)
             {
                 if (!ct.IsCancellationRequested)
@@ -207,15 +200,31 @@ public sealed class StockView : HookComponent
 
         async Task DebouncedLoadItemsAsync(string q, int targetPage, int? targetCatId, bool targetStockedOnly, string? targetArchive)
         {
-            CancelAndDispose(searchCtsRef);
-            var cts = new CancellationTokenSource();
-            searchCtsRef.Current = cts;
+            var cts = RequestCancellation.Replace(searchCtsRef, out var ct);
             try
             {
-                await Task.Delay(220, cts.Token);
-                await LoadItemsAsync(q, targetPage, targetCatId, targetStockedOnly, targetArchive, cts.Token);
+                await Task.Delay(220, ct);
+                await LoadItemsAsync(q, targetPage, targetCatId, targetStockedOnly, targetArchive, ct);
             }
             catch (OperationCanceledException) { }
+            catch (ObjectDisposedException) { }
+            finally
+            {
+                RequestCancellation.ReleaseOwned(searchCtsRef, cts);
+            }
+        }
+
+        async Task LoadItemsNowAsync(string q, int targetPage, int? targetCatId, bool targetStockedOnly, string? targetArchive)
+        {
+            var cts = RequestCancellation.Replace(searchCtsRef, out var ct);
+            try
+            {
+                await LoadItemsAsync(q, targetPage, targetCatId, targetStockedOnly, targetArchive, ct);
+            }
+            finally
+            {
+                RequestCancellation.ReleaseOwned(searchCtsRef, cts);
+            }
         }
 
         void ApplyFilter(int targetPage, int? targetCatId, bool targetStockedOnly, string? targetArchive)
@@ -224,17 +233,12 @@ public sealed class StockView : HookComponent
             setStockedOnly(targetStockedOnly);
             setArchiveFilter(targetArchive);
             setPage(targetPage);
-            CancelAndDispose(searchCtsRef);
-            var cts = new CancellationTokenSource();
-            searchCtsRef.Current = cts;
-            _ = LoadItemsAsync(queryRef.Current, targetPage, targetCatId, targetStockedOnly, targetArchive, cts.Token);
+            _ = LoadItemsNowAsync(queryRef.Current, targetPage, targetCatId, targetStockedOnly, targetArchive);
         }
 
         async Task LoadDetailAsync(int id)
         {
-            CancelAndDispose(detailCtsRef);
-            var cts = new CancellationTokenSource();
-            detailCtsRef.Current = cts;
+            var cts = RequestCancellation.Replace(detailCtsRef, out var ct);
 
             SafeSet(() =>
             {
@@ -243,8 +247,8 @@ public sealed class StockView : HookComponent
             });
             try
             {
-                var detail = await catalogClient.GetItemAsync(id, cts.Token);
-                if (!cts.Token.IsCancellationRequested)
+                var detail = await catalogClient.GetItemAsync(id, ct);
+                if (!ct.IsCancellationRequested)
                 {
                     SafeSet(() =>
                     {
@@ -254,19 +258,21 @@ public sealed class StockView : HookComponent
                 }
             }
             catch (OperationCanceledException) { }
+            catch (ObjectDisposedException) { }
             catch (Exception ex)
             {
-                if (!cts.Token.IsCancellationRequested)
+                if (!ct.IsCancellationRequested)
                 {
                     SafeSet(() => setError($"Unable to load item details. {ex.Message}"));
                 }
             }
             finally
             {
-                if (!cts.Token.IsCancellationRequested)
+                if (!ct.IsCancellationRequested)
                 {
                     SafeSet(() => setDetailLoading(false));
                 }
+                RequestCancellation.ReleaseOwned(detailCtsRef, cts);
             }
         }
 
@@ -496,16 +502,14 @@ public sealed class StockView : HookComponent
         {
             mountedRef.Current = true;
             _ = LoadCategoriesAsync();
-            var cts = new CancellationTokenSource();
-            searchCtsRef.Current = cts;
-            _ = LoadItemsAsync(queryRef.Current, 1, null, false, null, cts.Token);
+            _ = LoadItemsNowAsync(queryRef.Current, 1, null, false, null);
 
             return () =>
             {
                 mountedRef.Current = false;
-                CancelAndDispose(searchCtsRef);
-                CancelAndDispose(detailCtsRef);
-                CancelAndDispose(categoriesCtsRef);
+                RequestCancellation.CancelSlot(searchCtsRef);
+                RequestCancellation.CancelSlot(detailCtsRef);
+                RequestCancellation.CancelSlot(categoriesCtsRef);
             };
         }, []);
 

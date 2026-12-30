@@ -120,34 +120,9 @@ public sealed class ReceivingView : HookComponent
             });
         }
 
-        void CancelSearch()
-        {
-            var prev = searchCtsRef.Current;
-            searchCtsRef.Current = null;
-            if (prev is not null)
-            {
-                prev.Cancel();
-                prev.Dispose();
-            }
-        }
-
-        void CancelReceipts()
-        {
-            var prev = receiptsCtsRef.Current;
-            receiptsCtsRef.Current = null;
-            if (prev is not null)
-            {
-                prev.Cancel();
-                prev.Dispose();
-            }
-        }
-
         async Task LoadRecentReceiptsAsync()
         {
-            CancelReceipts();
-            var cts = new CancellationTokenSource();
-            receiptsCtsRef.Current = cts;
-            var ct = cts.Token;
+            var cts = RequestCancellation.Replace(receiptsCtsRef, out var ct);
 
             SafeSet(() =>
             {
@@ -163,6 +138,7 @@ public sealed class ReceivingView : HookComponent
                 }
             }
             catch (OperationCanceledException) { }
+            catch (ObjectDisposedException) { }
             catch (Exception ex)
             {
                 if (!ct.IsCancellationRequested)
@@ -176,6 +152,7 @@ public sealed class ReceivingView : HookComponent
                 {
                     SafeSet(() => setLoadingReceipts(false));
                 }
+                RequestCancellation.ReleaseOwned(receiptsCtsRef, cts);
             }
         }
 
@@ -215,6 +192,7 @@ public sealed class ReceivingView : HookComponent
                 }
             }
             catch (OperationCanceledException) { }
+            catch (ObjectDisposedException) { }
             catch (Exception ex)
             {
                 if (!ct.IsCancellationRequested)
@@ -233,15 +211,18 @@ public sealed class ReceivingView : HookComponent
 
         async Task DebouncedSearchAsync(string q)
         {
-            CancelSearch();
-            var cts = new CancellationTokenSource();
-            searchCtsRef.Current = cts;
+            var cts = RequestCancellation.Replace(searchCtsRef, out var ct);
             try
             {
-                await Task.Delay(220, cts.Token);
-                await SearchProductsAsync(q, cts.Token);
+                await Task.Delay(220, ct);
+                await SearchProductsAsync(q, ct);
             }
             catch (OperationCanceledException) { }
+            catch (ObjectDisposedException) { }
+            finally
+            {
+                RequestCancellation.ReleaseOwned(searchCtsRef, cts);
+            }
         }
 
         // Initial load + local draft restore
@@ -278,8 +259,8 @@ public sealed class ReceivingView : HookComponent
             return () =>
             {
                 mountedRef.Current = false;
-                CancelSearch();
-                CancelReceipts();
+                RequestCancellation.CancelSlot(searchCtsRef);
+                RequestCancellation.CancelSlot(receiptsCtsRef);
             };
         }, []);
 

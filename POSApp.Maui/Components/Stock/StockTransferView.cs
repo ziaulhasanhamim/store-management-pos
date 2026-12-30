@@ -107,34 +107,9 @@ public sealed class StockTransferView : HookComponent
             });
         }
 
-        void CancelSearch()
-        {
-            var prev = searchCtsRef.Current;
-            searchCtsRef.Current = null;
-            if (prev is not null)
-            {
-                prev.Cancel();
-                prev.Dispose();
-            }
-        }
-
-        void CancelHistory()
-        {
-            var prev = historyCtsRef.Current;
-            historyCtsRef.Current = null;
-            if (prev is not null)
-            {
-                prev.Cancel();
-                prev.Dispose();
-            }
-        }
-
         async Task LoadHistoryAsync(int pageNum)
         {
-            CancelHistory();
-            var cts = new CancellationTokenSource();
-            historyCtsRef.Current = cts;
-            var ct = cts.Token;
+            var cts = RequestCancellation.Replace(historyCtsRef, out var ct);
 
             SafeSet(() =>
             {
@@ -154,6 +129,7 @@ public sealed class StockTransferView : HookComponent
                 }
             }
             catch (OperationCanceledException) { }
+            catch (ObjectDisposedException) { }
             catch (Exception ex)
             {
                 if (!ct.IsCancellationRequested)
@@ -167,6 +143,7 @@ public sealed class StockTransferView : HookComponent
                 {
                     SafeSet(() => setLoadingHistory(false));
                 }
+                RequestCancellation.ReleaseOwned(historyCtsRef, cts);
             }
         }
 
@@ -182,6 +159,7 @@ public sealed class StockTransferView : HookComponent
                 }
             }
             catch (OperationCanceledException) { }
+            catch (ObjectDisposedException) { }
             catch (Exception ex)
             {
                 if (!ct.IsCancellationRequested)
@@ -200,15 +178,18 @@ public sealed class StockTransferView : HookComponent
 
         async Task DebouncedSearchAsync(int locId, string query)
         {
-            CancelSearch();
-            var cts = new CancellationTokenSource();
-            searchCtsRef.Current = cts;
+            var cts = RequestCancellation.Replace(searchCtsRef, out var ct);
             try
             {
-                await Task.Delay(220, cts.Token);
-                await LoadSourceItemsAsync(locId, query, cts.Token);
+                await Task.Delay(220, ct);
+                await LoadSourceItemsAsync(locId, query, ct);
             }
             catch (OperationCanceledException) { }
+            catch (ObjectDisposedException) { }
+            finally
+            {
+                RequestCancellation.ReleaseOwned(searchCtsRef, cts);
+            }
         }
 
         UseEffect(() =>
@@ -217,8 +198,8 @@ public sealed class StockTransferView : HookComponent
             return () =>
             {
                 mountedRef.Current = false;
-                CancelSearch();
-                CancelHistory();
+                RequestCancellation.CancelSlot(searchCtsRef);
+                RequestCancellation.CancelSlot(historyCtsRef);
             };
         }, []);
 

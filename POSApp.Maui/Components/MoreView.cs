@@ -150,29 +150,16 @@ public sealed class MoreView : HookComponent
             });
         }
 
-        void CancelAndDispose(Ref<CancellationTokenSource?> refBox)
-        {
-            var prev = refBox.Current;
-            refBox.Current = null;
-            if (prev is not null)
-            {
-                prev.Cancel();
-                prev.Dispose();
-            }
-        }
-
         async Task LoadSectionAsync()
         {
-            CancelAndDispose(sectionCtsRef);
             if (_section == "account")
             {
+                RequestCancellation.CancelSlot(sectionCtsRef);
                 SafeSet(() => setLoading(false));
                 return;
             }
 
-            var cts = new CancellationTokenSource();
-            sectionCtsRef.Current = cts;
-            var ct = cts.Token;
+            var cts = RequestCancellation.Replace(sectionCtsRef, out var ct);
 
             SafeSet(() =>
             {
@@ -257,6 +244,7 @@ public sealed class MoreView : HookComponent
                 }
             }
             catch (OperationCanceledException) { }
+            catch (ObjectDisposedException) { }
             catch (InventoryRequestException ex)
             {
                 if (!ct.IsCancellationRequested)
@@ -277,60 +265,65 @@ public sealed class MoreView : HookComponent
                 {
                     SafeSet(() => setLoading(false));
                 }
+                RequestCancellation.ReleaseOwned(sectionCtsRef, cts);
             }
         }
 
         async Task InspectCustomerAsync(int id)
         {
-            CancelAndDispose(detailCtsRef);
-            var cts = new CancellationTokenSource();
-            detailCtsRef.Current = cts;
+            var cts = RequestCancellation.Replace(detailCtsRef, out var ct);
             try
             {
-                var detail = await customerClient.GetCustomerAsync(id, ct: cts.Token);
-                if (!cts.Token.IsCancellationRequested)
+                var detail = await customerClient.GetCustomerAsync(id, ct: ct);
+                if (!ct.IsCancellationRequested)
                 {
                     SafeSet(() => setSelectedCustomer(detail));
                 }
             }
             catch (OperationCanceledException) { }
+            catch (ObjectDisposedException) { }
             catch (Exception ex)
             {
-                if (!cts.Token.IsCancellationRequested)
+                if (!ct.IsCancellationRequested)
                 {
                     SafeSet(() => setError(ex.Message));
                 }
+            }
+            finally
+            {
+                RequestCancellation.ReleaseOwned(detailCtsRef, cts);
             }
         }
 
         async Task InspectSupplierAsync(int id)
         {
-            CancelAndDispose(detailCtsRef);
-            var cts = new CancellationTokenSource();
-            detailCtsRef.Current = cts;
+            var cts = RequestCancellation.Replace(detailCtsRef, out var ct);
             try
             {
-                var detail = await supplierClient.GetSupplierAsync(id, ct: cts.Token);
-                if (!cts.Token.IsCancellationRequested)
+                var detail = await supplierClient.GetSupplierAsync(id, ct: ct);
+                if (!ct.IsCancellationRequested)
                 {
                     SafeSet(() => setSelectedSupplier(detail));
                 }
             }
             catch (OperationCanceledException) { }
+            catch (ObjectDisposedException) { }
             catch (Exception ex)
             {
-                if (!cts.Token.IsCancellationRequested)
+                if (!ct.IsCancellationRequested)
                 {
                     SafeSet(() => setError(ex.Message));
                 }
+            }
+            finally
+            {
+                RequestCancellation.ReleaseOwned(detailCtsRef, cts);
             }
         }
 
         async Task LoadPartyLedgerAsync(bool isSupplier, int id, string name, string targetPeriod)
         {
-            CancelAndDispose(detailCtsRef);
-            var cts = new CancellationTokenSource();
-            detailCtsRef.Current = cts;
+            var cts = RequestCancellation.Replace(detailCtsRef, out var ct);
 
             SafeSet(() =>
             {
@@ -342,27 +335,29 @@ public sealed class MoreView : HookComponent
             try
             {
                 var report = isSupplier
-                    ? await supplierClient.GetLedgerAsync(id, period: targetPeriod, ct: cts.Token)
-                    : await customerClient.GetLedgerAsync(id, period: targetPeriod, ct: cts.Token);
-                if (!cts.Token.IsCancellationRequested)
+                    ? await supplierClient.GetLedgerAsync(id, period: targetPeriod, ct: ct)
+                    : await customerClient.GetLedgerAsync(id, period: targetPeriod, ct: ct);
+                if (!ct.IsCancellationRequested)
                 {
                     SafeSet(() => setLedgerReport(report));
                 }
             }
             catch (OperationCanceledException) { }
+            catch (ObjectDisposedException) { }
             catch (Exception ex)
             {
-                if (!cts.Token.IsCancellationRequested)
+                if (!ct.IsCancellationRequested)
                 {
                     SafeSet(() => setError($"Unable to load ledger. {ex.Message}"));
                 }
             }
             finally
             {
-                if (!cts.Token.IsCancellationRequested)
+                if (!ct.IsCancellationRequested)
                 {
                     SafeSet(() => setLedgerLoading(false));
                 }
+                RequestCancellation.ReleaseOwned(detailCtsRef, cts);
             }
         }
 
@@ -483,8 +478,8 @@ public sealed class MoreView : HookComponent
             return () =>
             {
                 mountedRef.Current = false;
-                CancelAndDispose(sectionCtsRef);
-                CancelAndDispose(detailCtsRef);
+                RequestCancellation.CancelSlot(sectionCtsRef);
+                RequestCancellation.CancelSlot(detailCtsRef);
             };
         }, []);
 

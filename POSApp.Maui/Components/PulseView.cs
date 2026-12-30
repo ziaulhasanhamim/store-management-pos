@@ -65,17 +65,7 @@ public sealed class PulseView : HookComponent
 
         async Task LoadAsync()
         {
-            var prev = loadCtsRef.Current;
-            loadCtsRef.Current = null;
-            if (prev is not null)
-            {
-                prev.Cancel();
-                prev.Dispose();
-            }
-
-            var cts = new CancellationTokenSource();
-            loadCtsRef.Current = cts;
-            var ct = cts.Token;
+            var cts = RequestCancellation.Replace(loadCtsRef, out var ct);
 
             SafeSet(() =>
             {
@@ -92,6 +82,9 @@ public sealed class PulseView : HookComponent
                     SafeSet(() => setData(fresh));
                 }
                 catch (OperationCanceledException)
+                {
+                }
+                catch (ObjectDisposedException)
                 {
                 }
                 catch (InventoryRequestException ex)
@@ -130,6 +123,9 @@ public sealed class PulseView : HookComponent
                 catch (OperationCanceledException)
                 {
                 }
+                catch (ObjectDisposedException)
+                {
+                }
                 catch
                 {
                     // Month pace is secondary; keep pulse responsive if unavailable.
@@ -143,7 +139,14 @@ public sealed class PulseView : HookComponent
                 }
             }
 
-            await Task.WhenAll(LoadDashboardAsync(), LoadPaceAsync());
+            try
+            {
+                await Task.WhenAll(LoadDashboardAsync(), LoadPaceAsync());
+            }
+            finally
+            {
+                RequestCancellation.ReleaseOwned(loadCtsRef, cts);
+            }
         }
 
         UseEffect(() =>
@@ -154,13 +157,7 @@ public sealed class PulseView : HookComponent
             return () =>
             {
                 mountedRef.Current = false;
-                var cts = loadCtsRef.Current;
-                loadCtsRef.Current = null;
-                if (cts is not null)
-                {
-                    cts.Cancel();
-                    cts.Dispose();
-                }
+                RequestCancellation.CancelSlot(loadCtsRef);
             };
         }, []);
 

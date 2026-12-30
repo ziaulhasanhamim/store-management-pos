@@ -93,23 +93,9 @@ public sealed class SaleBillPanel : HookComponent
             });
         }
 
-        void CancelLoad()
-        {
-            var prev = loadCtsRef.Current;
-            loadCtsRef.Current = null;
-            if (prev is not null)
-            {
-                prev.Cancel();
-                prev.Dispose();
-            }
-        }
-
         async Task LoadBillAsync(int id)
         {
-            CancelLoad();
-            var cts = new CancellationTokenSource();
-            loadCtsRef.Current = cts;
-            var ct = cts.Token;
+            var cts = RequestCancellation.Replace(loadCtsRef, out var ct);
 
             SafeSet(() =>
             {
@@ -130,6 +116,7 @@ public sealed class SaleBillPanel : HookComponent
                 }
             }
             catch (OperationCanceledException) { }
+            catch (ObjectDisposedException) { }
             catch (InventoryRequestException ex)
             {
                 if (!ct.IsCancellationRequested) SafeSet(() => setError(ex.Message));
@@ -141,6 +128,7 @@ public sealed class SaleBillPanel : HookComponent
             finally
             {
                 if (!ct.IsCancellationRequested) SafeSet(() => setLoading(false));
+                RequestCancellation.ReleaseOwned(loadCtsRef, cts);
             }
         }
 
@@ -150,7 +138,7 @@ public sealed class SaleBillPanel : HookComponent
             return () =>
             {
                 mountedRef.Current = false;
-                CancelLoad();
+                RequestCancellation.CancelSlot(loadCtsRef);
             };
         }, []);
 

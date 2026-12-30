@@ -73,17 +73,17 @@ public sealed class LocalDraftStore
     public void ScheduleSave<T>(string key, T draft, int delayMs = 350) where T : class
     {
         var cts = new CancellationTokenSource();
+        var token = cts.Token;
         var prev = _pendingSaves.AddOrUpdate(key, cts, (_, existing) =>
         {
-            CancelAndDispose(existing);
+            RequestCancellation.CancelOnly(existing);
             return cts;
         });
         if (!ReferenceEquals(prev, cts))
         {
-            CancelAndDispose(prev);
+            RequestCancellation.CancelOnly(prev);
         }
 
-        var token = cts.Token;
         _ = Task.Run(async () =>
         {
             try
@@ -109,7 +109,7 @@ public sealed class LocalDraftStore
                 {
                     _pendingSaves.TryRemove(key, out _);
                 }
-                CancelAndDispose(cts);
+                RequestCancellation.DisposeOwned(cts);
             }
         }, CancellationToken.None);
     }
@@ -157,13 +157,7 @@ public sealed class LocalDraftStore
     {
         if (_pendingSaves.TryRemove(key, out var pending))
         {
-            CancelAndDispose(pending);
+            RequestCancellation.CancelOnly(pending);
         }
-    }
-
-    private static void CancelAndDispose(CancellationTokenSource cts)
-    {
-        try { cts.Cancel(); } catch (ObjectDisposedException) { }
-        try { cts.Dispose(); } catch (ObjectDisposedException) { }
     }
 }

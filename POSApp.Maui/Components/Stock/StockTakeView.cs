@@ -99,17 +99,6 @@ public sealed class StockTakeView : HookComponent
             });
         }
 
-        void CancelSearch()
-        {
-            var prev = searchCtsRef.Current;
-            searchCtsRef.Current = null;
-            if (prev is not null)
-            {
-                prev.Cancel();
-                prev.Dispose();
-            }
-        }
-
         async Task LoadHistoryAsync()
         {
             SafeSet(() =>
@@ -153,6 +142,7 @@ public sealed class StockTakeView : HookComponent
                 }
             }
             catch (OperationCanceledException) { }
+            catch (ObjectDisposedException) { }
             catch (Exception ex)
             {
                 if (!ct.IsCancellationRequested)
@@ -220,15 +210,18 @@ public sealed class StockTakeView : HookComponent
 
         async Task DebouncedBrowseAsync(int takeId, string q, string status)
         {
-            CancelSearch();
-            var cts = new CancellationTokenSource();
-            searchCtsRef.Current = cts;
+            var cts = RequestCancellation.Replace(searchCtsRef, out var ct);
             try
             {
-                await Task.Delay(200, cts.Token);
-                await BrowseAsync(takeId, q, status, cts.Token);
+                await Task.Delay(200, ct);
+                await BrowseAsync(takeId, q, status, ct);
             }
             catch (OperationCanceledException) { }
+            catch (ObjectDisposedException) { }
+            finally
+            {
+                RequestCancellation.ReleaseOwned(searchCtsRef, cts);
+            }
         }
 
         async Task SaveCountAsync(int productId, decimal? qty, string toastLabel)
@@ -463,7 +456,7 @@ public sealed class StockTakeView : HookComponent
             return () =>
             {
                 mountedRef.Current = false;
-                CancelSearch();
+                RequestCancellation.CancelSlot(searchCtsRef);
             };
         }, []);
 

@@ -145,17 +145,6 @@ public sealed class PosView : HookComponent
             });
         }
 
-        void CancelAndDispose(Ref<CancellationTokenSource?> refBox)
-        {
-            var prev = refBox.Current;
-            refBox.Current = null;
-            if (prev is not null)
-            {
-                prev.Cancel();
-                prev.Dispose();
-            }
-        }
-
         void ResetEditor()
         {
             customerQueryRef.Current = string.Empty;
@@ -192,6 +181,7 @@ public sealed class PosView : HookComponent
                 SafeSet(() => setProducts(found));
             }
             catch (OperationCanceledException) { }
+            catch (ObjectDisposedException) { }
             catch (Exception ex)
             {
                 if (!ct.IsCancellationRequested)
@@ -210,38 +200,58 @@ public sealed class PosView : HookComponent
 
         async Task DebouncedProductSearchAsync(int locId, string query)
         {
-            CancelAndDispose(searchCtsRef);
-            var cts = new CancellationTokenSource();
-            searchCtsRef.Current = cts;
+            var cts = RequestCancellation.Replace(searchCtsRef, out var ct);
             try
             {
-                await Task.Delay(220, cts.Token);
-                await LoadProductsAsync(locId, query, cts.Token);
+                await Task.Delay(220, ct);
+                await LoadProductsAsync(locId, query, ct);
             }
             catch (OperationCanceledException) { }
+            catch (ObjectDisposedException) { }
+            finally
+            {
+                RequestCancellation.ReleaseOwned(searchCtsRef, cts);
+            }
+        }
+
+        async Task LoadProductsNowAsync(int locId, string query)
+        {
+            var cts = RequestCancellation.Replace(searchCtsRef, out var ct);
+            try
+            {
+                await LoadProductsAsync(locId, query, ct);
+            }
+            finally
+            {
+                RequestCancellation.ReleaseOwned(searchCtsRef, cts);
+            }
         }
 
         async Task DebouncedCustomerSearchAsync(string query)
         {
-            CancelAndDispose(customerCtsRef);
             if (string.IsNullOrWhiteSpace(query))
             {
+                RequestCancellation.CancelSlot(customerCtsRef);
                 SafeSet(() => setCustomerResults([]));
                 return;
             }
-            var cts = new CancellationTokenSource();
-            customerCtsRef.Current = cts;
+            var cts = RequestCancellation.Replace(customerCtsRef, out var ct);
             try
             {
-                await Task.Delay(250, cts.Token);
-                var list = await salesClient.SearchCustomersAsync(query.Trim(), cts.Token);
-                if (!cts.Token.IsCancellationRequested)
+                await Task.Delay(250, ct);
+                var list = await salesClient.SearchCustomersAsync(query.Trim(), ct);
+                if (!ct.IsCancellationRequested)
                 {
                     SafeSet(() => setCustomerResults(list));
                 }
             }
             catch (OperationCanceledException) { }
+            catch (ObjectDisposedException) { }
             catch { }
+            finally
+            {
+                RequestCancellation.ReleaseOwned(customerCtsRef, cts);
+            }
         }
 
         async Task LoadOptionsAsync()
@@ -274,10 +284,7 @@ public sealed class PosView : HookComponent
                 _ = LoadOptionsAsync();
                 return;
             }
-            CancelAndDispose(searchCtsRef);
-            var cts = new CancellationTokenSource();
-            searchCtsRef.Current = cts;
-            _ = LoadProductsAsync(locationId.Value, queryRef.Current, cts.Token);
+            _ = LoadProductsNowAsync(locationId.Value, queryRef.Current);
         }
 
         void AddToCart(SalesProduct product, decimal qty = 1m, decimal? priceOverride = null)
@@ -811,8 +818,8 @@ public sealed class PosView : HookComponent
             return () =>
             {
                 mountedRef.Current = false;
-                CancelAndDispose(searchCtsRef);
-                CancelAndDispose(customerCtsRef);
+                RequestCancellation.CancelSlot(searchCtsRef);
+                RequestCancellation.CancelSlot(customerCtsRef);
                 foreach (var handle in shortcutHandles)
                 {
                     try { handle.Dispose(); } catch { }

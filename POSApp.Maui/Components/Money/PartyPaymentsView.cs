@@ -88,23 +88,9 @@ public sealed class PartyPaymentsView : HookComponent
             });
         }
 
-        void CancelRef(Ref<CancellationTokenSource?> refBox)
-        {
-            var prev = refBox.Current;
-            refBox.Current = null;
-            if (prev is not null)
-            {
-                prev.Cancel();
-                prev.Dispose();
-            }
-        }
-
         async Task LoadAsync()
         {
-            CancelRef(loadCtsRef);
-            var cts = new CancellationTokenSource();
-            loadCtsRef.Current = cts;
-            var ct = cts.Token;
+            var cts = RequestCancellation.Replace(loadCtsRef, out var ct);
 
             SafeSet(() =>
             {
@@ -123,6 +109,7 @@ public sealed class PartyPaymentsView : HookComponent
                 });
             }
             catch (OperationCanceledException) { }
+            catch (ObjectDisposedException) { }
             catch (InventoryRequestException ex)
             {
                 if (!ct.IsCancellationRequested) SafeSet(() => setError(ex.Message));
@@ -134,6 +121,7 @@ public sealed class PartyPaymentsView : HookComponent
             finally
             {
                 if (!ct.IsCancellationRequested) SafeSet(() => setLoading(false));
+                RequestCancellation.ReleaseOwned(loadCtsRef, cts);
             }
         }
 
@@ -143,8 +131,8 @@ public sealed class PartyPaymentsView : HookComponent
             return () =>
             {
                 mountedRef.Current = false;
-                CancelRef(loadCtsRef);
-                CancelRef(searchCtsRef);
+                RequestCancellation.CancelSlot(loadCtsRef);
+                RequestCancellation.CancelSlot(searchCtsRef);
             };
         }, []);
 
@@ -164,16 +152,14 @@ public sealed class PartyPaymentsView : HookComponent
         UseEffect(() =>
         {
             if (mode != "customer-payments") return;
-            CancelRef(searchCtsRef);
             var q = partySearch.Trim();
             if (q.Length < 1)
             {
+                RequestCancellation.CancelSlot(searchCtsRef);
                 setCustomerMatches([]);
                 return;
             }
-            var cts = new CancellationTokenSource();
-            searchCtsRef.Current = cts;
-            var ct = cts.Token;
+            var cts = RequestCancellation.Replace(searchCtsRef, out var ct);
 
             _ = Task.Run(async () =>
             {
@@ -187,8 +173,13 @@ public sealed class PartyPaymentsView : HookComponent
                     }
                 }
                 catch (OperationCanceledException) { }
+                catch (ObjectDisposedException) { }
                 catch { }
-            }, ct);
+                finally
+                {
+                    RequestCancellation.ReleaseOwned(searchCtsRef, cts);
+                }
+            }, CancellationToken.None);
         }, [partySearch, mode]);
 
         var isCustomer = mode == "customer-payments";

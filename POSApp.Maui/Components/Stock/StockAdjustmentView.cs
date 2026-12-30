@@ -128,17 +128,6 @@ public sealed class StockAdjustmentView : HookComponent
             });
         }
 
-        void CancelSearch()
-        {
-            var prev = searchCtsRef.Current;
-            searchCtsRef.Current = null;
-            if (prev is not null)
-            {
-                prev.Cancel();
-                prev.Dispose();
-            }
-        }
-
         async Task LoadLocationsAsync()
         {
             try
@@ -186,6 +175,7 @@ public sealed class StockAdjustmentView : HookComponent
                 }
             }
             catch (OperationCanceledException) { }
+            catch (ObjectDisposedException) { }
             catch (Exception ex)
             {
                 if (!ct.IsCancellationRequested)
@@ -204,15 +194,18 @@ public sealed class StockAdjustmentView : HookComponent
 
         async Task DebouncedSearchAsync(int locId, string q)
         {
-            CancelSearch();
-            var cts = new CancellationTokenSource();
-            searchCtsRef.Current = cts;
+            var cts = RequestCancellation.Replace(searchCtsRef, out var ct);
             try
             {
-                await Task.Delay(220, cts.Token);
-                await SearchProductsAsync(locId, q, cts.Token);
+                await Task.Delay(220, ct);
+                await SearchProductsAsync(locId, q, ct);
             }
             catch (OperationCanceledException) { }
+            catch (ObjectDisposedException) { }
+            finally
+            {
+                RequestCancellation.ReleaseOwned(searchCtsRef, cts);
+            }
         }
 
         UseEffect(() =>
@@ -223,7 +216,7 @@ public sealed class StockAdjustmentView : HookComponent
             return () =>
             {
                 mountedRef.Current = false;
-                CancelSearch();
+                RequestCancellation.CancelSlot(searchCtsRef);
             };
         }, []);
 
