@@ -34,7 +34,7 @@ namespace POSApp.Maui.Components;
 
 public sealed class PosView : HookComponent
 {
-    private sealed record CartItem(SalesProduct Product, decimal Quantity, decimal UnitPrice);
+    private sealed record CartItem(SalesProduct Product, decimal Quantity, decimal UnitPrice, string PriceText);
 
     private sealed class ProductCellRefs
     {
@@ -309,26 +309,50 @@ public sealed class PosView : HookComponent
             }
             else
             {
-                next.Add(new CartItem(product, qty, unitPrice));
+                next.Add(new CartItem(product, qty, unitPrice, unitPrice.ToString("0.##", CultureInfo.InvariantCulture)));
             }
             setCart(next);
         }
 
-        void UpdateQty(int productId, decimal unitPrice, decimal delta)
+        void UpdateQty(int lineIndex, decimal delta)
         {
+            if (lineIndex < 0 || lineIndex >= cart.Count) return;
             var next = new List<CartItem>(cart);
-            var idx = next.FindIndex(c => c.Product.Id == productId && c.UnitPrice == unitPrice);
-            if (idx < 0) return;
-
-            var qty = next[idx].Quantity + delta;
+            var qty = next[lineIndex].Quantity + delta;
             if (qty == 0m)
             {
-                next.RemoveAt(idx);
+                next.RemoveAt(lineIndex);
             }
             else
             {
-                next[idx] = next[idx] with { Quantity = qty };
+                next[lineIndex] = next[lineIndex] with { Quantity = qty };
             }
+            setCart(next);
+        }
+
+        void UpdateUnitPrice(int lineIndex, string rawText)
+        {
+            if (lineIndex < 0 || lineIndex >= cart.Count) return;
+            var next = new List<CartItem>(cart);
+            var item = next[lineIndex];
+            var parsedPrice = item.UnitPrice;
+            if (string.IsNullOrWhiteSpace(rawText))
+            {
+                parsedPrice = 0m;
+            }
+            else if (decimal.TryParse(rawText, NumberStyles.Number, CultureInfo.InvariantCulture, out var parsed) && parsed >= 0m)
+            {
+                parsedPrice = parsed;
+            }
+            next[lineIndex] = item with { PriceText = rawText, UnitPrice = parsedPrice };
+            setCart(next);
+        }
+
+        void RemoveLineAt(int lineIndex)
+        {
+            if (lineIndex < 0 || lineIndex >= cart.Count) return;
+            var next = new List<CartItem>(cart);
+            next.RemoveAt(lineIndex);
             setCart(next);
         }
 
@@ -607,7 +631,7 @@ public sealed class PosView : HookComponent
                 SafeSet(() =>
                 {
                     setLocationId(draft.LocationId);
-                    setCart(draft.Lines.Select(l => new CartItem(l.Product, l.Quantity, l.UnitPrice)).ToList());
+                    setCart(draft.Lines.Select(l => new CartItem(l.Product, l.Quantity, l.UnitPrice, l.UnitPrice.ToString("0.##", CultureInfo.InvariantCulture))).ToList());
                     setSelectedCustomer(cust);
                     setDiscountText(draft.Discount > 0m ? draft.Discount.ToString("0.##", CultureInfo.InvariantCulture) : string.Empty);
                     setPaymentMethod(draft.Method);
@@ -698,6 +722,14 @@ public sealed class PosView : HookComponent
             if (cart.Count == 0)
             {
                 SafeSet(() => setError("Add at least one item to complete the sale."));
+                return;
+            }
+            var invalidPriceLine = cart.FirstOrDefault(l =>
+                !string.IsNullOrWhiteSpace(l.PriceText)
+                && (!decimal.TryParse(l.PriceText, NumberStyles.Number, CultureInfo.InvariantCulture, out var p) || p < 0m));
+            if (invalidPriceLine is not null)
+            {
+                SafeSet(() => setError($"Enter a valid unit price for {invalidPriceLine.Product.Name}."));
                 return;
             }
 
@@ -1453,36 +1485,73 @@ public sealed class PosView : HookComponent
                     cart.Count == 0
                         ? UiHelpers.EmptyState("Cart is empty", "Tap any product from the catalog or scan a barcode.")
                         : VStack(6,
-                            cart.Select(item =>
+                            cart.Select((item, idx) =>
                             {
                                 var isReturnLine = item.Quantity < 0m;
                                 return Border(
-                                    Grid("Auto", "*,Auto",
-                                        VStack(2,
-                                            Label(item.Product.Name)
-                                                .TextColor(BrandTheme.TextPrimary)
-                                                .FontSize(13)
-                                                .FontAttributes(FontAttributes.Bold)
-                                                .LineBreakMode(LineBreakMode.TailTruncation),
-                                            Label($"{UiHelpers.Money(item.UnitPrice, currency)} × {item.Quantity:0.##} = {UiHelpers.Money(item.Quantity * item.UnitPrice, currency)}")
-                                                .TextColor(isReturnLine ? BrandTheme.DangerSoftFg : BrandTheme.TextSecondary)
-                                                .FontSize(11)
-                                        )
-                                        .GridColumn(0),
-
-                                        HStack(6,
-                                            StepperBtn("-", () => UpdateQty(item.Product.Id, item.UnitPrice, -1)),
-                                            Label($"{item.Quantity:0.##}")
+                                    VStack(5,
+                                        Grid("Auto", "*,Auto",
+                                            HStack(6,
+                                                isReturnLine
+                                                    ? Border(
+                                                        Label("RET")
+                                                            .TextColor(BrandTheme.DangerSoftFg)
+                                                            .FontSize(9)
+                                                            .FontAttributes(FontAttributes.Bold)
+                                                            .Padding(5, 2))
+                                                        .BackgroundColor(BrandTheme.DangerSoft)
+                                                        .Stroke(BrandTheme.DangerSoftBorder)
+                                                        .StrokeThickness(1)
+                                                        .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ChipRadius))
+                                                    : null,
+                                                Label(item.Product.Name)
+                                                    .TextColor(BrandTheme.TextPrimary)
+                                                    .FontSize(12)
+                                                    .FontAttributes(FontAttributes.Bold)
+                                                    .LineBreakMode(LineBreakMode.TailTruncation)
+                                                    .VCenter()
+                                            )
+                                            .GridColumn(0),
+                                            Label(UiHelpers.Money(item.Quantity * item.UnitPrice, currency))
                                                 .TextColor(isReturnLine ? BrandTheme.DangerSoftFg : BrandTheme.TextPrimary)
                                                 .FontSize(13)
                                                 .FontAttributes(FontAttributes.Bold)
+                                                .VCenter()
+                                                .GridColumn(1)
+                                        ),
+                                        Grid("Auto", "Auto,Auto,Auto,Auto,*,Auto",
+                                            StepperBtn("-", () => UpdateQty(idx, -1)).GridColumn(0),
+                                            Label($"{item.Quantity:0.##}")
+                                                .TextColor(isReturnLine ? BrandTheme.DangerSoftFg : BrandTheme.TextPrimary)
+                                                .FontSize(12)
+                                                .FontAttributes(FontAttributes.Bold)
                                                 .WidthRequest(30)
                                                 .HorizontalTextAlignment(TextAlignment.Center)
-                                                .VCenter(),
-                                            StepperBtn("+", () => UpdateQty(item.Product.Id, item.UnitPrice, 1))
+                                                .VCenter()
+                                                .GridColumn(1),
+                                            StepperBtn("+", () => UpdateQty(idx, 1)).GridColumn(2),
+                                            Label("@")
+                                                .TextColor(BrandTheme.TextMuted)
+                                                .FontSize(11)
+                                                .Margin(4, 0, 0, 0)
+                                                .VCenter()
+                                                .GridColumn(3),
+                                            new TextEntry()
+                                                .Placeholder("Unit price")
+                                                .Text(item.PriceText)
+                                                .OnTextChanged((_, e) => UpdateUnitPrice(idx, e.NewTextValue ?? string.Empty))
+                                                .HeightRequest(32)
+                                                .GridColumn(4),
+                                            Button("×", () => RemoveLineAt(idx))
+                                                .BackgroundColor(BrandTheme.DangerSoft)
+                                                .TextColor(BrandTheme.DangerSoftFg)
+                                                .FontSize(13)
+                                                .CornerRadius(8)
+                                                .WidthRequest(30)
+                                                .HeightRequest(32)
+                                                .GridColumn(5)
                                         )
-                                        .VCenter()
-                                        .GridColumn(1)
+                                        .ColumnSpacing(4)
                                     )
                                     .Padding(10, 8)
                                 )
