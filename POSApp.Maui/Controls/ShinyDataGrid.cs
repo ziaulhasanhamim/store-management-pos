@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Runtime.CompilerServices;
 using MauiReactor;
 using Microsoft.Maui;
 using Microsoft.Maui.Controls;
@@ -9,27 +8,38 @@ using ShinyDataGridControl = Shiny.Maui.Controls.DataGrid.DataGrid;
 
 namespace POSApp.Maui.Controls;
 
+public sealed class ShinyDataGridState<T> where T : class
+{
+    public ShinyDataGridControl? Control { get; set; }
+    public bool SelectionSubscribed { get; set; }
+    public string? AppliedColumnsKey { get; set; }
+    public bool HasAppliedSummaryRows { get; set; }
+    public Action<T?>? OnSelected { get; set; }
+    public Action<IReadOnlyList<T>>? OnSelectionChanged { get; set; }
+
+    public void HandleSelectionChanged(object? sender, DataGridSelectionChangedEventArgs e)
+    {
+        if (OnSelectionChanged is null)
+        {
+            OnSelected?.Invoke(e.SelectedItems.OfType<T>().FirstOrDefault());
+            return;
+        }
+
+        var items = e.SelectedItems.OfType<T>().ToList();
+        OnSelected?.Invoke(items.FirstOrDefault());
+        OnSelectionChanged(items);
+    }
+}
+
 /// <summary>
-/// MauiReactor <see cref="Component"/> composing the bare <see cref="DataGrid"/> wrapper.
+/// MauiReactor <see cref="Component{TState}"/> composing the bare <see cref="DataGrid"/> wrapper.
 /// Standard inputs use <see cref="PropAttribute"/>; guarded <c>ColumnsKey</c> diffing, summary rows,
-/// selection callbacks, and <see cref="TemplateHost"/> ValueGetter + CellStyle rendering live here.
+/// selection callbacks, and lightweight plain-<see cref="Microsoft.Maui.Controls.Label"/> cell
+/// templates for <c>ValueGetter</c>-only columns live here.
 /// Always place inside a bounded-height slot (e.g. a Grid '*' row), never inside an outer ScrollView.
 /// </summary>
-public sealed partial class ShinyDataGrid<T> : Component where T : class
+public sealed partial class ShinyDataGrid<T> : Component<ShinyDataGridState<T>> where T : class
 {
-    private sealed class GridBag
-    {
-        public bool Initialized;
-        public string? AppliedColumnsKey;
-        public Action<T?>? OnSelected;
-        public Action<IReadOnlyList<T>>? OnSelectionChanged;
-    }
-
-    private static readonly ConditionalWeakTable<ShinyDataGridControl, GridBag> Bags = new();
-    private static readonly Color DarkDefaultCellText = Color.FromArgb("#CBD5E1");
-    private static readonly Color LightDefaultCellText = Color.FromArgb("#475569");
-
-    private ShinyDataGridControl? _control;
     private string _columnsKey = string.Empty;
     private Func<IReadOnlyList<DataGridColumn>>? _buildColumns;
 
@@ -96,55 +106,59 @@ public sealed partial class ShinyDataGrid<T> : Component where T : class
     protected override void OnUpdate()
     {
         base.OnUpdate();
-        if (_control is not null)
+        if (State.Control is { } control)
         {
-            SyncCustom(_control);
+            SyncCustom(control);
         }
     }
 
     protected override void OnWillUnmount()
     {
-        if (_control is { } control && Bags.TryGetValue(control, out var bag))
-        {
-            control.SelectionChanged -= OnControlSelectionChanged;
-            bag.Initialized = false;
-            bag.OnSelected = null;
-            bag.OnSelectionChanged = null;
-        }
-        _control = null;
+        DetachSelectionHandler();
+        State.OnSelected = null;
+        State.OnSelectionChanged = null;
+        State.Control = null;
         base.OnWillUnmount();
     }
 
     private void AttachControl(ShinyDataGridControl? control)
     {
-        if (_control is not null && !ReferenceEquals(_control, control) && Bags.TryGetValue(_control, out var prevBag))
+        if (State.Control is not null && !ReferenceEquals(State.Control, control))
         {
-            _control.SelectionChanged -= OnControlSelectionChanged;
-            prevBag.Initialized = false;
+            DetachSelectionHandler();
         }
 
-        _control = control;
+        State.Control = control;
         if (control is not null)
         {
             SyncCustom(control);
         }
     }
 
+    private void DetachSelectionHandler()
+    {
+        if (State.Control is { } previous && State.SelectionSubscribed)
+        {
+            previous.SelectionChanged -= State.HandleSelectionChanged;
+            State.SelectionSubscribed = false;
+        }
+    }
+
     private void SyncCustom(ShinyDataGridControl control)
     {
-        var bag = Bags.GetOrCreateValue(control);
-        bag.OnSelected = _onItemSelected;
-        bag.OnSelectionChanged = _onSelectionChanged;
+        State.OnSelected = _onItemSelected;
+        State.OnSelectionChanged = _onSelectionChanged;
 
-        if (!bag.Initialized)
+        if (!State.SelectionSubscribed)
         {
-            bag.Initialized = true;
-            control.SelectionChanged += OnControlSelectionChanged;
+            State.SelectionSubscribed = true;
+            control.SelectionChanged += State.HandleSelectionChanged;
         }
 
-        if (!string.Equals(bag.AppliedColumnsKey, _columnsKey, StringComparison.Ordinal))
+        var columnsChanged = !string.Equals(State.AppliedColumnsKey, _columnsKey, StringComparison.Ordinal);
+        if (columnsChanged)
         {
-            bag.AppliedColumnsKey = _columnsKey;
+            State.AppliedColumnsKey = _columnsKey;
             control.Columns.Clear();
             if (_buildColumns is not null)
             {
@@ -154,44 +168,25 @@ public sealed partial class ShinyDataGrid<T> : Component where T : class
                     control.Columns.Add(col);
                 }
             }
+        }
 
-            control.SummaryRows.Clear();
-            if (_summaryRows is not null)
+        if (_summaryRows is not null)
+        {
+            if (columnsChanged || !State.HasAppliedSummaryRows)
             {
+                control.SummaryRows.Clear();
                 foreach (var row in _summaryRows())
                 {
                     control.SummaryRows.Add(row);
                 }
+                State.HasAppliedSummaryRows = true;
             }
         }
-    }
-
-    private static void OnControlSelectionChanged(object? sender, DataGridSelectionChangedEventArgs e)
-    {
-        if (sender is not ShinyDataGridControl control || !Bags.TryGetValue(control, out var bag))
+        else if (State.HasAppliedSummaryRows)
         {
-            return;
+            control.SummaryRows.Clear();
+            State.HasAppliedSummaryRows = false;
         }
-
-        if (bag.OnSelectionChanged is null)
-        {
-            bag.OnSelected?.Invoke(e.SelectedItems.OfType<T>().FirstOrDefault());
-            return;
-        }
-
-        var items = e.SelectedItems.OfType<T>().ToList();
-        bag.OnSelected?.Invoke(items.FirstOrDefault());
-        bag.OnSelectionChanged(items);
-    }
-
-    private static Color ResolveDefaultCellTextColor()
-    {
-        var app = Microsoft.Maui.Controls.Application.Current;
-        if (app?.Resources.TryGetValue("Shiny.Color.OnSurfaceVariant", out var v) == true && v is Color c)
-        {
-            return c;
-        }
-        return app?.RequestedTheme == AppTheme.Light ? LightDefaultCellText : DarkDefaultCellText;
     }
 
     private static void EnsureValueGetterCellTemplate(DataGridColumn col, ShinyDataGridControl control)
@@ -204,31 +199,56 @@ public sealed partial class ShinyDataGrid<T> : Component where T : class
         var cellStyle = col.CellStyle;
         var highlight = col.Highlight;
         col.CellStyle = null;
+        col.Highlight = null;
 
-        col.CellTemplate = new DataTemplate(() => TemplateHostCells.CreateCell<T>(typed =>
+        col.CellTemplate = new DataTemplate(() =>
         {
-            var raw = col.ValueGetter!(typed);
-            var text = FormatCellValue(col, raw);
-            var alignment = col.Alignment == DataGridCellAlignment.Auto
-                ? (IsNumericValue(raw) ? TextAlignment.End : TextAlignment.Start)
-                : ResolveInitialAlignment(col.Alignment);
-            var style = cellStyle?.Invoke(typed) ?? highlight;
-            var textColor = style?.TextColor ?? ResolveDefaultCellTextColor();
-            var bgColor = style?.BackgroundColor
-                ?? (style?.Fill is { } fill ? fill.WithAlpha((float)(style.FillOpacity ?? 0.25)) : Colors.Transparent);
+            var label = new Microsoft.Maui.Controls.Label
+            {
+                HorizontalOptions = LayoutOptions.Fill,
+                VerticalOptions = LayoutOptions.Fill,
+                VerticalTextAlignment = TextAlignment.Center,
+                LineBreakMode = col.Wrap ? LineBreakMode.WordWrap : LineBreakMode.TailTruncation,
+                Padding = control.Dense ? new Thickness(10, 6) : new Thickness(16, 12),
+                MaxLines = col.MaxLines > 0 ? col.MaxLines : (col.Wrap ? -1 : 1)
+            };
 
-            return new MauiReactor.Label(text)
-                .HFill()
-                .VFill()
-                .VerticalTextAlignment(TextAlignment.Center)
-                .HorizontalTextAlignment(alignment)
-                .LineBreakMode(col.Wrap ? LineBreakMode.WordWrap : LineBreakMode.TailTruncation)
-                .Padding(control.Dense ? new Thickness(10, 6) : new Thickness(16, 12))
-                .MaxLines(col.MaxLines > 0 ? col.MaxLines : (col.Wrap ? -1 : 1))
-                .TextColor(textColor)
-                .FontAttributes(style?.FontAttributes ?? FontAttributes.None)
-                .BackgroundColor(bgColor);
-        }));
+            void Bind()
+            {
+                if (label.BindingContext is not T typed)
+                {
+                    label.Text = string.Empty;
+                    label.BackgroundColor = Colors.Transparent;
+                    label.FontAttributes = FontAttributes.None;
+                    label.SetDynamicResource(Microsoft.Maui.Controls.Label.TextColorProperty, "Shiny.Color.OnSurfaceVariant");
+                    return;
+                }
+
+                var raw = col.ValueGetter!(typed);
+                label.Text = FormatCellValue(col, raw);
+                label.HorizontalTextAlignment = col.Alignment == DataGridCellAlignment.Auto
+                    ? (IsNumericValue(raw) ? TextAlignment.End : TextAlignment.Start)
+                    : ResolveInitialAlignment(col.Alignment);
+
+                var style = cellStyle?.Invoke(typed) ?? highlight;
+                if (style?.TextColor is { } textColor)
+                {
+                    label.TextColor = textColor;
+                }
+                else
+                {
+                    label.SetDynamicResource(Microsoft.Maui.Controls.Label.TextColorProperty, "Shiny.Color.OnSurfaceVariant");
+                }
+
+                label.FontAttributes = style?.FontAttributes ?? FontAttributes.None;
+                label.BackgroundColor = style?.BackgroundColor
+                    ?? (style?.Fill is { } fill ? fill.WithAlpha((float)(style.FillOpacity ?? 0.25)) : Colors.Transparent);
+            }
+
+            label.BindingContextChanged += (_, _) => Bind();
+            Bind();
+            return label;
+        });
     }
 
     private static string FormatCellValue(DataGridColumn col, object? value)

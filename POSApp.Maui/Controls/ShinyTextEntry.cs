@@ -5,15 +5,19 @@ using ShinyTextEntryControl = Shiny.Maui.Controls.TextEntry;
 
 namespace POSApp.Maui.Controls;
 
+public sealed class ShinyTextEntryState
+{
+    public ShinyTextEntryControl? Control { get; set; }
+}
+
 /// <summary>
-/// MauiReactor <see cref="Component"/> composing the bare scaffolded <see cref="TextEntry"/> wrapper.
+/// MauiReactor <see cref="Component{TState}"/> composing the bare scaffolded <see cref="TextEntry"/> wrapper.
 /// Standard inputs use <see cref="PropAttribute"/>; Skia layout normalization lives here
 /// (removes double entryHost padding, enforces a 40px height floor, and bounds row 0 to Star
 /// when fixed-height with no hint/counter).
 /// </summary>
-public sealed partial class ShinyTextEntry : Component
+public sealed partial class ShinyTextEntry : Component<ShinyTextEntryState>
 {
-    private ShinyTextEntryControl? _control;
     private LayoutOptions? _verticalOptions;
 
     [Prop] private string? _placeholder;
@@ -61,21 +65,21 @@ public sealed partial class ShinyTextEntry : Component
     protected override void OnUpdate()
     {
         base.OnUpdate();
-        if (_control is not null)
+        if (State.Control is { } control)
         {
-            NormalizeSkiaLayout(_control);
+            NormalizeSkiaLayout(control);
         }
     }
 
     protected override void OnWillUnmount()
     {
-        _control = null;
+        State.Control = null;
         base.OnWillUnmount();
     }
 
     private void AttachControl(ShinyTextEntryControl? control)
     {
-        _control = control;
+        State.Control = control;
         if (control is not null)
         {
             NormalizeSkiaLayout(control);
@@ -100,11 +104,6 @@ public sealed partial class ShinyTextEntry : Component
             && entryHost.Padding != Thickness.Zero)
         {
             entryHost.Padding = Thickness.Zero;
-        }
-
-        if (control.HeightRequest > 0 && control.HeightRequest < 40)
-        {
-            control.HeightRequest = 40;
         }
 
         if (outerGrid.RowDefinitions.Count > 0)

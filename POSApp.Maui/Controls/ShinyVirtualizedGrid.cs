@@ -1,38 +1,29 @@
-using System.Runtime.CompilerServices;
 using MauiReactor;
 using Microsoft.Maui;
 using Microsoft.Maui.Controls;
 using Microsoft.Maui.Graphics;
-using Shiny.Maui.Controls.Collections;
-using ShinyVirtualizedGridControl = Shiny.Maui.Controls.VirtualizedGrid.VirtualizedGrid;
+using ShinyGridControl = Shiny.Maui.Controls.VirtualizedGrid.VirtualizedGrid;
 
 namespace POSApp.Maui.Controls;
 
+public sealed class ShinyVirtualizedGridState
+{
+    public string? AppliedEmptyText { get; set; }
+    public bool AppliedHasCustomEmptyView { get; set; }
+    public Func<VisualNode>? EmptyViewFactory { get; set; }
+    public DataTemplate? EmptyTemplate { get; set; }
+}
+
 /// <summary>
-/// MauiReactor <see cref="Component"/> composing the bare scaffolded <see cref="VirtualizedGrid"/> wrapper.
-/// Standard inputs use <see cref="PropAttribute"/>; recycled <see cref="TemplateHost"/> templates,
-/// theme-keyed live refresh, hover hand cursor on Skia, and typed item selection live here.
+/// MauiReactor <see cref="Component{TState}"/> composing the scaffolded <see cref="VirtualizedGrid"/>
+/// (<c>implementItemTemplate: true</c>). Cell rendering, recycling state reset, and live in-place
+/// diffing are handled directly by MauiReactor's built-in <c>CustomDataTemplate</c>.
 /// Always place inside a bounded-height slot (e.g. a Grid '*' row), never inside an outer ScrollView.
 /// </summary>
-public sealed partial class ShinyVirtualizedGrid<T> : Component where T : class
+public sealed partial class ShinyVirtualizedGrid<T> : Component<ShinyVirtualizedGridState> where T : class
 {
-    private sealed class GridBag
-    {
-        public bool Initialized;
-        public string? AppliedEmptyText;
-        public bool AppliedHasCustomEmptyView;
-        public string? AppliedRenderKey;
-        public Func<T, VisualNode>? RenderItem;
-        public readonly List<WeakReference<Action>> LiveRefresh = [];
-        public Action<T>? OnSelected;
-    }
-
     private static readonly Color EmptyTextColor = Color.FromArgb("#94A3B8");
-    private static readonly ConditionalWeakTable<ShinyVirtualizedGridControl, GridBag> Bags = new();
-
-    private ShinyVirtualizedGridControl? _control;
     private Func<T, VisualNode>? _renderItem;
-    private string? _renderKey;
 
     [Prop] private IReadOnlyList<T> _itemsSource = [];
     [Prop] private int _columnCount = 1;
@@ -50,129 +41,113 @@ public sealed partial class ShinyVirtualizedGrid<T> : Component where T : class
 
     public ShinyVirtualizedGrid<T> RenderItem(Func<T, VisualNode> renderItem, string? renderKey = null)
     {
+        _ = renderKey; // Kept for call-site compatibility; CustomDataTemplate diffs live cells automatically.
         _renderItem = renderItem;
-        _renderKey = renderKey;
         return this;
     }
 
-    public override VisualNode Render() =>
-        new VirtualizedGrid(AttachControl)
+    public override VisualNode Render()
+    {
+        var emptyTemplate = ResolveEmptyTemplate();
+
+        var grid = new VirtualizedGrid()
             .ColumnCount(Math.Max(1, _columnCount))
             .ItemSpacing(_itemSpacing)
             .CellPadding(_cellPadding)
-            .Set(ShinyVirtualizedGridControl.ItemsSourceProperty, _itemsSource);
+            .ItemsSource(_itemsSource, RenderCell)
+            .Set(ShinyGridControl.EmptyViewTemplateProperty, emptyTemplate);
 
-    protected override void OnUpdate()
-    {
-        base.OnUpdate();
-        if (_control is not null)
+        if (_onItemSelected is { } onSelected)
         {
-            SyncCustom(_control);
-        }
-    }
-
-    protected override void OnWillUnmount()
-    {
-        if (_control is { } control && Bags.TryGetValue(control, out var bag))
-        {
-            control.ItemSelected -= OnControlItemSelected;
-            bag.Initialized = false;
-            bag.OnSelected = null;
-            bag.RenderItem = null;
-            bag.LiveRefresh.Clear();
-        }
-        _control = null;
-        base.OnWillUnmount();
-    }
-
-    private void AttachControl(ShinyVirtualizedGridControl? control)
-    {
-        if (_control is not null && !ReferenceEquals(_control, control) && Bags.TryGetValue(_control, out var prevBag))
-        {
-            _control.ItemSelected -= OnControlItemSelected;
-            prevBag.Initialized = false;
-        }
-
-        _control = control;
-        if (control is not null)
-        {
-            SyncCustom(control);
-        }
-    }
-
-    private void SyncCustom(ShinyVirtualizedGridControl control)
-    {
-        var bag = Bags.GetOrCreateValue(control);
-        bag.OnSelected = _onItemSelected;
-        bag.RenderItem = _renderItem;
-
-        if (!bag.Initialized)
-        {
-            bag.Initialized = true;
-            control.ItemSelected += OnControlItemSelected;
-
-            control.ItemTemplate = new DataTemplate(() => TemplateHostCells.CreateCell<T>(
-                item => bag.RenderItem?.Invoke(item),
-                onCreated: container =>
-                {
-                    void ApplyCursor()
-                    {
-                        if (container.Handler?.PlatformView is Microsoft.Maui.Platform.Skia.SkiaView skiaView)
-                        {
-                            skiaView.Cursor = bag.OnSelected is not null
-                                ? Microsoft.Maui.Platform.Skia.SkiaCursor.Hand
-                                : Microsoft.Maui.Platform.Skia.SkiaCursor.Default;
-                        }
-                    }
-
-                    container.HandlerChanged += (_, _) => ApplyCursor();
-                    ApplyCursor();
-                },
-                liveRefresh: bag.LiveRefresh));
-        }
-
-        var hasCustomEmpty = _emptyView is not null;
-        if (hasCustomEmpty)
-        {
-            if (!bag.AppliedHasCustomEmptyView)
+            grid.OnItemSelected(e =>
             {
-                bag.AppliedHasCustomEmptyView = true;
-                bag.AppliedEmptyText = null;
-                var factory = _emptyView!;
-                control.EmptyViewTemplate = new DataTemplate(() => TemplateHost.Create(factory()).NativeElement);
-            }
-        }
-        else if (bag.AppliedHasCustomEmptyView || bag.AppliedEmptyText != _emptyText)
-        {
-            bag.AppliedHasCustomEmptyView = false;
-            bag.AppliedEmptyText = _emptyText;
-            var emptyText = _emptyText;
-            control.EmptyViewTemplate = string.IsNullOrWhiteSpace(emptyText)
-                ? null
-                : new DataTemplate(() => TemplateHost.Create(
-                    new MauiReactor.Label(emptyText)
-                        .FontSize(13)
-                        .TextColor(EmptyTextColor)
-                        .HorizontalTextAlignment(TextAlignment.Center)
-                        .VerticalTextAlignment(TextAlignment.Center)
-                        .Padding(24)).NativeElement);
+                if (e.Item is T item)
+                {
+                    onSelected(item);
+                }
+            });
         }
 
-        var effectiveRenderKey = $"{_renderKey}|{(int)(Microsoft.Maui.Controls.Application.Current?.RequestedTheme ?? AppTheme.Unspecified)}";
-        if (!string.Equals(bag.AppliedRenderKey, effectiveRenderKey, StringComparison.Ordinal))
+        return grid;
+    }
+
+    private VisualNode RenderCell(T item)
+    {
+        var node = _renderItem?.Invoke(item) ?? BoxView();
+        if (_onItemSelected is null)
         {
-            bag.AppliedRenderKey = effectiveRenderKey;
-            TemplateHostCells.RefreshLiveCells(bag.LiveRefresh);
+            return node;
+        }
+
+        return ContentView(ApplyHandCursor, node).HFill().VFill();
+    }
+
+    private DataTemplate? ResolveEmptyTemplate()
+    {
+        if (_emptyView is { } factory)
+        {
+            State.EmptyViewFactory = factory;
+            if (!State.AppliedHasCustomEmptyView)
+            {
+                State.AppliedHasCustomEmptyView = true;
+                State.AppliedEmptyText = null;
+                State.EmptyTemplate = new DataTemplate(() =>
+                {
+                    var activeFactory = State.EmptyViewFactory;
+                    return activeFactory is null ? null : TemplateHost.Create(activeFactory()).NativeElement;
+                });
+            }
+
+            return State.EmptyTemplate;
+        }
+
+        State.EmptyViewFactory = null;
+        if (State.AppliedHasCustomEmptyView || !string.Equals(State.AppliedEmptyText, _emptyText, StringComparison.Ordinal))
+        {
+            State.AppliedHasCustomEmptyView = false;
+            State.AppliedEmptyText = _emptyText;
+            var emptyText = _emptyText;
+            State.EmptyTemplate = string.IsNullOrWhiteSpace(emptyText)
+                ? null
+                : new DataTemplate(() => new Microsoft.Maui.Controls.Label
+                {
+                    Text = emptyText,
+                    FontSize = 13,
+                    TextColor = EmptyTextColor,
+                    HorizontalTextAlignment = TextAlignment.Center,
+                    VerticalTextAlignment = TextAlignment.Center,
+                    Padding = new Thickness(24)
+                });
+        }
+
+        return State.EmptyTemplate;
+    }
+
+    private static void ApplyHandCursor(Microsoft.Maui.Controls.ContentView? host)
+    {
+        if (host is null)
+        {
+            return;
+        }
+
+        host.HandlerChanged -= OnHostHandlerChanged;
+        host.HandlerChanged += OnHostHandlerChanged;
+        SetHandCursor(host);
+    }
+
+    private static void OnHostHandlerChanged(object? sender, EventArgs e)
+    {
+        if (sender is Microsoft.Maui.Controls.ContentView host)
+        {
+            SetHandCursor(host);
         }
     }
 
-    private static void OnControlItemSelected(object? sender, CollectionItemEventArgs e)
+    private static void SetHandCursor(Microsoft.Maui.Controls.ContentView host)
     {
-        if (sender is ShinyVirtualizedGridControl control
-            && Bags.TryGetValue(control, out var bag)
-            && e.Item is T item)
+        if (host.Handler?.PlatformView is Microsoft.Maui.Platform.Skia.SkiaView skiaView)
         {
-            bag.OnSelected?.Invoke(item);
+            skiaView.Cursor = Microsoft.Maui.Platform.Skia.SkiaCursor.Hand;
         }
     }
 }

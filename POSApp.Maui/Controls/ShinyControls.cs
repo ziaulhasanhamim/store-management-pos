@@ -7,13 +7,11 @@ using ShinyProgressBarControl = Shiny.Maui.Controls.ProgressBar;
 namespace POSApp.Maui.Controls;
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Layer 1: Bare direct MauiReactor wrappers over Shiny.Maui.Controls.
-// Zero app-specific customization lives here — any control needing templates,
-// bindings, layout fixes, or event logic is wrapped by a Layer 2 Component:
-//   ShinyDataGrid.cs       (wraps DataGrid)
-//   ShinyVirtualizedGrid.cs (wraps VirtualizedGrid)
-//   ShinyProgressBar.cs    (wraps ProgressBar)
-//   ShinyTextEntry.cs      (wraps TextEntry)
+// Layer 1: Direct MauiReactor wrappers over Shiny.Maui.Controls.
+// Controls needing custom composition/templates are wrapped by Layer 2 Components:
+//   ShinyDataGrid.cs        (wraps DataGrid)
+//   ShinyVirtualizedGrid.cs (wraps VirtualizedGrid with implementItemTemplate: true)
+//   ShinyTextEntry.cs       (wraps TextEntry)
 // ─────────────────────────────────────────────────────────────────────────────
 
 [Scaffold(typeof(Shiny.Maui.Controls.ShinyButton))]
@@ -22,16 +20,11 @@ partial class ShinyButton { }
 [Scaffold(typeof(Shiny.Maui.Controls.TextEntry))]
 partial class TextEntry { }
 
-// Note: AutoCompleteEntry exposes EventHandler<object?> which trips MauiReactor.ScaffoldGenerator 5.0.0-beta.3.
-
 [Scaffold(typeof(Shiny.Maui.Controls.PillView))]
 partial class PillView { }
 
 [Scaffold(typeof(Shiny.Maui.Controls.Avatar))]
 partial class Avatar { }
-
-[Scaffold(typeof(Shiny.Maui.Controls.ChipGroup))]
-partial class ChipGroup { }
 
 [Scaffold(typeof(Shiny.Maui.Controls.ButtonGroup))]
 partial class ButtonGroup { }
@@ -39,23 +32,8 @@ partial class ButtonGroup { }
 [Scaffold(typeof(Shiny.Maui.Controls.Gauge))]
 partial class Gauge { }
 
-[Scaffold(typeof(Shiny.Maui.Controls.ProgressLine))]
-partial class ProgressLine { }
-
 [Scaffold(typeof(Shiny.Maui.Controls.ShinyFlexLayout))]
 partial class ShinyFlexLayout { }
-
-[Scaffold(typeof(Shiny.Maui.Controls.FrostedGlassView))]
-partial class FrostedGlassView { }
-
-[Scaffold(typeof(Shiny.Maui.Controls.FloatingPanel.FloatingPanel))]
-partial class FloatingPanel { }
-
-[Scaffold(typeof(Shiny.Maui.Controls.FloatingPanel.OverlayHost))]
-partial class OverlayHost { }
-
-[Scaffold(typeof(Shiny.Maui.Controls.SecurityPin))]
-partial class SecurityPin { }
 
 [Scaffold(typeof(Shiny.Maui.Controls.Barcodes.BarcodeView))]
 partial class BarcodeView { }
@@ -63,10 +41,7 @@ partial class BarcodeView { }
 [Scaffold(typeof(Shiny.Maui.Controls.Barcodes.QRCodeView))]
 partial class QRCodeView { }
 
-[Scaffold(typeof(Shiny.Maui.Controls.Camera.CameraView))]
-partial class CameraView { }
-
-[Scaffold(typeof(Shiny.Maui.Controls.Collections.CollectionControlBase))]
+[Scaffold(typeof(Shiny.Maui.Controls.Collections.CollectionControlBase), implementItemTemplate: true)]
 public abstract partial class CollectionControlBase { }
 
 [Scaffold(typeof(Shiny.Maui.Controls.VirtualizedGrid.VirtualizedGrid))]
@@ -138,7 +113,7 @@ partial class SkeletonView
 
 // DataGrid and ProgressBar cannot use [Scaffold] in Reactor.Maui 5.0.0-beta.3 because their
 // EventHandler<object>/EventHandler<bool>/EventHandler<double> events trigger CS1001 in ScaffoldGenerator.
-// These are minimal, uncustomized direct wrappers exposing only raw BindableProperty setters.
+// These direct wrappers expose only raw BindableProperty setters.
 
 public sealed class DataGrid : ContentView<ShinyDataGridControl>
 {
@@ -159,20 +134,20 @@ public sealed class DataGrid : ContentView<ShinyDataGridControl>
     public DataGrid EmptyText(string text) { this.Set(ShinyDataGridControl.EmptyTextProperty, text); return this; }
 }
 
-public sealed class ProgressBar : ContentView<ShinyProgressBarControl>
+public sealed class ShinyProgressBar : ContentView<ShinyProgressBarControl>
 {
-    public ProgressBar(Action<ShinyProgressBarControl?>? componentRefAction = null) : base(componentRefAction) { }
+    public ShinyProgressBar(Action<ShinyProgressBarControl?>? componentRefAction = null) : base(componentRefAction) { }
 
-    public ProgressBar Value(double value) { this.Set(ShinyProgressBarControl.ValueProperty, value); return this; }
-    public ProgressBar Minimum(double value) { this.Set(ShinyProgressBarControl.MinimumProperty, value); return this; }
-    public ProgressBar Maximum(double value) { this.Set(ShinyProgressBarControl.MaximumProperty, value); return this; }
-    public ProgressBar TrackHeight(double value) { this.Set(ShinyProgressBarControl.TrackHeightProperty, value); return this; }
-    public ProgressBar CornerRadius(double value) { this.Set(ShinyProgressBarControl.CornerRadiusProperty, value); return this; }
-    public ProgressBar UseGradient(bool value) { this.Set(ShinyProgressBarControl.UseGradientProperty, value); return this; }
-    public ProgressBar IsIndeterminate(bool value) { this.Set(ShinyProgressBarControl.IsIndeterminateProperty, value); return this; }
-    public ProgressBar PulseEnabled(bool value) { this.Set(ShinyProgressBarControl.PulseEnabledProperty, value); return this; }
-    public ProgressBar BarColor(Color color) { this.Set(ShinyProgressBarControl.BarColorProperty, color); return this; }
-    public ProgressBar TrackColor(Color color) { this.Set(ShinyProgressBarControl.TrackColorProperty, color); return this; }
-    public ProgressBar GradientStartColor(Color color) { this.Set(ShinyProgressBarControl.GradientStartColorProperty, color); return this; }
-    public ProgressBar GradientEndColor(Color color) { this.Set(ShinyProgressBarControl.GradientEndColorProperty, color); return this; }
+    public ShinyProgressBar Value(double value) { this.Set(ShinyProgressBarControl.ValueProperty, value); return this; }
+    public ShinyProgressBar Minimum(double value) { this.Set(ShinyProgressBarControl.MinimumProperty, value); return this; }
+    public ShinyProgressBar Maximum(double value) { this.Set(ShinyProgressBarControl.MaximumProperty, value); return this; }
+    public ShinyProgressBar TrackHeight(double value) { this.Set(ShinyProgressBarControl.TrackHeightProperty, value); return this; }
+    public ShinyProgressBar CornerRadius(double value) { this.Set(ShinyProgressBarControl.CornerRadiusProperty, value); return this; }
+    public ShinyProgressBar UseGradient(bool value) { this.Set(ShinyProgressBarControl.UseGradientProperty, value); return this; }
+    public ShinyProgressBar IsIndeterminate(bool value) { this.Set(ShinyProgressBarControl.IsIndeterminateProperty, value); return this; }
+    public ShinyProgressBar PulseEnabled(bool value) { this.Set(ShinyProgressBarControl.PulseEnabledProperty, value); return this; }
+    public ShinyProgressBar BarColor(Color color) { this.Set(ShinyProgressBarControl.BarColorProperty, color); return this; }
+    public ShinyProgressBar TrackColor(Color color) { this.Set(ShinyProgressBarControl.TrackColorProperty, color); return this; }
+    public ShinyProgressBar GradientStartColor(Color color) { this.Set(ShinyProgressBarControl.GradientStartColorProperty, color); return this; }
+    public ShinyProgressBar GradientEndColor(Color color) { this.Set(ShinyProgressBarControl.GradientEndColorProperty, color); return this; }
 }
