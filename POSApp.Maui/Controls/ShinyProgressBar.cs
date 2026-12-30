@@ -6,33 +6,20 @@ namespace POSApp.Maui.Controls;
 /// <summary>
 /// MauiReactor <see cref="Component"/> composing the bare <see cref="ProgressBar"/> wrapper with app defaults.
 /// </summary>
-public sealed class ShinyProgressBar : Component
+public sealed partial class ShinyProgressBar : Component
 {
-    private double _value;
-    private double _minimum;
-    private double _maximum = 100d;
-    private double _trackHeight = 8d;
-    private double _cornerRadius = 4d;
-    private bool _useGradient;
-    private bool _isIndeterminate;
-    private bool _pulseEnabled;
-    private Color? _barColor;
-    private Color? _trackColor;
-    private Color? _gradientStartColor;
-    private Color? _gradientEndColor;
-
-    public ShinyProgressBar Value(double value) { _value = value; return this; }
-    public ShinyProgressBar Minimum(double value) { _minimum = value; return this; }
-    public ShinyProgressBar Maximum(double value) { _maximum = value; return this; }
-    public ShinyProgressBar TrackHeight(double value) { _trackHeight = value; return this; }
-    public ShinyProgressBar CornerRadius(double value) { _cornerRadius = value; return this; }
-    public ShinyProgressBar UseGradient(bool value) { _useGradient = value; return this; }
-    public ShinyProgressBar IsIndeterminate(bool value) { _isIndeterminate = value; return this; }
-    public ShinyProgressBar PulseEnabled(bool value) { _pulseEnabled = value; return this; }
-    public ShinyProgressBar BarColor(Color color) { _barColor = color; return this; }
-    public ShinyProgressBar TrackColor(Color color) { _trackColor = color; return this; }
-    public ShinyProgressBar GradientStartColor(Color color) { _gradientStartColor = color; return this; }
-    public ShinyProgressBar GradientEndColor(Color color) { _gradientEndColor = color; return this; }
+    [Prop] private double _value;
+    [Prop] private double _minimum;
+    [Prop] private double _maximum = 100d;
+    [Prop] private double _trackHeight = 8d;
+    [Prop] private double _cornerRadius = 4d;
+    [Prop] private bool _useGradient;
+    [Prop] private bool _isIndeterminate;
+    [Prop] private bool _pulseEnabled;
+    [Prop] private Color? _barColor;
+    [Prop] private Color? _trackColor;
+    [Prop] private Color? _gradientStartColor;
+    [Prop] private Color? _gradientEndColor;
 
     public override VisualNode Render()
     {

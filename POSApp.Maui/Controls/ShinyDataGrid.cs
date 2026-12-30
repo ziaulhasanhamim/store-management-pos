@@ -11,11 +11,11 @@ namespace POSApp.Maui.Controls;
 
 /// <summary>
 /// MauiReactor <see cref="Component"/> composing the bare <see cref="DataGrid"/> wrapper.
-/// All customization (guarded <c>ColumnsKey</c> diffing, summary rows, selection callbacks,
-/// and <see cref="TemplateHost"/> ValueGetter + CellStyle rendering) lives here.
+/// Standard inputs use <see cref="PropAttribute"/>; guarded <c>ColumnsKey</c> diffing, summary rows,
+/// selection callbacks, and <see cref="TemplateHost"/> ValueGetter + CellStyle rendering live here.
 /// Always place inside a bounded-height slot (e.g. a Grid '*' row), never inside an outer ScrollView.
 /// </summary>
-public sealed class ShinyDataGrid<T> : Component where T : class
+public sealed partial class ShinyDataGrid<T> : Component where T : class
 {
     private sealed class GridBag
     {
@@ -30,52 +30,44 @@ public sealed class ShinyDataGrid<T> : Component where T : class
     private static readonly Color LightDefaultCellText = Color.FromArgb("#475569");
 
     private ShinyDataGridControl? _control;
-    private IReadOnlyList<T> _items = [];
-    private DataGridSortMode _sortMode = DataGridSortMode.Single;
-    private DataGridFilterMode _filterMode = DataGridFilterMode.Menu;
-    private DataGridSelectionMode _selectionMode = DataGridSelectionMode.Single;
-    private bool _striped = true;
-    private bool _bordered = true;
-    private bool _dense;
-    private bool _horizontalScroll;
-    private int _frozenColumns;
-    private int _pageSize;
-    private double? _rowHeight;
-    private bool _isLoading;
-    private string _emptyText = "No records found";
-    private Thickness? _margin;
     private string _columnsKey = string.Empty;
     private Func<IReadOnlyList<DataGridColumn>>? _buildColumns;
-    private Func<IReadOnlyList<DataGridSummaryRow>>? _buildSummaryRows;
-    private Action<T?>? _onItemSelected;
-    private Action<IReadOnlyList<T>>? _onSelectionChanged;
 
-    public ShinyDataGrid<T> ItemsSource(IReadOnlyList<T> items) { _items = items; return this; }
-    public ShinyDataGrid<T> SortMode(DataGridSortMode mode) { _sortMode = mode; return this; }
-    public ShinyDataGrid<T> FilterMode(DataGridFilterMode mode) { _filterMode = mode; return this; }
-    public ShinyDataGrid<T> SelectionMode(DataGridSelectionMode mode) { _selectionMode = mode; return this; }
-    public ShinyDataGrid<T> Striped(bool striped) { _striped = striped; return this; }
-    public ShinyDataGrid<T> Bordered(bool bordered) { _bordered = bordered; return this; }
-    public ShinyDataGrid<T> Dense(bool dense) { _dense = dense; return this; }
-    public ShinyDataGrid<T> HorizontalScroll(bool horizontalScroll) { _horizontalScroll = horizontalScroll; return this; }
-    public ShinyDataGrid<T> FrozenColumns(int count) { _frozenColumns = Math.Max(0, count); return this; }
-    public ShinyDataGrid<T> PageSize(int size) { _pageSize = Math.Max(0, size); return this; }
-    public ShinyDataGrid<T> RowHeight(double height) { if (height > 0) _rowHeight = height; return this; }
-    public ShinyDataGrid<T> IsLoading(bool loading) { _isLoading = loading; return this; }
-    public ShinyDataGrid<T> EmptyText(string text) { _emptyText = text; return this; }
-    public ShinyDataGrid<T> Margin(Thickness margin) { _margin = margin; return this; }
-    public ShinyDataGrid<T> Margin(double uniform) { _margin = new Thickness(uniform); return this; }
-    public ShinyDataGrid<T> Margin(double horizontal, double vertical) { _margin = new Thickness(horizontal, vertical); return this; }
-    public ShinyDataGrid<T> Margin(double left, double top, double right, double bottom) { _margin = new Thickness(left, top, right, bottom); return this; }
-    public ShinyDataGrid<T> Columns(string columnsKey, Func<IReadOnlyList<DataGridColumn>> buildColumns) { _columnsKey = columnsKey; _buildColumns = buildColumns; return this; }
-    public ShinyDataGrid<T> SummaryRows(Func<IReadOnlyList<DataGridSummaryRow>> buildSummaryRows) { _buildSummaryRows = buildSummaryRows; return this; }
-    public ShinyDataGrid<T> OnItemSelected(Action<T?> handler) { _onItemSelected = handler; return this; }
-    public ShinyDataGrid<T> OnSelectionChanged(Action<IReadOnlyList<T>> handler) { _onSelectionChanged = handler; return this; }
+    [Prop] private IReadOnlyList<T> _itemsSource = [];
+    [Prop] private DataGridSortMode _sortMode = DataGridSortMode.Single;
+    [Prop] private DataGridFilterMode _filterMode = DataGridFilterMode.Menu;
+    [Prop] private DataGridSelectionMode _selectionMode = DataGridSelectionMode.Single;
+    [Prop] private bool _striped = true;
+    [Prop] private bool _bordered = true;
+    [Prop] private bool _dense;
+    [Prop] private bool _horizontalScroll;
+    [Prop] private int _frozenColumns;
+    [Prop] private int _pageSize;
+    [Prop] private double? _rowHeight;
+    [Prop] private bool _isLoading;
+    [Prop] private string _emptyText = "No records found";
+    [Prop] private Thickness? _margin;
+    [Prop] private Func<IReadOnlyList<DataGridSummaryRow>>? _summaryRows;
+    [Prop] private Action<T?>? _onItemSelected;
+    [Prop] private Action<IReadOnlyList<T>>? _onSelectionChanged;
+
+    public ShinyDataGrid<T> Margin(double left, double top, double right, double bottom)
+    {
+        _margin = new Thickness(left, top, right, bottom);
+        return this;
+    }
+
+    public ShinyDataGrid<T> Columns(string columnsKey, Func<IReadOnlyList<DataGridColumn>> buildColumns)
+    {
+        _columnsKey = columnsKey;
+        _buildColumns = buildColumns;
+        return this;
+    }
 
     public override VisualNode Render()
     {
         var grid = new DataGrid(AttachControl)
-            .ItemsSource(_items)
+            .ItemsSource(_itemsSource)
             .SortMode(_sortMode)
             .FilterMode(_filterMode)
             .SelectionMode(_selectionMode)
@@ -83,12 +75,12 @@ public sealed class ShinyDataGrid<T> : Component where T : class
             .Bordered(_bordered)
             .Dense(_dense)
             .HorizontalScroll(_horizontalScroll)
-            .FrozenColumns(_frozenColumns)
-            .PageSize(_pageSize)
+            .FrozenColumns(Math.Max(0, _frozenColumns))
+            .PageSize(Math.Max(0, _pageSize))
             .IsLoading(_isLoading)
             .EmptyText(_emptyText);
 
-        if (_rowHeight is { } rowHeight)
+        if (_rowHeight is > 0 and var rowHeight)
         {
             grid.RowHeight(rowHeight);
         }
@@ -164,9 +156,9 @@ public sealed class ShinyDataGrid<T> : Component where T : class
             }
 
             control.SummaryRows.Clear();
-            if (_buildSummaryRows is not null)
+            if (_summaryRows is not null)
             {
-                foreach (var row in _buildSummaryRows())
+                foreach (var row in _summaryRows())
                 {
                     control.SummaryRows.Add(row);
                 }

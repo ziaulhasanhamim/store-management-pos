@@ -10,11 +10,11 @@ namespace POSApp.Maui.Controls;
 
 /// <summary>
 /// MauiReactor <see cref="Component"/> composing the bare scaffolded <see cref="VirtualizedGrid"/> wrapper.
-/// Owns recycled <see cref="TemplateHost"/> item/empty templates, theme-keyed live refresh,
-/// hover hand cursor on Skia, and typed item selection.
+/// Standard inputs use <see cref="PropAttribute"/>; recycled <see cref="TemplateHost"/> templates,
+/// theme-keyed live refresh, hover hand cursor on Skia, and typed item selection live here.
 /// Always place inside a bounded-height slot (e.g. a Grid '*' row), never inside an outer ScrollView.
 /// </summary>
-public sealed class ShinyVirtualizedGrid<T> : Component where T : class
+public sealed partial class ShinyVirtualizedGrid<T> : Component where T : class
 {
     private sealed class GridBag
     {
@@ -31,33 +31,36 @@ public sealed class ShinyVirtualizedGrid<T> : Component where T : class
     private static readonly ConditionalWeakTable<ShinyVirtualizedGridControl, GridBag> Bags = new();
 
     private ShinyVirtualizedGridControl? _control;
-    private IReadOnlyList<T> _items = [];
-    private int _columnCount = 1;
-    private double _itemSpacing;
-    private Thickness _cellPadding = Thickness.Zero;
-    private string? _emptyText;
-    private Func<VisualNode>? _emptyView;
     private Func<T, VisualNode>? _renderItem;
     private string? _renderKey;
-    private Action<T>? _onItemSelected;
 
-    public ShinyVirtualizedGrid<T> ItemsSource(IReadOnlyList<T> items) { _items = items; return this; }
-    public ShinyVirtualizedGrid<T> ColumnCount(int count) { _columnCount = Math.Max(1, count); return this; }
-    public ShinyVirtualizedGrid<T> ItemSpacing(double spacing) { _itemSpacing = spacing; return this; }
-    public ShinyVirtualizedGrid<T> CellPadding(Thickness padding) { _cellPadding = padding; return this; }
-    public ShinyVirtualizedGrid<T> CellPadding(double uniform) { _cellPadding = new Thickness(uniform); return this; }
-    public ShinyVirtualizedGrid<T> CellPadding(double horizontal, double vertical) { _cellPadding = new Thickness(horizontal, vertical); return this; }
-    public ShinyVirtualizedGrid<T> EmptyText(string text) { _emptyText = text; return this; }
-    public ShinyVirtualizedGrid<T> EmptyView(Func<VisualNode> renderEmpty) { _emptyView = renderEmpty; return this; }
-    public ShinyVirtualizedGrid<T> RenderItem(Func<T, VisualNode> renderItem, string? renderKey = null) { _renderItem = renderItem; _renderKey = renderKey; return this; }
-    public ShinyVirtualizedGrid<T> OnItemSelected(Action<T> handler) { _onItemSelected = handler; return this; }
+    [Prop] private IReadOnlyList<T> _itemsSource = [];
+    [Prop] private int _columnCount = 1;
+    [Prop] private double _itemSpacing;
+    [Prop] private Thickness _cellPadding = Thickness.Zero;
+    [Prop] private string? _emptyText;
+    [Prop] private Func<VisualNode>? _emptyView;
+    [Prop] private Action<T>? _onItemSelected;
+
+    public ShinyVirtualizedGrid<T> CellPadding(double horizontal, double vertical)
+    {
+        _cellPadding = new Thickness(horizontal, vertical);
+        return this;
+    }
+
+    public ShinyVirtualizedGrid<T> RenderItem(Func<T, VisualNode> renderItem, string? renderKey = null)
+    {
+        _renderItem = renderItem;
+        _renderKey = renderKey;
+        return this;
+    }
 
     public override VisualNode Render() =>
         new VirtualizedGrid(AttachControl)
-            .ColumnCount(_columnCount)
+            .ColumnCount(Math.Max(1, _columnCount))
             .ItemSpacing(_itemSpacing)
             .CellPadding(_cellPadding)
-            .Set(ShinyVirtualizedGridControl.ItemsSourceProperty, _items);
+            .Set(ShinyVirtualizedGridControl.ItemsSourceProperty, _itemsSource);
 
     protected override void OnUpdate()
     {
