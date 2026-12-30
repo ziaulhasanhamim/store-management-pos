@@ -931,7 +931,7 @@ public sealed class PosView : HookComponent
             Border(
                 VStack(8,
                     Grid("Auto", "*,Auto",
-                        new TextEntry()
+                        new ShinyTextEntry()
                             .Placeholder("Original receipt #…")
                             .Text(receiptLookupText)
                             .OnTextChanged((_, e) => setReceiptLookupText(e.NewTextValue ?? string.Empty))
@@ -1039,7 +1039,7 @@ public sealed class PosView : HookComponent
 
                 // Row 1: Search & Barcode Quick-Add row
                 Grid("Auto", "*,Auto",
-                    new TextEntry()
+                    new ShinyTextEntry()
                         .Placeholder("Search product or scan barcode…")
                         .Text(queryRef.Current)
                         .OnTextChanged((_, e) =>
@@ -1230,7 +1230,7 @@ public sealed class PosView : HookComponent
 
             return VStack(6,
                 Grid("Auto", "*,Auto,Auto",
-                    new TextEntry()
+                    new ShinyTextEntry()
                         .Placeholder("Customer name or phone…")
                         .Text(customerQueryRef.Current)
                         .OnTextChanged((_, e) =>
@@ -1270,17 +1270,17 @@ public sealed class PosView : HookComponent
                                 .TextColor(BrandTheme.TextPrimary)
                                 .FontSize(12)
                                 .FontAttributes(FontAttributes.Bold),
-                            new TextEntry()
+                            new ShinyTextEntry()
                                 .Placeholder("Full Name *")
                                 .Text(newCustName)
                                 .OnTextChanged((_, e) => setNewCustName(e.NewTextValue ?? string.Empty))
                                 .HeightRequest(38),
-                            new TextEntry()
+                            new ShinyTextEntry()
                                 .Placeholder("Phone (optional)")
                                 .Text(newCustPhone)
                                 .OnTextChanged((_, e) => setNewCustPhone(e.NewTextValue ?? string.Empty))
                                 .HeightRequest(38),
-                            new TextEntry()
+                            new ShinyTextEntry()
                                 .Placeholder("Address (optional)")
                                 .Text(newCustAddress)
                                 .OnTextChanged((_, e) => setNewCustAddress(e.NewTextValue ?? string.Empty))
@@ -1366,7 +1366,7 @@ public sealed class PosView : HookComponent
 
                         ScrollView(
                             VStack(10,
-                                new TextEntry()
+                                new ShinyTextEntry()
                                     .Placeholder("Discount")
                                     .Text(discountText)
                                     .OnTextChanged((_, e) => setDiscountText(e.NewTextValue ?? string.Empty))
@@ -1579,7 +1579,7 @@ public sealed class PosView : HookComponent
                                                     .Margin(4, 0, 0, 0)
                                                     .VCenter()
                                                     .GridColumn(3),
-                                                new TextEntry()
+                                                new ShinyTextEntry()
                                                     .Placeholder("Unit price")
                                                     .Text(item.PriceText)
                                                     .OnTextChanged((_, e) => UpdateUnitPrice(idx, e.NewTextValue ?? string.Empty))

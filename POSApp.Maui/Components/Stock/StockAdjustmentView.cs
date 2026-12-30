@@ -389,7 +389,7 @@ public sealed class StockAdjustmentView : HookComponent
 
                 // Row 2: Product search + error banner
                 VStack(6,
-                    new TextEntry()
+                    new ShinyTextEntry()
                         .Placeholder("Search product to adjust…")
                         .Text(queryRef.Current)
                         .OnTextChanged((_, e) =>
@@ -477,7 +477,7 @@ public sealed class StockAdjustmentView : HookComponent
                                             .FontSize(10)
                                             .VCenter()
                                             .GridColumn(1),
-                                        new TextEntry()
+                                        new ShinyTextEntry()
                                             .Placeholder("Qty")
                                             .Text(line.QtyText)
                                             .OnTextChanged((_, e) =>
@@ -513,7 +513,7 @@ public sealed class StockAdjustmentView : HookComponent
 
                 // Row 5: Notes + Post Adjustment footer
                 VStack(8,
-                    new TextEntry()
+                    new ShinyTextEntry()
                         .Placeholder("Adjustment notes (optional)…")
                         .Text(notes)
                         .OnTextChanged((_, e) => setNotes(e.NewTextValue ?? string.Empty))

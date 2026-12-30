@@ -498,7 +498,7 @@ public sealed class ClearingView : HookComponent
 
                 VStack(4,
                     Label("Net Received").TextColor(BrandTheme.TextSecondary).FontSize(12).FontAttributes(FontAttributes.Bold),
-                    new TextEntry()
+                    new ShinyTextEntry()
                         .Placeholder("Amount deposited to bank")
                         .Text(netInput)
                         .OnTextChanged((_, e) => setNetInput(e.NewTextValue ?? string.Empty))
@@ -507,7 +507,7 @@ public sealed class ClearingView : HookComponent
 
                 VStack(4,
                     Label("Bank Reference").TextColor(BrandTheme.TextSecondary).FontSize(12).FontAttributes(FontAttributes.Bold),
-                    new TextEntry()
+                    new ShinyTextEntry()
                         .Placeholder("Slip / TXN reference (optional)")
                         .Text(reference)
                         .OnTextChanged((_, e) => setReference(e.NewTextValue ?? string.Empty))
@@ -516,7 +516,7 @@ public sealed class ClearingView : HookComponent
 
                 VStack(4,
                     Label("Notes").TextColor(BrandTheme.TextSecondary).FontSize(12).FontAttributes(FontAttributes.Bold),
-                    new TextEntry()
+                    new ShinyTextEntry()
                         .Placeholder("Settlement memo (optional)")
                         .Text(notes)
                         .OnTextChanged((_, e) => setNotes(e.NewTextValue ?? string.Empty))
@@ -571,7 +571,7 @@ public sealed class ClearingView : HookComponent
                         : null
                 ),
                 canManage
-                    ? new TextEntry()
+                    ? new ShinyTextEntry()
                         .Placeholder("Net received amount")
                         .Text(netInput)
                         .OnTextChanged((_, e) => setNetInput(e.NewTextValue ?? string.Empty))

@@ -153,13 +153,13 @@ internal static class PosPaymentPanel
                                 .VCenter()
                         ),
                         Grid("Auto", "*,*",
-                            new TextEntry()
+                            new ShinyTextEntry()
                                 .Placeholder("Delivery Charge")
                                 .Text(deliveryChargeText)
                                 .OnTextChanged((_, e) => onSetDeliveryChargeText(e.NewTextValue ?? string.Empty))
                                 .HeightRequest(40)
                                 .GridColumn(0),
-                            new TextEntry()
+                            new ShinyTextEntry()
                                 .Placeholder("Courier")
                                 .Text(deliveryCourier)
                                 .OnTextChanged((_, e) => onSetDeliveryCourier(e.NewTextValue ?? string.Empty))
@@ -167,7 +167,7 @@ internal static class PosPaymentPanel
                                 .GridColumn(1)
                         )
                         .ColumnSpacing(8),
-                        new TextEntry()
+                        new ShinyTextEntry()
                             .Placeholder("Tracking # (optional)")
                             .Text(trackingNumber)
                             .OnTextChanged((_, e) => onSetTrackingNumber(e.NewTextValue ?? string.Empty))
@@ -184,7 +184,7 @@ internal static class PosPaymentPanel
             // Single vs Split body
             !isSplit
                 ? VStack(10,
-                    new TextEntry()
+                    new ShinyTextEntry()
                         .Placeholder($"Tendered ({Math.Max(0m, grandTotal):0.##})")
                         .Text(paymentText)
                         .OnTextChanged((_, e) => onSetPaymentText(e.NewTextValue ?? string.Empty))
@@ -261,7 +261,7 @@ internal static class PosPaymentPanel
                                             .VCenter()
                                             .GridColumn(0),
 
-                                        new TextEntry()
+                                        new ShinyTextEntry()
                                             .Placeholder("Amount")
                                             .Text(row.AmountText)
                                             .OnTextChanged((_, e) => UpdateSplitRow(row.Id, e.NewTextValue ?? string.Empty))

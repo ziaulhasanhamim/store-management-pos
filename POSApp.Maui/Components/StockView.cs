@@ -778,15 +778,15 @@ public sealed class StockView : HookComponent
                                 ? Border(
                                     VStack(7,
                                         Label("Edit Product").TextColor(BrandTheme.TextPrimary).FontSize(13).FontAttributes(FontAttributes.Bold),
-                                        new TextEntry().Placeholder("Name *").Text(editName).OnTextChanged((_, e) => setEditName(e.NewTextValue ?? string.Empty)).HeightRequest(36),
+                                        new ShinyTextEntry().Placeholder("Name *").Text(editName).OnTextChanged((_, e) => setEditName(e.NewTextValue ?? string.Empty)).HeightRequest(36),
                                         Grid("Auto", "*,*",
-                                            new TextEntry().Placeholder("Barcode").Text(editBarcode).OnTextChanged((_, e) => setEditBarcode(e.NewTextValue ?? string.Empty)).HeightRequest(36).GridColumn(0),
-                                            new TextEntry().Placeholder("Unit").Text(editUnit).OnTextChanged((_, e) => setEditUnit(e.NewTextValue ?? string.Empty)).HeightRequest(36).GridColumn(1)
+                                            new ShinyTextEntry().Placeholder("Barcode").Text(editBarcode).OnTextChanged((_, e) => setEditBarcode(e.NewTextValue ?? string.Empty)).HeightRequest(36).GridColumn(0),
+                                            new ShinyTextEntry().Placeholder("Unit").Text(editUnit).OnTextChanged((_, e) => setEditUnit(e.NewTextValue ?? string.Empty)).HeightRequest(36).GridColumn(1)
                                         ).ColumnSpacing(6),
                                         Grid("Auto", "*,*,*",
-                                            new TextEntry().Placeholder("Price").Text(editPriceText).OnTextChanged((_, e) => setEditPriceText(e.NewTextValue ?? string.Empty)).HeightRequest(36).GridColumn(0),
-                                            new TextEntry().Placeholder("Cost").Text(editCostText).OnTextChanged((_, e) => setEditCostText(e.NewTextValue ?? string.Empty)).HeightRequest(36).GridColumn(1),
-                                            new TextEntry().Placeholder("Reorder").Text(editReorderText).OnTextChanged((_, e) => setEditReorderText(e.NewTextValue ?? string.Empty)).HeightRequest(36).GridColumn(2)
+                                            new ShinyTextEntry().Placeholder("Price").Text(editPriceText).OnTextChanged((_, e) => setEditPriceText(e.NewTextValue ?? string.Empty)).HeightRequest(36).GridColumn(0),
+                                            new ShinyTextEntry().Placeholder("Cost").Text(editCostText).OnTextChanged((_, e) => setEditCostText(e.NewTextValue ?? string.Empty)).HeightRequest(36).GridColumn(1),
+                                            new ShinyTextEntry().Placeholder("Reorder").Text(editReorderText).OnTextChanged((_, e) => setEditReorderText(e.NewTextValue ?? string.Empty)).HeightRequest(36).GridColumn(2)
                                         ).ColumnSpacing(6),
                                         HStack(6,
                                             UiHelpers.Chip("Non-Stocked", editNonStocked, () => setEditNonStocked(!editNonStocked)),
@@ -808,7 +808,7 @@ public sealed class StockView : HookComponent
                                                 )
                                             )
                                             : null,
-                                        new TextEntry().Placeholder("Description").Text(editDescription).OnTextChanged((_, e) => setEditDescription(e.NewTextValue ?? string.Empty)).HeightRequest(36),
+                                        new ShinyTextEntry().Placeholder("Description").Text(editDescription).OnTextChanged((_, e) => setEditDescription(e.NewTextValue ?? string.Empty)).HeightRequest(36),
                                         new ShinyButton()
                                             .Text(updatingProduct ? "Saving…" : "Save Changes")
                                             .Type(ButtonType.Primary)
@@ -885,14 +885,14 @@ public sealed class StockView : HookComponent
                             .GridColumn(1)
                     ),
                     Grid("Auto", "1.5*,1*",
-                        new TextEntry().Placeholder("Product Name *").Text(newName).OnTextChanged((_, e) => setNewName(e.NewTextValue ?? string.Empty)).HeightRequest(38).GridColumn(0),
-                        new TextEntry().Placeholder("Barcode (auto if blank)").Text(newBarcode).OnTextChanged((_, e) => setNewBarcode(e.NewTextValue ?? string.Empty)).HeightRequest(38).GridColumn(1)
+                        new ShinyTextEntry().Placeholder("Product Name *").Text(newName).OnTextChanged((_, e) => setNewName(e.NewTextValue ?? string.Empty)).HeightRequest(38).GridColumn(0),
+                        new ShinyTextEntry().Placeholder("Barcode (auto if blank)").Text(newBarcode).OnTextChanged((_, e) => setNewBarcode(e.NewTextValue ?? string.Empty)).HeightRequest(38).GridColumn(1)
                     )
                     .ColumnSpacing(8),
                     Grid("Auto", "*,*,*",
-                        new TextEntry().Placeholder("Unit (piece)").Text(newUnit).OnTextChanged((_, e) => setNewUnit(e.NewTextValue ?? string.Empty)).HeightRequest(38).GridColumn(0),
-                        new TextEntry().Placeholder("Selling Price").Text(newPriceText).OnTextChanged((_, e) => setNewPriceText(e.NewTextValue ?? string.Empty)).HeightRequest(38).GridColumn(1),
-                        new TextEntry().Placeholder("Cost Price").Text(newCostText).OnTextChanged((_, e) => setNewCostText(e.NewTextValue ?? string.Empty)).HeightRequest(38).GridColumn(2)
+                        new ShinyTextEntry().Placeholder("Unit (piece)").Text(newUnit).OnTextChanged((_, e) => setNewUnit(e.NewTextValue ?? string.Empty)).HeightRequest(38).GridColumn(0),
+                        new ShinyTextEntry().Placeholder("Selling Price").Text(newPriceText).OnTextChanged((_, e) => setNewPriceText(e.NewTextValue ?? string.Empty)).HeightRequest(38).GridColumn(1),
+                        new ShinyTextEntry().Placeholder("Cost Price").Text(newCostText).OnTextChanged((_, e) => setNewCostText(e.NewTextValue ?? string.Empty)).HeightRequest(38).GridColumn(2)
                     )
                     .ColumnSpacing(8),
                     categories.Count > 0
@@ -954,7 +954,7 @@ public sealed class StockView : HookComponent
                                 .GridColumn(1)
                         ),
                         Grid("Auto", "*,Auto",
-                            new TextEntry()
+                            new ShinyTextEntry()
                                 .Placeholder("Optional extra IDs (comma-separated, e.g. 1, 2, 5)")
                                 .Text(labelIdsText)
                                 .OnTextChanged((_, e) => setLabelIdsText(e.NewTextValue ?? string.Empty))
@@ -1049,7 +1049,7 @@ public sealed class StockView : HookComponent
         VisualNode RenderBoundedListPane(Thickness padding) =>
             Grid("Auto,Auto,Auto,*,Auto", "*",
                 Grid("Auto", "*,Auto,Auto",
-                    new TextEntry()
+                    new ShinyTextEntry()
                         .Placeholder("Search name, barcode, or supplier…")
                         .Text(queryRef.Current)
                         .OnTextChanged((_, e) =>

@@ -300,7 +300,7 @@ public sealed class PartyPaymentsView : HookComponent
                 page is not null && !page.CanCreate
                     ? UiHelpers.EmptyState("Read-only access", "You do not have permission to record payments.")
                     : VStack(10,
-                        new TextEntry()
+                        new ShinyTextEntry()
                             .Placeholder(isCustomer ? "Search customer name or phone…" : "Filter supplier name or phone…")
                             .Text(partySearch)
                             .OnTextChanged((_, e) => setPartySearch(e.NewTextValue ?? string.Empty))
@@ -364,7 +364,7 @@ public sealed class PartyPaymentsView : HookComponent
                             .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.TileRadius))
                             : null,
 
-                        new TextEntry()
+                        new ShinyTextEntry()
                             .Placeholder("Payment amount")
                             .Text(amountText)
                             .OnTextChanged((_, e) => setAmountText(e.NewTextValue ?? string.Empty))
@@ -394,13 +394,13 @@ public sealed class PartyPaymentsView : HookComponent
                             )
                             : null,
 
-                        new TextEntry()
+                        new ShinyTextEntry()
                             .Placeholder("Receipt / TXN reference (optional)")
                             .Text(receipt)
                             .OnTextChanged((_, e) => setReceipt(e.NewTextValue ?? string.Empty))
                             .HeightRequest(40),
 
-                        new TextEntry()
+                        new ShinyTextEntry()
                             .Placeholder("Notes / memo (optional)")
                             .Text(notes)
                             .OnTextChanged((_, e) => setNotes(e.NewTextValue ?? string.Empty))

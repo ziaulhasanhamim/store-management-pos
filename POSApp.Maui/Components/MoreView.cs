@@ -697,19 +697,19 @@ public sealed class MoreView : HookComponent
                         .TextColor(BrandTheme.TextPrimary)
                         .FontSize(15)
                         .FontAttributes(FontAttributes.Bold),
-                    new TextEntry()
+                    new ShinyTextEntry()
                         .Placeholder("Current password")
                         .IsPassword(true)
                         .Text(currentPwd)
                         .OnTextChanged((_, e) => setCurrentPwd(e.NewTextValue ?? string.Empty))
                         .HeightRequest(42),
-                    new TextEntry()
+                    new ShinyTextEntry()
                         .Placeholder("New password (min 6 characters)")
                         .IsPassword(true)
                         .Text(newPwd)
                         .OnTextChanged((_, e) => setNewPwd(e.NewTextValue ?? string.Empty))
                         .HeightRequest(42),
-                    new TextEntry()
+                    new ShinyTextEntry()
                         .Placeholder("Confirm new password")
                         .IsPassword(true)
                         .Text(confirmPwd)
@@ -861,9 +861,9 @@ public sealed class MoreView : HookComponent
                     VStack(8,
                         Label("New Customer").TextColor(BrandTheme.TextPrimary).FontSize(14).FontAttributes(FontAttributes.Bold),
                         Grid("Auto", "*,*,*",
-                            new TextEntry().Placeholder("Name *").Text(newName).OnTextChanged((_, e) => setNewName(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(0),
-                            new TextEntry().Placeholder("Phone").Text(newPhone).OnTextChanged((_, e) => setNewPhone(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(1),
-                            new TextEntry().Placeholder("Opening balance").Text(newBalance).OnTextChanged((_, e) => setNewBalance(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(2)
+                            new ShinyTextEntry().Placeholder("Name *").Text(newName).OnTextChanged((_, e) => setNewName(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(0),
+                            new ShinyTextEntry().Placeholder("Phone").Text(newPhone).OnTextChanged((_, e) => setNewPhone(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(1),
+                            new ShinyTextEntry().Placeholder("Opening balance").Text(newBalance).OnTextChanged((_, e) => setNewBalance(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(2)
                         ).ColumnSpacing(8),
                         new ShinyButton()
                             .Text(savingParty ? "Saving…" : "Save Customer")
@@ -879,7 +879,7 @@ public sealed class MoreView : HookComponent
 
             // Row 2: Search bar
             Grid("Auto", "*,Auto",
-                new TextEntry()
+                new ShinyTextEntry()
                     .Placeholder("Search customer name or phone…")
                     .Text(searchRef.Current)
                     .OnTextChanged((_, e) => searchRef.Current = e.NewTextValue ?? string.Empty)
@@ -1112,9 +1112,9 @@ public sealed class MoreView : HookComponent
                     VStack(8,
                         Label("New Supplier").TextColor(BrandTheme.TextPrimary).FontSize(14).FontAttributes(FontAttributes.Bold),
                         Grid("Auto", "*,*,*",
-                            new TextEntry().Placeholder("Name *").Text(newName).OnTextChanged((_, e) => setNewName(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(0),
-                            new TextEntry().Placeholder("Phone").Text(newPhone).OnTextChanged((_, e) => setNewPhone(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(1),
-                            new TextEntry().Placeholder("Opening due").Text(newBalance).OnTextChanged((_, e) => setNewBalance(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(2)
+                            new ShinyTextEntry().Placeholder("Name *").Text(newName).OnTextChanged((_, e) => setNewName(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(0),
+                            new ShinyTextEntry().Placeholder("Phone").Text(newPhone).OnTextChanged((_, e) => setNewPhone(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(1),
+                            new ShinyTextEntry().Placeholder("Opening due").Text(newBalance).OnTextChanged((_, e) => setNewBalance(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(2)
                         ).ColumnSpacing(8),
                         new ShinyButton()
                             .Text(savingParty ? "Saving…" : "Save Supplier")
@@ -1130,7 +1130,7 @@ public sealed class MoreView : HookComponent
 
             // Row 2: Search bar
             Grid("Auto", "*,Auto",
-                new TextEntry()
+                new ShinyTextEntry()
                     .Placeholder("Search supplier name or phone…")
                     .Text(searchRef.Current)
                     .OnTextChanged((_, e) => searchRef.Current = e.NewTextValue ?? string.Empty)

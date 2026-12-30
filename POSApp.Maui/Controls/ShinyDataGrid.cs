@@ -10,13 +10,12 @@ using NativeDataGrid = Shiny.Maui.Controls.DataGrid.DataGrid;
 namespace POSApp.Maui.Controls;
 
 /// <summary>
-/// Typed wrapper over <see cref="NativeDataGrid"/> using MauiReactor <c>this.Set(...)</c> BindableProperty
-/// setters (DataGrid exposes EventHandler&lt;object&gt;/EventHandler&lt;bool&gt; which trip
-/// MauiReactor.ScaffoldGenerator 5.0.0-beta.3), guarded <c>ColumnsKey</c> updates, and declarative
-/// <see cref="TemplateHost"/> ValueGetter + CellStyle cell rendering.
+/// MauiReactor <see cref="Component"/> composing the bare <see cref="DataGrid"/> wrapper.
+/// All customization (guarded <c>ColumnsKey</c> diffing, summary rows, selection callbacks,
+/// and <see cref="TemplateHost"/> ValueGetter + CellStyle rendering) lives here.
 /// Always place inside a bounded-height slot (e.g. a Grid '*' row), never inside an outer ScrollView.
 /// </summary>
-public sealed class ShinyDataGrid<T> : ContentView<NativeDataGrid> where T : class
+public sealed class ShinyDataGrid<T> : Component where T : class
 {
     private sealed class GridBag
     {
@@ -27,155 +26,120 @@ public sealed class ShinyDataGrid<T> : ContentView<NativeDataGrid> where T : cla
     }
 
     private static readonly ConditionalWeakTable<NativeDataGrid, GridBag> Bags = new();
+    private static readonly Color DarkDefaultCellText = Color.FromArgb("#CBD5E1");
+    private static readonly Color LightDefaultCellText = Color.FromArgb("#475569");
 
+    private NativeDataGrid? _native;
+    private IReadOnlyList<T> _items = [];
+    private DataGridSortMode _sortMode = DataGridSortMode.Single;
+    private DataGridFilterMode _filterMode = DataGridFilterMode.Menu;
+    private DataGridSelectionMode _selectionMode = DataGridSelectionMode.Single;
+    private bool _striped = true;
+    private bool _bordered = true;
+    private bool _dense;
+    private bool _horizontalScroll;
+    private int _frozenColumns;
+    private int _pageSize;
+    private double? _rowHeight;
+    private bool _isLoading;
+    private string _emptyText = "No records found";
+    private Thickness? _margin;
     private string _columnsKey = string.Empty;
     private Func<IReadOnlyList<DataGridColumn>>? _buildColumns;
     private Func<IReadOnlyList<DataGridSummaryRow>>? _buildSummaryRows;
     private Action<T?>? _onItemSelected;
     private Action<IReadOnlyList<T>>? _onSelectionChanged;
 
-    public ShinyDataGrid()
-    {
-        this.Set(NativeDataGrid.SortModeProperty, DataGridSortMode.Single);
-        this.Set(NativeDataGrid.FilterModeProperty, DataGridFilterMode.Menu);
-        this.Set(NativeDataGrid.SelectionModeProperty, DataGridSelectionMode.Single);
-        this.Set(NativeDataGrid.StripedProperty, true);
-        this.Set(NativeDataGrid.BorderedProperty, true);
-        this.Set(NativeDataGrid.EmptyTextProperty, "No records found");
-    }
+    public ShinyDataGrid<T> ItemsSource(IReadOnlyList<T> items) { _items = items; return this; }
+    public ShinyDataGrid<T> SortMode(DataGridSortMode mode) { _sortMode = mode; return this; }
+    public ShinyDataGrid<T> FilterMode(DataGridFilterMode mode) { _filterMode = mode; return this; }
+    public ShinyDataGrid<T> SelectionMode(DataGridSelectionMode mode) { _selectionMode = mode; return this; }
+    public ShinyDataGrid<T> Striped(bool striped) { _striped = striped; return this; }
+    public ShinyDataGrid<T> Bordered(bool bordered) { _bordered = bordered; return this; }
+    public ShinyDataGrid<T> Dense(bool dense) { _dense = dense; return this; }
+    public ShinyDataGrid<T> HorizontalScroll(bool horizontalScroll) { _horizontalScroll = horizontalScroll; return this; }
+    public ShinyDataGrid<T> FrozenColumns(int count) { _frozenColumns = Math.Max(0, count); return this; }
+    public ShinyDataGrid<T> PageSize(int size) { _pageSize = Math.Max(0, size); return this; }
+    public ShinyDataGrid<T> RowHeight(double height) { if (height > 0) _rowHeight = height; return this; }
+    public ShinyDataGrid<T> IsLoading(bool loading) { _isLoading = loading; return this; }
+    public ShinyDataGrid<T> EmptyText(string text) { _emptyText = text; return this; }
+    public ShinyDataGrid<T> Margin(Thickness margin) { _margin = margin; return this; }
+    public ShinyDataGrid<T> Margin(double uniform) { _margin = new Thickness(uniform); return this; }
+    public ShinyDataGrid<T> Margin(double horizontal, double vertical) { _margin = new Thickness(horizontal, vertical); return this; }
+    public ShinyDataGrid<T> Margin(double left, double top, double right, double bottom) { _margin = new Thickness(left, top, right, bottom); return this; }
+    public ShinyDataGrid<T> Columns(string columnsKey, Func<IReadOnlyList<DataGridColumn>> buildColumns) { _columnsKey = columnsKey; _buildColumns = buildColumns; return this; }
+    public ShinyDataGrid<T> SummaryRows(Func<IReadOnlyList<DataGridSummaryRow>> buildSummaryRows) { _buildSummaryRows = buildSummaryRows; return this; }
+    public ShinyDataGrid<T> OnItemSelected(Action<T?> handler) { _onItemSelected = handler; return this; }
+    public ShinyDataGrid<T> OnSelectionChanged(Action<IReadOnlyList<T>> handler) { _onSelectionChanged = handler; return this; }
 
-    public ShinyDataGrid<T> ItemsSource(IReadOnlyList<T> items)
+    public override VisualNode Render()
     {
-        this.Set(NativeDataGrid.ItemsSourceProperty, items);
-        return this;
-    }
+        var grid = new DataGrid(AttachNative)
+            .ItemsSource(_items)
+            .SortMode(_sortMode)
+            .FilterMode(_filterMode)
+            .SelectionMode(_selectionMode)
+            .Striped(_striped)
+            .Bordered(_bordered)
+            .Dense(_dense)
+            .HorizontalScroll(_horizontalScroll)
+            .FrozenColumns(_frozenColumns)
+            .PageSize(_pageSize)
+            .IsLoading(_isLoading)
+            .EmptyText(_emptyText);
 
-    public ShinyDataGrid<T> SortMode(DataGridSortMode mode)
-    {
-        this.Set(NativeDataGrid.SortModeProperty, mode);
-        return this;
-    }
+        if (_rowHeight is { } rowHeight)
+        {
+            grid.RowHeight(rowHeight);
+        }
 
-    public ShinyDataGrid<T> FilterMode(DataGridFilterMode mode)
-    {
-        this.Set(NativeDataGrid.FilterModeProperty, mode);
-        return this;
-    }
+        if (_margin is { } margin)
+        {
+            grid.Margin(margin);
+        }
 
-    public ShinyDataGrid<T> SelectionMode(DataGridSelectionMode mode)
-    {
-        this.Set(NativeDataGrid.SelectionModeProperty, mode);
-        return this;
-    }
-
-    public ShinyDataGrid<T> Striped(bool striped)
-    {
-        this.Set(NativeDataGrid.StripedProperty, striped);
-        return this;
-    }
-
-    public ShinyDataGrid<T> Bordered(bool bordered)
-    {
-        this.Set(NativeDataGrid.BorderedProperty, bordered);
-        return this;
-    }
-
-    public ShinyDataGrid<T> Dense(bool dense)
-    {
-        this.Set(NativeDataGrid.DenseProperty, dense);
-        return this;
-    }
-
-    public ShinyDataGrid<T> HorizontalScroll(bool horizontalScroll)
-    {
-        this.Set(NativeDataGrid.HorizontalScrollProperty, horizontalScroll);
-        return this;
-    }
-
-    public ShinyDataGrid<T> FrozenColumns(int count)
-    {
-        this.Set(NativeDataGrid.FrozenColumnsProperty, Math.Max(0, count));
-        return this;
-    }
-
-    public ShinyDataGrid<T> PageSize(int size)
-    {
-        this.Set(NativeDataGrid.PageSizeProperty, Math.Max(0, size));
-        return this;
-    }
-
-    public ShinyDataGrid<T> RowHeight(double height)
-    {
-        if (height > 0) this.Set(NativeDataGrid.RowHeightProperty, height);
-        return this;
-    }
-
-    public ShinyDataGrid<T> IsLoading(bool loading)
-    {
-        this.Set(NativeDataGrid.IsLoadingProperty, loading);
-        return this;
-    }
-
-    public ShinyDataGrid<T> EmptyText(string text)
-    {
-        this.Set(NativeDataGrid.EmptyTextProperty, text);
-        return this;
-    }
-
-    public ShinyDataGrid<T> Columns(string columnsKey, Func<IReadOnlyList<DataGridColumn>> buildColumns)
-    {
-        _columnsKey = columnsKey;
-        _buildColumns = buildColumns;
-        return this;
-    }
-
-    public ShinyDataGrid<T> SummaryRows(Func<IReadOnlyList<DataGridSummaryRow>> buildSummaryRows)
-    {
-        _buildSummaryRows = buildSummaryRows;
-        return this;
-    }
-
-    public ShinyDataGrid<T> OnItemSelected(Action<T?> handler)
-    {
-        _onItemSelected = handler;
-        return this;
-    }
-
-    public ShinyDataGrid<T> OnSelectionChanged(Action<IReadOnlyList<T>> handler)
-    {
-        _onSelectionChanged = handler;
-        return this;
-    }
-
-    protected override void OnMount()
-    {
-        base.OnMount();
-        SyncCustom();
+        return grid;
     }
 
     protected override void OnUpdate()
     {
         base.OnUpdate();
-        SyncCustom();
+        if (_native is not null)
+        {
+            SyncCustom(_native);
+        }
     }
 
-    protected override void OnUnmount()
+    protected override void OnWillUnmount()
     {
-        if (NativeControl is { } native && Bags.TryGetValue(native, out var bag))
+        if (_native is { } native && Bags.TryGetValue(native, out var bag))
         {
             native.SelectionChanged -= OnNativeSelectionChanged;
             bag.Initialized = false;
             bag.OnSelected = null;
             bag.OnSelectionChanged = null;
         }
-        base.OnUnmount();
+        _native = null;
+        base.OnWillUnmount();
     }
 
-    private void SyncCustom()
+    private void AttachNative(NativeDataGrid? native)
     {
-        var native = NativeControl;
-        if (native is null) return;
+        if (_native is not null && !ReferenceEquals(_native, native) && Bags.TryGetValue(_native, out var prevBag))
+        {
+            _native.SelectionChanged -= OnNativeSelectionChanged;
+            prevBag.Initialized = false;
+        }
 
+        _native = native;
+        if (native is not null)
+        {
+            SyncCustom(native);
+        }
+    }
+
+    private void SyncCustom(NativeDataGrid native)
+    {
         var bag = Bags.GetOrCreateValue(native);
         bag.OnSelected = _onItemSelected;
         bag.OnSelectionChanged = _onSelectionChanged;
@@ -219,10 +183,7 @@ public sealed class ShinyDataGrid<T> : ContentView<NativeDataGrid> where T : cla
 
         if (bag.OnSelectionChanged is null)
         {
-            if (bag.OnSelected is { } onSelected)
-            {
-                onSelected(e.SelectedItems.OfType<T>().FirstOrDefault());
-            }
+            bag.OnSelected?.Invoke(e.SelectedItems.OfType<T>().FirstOrDefault());
             return;
         }
 
@@ -230,9 +191,6 @@ public sealed class ShinyDataGrid<T> : ContentView<NativeDataGrid> where T : cla
         bag.OnSelected?.Invoke(items.FirstOrDefault());
         bag.OnSelectionChanged(items);
     }
-
-    private static readonly Color DarkDefaultCellText = Color.FromArgb("#CBD5E1");
-    private static readonly Color LightDefaultCellText = Color.FromArgb("#475569");
 
     private static Color ResolveDefaultCellTextColor()
     {
@@ -287,19 +245,11 @@ public sealed class ShinyDataGrid<T> : ContentView<NativeDataGrid> where T : cla
         {
             if (value is null)
             {
-                if (!string.IsNullOrEmpty(col.NullText))
-                {
-                    return col.NullText;
-                }
-                return formatter(null) ?? string.Empty;
+                return !string.IsNullOrEmpty(col.NullText) ? col.NullText : (formatter(null) ?? string.Empty);
             }
 
             var formatted = formatter(value);
-            if (string.IsNullOrEmpty(formatted))
-            {
-                return col.NullText ?? string.Empty;
-            }
-            return WrapPrefixSuffix(col, formatted);
+            return string.IsNullOrEmpty(formatted) ? (col.NullText ?? string.Empty) : WrapPrefixSuffix(col, formatted);
         }
 
         if (value is null || (value is string s && s.Length == 0))
@@ -323,22 +273,13 @@ public sealed class ShinyDataGrid<T> : ContentView<NativeDataGrid> where T : cla
             text = value.ToString() ?? string.Empty;
         }
 
-        if (string.IsNullOrEmpty(text))
-        {
-            return col.NullText ?? string.Empty;
-        }
-
-        return WrapPrefixSuffix(col, text);
+        return string.IsNullOrEmpty(text) ? (col.NullText ?? string.Empty) : WrapPrefixSuffix(col, text);
     }
 
-    private static string WrapPrefixSuffix(DataGridColumn col, string text)
-    {
-        if (string.IsNullOrEmpty(col.Prefix) && string.IsNullOrEmpty(col.Suffix))
-        {
-            return text;
-        }
-        return string.Concat(col.Prefix ?? string.Empty, text, col.Suffix ?? string.Empty);
-    }
+    private static string WrapPrefixSuffix(DataGridColumn col, string text) =>
+        string.IsNullOrEmpty(col.Prefix) && string.IsNullOrEmpty(col.Suffix)
+            ? text
+            : string.Concat(col.Prefix ?? string.Empty, text, col.Suffix ?? string.Empty);
 
     private static TextAlignment ResolveInitialAlignment(DataGridCellAlignment alignment) => alignment switch
     {

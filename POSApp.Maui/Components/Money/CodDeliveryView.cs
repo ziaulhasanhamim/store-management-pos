@@ -666,12 +666,12 @@ public sealed class CodDeliveryView : HookComponent
                         HStack(6,
                             UiHelpers.Chip(settleCodNow ? "✓ Settle COD Immediately" : "Settle COD Immediately", settleCodNow, () => setSettleCodNow(!settleCodNow))
                         ),
-                        new TextEntry()
+                        new ShinyTextEntry()
                             .Placeholder("Reference (optional)")
                             .Text(deliverRef)
                             .OnTextChanged((_, e) => setDeliverRef(e.NewTextValue ?? string.Empty))
                             .HeightRequest(40),
-                        new TextEntry()
+                        new ShinyTextEntry()
                             .Placeholder("Delivery notes (optional)")
                             .Text(deliverNotes)
                             .OnTextChanged((_, e) => setDeliverNotes(e.NewTextValue ?? string.Empty))
@@ -699,22 +699,22 @@ public sealed class CodDeliveryView : HookComponent
                             .TextColor(BrandTheme.Danger)
                             .FontSize(14)
                             .FontAttributes(FontAttributes.Bold),
-                        new TextEntry()
+                        new ShinyTextEntry()
                             .Placeholder("Refund amount")
                             .Text(refundText)
                             .OnTextChanged((_, e) => setRefundText(e.NewTextValue ?? string.Empty))
                             .HeightRequest(40),
-                        new TextEntry()
+                        new ShinyTextEntry()
                             .Placeholder("Courier charge expense")
                             .Text(courierCostText)
                             .OnTextChanged((_, e) => setCourierCostText(e.NewTextValue ?? string.Empty))
                             .HeightRequest(40),
-                        new TextEntry()
+                        new ShinyTextEntry()
                             .Placeholder("Customer fine amount")
                             .Text(fineText)
                             .OnTextChanged((_, e) => setFineText(e.NewTextValue ?? string.Empty))
                             .HeightRequest(40),
-                        new TextEntry()
+                        new ShinyTextEntry()
                             .Placeholder("Return reason / notes")
                             .Text(returnNotes)
                             .OnTextChanged((_, e) => setReturnNotes(e.NewTextValue ?? string.Empty))
@@ -797,17 +797,17 @@ public sealed class CodDeliveryView : HookComponent
                 .StrokeThickness(1)
                 .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.TileRadius)),
 
-                new TextEntry()
+                new ShinyTextEntry()
                     .Placeholder("Net received from courier")
                     .Text(netInput)
                     .OnTextChanged((_, e) => setNetInput(e.NewTextValue ?? string.Empty))
                     .HeightRequest(40),
-                new TextEntry()
+                new ShinyTextEntry()
                     .Placeholder("Bank / payout reference (optional)")
                     .Text(reference)
                     .OnTextChanged((_, e) => setReference(e.NewTextValue ?? string.Empty))
                     .HeightRequest(40),
-                new TextEntry()
+                new ShinyTextEntry()
                     .Placeholder("Notes (optional)")
                     .Text(notes)
                     .OnTextChanged((_, e) => setNotes(e.NewTextValue ?? string.Empty))

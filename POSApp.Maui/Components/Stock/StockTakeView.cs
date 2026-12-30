@@ -759,7 +759,7 @@ public sealed class StockTakeView : HookComponent
                     Grid("Auto", "Auto,*,Auto",
                         StepperBtn("−", () => setPadQtyText(Math.Max(0m, currentVal - 1m).ToString("0.##", CultureInfo.InvariantCulture)))
                             .GridColumn(0),
-                        new TextEntry()
+                        new ShinyTextEntry()
                             .Placeholder("Counted qty")
                             .Text(padQtyText)
                             .OnTextChanged((_, e) => setPadQtyText(e.NewTextValue ?? string.Empty))
@@ -909,7 +909,7 @@ public sealed class StockTakeView : HookComponent
                 .GridColumn(0),
 
                 Grid("Auto", "*,Auto",
-                    new TextEntry()
+                    new ShinyTextEntry()
                         .Placeholder(inputMode == "scan" ? "Scan barcode for +1…" : "Search name or barcode…")
                         .Text(searchText)
                         .OnTextChanged((_, e) =>

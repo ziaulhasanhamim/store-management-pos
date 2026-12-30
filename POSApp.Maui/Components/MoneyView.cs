@@ -545,7 +545,7 @@ public sealed class MoneyView : HookComponent
                                 .TextColor(BrandTheme.TextMuted)
                                 .FontSize(12)
                         ),
-                        new TextEntry()
+                        new ShinyTextEntry()
                             .Placeholder($"Counted cash (book {bookCash:0.##})")
                             .Text(countAmount)
                             .OnTextChanged((_, e) => setCountAmount(e.NewTextValue ?? string.Empty))
@@ -563,7 +563,7 @@ public sealed class MoneyView : HookComponent
                             .StrokeThickness(1)
                             .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ChipRadius))
                             : null,
-                        new TextEntry()
+                        new ShinyTextEntry()
                             .Placeholder(hasCountInput && liveVariance != 0m ? "Reason for shortage/overage (required)" : "Notes (optional)")
                             .Text(countNotes)
                             .OnTextChanged((_, e) => setCountNotes(e.NewTextValue ?? string.Empty))
@@ -734,7 +734,7 @@ public sealed class MoneyView : HookComponent
                         expenses.CanManageCategories && showNewCategory
                             ? Border(
                                 Grid("Auto", "*,Auto",
-                                    new TextEntry()
+                                    new ShinyTextEntry()
                                         .Placeholder("New expense category name")
                                         .Text(newCategoryName)
                                         .OnTextChanged((_, e) => setNewCategoryName(e.NewTextValue ?? string.Empty))
@@ -765,7 +765,7 @@ public sealed class MoneyView : HookComponent
                             )
                         ),
 
-                        new TextEntry()
+                        new ShinyTextEntry()
                             .Placeholder("Amount")
                             .Text(amount)
                             .OnTextChanged((_, e) => setAmount(e.NewTextValue ?? string.Empty))
@@ -777,7 +777,7 @@ public sealed class MoneyView : HookComponent
                             UiHelpers.Chip("Wallet", method == PaymentMethod.MobileWallet, () => setMethod(PaymentMethod.MobileWallet))
                         ),
 
-                        new TextEntry()
+                        new ShinyTextEntry()
                             .Placeholder("Notes / memo")
                             .Text(notes)
                             .OnTextChanged((_, e) => setNotes(e.NewTextValue ?? string.Empty))

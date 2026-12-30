@@ -352,7 +352,7 @@ public sealed class StockTransferView : HookComponent
                 )
                 .GridRow(1),
 
-                new TextEntry()
+                new ShinyTextEntry()
                     .Placeholder("Search source stock by name or barcode…")
                     .Text(queryRef.Current)
                     .OnTextChanged((_, e) =>
@@ -484,7 +484,7 @@ public sealed class StockTransferView : HookComponent
                                                 ),
                                                 HStack(8,
                                                     StepperBtn("−", () => StepLineQty(line.Product.Id, -1)),
-                                                    new TextEntry()
+                                                    new ShinyTextEntry()
                                                         .Placeholder("Qty")
                                                         .Text(line.QuantityText)
                                                         .OnTextChanged((_, e) => UpdateLineQty(line.Product.Id, e.NewTextValue ?? string.Empty))
@@ -509,7 +509,7 @@ public sealed class StockTransferView : HookComponent
                                     })
                                 ),
 
-                            new TextEntry()
+                            new ShinyTextEntry()
                                 .Placeholder("Transfer notes (optional)…")
                                 .Text(notes)
                                 .OnTextChanged((_, e) => setNotes(e.NewTextValue ?? string.Empty))

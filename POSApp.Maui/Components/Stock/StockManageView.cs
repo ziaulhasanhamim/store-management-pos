@@ -556,8 +556,8 @@ public sealed class StockManageView : HookComponent
                                 : null
                         ),
                         Grid(compact ? "Auto,Auto,Auto" : "Auto", compact ? "*" : "1.2*,1.8*,Auto",
-                            new TextEntry().Placeholder("Category name *").Text(catName).OnTextChanged((_, e) => setCatName(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridRow(0).GridColumn(0),
-                            new TextEntry().Placeholder("Description (optional)").Text(catDesc).OnTextChanged((_, e) => setCatDesc(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridRow(compact ? 1 : 0).GridColumn(compact ? 0 : 1),
+                            new ShinyTextEntry().Placeholder("Category name *").Text(catName).OnTextChanged((_, e) => setCatName(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridRow(0).GridColumn(0),
+                            new ShinyTextEntry().Placeholder("Description (optional)").Text(catDesc).OnTextChanged((_, e) => setCatDesc(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridRow(compact ? 1 : 0).GridColumn(compact ? 0 : 1),
                             new ShinyButton()
                                 .Text(saving ? "Saving…" : editCatId.HasValue ? "Update" : "Create")
                                 .Type(ButtonType.Primary)
@@ -631,8 +631,8 @@ public sealed class StockManageView : HookComponent
                                 : null
                         ),
                         Grid(compact ? "Auto,Auto" : "Auto", compact ? "*" : "1*,1.2*",
-                            new TextEntry().Placeholder("Key (e.g. color) *").Text(attrKey).OnTextChanged((_, e) => setAttrKey(e.NewTextValue ?? string.Empty)).HeightRequest(38).GridRow(0).GridColumn(0),
-                            new TextEntry().Placeholder("Display Name (e.g. Color) *").Text(attrDisplay).OnTextChanged((_, e) => setAttrDisplay(e.NewTextValue ?? string.Empty)).HeightRequest(38).GridRow(compact ? 1 : 0).GridColumn(compact ? 0 : 1)
+                            new ShinyTextEntry().Placeholder("Key (e.g. color) *").Text(attrKey).OnTextChanged((_, e) => setAttrKey(e.NewTextValue ?? string.Empty)).HeightRequest(38).GridRow(0).GridColumn(0),
+                            new ShinyTextEntry().Placeholder("Display Name (e.g. Color) *").Text(attrDisplay).OnTextChanged((_, e) => setAttrDisplay(e.NewTextValue ?? string.Empty)).HeightRequest(38).GridRow(compact ? 1 : 0).GridColumn(compact ? 0 : 1)
                         ).ColumnSpacing(8).RowSpacing(6),
                         HScrollView(
                             HStack(6,
@@ -652,7 +652,7 @@ public sealed class StockManageView : HookComponent
                                 ])
                         ),
                         attrKind == "Select"
-                            ? new TextEntry()
+                            ? new ShinyTextEntry()
                                 .Placeholder("Options (comma-separated, e.g. Small, Medium, Large)")
                                 .Text(attrOptionsText)
                                 .OnTextChanged((_, e) => setAttrOptionsText(e.NewTextValue ?? string.Empty))
@@ -714,7 +714,7 @@ public sealed class StockManageView : HookComponent
                     VStack(8,
                         Label("Add Stock Location").TextColor(BrandTheme.TextPrimary).FontSize(14).FontAttributes(FontAttributes.Bold),
                         Grid(compact ? "Auto,Auto" : "Auto", compact ? "*" : "*,Auto,Auto",
-                            new TextEntry().Placeholder("Location name (e.g. Main Store, Warehouse)").Text(newLocName).OnTextChanged((_, e) => setNewLocName(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridRow(0).GridColumn(0),
+                            new ShinyTextEntry().Placeholder("Location name (e.g. Main Store, Warehouse)").Text(newLocName).OnTextChanged((_, e) => setNewLocName(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridRow(0).GridColumn(0),
                             HStack(6,
                                 UiHelpers.Chip(newLocCanSell ? "Can Sell: Yes" : "Can Sell: No", newLocCanSell, () => setNewLocCanSell(!newLocCanSell)),
                                 new ShinyButton()
@@ -788,7 +788,7 @@ public sealed class StockManageView : HookComponent
                 // Filters & search
                 VStack(8,
                     Grid("Auto", "*,Auto",
-                        new TextEntry().Placeholder("Search products for bulk edit…").Text(bulkSearch).OnTextChanged((_, e) => setBulkSearch(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(0),
+                        new ShinyTextEntry().Placeholder("Search products for bulk edit…").Text(bulkSearch).OnTextChanged((_, e) => setBulkSearch(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(0),
                         new ShinyButton().Text("Load").Type(ButtonType.Secondary).Appearance(ButtonAppearance.Tonal).HeightRequest(40).Margin(8, 0, 0, 0).OnClicked(LoadActiveTabAsync).GridColumn(1)
                     ),
                     HScrollView(
@@ -970,11 +970,11 @@ public sealed class StockManageView : HookComponent
                             : null,
 
                         Grid(compact ? "Auto,Auto" : "Auto", compact ? "*" : "1*,1.5*",
-                            new TextEntry().Placeholder("File name (e.g. products.json)").Text(importFileName).OnTextChanged((_, e) => setImportFileName(e.NewTextValue ?? string.Empty)).HeightRequest(38).GridRow(0).GridColumn(0),
-                            new TextEntry().Placeholder("Notes (optional)").Text(importNotes).OnTextChanged((_, e) => setImportNotes(e.NewTextValue ?? string.Empty)).HeightRequest(38).GridRow(compact ? 1 : 0).GridColumn(compact ? 0 : 1)
+                            new ShinyTextEntry().Placeholder("File name (e.g. products.json)").Text(importFileName).OnTextChanged((_, e) => setImportFileName(e.NewTextValue ?? string.Empty)).HeightRequest(38).GridRow(0).GridColumn(0),
+                            new ShinyTextEntry().Placeholder("Notes (optional)").Text(importNotes).OnTextChanged((_, e) => setImportNotes(e.NewTextValue ?? string.Empty)).HeightRequest(38).GridRow(compact ? 1 : 0).GridColumn(compact ? 0 : 1)
                         ).ColumnSpacing(8).RowSpacing(6),
 
-                        new TextEntry()
+                        new ShinyTextEntry()
                             .Placeholder($"Paste {importKind} JSON array here…")
                             .Text(importJson)
                             .OnTextChanged((_, e) => setImportJson(e.NewTextValue ?? string.Empty))

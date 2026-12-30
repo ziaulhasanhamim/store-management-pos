@@ -202,21 +202,21 @@ public sealed class LoginView : HookComponent
 
                             mustChangePassword
                                 ? VStack(12,
-                                    new TextEntry()
+                                    new ShinyTextEntry()
                                         .Placeholder("Current password")
                                         .IsPassword(true)
                                         .Text(currentPassword)
                                         .OnTextChanged((_, e) => setCurrentPassword(e.NewTextValue ?? string.Empty))
                                         .HeightRequest(48),
 
-                                    new TextEntry()
+                                    new ShinyTextEntry()
                                         .Placeholder("New password")
                                         .IsPassword(true)
                                         .Text(newPassword)
                                         .OnTextChanged((_, e) => setNewPassword(e.NewTextValue ?? string.Empty))
                                         .HeightRequest(48),
 
-                                    new TextEntry()
+                                    new ShinyTextEntry()
                                         .Placeholder("Confirm new password")
                                         .IsPassword(true)
                                         .Text(confirmPassword)
@@ -245,13 +245,13 @@ public sealed class LoginView : HookComponent
                                         .OnClicked(() => _ = session.LogoutAsync())
                                 )
                                 : VStack(12,
-                                    new TextEntry()
+                                    new ShinyTextEntry()
                                         .Placeholder("Username")
                                         .Text(username)
                                         .OnTextChanged((_, e) => setUsername(e.NewTextValue ?? string.Empty))
                                         .HeightRequest(48),
 
-                                    new TextEntry()
+                                    new ShinyTextEntry()
                                         .Placeholder("Password")
                                         .IsPassword(true)
                                         .Text(password)

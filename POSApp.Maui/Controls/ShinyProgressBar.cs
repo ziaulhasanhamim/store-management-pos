@@ -1,32 +1,56 @@
 using MauiReactor;
 using Microsoft.Maui.Graphics;
-using NativeProgressBar = Shiny.Maui.Controls.ProgressBar;
 
 namespace POSApp.Maui.Controls;
 
 /// <summary>
-/// MauiReactor wrapper over <see cref="NativeProgressBar"/> using <c>this.Set(...)</c> BindableProperty
-/// setters (ProgressBar exposes EventHandler&lt;double&gt; which trips MauiReactor.ScaffoldGenerator 5.0.0-beta.3).
+/// MauiReactor <see cref="Component"/> composing the bare <see cref="ProgressBar"/> wrapper with app defaults.
 /// </summary>
-public sealed class ShinyProgressBar : ContentView<NativeProgressBar>
+public sealed class ShinyProgressBar : Component
 {
-    public ShinyProgressBar()
-    {
-        this.Set(NativeProgressBar.MaximumProperty, 100d);
-        this.Set(NativeProgressBar.TrackHeightProperty, 8d);
-        this.Set(NativeProgressBar.CornerRadiusProperty, 4d);
-    }
+    private double _value;
+    private double _minimum;
+    private double _maximum = 100d;
+    private double _trackHeight = 8d;
+    private double _cornerRadius = 4d;
+    private bool _useGradient;
+    private bool _isIndeterminate;
+    private bool _pulseEnabled;
+    private Color? _barColor;
+    private Color? _trackColor;
+    private Color? _gradientStartColor;
+    private Color? _gradientEndColor;
 
-    public ShinyProgressBar Value(double value) { this.Set(NativeProgressBar.ValueProperty, value); return this; }
-    public ShinyProgressBar Minimum(double value) { this.Set(NativeProgressBar.MinimumProperty, value); return this; }
-    public ShinyProgressBar Maximum(double value) { this.Set(NativeProgressBar.MaximumProperty, value); return this; }
-    public ShinyProgressBar TrackHeight(double value) { this.Set(NativeProgressBar.TrackHeightProperty, value); return this; }
-    public ShinyProgressBar CornerRadius(double value) { this.Set(NativeProgressBar.CornerRadiusProperty, value); return this; }
-    public ShinyProgressBar UseGradient(bool value) { this.Set(NativeProgressBar.UseGradientProperty, value); return this; }
-    public ShinyProgressBar IsIndeterminate(bool value) { this.Set(NativeProgressBar.IsIndeterminateProperty, value); return this; }
-    public ShinyProgressBar PulseEnabled(bool value) { this.Set(NativeProgressBar.PulseEnabledProperty, value); return this; }
-    public ShinyProgressBar BarColor(Color color) { this.Set(NativeProgressBar.BarColorProperty, color); return this; }
-    public ShinyProgressBar TrackColor(Color color) { this.Set(NativeProgressBar.TrackColorProperty, color); return this; }
-    public ShinyProgressBar GradientStartColor(Color color) { this.Set(NativeProgressBar.GradientStartColorProperty, color); return this; }
-    public ShinyProgressBar GradientEndColor(Color color) { this.Set(NativeProgressBar.GradientEndColorProperty, color); return this; }
+    public ShinyProgressBar Value(double value) { _value = value; return this; }
+    public ShinyProgressBar Minimum(double value) { _minimum = value; return this; }
+    public ShinyProgressBar Maximum(double value) { _maximum = value; return this; }
+    public ShinyProgressBar TrackHeight(double value) { _trackHeight = value; return this; }
+    public ShinyProgressBar CornerRadius(double value) { _cornerRadius = value; return this; }
+    public ShinyProgressBar UseGradient(bool value) { _useGradient = value; return this; }
+    public ShinyProgressBar IsIndeterminate(bool value) { _isIndeterminate = value; return this; }
+    public ShinyProgressBar PulseEnabled(bool value) { _pulseEnabled = value; return this; }
+    public ShinyProgressBar BarColor(Color color) { _barColor = color; return this; }
+    public ShinyProgressBar TrackColor(Color color) { _trackColor = color; return this; }
+    public ShinyProgressBar GradientStartColor(Color color) { _gradientStartColor = color; return this; }
+    public ShinyProgressBar GradientEndColor(Color color) { _gradientEndColor = color; return this; }
+
+    public override VisualNode Render()
+    {
+        var bar = new ProgressBar()
+            .Value(_value)
+            .Minimum(_minimum)
+            .Maximum(_maximum)
+            .TrackHeight(_trackHeight)
+            .CornerRadius(_cornerRadius)
+            .UseGradient(_useGradient)
+            .IsIndeterminate(_isIndeterminate)
+            .PulseEnabled(_pulseEnabled);
+
+        if (_barColor is not null) bar.BarColor(_barColor);
+        if (_trackColor is not null) bar.TrackColor(_trackColor);
+        if (_gradientStartColor is not null) bar.GradientStartColor(_gradientStartColor);
+        if (_gradientEndColor is not null) bar.GradientEndColor(_gradientEndColor);
+
+        return bar;
+    }
 }

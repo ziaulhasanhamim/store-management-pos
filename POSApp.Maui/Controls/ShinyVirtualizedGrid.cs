@@ -8,18 +8,13 @@ using NativeVirtualizedGrid = Shiny.Maui.Controls.VirtualizedGrid.VirtualizedGri
 
 namespace POSApp.Maui.Controls;
 
-[Scaffold(typeof(Shiny.Maui.Controls.Collections.CollectionControlBase))]
-public abstract partial class CollectionControlBase { }
-
-[Scaffold(typeof(Shiny.Maui.Controls.VirtualizedGrid.VirtualizedGrid))]
-public partial class VirtualizedGrid { }
-
 /// <summary>
-/// Typed <see cref="VirtualizedGrid"/> with declarative <see cref="TemplateHost"/> recycled cell rendering.
-/// Standard properties/events are generated via <c>[Scaffold]</c>.
+/// MauiReactor <see cref="Component"/> composing the bare scaffolded <see cref="VirtualizedGrid"/> wrapper.
+/// Owns recycled <see cref="TemplateHost"/> item/empty templates, theme-keyed live refresh,
+/// hover hand cursor on Skia, and typed item selection.
 /// Always place inside a bounded-height slot (e.g. a Grid '*' row), never inside an outer ScrollView.
 /// </summary>
-public sealed class ShinyVirtualizedGrid<T> : VirtualizedGrid where T : class
+public sealed class ShinyVirtualizedGrid<T> : Component where T : class
 {
     private sealed class GridBag
     {
@@ -35,58 +30,47 @@ public sealed class ShinyVirtualizedGrid<T> : VirtualizedGrid where T : class
     private static readonly Color EmptyTextColor = Color.FromArgb("#94A3B8");
     private static readonly ConditionalWeakTable<NativeVirtualizedGrid, GridBag> Bags = new();
 
+    private NativeVirtualizedGrid? _native;
+    private IReadOnlyList<T> _items = [];
+    private int _columnCount = 1;
+    private double _itemSpacing;
+    private Thickness _cellPadding = Thickness.Zero;
     private string? _emptyText;
     private Func<VisualNode>? _emptyView;
     private Func<T, VisualNode>? _renderItem;
     private string? _renderKey;
     private Action<T>? _onItemSelected;
 
-    public ShinyVirtualizedGrid<T> ItemsSource(IReadOnlyList<T> items)
-    {
-        this.Set(NativeVirtualizedGrid.ItemsSourceProperty, items);
-        return this;
-    }
+    public ShinyVirtualizedGrid<T> ItemsSource(IReadOnlyList<T> items) { _items = items; return this; }
+    public ShinyVirtualizedGrid<T> ColumnCount(int count) { _columnCount = Math.Max(1, count); return this; }
+    public ShinyVirtualizedGrid<T> ItemSpacing(double spacing) { _itemSpacing = spacing; return this; }
+    public ShinyVirtualizedGrid<T> CellPadding(Thickness padding) { _cellPadding = padding; return this; }
+    public ShinyVirtualizedGrid<T> CellPadding(double uniform) { _cellPadding = new Thickness(uniform); return this; }
+    public ShinyVirtualizedGrid<T> CellPadding(double horizontal, double vertical) { _cellPadding = new Thickness(horizontal, vertical); return this; }
+    public ShinyVirtualizedGrid<T> EmptyText(string text) { _emptyText = text; return this; }
+    public ShinyVirtualizedGrid<T> EmptyView(Func<VisualNode> renderEmpty) { _emptyView = renderEmpty; return this; }
+    public ShinyVirtualizedGrid<T> RenderItem(Func<T, VisualNode> renderItem, string? renderKey = null) { _renderItem = renderItem; _renderKey = renderKey; return this; }
+    public ShinyVirtualizedGrid<T> OnItemSelected(Action<T> handler) { _onItemSelected = handler; return this; }
 
-    public ShinyVirtualizedGrid<T> EmptyText(string text)
-    {
-        _emptyText = text;
-        return this;
-    }
-
-    public ShinyVirtualizedGrid<T> EmptyView(Func<VisualNode> renderEmpty)
-    {
-        _emptyView = renderEmpty;
-        return this;
-    }
-
-    public ShinyVirtualizedGrid<T> RenderItem(Func<T, VisualNode> renderItem, string? renderKey = null)
-    {
-        _renderItem = renderItem;
-        _renderKey = renderKey;
-        return this;
-    }
-
-    public ShinyVirtualizedGrid<T> OnItemSelected(Action<T> handler)
-    {
-        _onItemSelected = handler;
-        return this;
-    }
-
-    protected override void OnMount()
-    {
-        base.OnMount();
-        SyncCustom();
-    }
+    public override VisualNode Render() =>
+        new VirtualizedGrid(AttachNative)
+            .ColumnCount(_columnCount)
+            .ItemSpacing(_itemSpacing)
+            .CellPadding(_cellPadding)
+            .Set(NativeVirtualizedGrid.ItemsSourceProperty, _items);
 
     protected override void OnUpdate()
     {
         base.OnUpdate();
-        SyncCustom();
+        if (_native is not null)
+        {
+            SyncCustom(_native);
+        }
     }
 
-    protected override void OnUnmount()
+    protected override void OnWillUnmount()
     {
-        if (NativeControl is { } native && Bags.TryGetValue(native, out var bag))
+        if (_native is { } native && Bags.TryGetValue(native, out var bag))
         {
             native.ItemSelected -= OnNativeItemSelected;
             bag.Initialized = false;
@@ -94,14 +78,27 @@ public sealed class ShinyVirtualizedGrid<T> : VirtualizedGrid where T : class
             bag.RenderItem = null;
             bag.LiveRefresh.Clear();
         }
-        base.OnUnmount();
+        _native = null;
+        base.OnWillUnmount();
     }
 
-    private void SyncCustom()
+    private void AttachNative(NativeVirtualizedGrid? native)
     {
-        var native = NativeControl;
-        if (native is null) return;
+        if (_native is not null && !ReferenceEquals(_native, native) && Bags.TryGetValue(_native, out var prevBag))
+        {
+            _native.ItemSelected -= OnNativeItemSelected;
+            prevBag.Initialized = false;
+        }
 
+        _native = native;
+        if (native is not null)
+        {
+            SyncCustom(native);
+        }
+    }
+
+    private void SyncCustom(NativeVirtualizedGrid native)
+    {
         var bag = Bags.GetOrCreateValue(native);
         bag.OnSelected = _onItemSelected;
         bag.RenderItem = _renderItem;

@@ -509,7 +509,7 @@ public sealed class ReceivingView : HookComponent
 
         VisualNode RenderSearchPane() =>
             Grid("Auto,*", "*",
-                new TextEntry()
+                new ShinyTextEntry()
                     .Placeholder("Search receivable products by name or barcode…")
                     .Text(queryRef.Current)
                     .OnTextChanged((_, e) =>
@@ -607,7 +607,7 @@ public sealed class ReceivingView : HookComponent
                             // Supplier picker & inline + New Supplier
                             VStack(6,
                                 Grid("Auto", "*,Auto",
-                                    new TextEntry()
+                                    new ShinyTextEntry()
                                         .Placeholder(selectedSupplier is not null ? $"Supplier: {selectedSupplier.Name}" : "Search supplier…")
                                         .Text(supplierQuery)
                                         .OnTextChanged((_, e) => setSupplierQuery(e.NewTextValue ?? string.Empty))
@@ -626,10 +626,10 @@ public sealed class ReceivingView : HookComponent
                                 showNewSupplier
                                     ? Border(
                                         VStack(7,
-                                            new TextEntry().Placeholder("Supplier Name *").Text(newSupName).OnTextChanged((_, e) => setNewSupName(e.NewTextValue ?? string.Empty)).HeightRequest(38),
+                                            new ShinyTextEntry().Placeholder("Supplier Name *").Text(newSupName).OnTextChanged((_, e) => setNewSupName(e.NewTextValue ?? string.Empty)).HeightRequest(38),
                                             Grid("Auto", "*,*",
-                                                new TextEntry().Placeholder("Phone").Text(newSupPhone).OnTextChanged((_, e) => setNewSupPhone(e.NewTextValue ?? string.Empty)).HeightRequest(38).GridColumn(0),
-                                                new TextEntry().Placeholder("Opening Due").Text(newSupDueText).OnTextChanged((_, e) => setNewSupDueText(e.NewTextValue ?? string.Empty)).HeightRequest(38).GridColumn(1)
+                                                new ShinyTextEntry().Placeholder("Phone").Text(newSupPhone).OnTextChanged((_, e) => setNewSupPhone(e.NewTextValue ?? string.Empty)).HeightRequest(38).GridColumn(0),
+                                                new ShinyTextEntry().Placeholder("Opening Due").Text(newSupDueText).OnTextChanged((_, e) => setNewSupDueText(e.NewTextValue ?? string.Empty)).HeightRequest(38).GridColumn(1)
                                             )
                                             .ColumnSpacing(8),
                                             new ShinyButton()
@@ -694,7 +694,7 @@ public sealed class ReceivingView : HookComponent
 
                             // Invoice & Notes
                             Grid("Auto", "*,*",
-                                new TextEntry()
+                                new ShinyTextEntry()
                                     .Placeholder("Invoice # (optional)")
                                     .Text(invoice)
                                     .OnTextChanged((_, e) =>
@@ -705,7 +705,7 @@ public sealed class ReceivingView : HookComponent
                                     })
                                     .HeightRequest(40)
                                     .GridColumn(0),
-                                new TextEntry()
+                                new ShinyTextEntry()
                                     .Placeholder("Notes (optional)")
                                     .Text(notes)
                                     .OnTextChanged((_, e) =>
@@ -772,13 +772,13 @@ public sealed class ReceivingView : HookComponent
                                                         )
                                                         .VCenter()
                                                         .GridColumn(0),
-                                                        new TextEntry()
+                                                        new ShinyTextEntry()
                                                             .Placeholder("Qty")
                                                             .Text(line.QuantityText)
                                                             .OnTextChanged((_, e) => UpdateLine(line.Key, qtyText: e.NewTextValue ?? string.Empty))
                                                             .HeightRequest(36)
                                                             .GridColumn(1),
-                                                        new TextEntry()
+                                                        new ShinyTextEntry()
                                                             .Placeholder("Base Cost")
                                                             .Text(line.CostText)
                                                             .OnTextChanged((_, e) => UpdateLine(line.Key, costText: e.NewTextValue ?? string.Empty))
@@ -800,7 +800,7 @@ public sealed class ReceivingView : HookComponent
                             // Landed Cost Expander
                             new Expander(
                                 VStack(8,
-                                    new TextEntry()
+                                    new ShinyTextEntry()
                                         .Placeholder("Extra cost (freight, customs, labor)")
                                         .Text(extraCostText)
                                         .OnTextChanged((_, e) => setExtraCostText(e.NewTextValue ?? string.Empty))
@@ -871,7 +871,7 @@ public sealed class ReceivingView : HookComponent
                                     )
                                 ),
                                 Grid("Auto", "*,Auto,Auto",
-                                    new TextEntry()
+                                    new ShinyTextEntry()
                                         .Placeholder($"Paid now ({grandTotal:0.##})")
                                         .Text(paymentText)
                                         .OnTextChanged((_, e) =>
