@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using MauiReactor;
 using Microsoft.Maui;
@@ -478,6 +479,7 @@ public sealed class ShinyDataGrid<T> : ContentView<NativeDataGrid> where T : cla
             {
                 foreach (var col in _buildColumns())
                 {
+                    EnsureValueGetterCellTemplate(col, native);
                     native.Columns.Add(col);
                 }
             }
@@ -519,6 +521,156 @@ public sealed class ShinyDataGrid<T> : ContentView<NativeDataGrid> where T : cla
         bag.OnSelected?.Invoke(items.FirstOrDefault());
         bag.OnSelectionChanged(items);
     }
+
+    private static void EnsureValueGetterCellTemplate(DataGridColumn col, NativeDataGrid native)
+    {
+        if (col.CellTemplate is not null || col.ValueGetter is null)
+        {
+            return;
+        }
+
+        var cellStyle = col.CellStyle;
+        var highlight = col.Highlight;
+        col.CellStyle = null;
+
+        col.CellTemplate = new DataTemplate(() =>
+        {
+            var label = new Microsoft.Maui.Controls.Label
+            {
+                HorizontalOptions = LayoutOptions.Fill,
+                VerticalOptions = LayoutOptions.Fill,
+                VerticalTextAlignment = TextAlignment.Center,
+                HorizontalTextAlignment = ResolveInitialAlignment(col.Alignment),
+                LineBreakMode = col.Wrap ? LineBreakMode.WordWrap : LineBreakMode.TailTruncation,
+                Padding = native.Dense ? new Thickness(10, 6) : new Thickness(16, 12),
+                MaxLines = col.MaxLines > 0 ? col.MaxLines : (col.Wrap ? -1 : 1)
+            };
+            label.SetDynamicResource(Microsoft.Maui.Controls.Label.TextColorProperty, "Shiny.Color.OnSurfaceVariant");
+            label.BindingContextChanged += (_, _) => UpdateCellLabel(label, col, cellStyle, highlight);
+            UpdateCellLabel(label, col, cellStyle, highlight);
+            return label;
+        });
+    }
+
+    private static void UpdateCellLabel(
+        Microsoft.Maui.Controls.Label label,
+        DataGridColumn col,
+        Func<object, DataGridCellStyle?>? cellStyle,
+        DataGridCellStyle? highlight)
+    {
+        if (label.BindingContext is not T item)
+        {
+            if (label.BindingContext is null)
+            {
+                label.Text = string.Empty;
+                label.FontAttributes = FontAttributes.None;
+                label.BackgroundColor = Colors.Transparent;
+            }
+            return;
+        }
+
+        var raw = col.ValueGetter!(item);
+        if (col.Alignment == DataGridCellAlignment.Auto)
+        {
+            label.HorizontalTextAlignment = IsNumericValue(raw) ? TextAlignment.End : TextAlignment.Start;
+        }
+
+        label.Text = FormatCellValue(col, raw);
+
+        var style = cellStyle?.Invoke(item) ?? highlight;
+        if (style?.TextColor is { } textColor)
+        {
+            label.TextColor = textColor;
+        }
+        else
+        {
+            label.SetDynamicResource(Microsoft.Maui.Controls.Label.TextColorProperty, "Shiny.Color.OnSurfaceVariant");
+        }
+
+        label.FontAttributes = style?.FontAttributes ?? FontAttributes.None;
+
+        if (style?.BackgroundColor is { } bg)
+        {
+            label.BackgroundColor = bg;
+        }
+        else if (style?.Fill is { } fill)
+        {
+            label.BackgroundColor = fill.WithAlpha((float)(style.FillOpacity ?? 0.25));
+        }
+        else
+        {
+            label.BackgroundColor = Colors.Transparent;
+        }
+    }
+
+    private static string FormatCellValue(DataGridColumn col, object? value)
+    {
+        if (col.TextFormatter is { } formatter)
+        {
+            if (value is null)
+            {
+                if (!string.IsNullOrEmpty(col.NullText))
+                {
+                    return col.NullText;
+                }
+                return formatter(null) ?? string.Empty;
+            }
+
+            var formatted = formatter(value);
+            if (string.IsNullOrEmpty(formatted))
+            {
+                return col.NullText ?? string.Empty;
+            }
+            return WrapPrefixSuffix(col, formatted);
+        }
+
+        if (value is null || (value is string s && s.Length == 0))
+        {
+            return col.NullText ?? string.Empty;
+        }
+
+        var culture = col.Culture ?? CultureInfo.CurrentCulture;
+        string text;
+        if (!string.IsNullOrEmpty(col.StringFormat))
+        {
+            var fmt = col.StringFormat.Contains('{') ? col.StringFormat : "{0:" + col.StringFormat + "}";
+            text = string.Format(culture, fmt, value);
+        }
+        else if (value is IFormattable formattable)
+        {
+            text = formattable.ToString(null, culture);
+        }
+        else
+        {
+            text = value.ToString() ?? string.Empty;
+        }
+
+        if (string.IsNullOrEmpty(text))
+        {
+            return col.NullText ?? string.Empty;
+        }
+
+        return WrapPrefixSuffix(col, text);
+    }
+
+    private static string WrapPrefixSuffix(DataGridColumn col, string text)
+    {
+        if (string.IsNullOrEmpty(col.Prefix) && string.IsNullOrEmpty(col.Suffix))
+        {
+            return text;
+        }
+        return string.Concat(col.Prefix ?? string.Empty, text, col.Suffix ?? string.Empty);
+    }
+
+    private static TextAlignment ResolveInitialAlignment(DataGridCellAlignment alignment) => alignment switch
+    {
+        DataGridCellAlignment.Center => TextAlignment.Center,
+        DataGridCellAlignment.End => TextAlignment.End,
+        _ => TextAlignment.Start
+    };
+
+    private static bool IsNumericValue(object? value) =>
+        value is sbyte or byte or short or ushort or int or uint or long or ulong or float or double or decimal;
 }
 
 /// <summary>
