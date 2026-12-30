@@ -15,6 +15,11 @@ using Shiny.Maui.Controls.Toast;
 using ButtonAppearance = Shiny.Maui.Controls.ButtonAppearance;
 using ButtonGroupSelectionMode = Shiny.Maui.Controls.ButtonGroupSelectionMode;
 using ButtonType = Shiny.Maui.Controls.ButtonType;
+using DataGridCellAlignment = Shiny.Maui.Controls.DataGrid.DataGridCellAlignment;
+using DataGridColumn = Shiny.Maui.Controls.DataGrid.DataGridColumn;
+using DataGridFilterMode = Shiny.Maui.Controls.DataGrid.DataGridFilterMode;
+using DataGridSelectionMode = Shiny.Maui.Controls.DataGrid.DataGridSelectionMode;
+using DataGridSortMode = Shiny.Maui.Controls.DataGrid.DataGridSortMode;
 using FontAttributes = Microsoft.Maui.Controls.FontAttributes;
 using LineBreakMode = Microsoft.Maui.LineBreakMode;
 using PillType = Shiny.Maui.Controls.PillType;
@@ -79,10 +84,15 @@ public sealed class StockTransferView : HookComponent
         var (phonePane, setPhonePane) = UseState("search");
         var (submitting, setSubmitting) = UseState(false);
         var (error, setError) = UseState<string?>(null);
+        var (subView, setSubView) = UseState("new");
+        var (historyPage, setHistoryPage) = UseState<PagedResult<TransferRow>?>(null);
+        var (historyPageNum, setHistoryPageNum) = UseState(1);
+        var (loadingHistory, setLoadingHistory) = UseState(false);
 
         var queryRef = UseRef(string.Empty);
         var mountedRef = UseRef(true);
         var searchCtsRef = UseRef<CancellationTokenSource?>(null);
+        var historyCtsRef = UseRef<CancellationTokenSource?>(null);
 
         var effectiveFromId = fromLocationId ?? locations.FirstOrDefault()?.Id;
         var effectiveToId = toLocationId ?? locations.Skip(1).FirstOrDefault()?.Id ?? locations.FirstOrDefault()?.Id;
@@ -105,6 +115,58 @@ public sealed class StockTransferView : HookComponent
             {
                 prev.Cancel();
                 prev.Dispose();
+            }
+        }
+
+        void CancelHistory()
+        {
+            var prev = historyCtsRef.Current;
+            historyCtsRef.Current = null;
+            if (prev is not null)
+            {
+                prev.Cancel();
+                prev.Dispose();
+            }
+        }
+
+        async Task LoadHistoryAsync(int pageNum)
+        {
+            CancelHistory();
+            var cts = new CancellationTokenSource();
+            historyCtsRef.Current = cts;
+            var ct = cts.Token;
+
+            SafeSet(() =>
+            {
+                setLoadingHistory(true);
+                setError(null);
+            });
+            try
+            {
+                var res = await receivingClient.TransferHistoryAsync(page: pageNum, pageSize: 30, ct: ct);
+                if (!ct.IsCancellationRequested)
+                {
+                    SafeSet(() =>
+                    {
+                        setHistoryPageNum(pageNum);
+                        setHistoryPage(res);
+                    });
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex)
+            {
+                if (!ct.IsCancellationRequested)
+                {
+                    SafeSet(() => setError($"Unable to load transfer history. {ex.Message}"));
+                }
+            }
+            finally
+            {
+                if (!ct.IsCancellationRequested)
+                {
+                    SafeSet(() => setLoadingHistory(false));
+                }
             }
         }
 
@@ -156,8 +218,17 @@ public sealed class StockTransferView : HookComponent
             {
                 mountedRef.Current = false;
                 CancelSearch();
+                CancelHistory();
             };
         }, []);
+
+        UseEffect(() =>
+        {
+            if (subView == "history")
+            {
+                _ = LoadHistoryAsync(historyPageNum);
+            }
+        }, [subView]);
 
         UseEffect(() =>
         {
@@ -548,28 +619,170 @@ public sealed class StockTransferView : HookComponent
                 )
             );
 
-        if (_tier != LayoutTier.Phone)
+        VisualNode RenderHistory()
         {
-            return Grid("*", "*,*",
-                RenderSearchPane().GridColumn(0),
-                RenderLinesPane().GridColumn(1)
+            var compact = _tier == LayoutTier.Phone;
+            var totalPages = historyPage is null ? 1 : Math.Max(1, (int)Math.Ceiling(historyPage.Pagination.Total / (double)Math.Max(1, historyPage.Pagination.Size)));
+
+            IReadOnlyList<DataGridColumn> BuildCols()
+            {
+                var cols = new List<DataGridColumn>
+                {
+                    new()
+                    {
+                        Title = "Date",
+                        PropertyName = nameof(TransferRow.At),
+                        Width = new GridLength(1.05, GridUnitType.Star),
+                        ValueGetter = x => ((TransferRow)x).At,
+                        TextFormatter = v => v is DateTimeOffset dt ? dt.ToLocalTime().ToString("MMM d, HH:mm") : "—"
+                    },
+                    new()
+                    {
+                        Title = "Product",
+                        PropertyName = nameof(TransferRow.Product),
+                        Width = new GridLength(1.5, GridUnitType.Star),
+                        ValueGetter = x => ((TransferRow)x).Product
+                    },
+                    new()
+                    {
+                        Title = "Route",
+                        PropertyName = nameof(TransferRow.Source),
+                        Width = new GridLength(1.5, GridUnitType.Star),
+                        ValueGetter = x => $"{((TransferRow)x).Source} → {((TransferRow)x).Destination}"
+                    },
+                    new()
+                    {
+                        Title = "Qty",
+                        PropertyName = nameof(TransferRow.Quantity),
+                        Width = new GridLength(0.75, GridUnitType.Star),
+                        Alignment = DataGridCellAlignment.End,
+                        ValueGetter = x => ((TransferRow)x).Quantity,
+                        TextFormatter = v => v is decimal d ? $"{d:0.##}" : "—"
+                    }
+                };
+                if (!compact)
+                {
+                    cols.Add(new()
+                    {
+                        Title = "Notes",
+                        PropertyName = nameof(TransferRow.Notes),
+                        Width = new GridLength(1.4, GridUnitType.Star),
+                        NullText = "—",
+                        ValueGetter = x => string.IsNullOrWhiteSpace(((TransferRow)x).Notes) ? null : ((TransferRow)x).Notes
+                    });
+                }
+                return cols;
+            }
+
+            return Grid("Auto,Auto,*,Auto", "*",
+                Grid("Auto", "*,Auto",
+                    Label("Transfer History")
+                        .TextColor(BrandTheme.TextPrimary)
+                        .FontSize(15)
+                        .FontAttributes(FontAttributes.Bold)
+                        .VCenter()
+                        .GridColumn(0),
+                    new ShinyButton()
+                        .Text(loadingHistory ? "Refreshing…" : "Refresh")
+                        .Type(ButtonType.Secondary)
+                        .Appearance(ButtonAppearance.Outlined)
+                        .IsBusy(loadingHistory)
+                        .HeightRequest(34)
+                        .OnClicked(() => LoadHistoryAsync(historyPageNum))
+                        .GridColumn(1)
+                ).GridRow(0),
+
+                (error is not null ? (VisualNode)UiHelpers.ErrorBanner(error) : BoxView().HeightRequest(0))
+                    .GridRow(1),
+
+                new ShinyDataGrid<TransferRow>()
+                    .ItemsSource(historyPage?.Items ?? [])
+                    .Columns($"transfer:history:{_tier}:{BrandTheme.IsDark}", BuildCols)
+                    .SortMode(DataGridSortMode.Single)
+                    .FilterMode(DataGridFilterMode.Toolbar)
+                    .SelectionMode(DataGridSelectionMode.Single)
+                    .Striped(true)
+                    .Bordered(true)
+                    .Dense(compact)
+                    .IsLoading(loadingHistory)
+                    .EmptyText("No stock transfers recorded yet")
+                    .GridRow(2),
+
+                historyPage is not null
+                    ? Grid("Auto", "Auto,*,Auto",
+                        new ShinyButton()
+                            .Text("Prev")
+                            .Type(ButtonType.Secondary)
+                            .Appearance(ButtonAppearance.Outlined)
+                            .IsEnabled(historyPageNum > 1)
+                            .HeightRequest(34)
+                            .OnClicked(() => LoadHistoryAsync(Math.Max(1, historyPageNum - 1)))
+                            .GridColumn(0),
+                        Label($"Page {historyPageNum} of {totalPages} · {historyPage.Pagination.Total} rows")
+                            .TextColor(BrandTheme.TextSecondary)
+                            .FontSize(12)
+                            .HCenter()
+                            .VCenter()
+                            .GridColumn(1),
+                        new ShinyButton()
+                            .Text("Next")
+                            .Type(ButtonType.Secondary)
+                            .Appearance(ButtonAppearance.Outlined)
+                            .IsEnabled(historyPageNum < totalPages)
+                            .HeightRequest(34)
+                            .OnClicked(() => LoadHistoryAsync(Math.Min(totalPages, historyPageNum + 1)))
+                            .GridColumn(2)
+                    ).GridRow(3)
+                    : null
+            ).RowSpacing(10);
+        }
+
+        VisualNode RenderBody()
+        {
+            if (subView == "history")
+            {
+                return RenderHistory();
+            }
+
+            if (_tier != LayoutTier.Phone)
+            {
+                return Grid("*", "*,*",
+                    RenderSearchPane().GridColumn(0),
+                    RenderLinesPane().GridColumn(1)
+                )
+                .ColumnSpacing(16);
+            }
+
+            return Grid("Auto,*", "*",
+                new ButtonGroup(
+                [
+                    new ShinyButton().Text("Source Stock").HeightRequest(34),
+                    new ShinyButton().Text($"Transfer ({lines.Count})").HeightRequest(34)
+                ])
+                .SelectionMode(ButtonGroupSelectionMode.Single)
+                .SelectedIndex(phonePane == "lines" ? 1 : 0)
+                .OnSelectionChanged((_, e) => setPhonePane(e.SelectedIndex == 1 ? "lines" : "search"))
+                .GridRow(0),
+
+                (phonePane == "lines" ? RenderLinesPane() : RenderSearchPane())
+                    .GridRow(1)
             )
-            .ColumnSpacing(16);
+            .RowSpacing(10);
         }
 
         return Grid("Auto,*", "*",
             new ButtonGroup(
             [
-                new ShinyButton().Text("Source Stock").HeightRequest(34),
-                new ShinyButton().Text($"Transfer ({lines.Count})").HeightRequest(34)
+                new ShinyButton().Text("New Transfer").HeightRequest(34),
+                new ShinyButton().Text("Transfer History").HeightRequest(34)
             ])
             .SelectionMode(ButtonGroupSelectionMode.Single)
-            .SelectedIndex(phonePane == "lines" ? 1 : 0)
-            .OnSelectionChanged((_, e) => setPhonePane(e.SelectedIndex == 1 ? "lines" : "search"))
+            .SelectedIndex(subView == "history" ? 1 : 0)
+            .OnSelectionChanged((_, e) => setSubView(e.SelectedIndex == 1 ? "history" : "new"))
+            .HStart()
             .GridRow(0),
 
-            (phonePane == "lines" ? RenderLinesPane() : RenderSearchPane())
-                .GridRow(1)
+            RenderBody().GridRow(1)
         )
         .RowSpacing(10);
     }

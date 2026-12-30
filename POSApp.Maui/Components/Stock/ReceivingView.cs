@@ -16,6 +16,12 @@ using Shiny.Maui.Controls.Toast;
 using ButtonAppearance = Shiny.Maui.Controls.ButtonAppearance;
 using ButtonGroupSelectionMode = Shiny.Maui.Controls.ButtonGroupSelectionMode;
 using ButtonType = Shiny.Maui.Controls.ButtonType;
+using DataGridCellAlignment = Shiny.Maui.Controls.DataGrid.DataGridCellAlignment;
+using DataGridCellStyle = Shiny.Maui.Controls.DataGrid.DataGridCellStyle;
+using DataGridColumn = Shiny.Maui.Controls.DataGrid.DataGridColumn;
+using DataGridFilterMode = Shiny.Maui.Controls.DataGrid.DataGridFilterMode;
+using DataGridSelectionMode = Shiny.Maui.Controls.DataGrid.DataGridSelectionMode;
+using DataGridSortMode = Shiny.Maui.Controls.DataGrid.DataGridSortMode;
 using FontAttributes = Microsoft.Maui.Controls.FontAttributes;
 using LineBreakMode = Microsoft.Maui.LineBreakMode;
 using PillType = Shiny.Maui.Controls.PillType;
@@ -97,9 +103,13 @@ public sealed class ReceivingView : HookComponent
         var (submitting, setSubmitting) = UseState(false);
         var (error, setError) = UseState<string?>(null);
 
+        var (recentReceipts, setRecentReceipts) = UseState<IReadOnlyList<ReceiptRow>>([]);
+        var (loadingReceipts, setLoadingReceipts) = UseState(false);
+
         var queryRef = UseRef(string.Empty);
         var mountedRef = UseRef(true);
         var searchCtsRef = UseRef<CancellationTokenSource?>(null);
+        var receiptsCtsRef = UseRef<CancellationTokenSource?>(null);
 
         void SafeSet(Action update)
         {
@@ -118,6 +128,54 @@ public sealed class ReceivingView : HookComponent
             {
                 prev.Cancel();
                 prev.Dispose();
+            }
+        }
+
+        void CancelReceipts()
+        {
+            var prev = receiptsCtsRef.Current;
+            receiptsCtsRef.Current = null;
+            if (prev is not null)
+            {
+                prev.Cancel();
+                prev.Dispose();
+            }
+        }
+
+        async Task LoadRecentReceiptsAsync()
+        {
+            CancelReceipts();
+            var cts = new CancellationTokenSource();
+            receiptsCtsRef.Current = cts;
+            var ct = cts.Token;
+
+            SafeSet(() =>
+            {
+                setLoadingReceipts(true);
+                setError(null);
+            });
+            try
+            {
+                var list = await receivingClient.ReceiptsAsync(ct);
+                if (!ct.IsCancellationRequested)
+                {
+                    SafeSet(() => setRecentReceipts(list));
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex)
+            {
+                if (!ct.IsCancellationRequested)
+                {
+                    SafeSet(() => setError($"Unable to load recent receipts. {ex.Message}"));
+                }
+            }
+            finally
+            {
+                if (!ct.IsCancellationRequested)
+                {
+                    SafeSet(() => setLoadingReceipts(false));
+                }
             }
         }
 
@@ -221,8 +279,17 @@ public sealed class ReceivingView : HookComponent
             {
                 mountedRef.Current = false;
                 CancelSearch();
+                CancelReceipts();
             };
         }, []);
+
+        UseEffect(() =>
+        {
+            if (mode == "receipts")
+            {
+                _ = LoadRecentReceiptsAsync();
+            }
+        }, [mode]);
 
         // Auto-save ReceivingEditorState on changes
         void PersistDraft(
@@ -940,8 +1007,122 @@ public sealed class ReceivingView : HookComponent
                 )
             );
 
+        VisualNode RenderRecentReceipts()
+        {
+            var compact = _tier == LayoutTier.Phone;
+            IReadOnlyList<DataGridColumn> BuildReceiptCols()
+            {
+                var cols = new List<DataGridColumn>
+                {
+                    new()
+                    {
+                        Title = "Receipt #",
+                        PropertyName = nameof(ReceiptRow.Number),
+                        Width = new GridLength(1.15, GridUnitType.Star),
+                        ValueGetter = x => ((ReceiptRow)x).Number
+                    }
+                };
+                if (!compact)
+                {
+                    cols.Add(new()
+                    {
+                        Title = "Date",
+                        PropertyName = nameof(ReceiptRow.At),
+                        Width = new GridLength(1.15, GridUnitType.Star),
+                        ValueGetter = x => ((ReceiptRow)x).At,
+                        TextFormatter = v => v is DateTimeOffset dt ? dt.ToLocalTime().ToString("MMM d, HH:mm") : "—"
+                    });
+                }
+                cols.Add(new()
+                {
+                    Title = "Supplier",
+                    PropertyName = nameof(ReceiptRow.Supplier),
+                    Width = new GridLength(1.6, GridUnitType.Star),
+                    ValueGetter = x => ((ReceiptRow)x).Supplier
+                });
+                cols.Add(new()
+                {
+                    Title = "Total",
+                    PropertyName = nameof(ReceiptRow.Total),
+                    Width = new GridLength(1.05, GridUnitType.Star),
+                    Alignment = DataGridCellAlignment.End,
+                    ValueGetter = x => ((ReceiptRow)x).Total,
+                    TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—"
+                });
+                cols.Add(new()
+                {
+                    Title = "Paid",
+                    PropertyName = nameof(ReceiptRow.Paid),
+                    Width = new GridLength(1.05, GridUnitType.Star),
+                    Alignment = DataGridCellAlignment.End,
+                    ValueGetter = x => ((ReceiptRow)x).Paid,
+                    TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—"
+                });
+                if (!compact)
+                {
+                    cols.Add(new()
+                    {
+                        Title = "Due",
+                        PropertyName = nameof(ReceiptRow.Id),
+                        Width = new GridLength(1.0, GridUnitType.Star),
+                        Alignment = DataGridCellAlignment.End,
+                        ValueGetter = x => Math.Max(0m, ((ReceiptRow)x).Total - ((ReceiptRow)x).Paid),
+                        TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—",
+                        CellStyle = x => x is ReceiptRow r
+                            ? new DataGridCellStyle
+                            {
+                                TextColor = (r.Total - r.Paid) > 0m ? BrandTheme.Warning : BrandTheme.Success,
+                                FontAttributes = (r.Total - r.Paid) > 0m ? FontAttributes.Bold : FontAttributes.None
+                            }
+                            : null
+                    });
+                }
+                return cols;
+            }
+
+            return Grid("Auto,Auto,*", "*",
+                Grid("Auto", "*,Auto",
+                    Label($"Recent Receipts ({recentReceipts.Count})")
+                        .TextColor(BrandTheme.TextPrimary)
+                        .FontSize(15)
+                        .FontAttributes(FontAttributes.Bold)
+                        .VCenter()
+                        .GridColumn(0),
+                    new ShinyButton()
+                        .Text(loadingReceipts ? "Refreshing…" : "Refresh")
+                        .Type(ButtonType.Secondary)
+                        .Appearance(ButtonAppearance.Outlined)
+                        .IsBusy(loadingReceipts)
+                        .HeightRequest(34)
+                        .OnClicked(LoadRecentReceiptsAsync)
+                        .GridColumn(1)
+                ).GridRow(0),
+
+                (error is not null ? (VisualNode)UiHelpers.ErrorBanner(error) : BoxView().HeightRequest(0))
+                    .GridRow(1),
+
+                new ShinyDataGrid<ReceiptRow>()
+                    .ItemsSource(recentReceipts)
+                    .Columns($"receiving:receipts:{_tier}:{currency}:{BrandTheme.IsDark}", BuildReceiptCols)
+                    .SortMode(DataGridSortMode.Single)
+                    .FilterMode(DataGridFilterMode.Toolbar)
+                    .SelectionMode(DataGridSelectionMode.Single)
+                    .Striped(true)
+                    .Bordered(true)
+                    .Dense(compact)
+                    .IsLoading(loadingReceipts)
+                    .EmptyText("No purchase receipts yet")
+                    .GridRow(2)
+            ).RowSpacing(10);
+        }
+
         VisualNode RenderBody()
         {
+            if (mode == "receipts")
+            {
+                return RenderRecentReceipts();
+            }
+
             if (mode == "transfer")
             {
                 return new StockTransferView()
@@ -975,15 +1156,34 @@ public sealed class ReceivingView : HookComponent
             .RowSpacing(10);
         }
 
+        var modeIndex = mode switch
+        {
+            "receipts" => 1,
+            "transfer" => 2,
+            _ => 0
+        };
+
         return Grid("Auto,*", "*",
-            new ButtonGroup(
-            [
-                new ShinyButton().Text("Purchase Receiving").HeightRequest(36),
-                new ShinyButton().Text("Stock Transfers").HeightRequest(36)
-            ])
-            .SelectionMode(ButtonGroupSelectionMode.Single)
-            .SelectedIndex(mode == "transfer" ? 1 : 0)
-            .OnSelectionChanged((_, e) => setMode(e.SelectedIndex == 1 ? "transfer" : "receive"))
+            HScrollView(
+                new ButtonGroup(
+                [
+                    new ShinyButton().Text("Purchase Receiving").HeightRequest(36),
+                    new ShinyButton().Text("Recent Receipts").HeightRequest(36),
+                    new ShinyButton().Text("Stock Transfers").HeightRequest(36)
+                ])
+                .SelectionMode(ButtonGroupSelectionMode.Single)
+                .SelectedIndex(modeIndex)
+                .OnSelectionChanged((_, e) =>
+                {
+                    var next = e.SelectedIndex switch
+                    {
+                        1 => "receipts",
+                        2 => "transfer",
+                        _ => "receive"
+                    };
+                    if (next != mode) setMode(next);
+                })
+            )
             .HStart()
             .GridRow(0),
 

@@ -650,7 +650,7 @@ public sealed class ClearingView : HookComponent
         {
             Title = "Wait",
             PropertyName = nameof(ClearingSaleItemDto.DaysWaiting),
-            Width = new GridLength(0.65, GridUnitType.Star),
+            Width = new GridLength(90, GridUnitType.Absolute),
             Alignment = DataGridCellAlignment.End,
             ValueGetter = x => ((ClearingSaleItemDto)x).DaysWaiting,
             TextFormatter = v => v is int d ? $"{d}d" : "—",

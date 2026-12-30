@@ -99,10 +99,20 @@ public sealed class MoreView : HookComponent
 
         var (suppliers, setSuppliers) = UseState<PagedResult<SupplierRow>?>(cache.Get<PagedResult<SupplierRow>>("more:suppliers"));
         var (selectedSupplier, setSelectedSupplier) = UseState<SupplierDetail?>(null);
+        var (showArchivedSuppliers, setShowArchivedSuppliers) = UseState(false);
         var (showAddSupplier, setShowAddSupplier) = UseState(false);
         var (newSuppName, setNewSuppName) = UseState(string.Empty);
         var (newSuppPhone, setNewSuppPhone) = UseState(string.Empty);
         var (newSuppBalance, setNewSuppBalance) = UseState("0");
+
+        // Full Party Ledger state (shared for Customer / Supplier)
+        var (ledgerParty, setLedgerParty) = UseState<(bool IsSupplier, int Id, string Name)?>(null);
+        var (ledgerPeriod, setLedgerPeriod) = UseState("month");
+        var (ledgerReport, setLedgerReport) = UseState<PartyLedgerReport?>(null);
+        var (ledgerLoading, setLedgerLoading) = UseState(false);
+
+        // Selected Sale Bill ID from Reports -> Sales
+        var (viewingBillId, setViewingBillId) = UseState<int?>(null);
 
         var (currentPwd, setCurrentPwd) = UseState(string.Empty);
         var (newPwd, setNewPwd) = UseState(string.Empty);
@@ -185,9 +195,9 @@ public sealed class MoreView : HookComponent
                     case "suppliers":
                     {
                         var q = string.IsNullOrWhiteSpace(suppSearchRef.Current) ? null : suppSearchRef.Current.Trim();
-                        var res = await supplierClient.GetSuppliersAsync(q, page: 1, pageSize: 50, ct: ct);
+                        var res = await supplierClient.GetSuppliersAsync(q, archived: showArchivedSuppliers, page: 1, pageSize: 50, ct: ct);
                         if (ct.IsCancellationRequested) return;
-                        if (q is null) cache.Set("more:suppliers", res);
+                        if (q is null && !showArchivedSuppliers) cache.Set("more:suppliers", res);
                         SafeSet(() => setSuppliers(res));
                         break;
                     }
@@ -316,6 +326,95 @@ public sealed class MoreView : HookComponent
             }
         }
 
+        async Task LoadPartyLedgerAsync(bool isSupplier, int id, string name, string targetPeriod)
+        {
+            CancelAndDispose(detailCtsRef);
+            var cts = new CancellationTokenSource();
+            detailCtsRef.Current = cts;
+
+            SafeSet(() =>
+            {
+                setLedgerParty((isSupplier, id, name));
+                setLedgerPeriod(targetPeriod);
+                setLedgerLoading(true);
+                setError(null);
+            });
+            try
+            {
+                var report = isSupplier
+                    ? await supplierClient.GetLedgerAsync(id, period: targetPeriod, ct: cts.Token)
+                    : await customerClient.GetLedgerAsync(id, period: targetPeriod, ct: cts.Token);
+                if (!cts.Token.IsCancellationRequested)
+                {
+                    SafeSet(() => setLedgerReport(report));
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex)
+            {
+                if (!cts.Token.IsCancellationRequested)
+                {
+                    SafeSet(() => setError($"Unable to load ledger. {ex.Message}"));
+                }
+            }
+            finally
+            {
+                if (!cts.Token.IsCancellationRequested)
+                {
+                    SafeSet(() => setLedgerLoading(false));
+                }
+            }
+        }
+
+        async Task SharePartyLedgerAsync(PartyLedgerReport report)
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine($"{(report.IsSupplier ? "Supplier" : "Customer")} Ledger: {report.PartyName}");
+            sb.AppendLine($"Period: {report.Start:MMM d, yyyy} – {report.End:MMM d, yyyy}");
+            sb.AppendLine($"Opening: {UiHelpers.Money(report.OpeningBalance, currency)}");
+            sb.AppendLine($"Total Debit: {UiHelpers.Money(report.TotalDebit, currency)}");
+            sb.AppendLine($"Total Credit: {UiHelpers.Money(report.TotalCredit, currency)}");
+            sb.AppendLine($"Closing: {UiHelpers.Money(report.ClosingBalance, currency)}");
+            sb.AppendLine("--------------------------------");
+            foreach (var row in report.Entries.Take(40))
+            {
+                sb.AppendLine($"{row.Date.ToLocalTime():MMM d} · {row.Subject} | Dr:{row.Debit?.ToString("N2") ?? "-"} Cr:{row.Credit?.ToString("N2") ?? "-"} Bal:{row.Balance:N2}");
+            }
+            var shared = await essentials.ShareTextAsync($"{report.PartyName} Ledger", sb.ToString().TrimEnd());
+            if (toaster is not null)
+            {
+                await toaster.InfoAsync(shared ? "Ledger shared" : "Ledger copied to clipboard");
+            }
+        }
+
+        async Task ToggleSupplierArchiveAsync(SupplierRow row)
+        {
+            var action = row.IsArchived ? "restore" : "archive";
+            var label = row.IsArchived ? "Restore" : "Archive";
+            if (dialogs is not null)
+            {
+                var ok = await dialogs.Confirm(
+                    $"{label} Supplier",
+                    $"{label} \"{row.Name}\"?",
+                    label,
+                    "Cancel");
+                if (!ok) return;
+            }
+            SafeSet(() => setError(null));
+            try
+            {
+                await supplierClient.SetArchiveAsync(row.Id, action);
+                essentials.HapticLongPress();
+                if (toaster is not null) await toaster.SuccessAsync($"{label}: {row.Name}");
+                SafeSet(() => setSelectedSupplier(null));
+                await LoadSectionAsync();
+            }
+            catch (Exception ex)
+            {
+                SafeSet(() => setError($"Unable to {label.ToLowerInvariant()} supplier. {ex.Message}"));
+            }
+        }
+
         async Task ShareCurrentReportAsync()
         {
             var sb = new StringBuilder();
@@ -392,7 +491,7 @@ public sealed class MoreView : HookComponent
         UseEffect(() =>
         {
             _ = LoadSectionAsync();
-        }, [_section, reportKind, period]);
+        }, [_section, reportKind, period, showArchivedSuppliers]);
 
         async Task AddCustomerAsync()
         {
@@ -556,18 +655,53 @@ public sealed class MoreView : HookComponent
                 ? VStack(10, tabBar, UiHelpers.ErrorBanner(error))
                 : tabBar;
 
-            VisualNode sectionBody = _section switch
+            VisualNode sectionBody;
+            if (_section == "reports" && viewingBillId.HasValue)
             {
-                "customers" => RenderCustomers(
-                    customers, selectedCustomer, setSelectedCustomer, custSearchRef,
-                    showAddCustomer, setShowAddCustomer, newCustName, setNewCustName, newCustPhone, setNewCustPhone, newCustBalance, setNewCustBalance, savingParty, AddCustomerAsync,
-                    currency, loading, LoadSectionAsync, InspectCustomerAsync, essentials, toaster),
-                "suppliers" => RenderSuppliers(
-                    suppliers, selectedSupplier, setSelectedSupplier, suppSearchRef,
-                    showAddSupplier, setShowAddSupplier, newSuppName, setNewSuppName, newSuppPhone, setNewSuppPhone, newSuppBalance, setNewSuppBalance, savingParty, AddSupplierAsync,
-                    currency, loading, LoadSectionAsync, InspectSupplierAsync, essentials, toaster),
-                _ => RenderReports(reportKind, setReportKind, period, setPeriod, salesReport, purchaseReport, categoryReport, lossReport, purchaseItemsReport, intelReport, currency, loading, _tier, ShareCurrentReportAsync)
-            };
+                sectionBody = new SaleBillPanel()
+                    .SaleId(viewingBillId.Value)
+                    .Tier(_tier)
+                    .OnClose(() => setViewingBillId(null))
+                    .OnVoided(bill => { _ = LoadSectionAsync(); });
+            }
+            else if (ledgerParty is { } lp && _section is "customers" or "suppliers")
+            {
+                sectionBody = RenderFullPartyLedger(
+                    lp,
+                    ledgerPeriod,
+                    ledgerReport,
+                    ledgerLoading,
+                    currency,
+                    compact,
+                    onPeriodChanged: nextP => _ = LoadPartyLedgerAsync(lp.IsSupplier, lp.Id, lp.Name, nextP),
+                    onShare: () => ledgerReport is not null ? SharePartyLedgerAsync(ledgerReport) : Task.CompletedTask,
+                    onClose: () =>
+                    {
+                        setLedgerParty(null);
+                        setLedgerReport(null);
+                    });
+            }
+            else
+            {
+                sectionBody = _section switch
+                {
+                    "customers" => RenderCustomers(
+                        customers, selectedCustomer, setSelectedCustomer, custSearchRef,
+                        showAddCustomer, setShowAddCustomer, newCustName, setNewCustName, newCustPhone, setNewCustPhone, newCustBalance, setNewCustBalance, savingParty, AddCustomerAsync,
+                        currency, loading, LoadSectionAsync, InspectCustomerAsync,
+                        onOpenLedger: c => _ = LoadPartyLedgerAsync(false, c.Id, c.Name, ledgerPeriod),
+                        essentials, toaster),
+                    "suppliers" => RenderSuppliers(
+                        suppliers, selectedSupplier, setSelectedSupplier, suppSearchRef,
+                        showArchivedSuppliers, setShowArchivedSuppliers,
+                        showAddSupplier, setShowAddSupplier, newSuppName, setNewSuppName, newSuppPhone, setNewSuppPhone, newSuppBalance, setNewSuppBalance, savingParty, AddSupplierAsync,
+                        currency, loading, LoadSectionAsync, InspectSupplierAsync,
+                        onOpenLedger: s => _ = LoadPartyLedgerAsync(true, s.Id, s.Name, ledgerPeriod),
+                        onToggleArchive: s => _ = ToggleSupplierArchiveAsync(s),
+                        essentials, toaster),
+                    _ => RenderReports(reportKind, setReportKind, period, setPeriod, salesReport, purchaseReport, categoryReport, lossReport, purchaseItemsReport, intelReport, currency, loading, _tier, ShareCurrentReportAsync, onSelectSaleRow: id => setViewingBillId(id))
+                };
+            }
 
             return Grid("Auto,*", "*",
                 headerWithTabs.GridRow(0),
@@ -789,6 +923,7 @@ public sealed class MoreView : HookComponent
         bool loading,
         Func<Task> onSearch,
         Func<int, Task> onInspect,
+        Action<CustomerRow> onOpenLedger,
         DeviceEssentials essentials,
         IToaster? toaster)
     {
@@ -917,9 +1052,15 @@ public sealed class MoreView : HookComponent
                                 .GridColumn(1)
                         ),
 
-                        !string.IsNullOrWhiteSpace(selected.Customer.Phone)
-                            ? HStack(8,
-                                new ShinyButton()
+                        HStack(8,
+                            new ShinyButton()
+                                .Text("Full Ledger")
+                                .Type(ButtonType.Primary)
+                                .Appearance(ButtonAppearance.Filled)
+                                .HeightRequest(34)
+                                .OnClicked(() => onOpenLedger(selected.Customer)),
+                            !string.IsNullOrWhiteSpace(selected.Customer.Phone)
+                                ? new ShinyButton()
                                     .Text("Copy Phone")
                                     .Type(ButtonType.Secondary)
                                     .Appearance(ButtonAppearance.Tonal)
@@ -928,8 +1069,10 @@ public sealed class MoreView : HookComponent
                                     {
                                         await essentials.CopyTextAsync(selected.Customer.Phone!);
                                         if (toaster is not null) await toaster.InfoAsync($"Copied {selected.Customer.Phone}");
-                                    }),
-                                new ShinyButton()
+                                    })
+                                : null,
+                            !string.IsNullOrWhiteSpace(selected.Customer.Phone)
+                                ? new ShinyButton()
                                     .Text("Call")
                                     .Type(ButtonType.Primary)
                                     .Appearance(ButtonAppearance.Outlined)
@@ -942,8 +1085,8 @@ public sealed class MoreView : HookComponent
                                             if (toaster is not null) await toaster.InfoAsync("Dialer unavailable — phone copied");
                                         }
                                     })
-                            )
-                            : null,
+                                : null
+                        ),
 
                         selected.History.Count > 0
                             ? HScrollView(
@@ -997,6 +1140,8 @@ public sealed class MoreView : HookComponent
         SupplierDetail? selected,
         Action<SupplierDetail?> setSelected,
         Ref<string> searchRef,
+        bool showArchived,
+        Action<bool> setShowArchived,
         bool showAdd,
         Action<bool> setShowAdd,
         string newName,
@@ -1011,6 +1156,8 @@ public sealed class MoreView : HookComponent
         bool loading,
         Func<Task> onSearch,
         Func<int, Task> onInspect,
+        Action<SupplierRow> onOpenLedger,
+        Action<SupplierRow> onToggleArchive,
         DeviceEssentials essentials,
         IToaster? toaster)
     {
@@ -1060,20 +1207,28 @@ public sealed class MoreView : HookComponent
 
         return Grid("Auto,Auto,Auto,Auto,*", "*",
             // Row 0: Header
-            Grid("Auto", "*,Auto",
+            Grid("Auto", "*,Auto,Auto",
                 Label("Supplier Directory")
                     .TextColor(BrandTheme.TextPrimary)
                     .FontSize(16)
                     .FontAttributes(FontAttributes.Bold)
                     .VCenter()
                     .GridColumn(0),
+                UiHelpers.Chip(showArchived ? "Showing Archived" : "Show Archived", showArchived, () =>
+                {
+                    setShowArchived(!showArchived);
+                    setSelected(null);
+                })
+                .Margin(0, 0, 8, 0)
+                .VCenter()
+                .GridColumn(1),
                 new ShinyButton()
                     .Text(showAdd ? "Cancel" : "+ Add Supplier")
                     .Type(ButtonType.Primary)
                     .Appearance(showAdd ? ButtonAppearance.Outlined : ButtonAppearance.Tonal)
                     .HeightRequest(34)
                     .OnClicked(() => setShowAdd(!showAdd))
-                    .GridColumn(1)
+                    .GridColumn(2)
             ).GridRow(0),
 
             // Row 1: Inline quick-create card
@@ -1138,33 +1293,49 @@ public sealed class MoreView : HookComponent
                                 .GridColumn(1)
                         ),
 
-                        !string.IsNullOrWhiteSpace(selected.Supplier.Phone)
-                            ? HStack(8,
+                        HScrollView(
+                            HStack(8,
                                 new ShinyButton()
-                                    .Text("Copy Phone")
-                                    .Type(ButtonType.Secondary)
-                                    .Appearance(ButtonAppearance.Tonal)
-                                    .HeightRequest(34)
-                                    .OnClicked(async () =>
-                                    {
-                                        await essentials.CopyTextAsync(selected.Supplier.Phone!);
-                                        if (toaster is not null) await toaster.InfoAsync($"Copied {selected.Supplier.Phone}");
-                                    }),
-                                new ShinyButton()
-                                    .Text("Call")
+                                    .Text("Full Ledger")
                                     .Type(ButtonType.Primary)
+                                    .Appearance(ButtonAppearance.Filled)
+                                    .HeightRequest(34)
+                                    .OnClicked(() => onOpenLedger(selected.Supplier)),
+                                new ShinyButton()
+                                    .Text(selected.Supplier.IsArchived ? "Restore" : "Archive")
+                                    .Type(selected.Supplier.IsArchived ? ButtonType.Primary : ButtonType.Critical)
                                     .Appearance(ButtonAppearance.Outlined)
                                     .HeightRequest(34)
-                                    .OnClicked(async () =>
-                                    {
-                                        if (!essentials.DialPhone(selected.Supplier.Phone!))
+                                    .OnClicked(() => onToggleArchive(selected.Supplier)),
+                                !string.IsNullOrWhiteSpace(selected.Supplier.Phone)
+                                    ? new ShinyButton()
+                                        .Text("Copy Phone")
+                                        .Type(ButtonType.Secondary)
+                                        .Appearance(ButtonAppearance.Tonal)
+                                        .HeightRequest(34)
+                                        .OnClicked(async () =>
                                         {
                                             await essentials.CopyTextAsync(selected.Supplier.Phone!);
-                                            if (toaster is not null) await toaster.InfoAsync("Dialer unavailable — phone copied");
-                                        }
-                                    })
+                                            if (toaster is not null) await toaster.InfoAsync($"Copied {selected.Supplier.Phone}");
+                                        })
+                                    : null,
+                                !string.IsNullOrWhiteSpace(selected.Supplier.Phone)
+                                    ? new ShinyButton()
+                                        .Text("Call")
+                                        .Type(ButtonType.Primary)
+                                        .Appearance(ButtonAppearance.Outlined)
+                                        .HeightRequest(34)
+                                        .OnClicked(async () =>
+                                        {
+                                            if (!essentials.DialPhone(selected.Supplier.Phone!))
+                                            {
+                                                await essentials.CopyTextAsync(selected.Supplier.Phone!);
+                                                if (toaster is not null) await toaster.InfoAsync("Dialer unavailable — phone copied");
+                                            }
+                                        })
+                                    : null
                             )
-                            : null,
+                        ),
 
                         selected.Entries.Count > 0
                             ? HScrollView(
@@ -1196,7 +1367,7 @@ public sealed class MoreView : HookComponent
             // Row 4: DataGrid in '*'
             new ShinyDataGrid<SupplierRow>()
                 .ItemsSource(suppliers?.Items ?? [])
-                .Columns($"suppliers:{currency}:{BrandTheme.IsDark}", BuildColumns)
+                .Columns($"suppliers:{showArchived}:{currency}:{BrandTheme.IsDark}", BuildColumns)
                 .SortMode(DataGridSortMode.Single)
                 .FilterMode(DataGridFilterMode.Toolbar)
                 .SelectionMode(DataGridSelectionMode.Single)
@@ -1236,6 +1407,160 @@ public sealed class MoreView : HookComponent
         return row;
     }
 
+    private static VisualNode RenderFullPartyLedger(
+        (bool IsSupplier, int Id, string Name) party,
+        string period,
+        PartyLedgerReport? report,
+        bool loading,
+        string currency,
+        bool compact,
+        Action<string> onPeriodChanged,
+        Func<Task> onShare,
+        Action onClose)
+    {
+        IReadOnlyList<DataGridColumn> BuildCols()
+        {
+            var cols = new List<DataGridColumn>
+            {
+                new()
+                {
+                    Title = "Date",
+                    PropertyName = nameof(PartyLedgerRow.Date),
+                    Width = new GridLength(1.0, GridUnitType.Star),
+                    ValueGetter = x => ((PartyLedgerRow)x).Date,
+                    TextFormatter = v => v is DateTimeOffset dt ? dt.ToLocalTime().ToString("MMM d, yyyy") : "—"
+                },
+                new()
+                {
+                    Title = "Subject",
+                    PropertyName = nameof(PartyLedgerRow.Subject),
+                    Width = new GridLength(1.7, GridUnitType.Star),
+                    ValueGetter = x => ((PartyLedgerRow)x).Subject
+                }
+            };
+            if (!compact)
+            {
+                cols.Add(new()
+                {
+                    Title = "Ref",
+                    PropertyName = nameof(PartyLedgerRow.Reference),
+                    Width = new GridLength(0.95, GridUnitType.Star),
+                    NullText = "—",
+                    ValueGetter = x => ((PartyLedgerRow)x).Reference
+                });
+            }
+            cols.Add(new()
+            {
+                Title = "Debit",
+                PropertyName = nameof(PartyLedgerRow.Debit),
+                Width = new GridLength(0.95, GridUnitType.Star),
+                Alignment = DataGridCellAlignment.End,
+                NullText = "—",
+                ValueGetter = x => ((PartyLedgerRow)x).Debit,
+                TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—"
+            });
+            cols.Add(new()
+            {
+                Title = "Credit",
+                PropertyName = nameof(PartyLedgerRow.Credit),
+                Width = new GridLength(0.95, GridUnitType.Star),
+                Alignment = DataGridCellAlignment.End,
+                NullText = "—",
+                ValueGetter = x => ((PartyLedgerRow)x).Credit,
+                TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—"
+            });
+            cols.Add(new()
+            {
+                Title = "Balance",
+                PropertyName = nameof(PartyLedgerRow.Balance),
+                Width = new GridLength(1.05, GridUnitType.Star),
+                Alignment = DataGridCellAlignment.End,
+                ValueGetter = x => ((PartyLedgerRow)x).Balance,
+                TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—",
+                CellStyle = x => x is PartyLedgerRow r
+                    ? new DataGridCellStyle
+                    {
+                        TextColor = r.Balance > 0 ? BrandTheme.Warning : BrandTheme.Success,
+                        FontAttributes = FontAttributes.Bold
+                    }
+                    : null
+            });
+            return cols;
+        }
+
+        return Grid("Auto,Auto,Auto,*", "*",
+            Grid("Auto", "*,Auto,Auto",
+                VStack(2,
+                    Label($"{(party.IsSupplier ? "Supplier" : "Customer")} Ledger · {party.Name}")
+                        .TextColor(BrandTheme.TextPrimary)
+                        .FontSize(compact ? 15 : 17)
+                        .FontAttributes(FontAttributes.Bold),
+                    report is not null
+                        ? Label($"{report.Start:MMM d, yyyy} – {report.End:MMM d, yyyy} · {report.Entries.Count} entries")
+                            .TextColor(BrandTheme.TextSecondary)
+                            .FontSize(11)
+                        : null
+                ).GridColumn(0),
+                new ShinyButton()
+                    .Text("Share Ledger")
+                    .Type(ButtonType.Primary)
+                    .Appearance(ButtonAppearance.Tonal)
+                    .IsEnabled(report is not null)
+                    .HeightRequest(34)
+                    .Margin(0, 0, 8, 0)
+                    .OnClicked(onShare)
+                    .GridColumn(1),
+                new ShinyButton()
+                    .Text("← Back")
+                    .Type(ButtonType.Secondary)
+                    .Appearance(ButtonAppearance.Outlined)
+                    .HeightRequest(34)
+                    .OnClicked(onClose)
+                    .GridColumn(2)
+            ).GridRow(0),
+
+            HScrollView(
+                HStack(6,
+                    UiHelpers.Chip("This Month", period == "month", () => onPeriodChanged("month")),
+                    UiHelpers.Chip("Last 30 Days", period == "30days", () => onPeriodChanged("30days")),
+                    UiHelpers.Chip("Last Month", period == "lastmonth", () => onPeriodChanged("lastmonth")),
+                    UiHelpers.Chip("All Time", period == "all", () => onPeriodChanged("all"))
+                )
+            ).GridRow(1),
+
+            report is not null
+                ? (compact
+                    ? Grid("Auto,Auto", "*,*",
+                        UiHelpers.KpiTile("Opening", UiHelpers.ShortMoney(report.OpeningBalance, currency), "Start balance", BrandTheme.Info, true).GridRow(0).GridColumn(0),
+                        UiHelpers.KpiTile("Debit", UiHelpers.ShortMoney(report.TotalDebit, currency), "Charges", BrandTheme.Warning, true).GridRow(0).GridColumn(1),
+                        UiHelpers.KpiTile("Credit", UiHelpers.ShortMoney(report.TotalCredit, currency), "Payments", BrandTheme.Success, true).GridRow(1).GridColumn(0),
+                        UiHelpers.KpiTile("Closing", UiHelpers.ShortMoney(report.ClosingBalance, currency), "End balance", BrandTheme.Primary, true).GridRow(1).GridColumn(1)
+                    ).RowSpacing(8).ColumnSpacing(8)
+                    : Grid("Auto", "*,*,*,*",
+                        UiHelpers.KpiTile("Opening", UiHelpers.ShortMoney(report.OpeningBalance, currency), "Start balance", BrandTheme.Info).GridColumn(0),
+                        UiHelpers.KpiTile("Total Debit", UiHelpers.ShortMoney(report.TotalDebit, currency), "Invoices / charges", BrandTheme.Warning).GridColumn(1),
+                        UiHelpers.KpiTile("Total Credit", UiHelpers.ShortMoney(report.TotalCredit, currency), "Payments / returns", BrandTheme.Success).GridColumn(2),
+                        UiHelpers.KpiTile("Closing", UiHelpers.ShortMoney(report.ClosingBalance, currency), "End balance", BrandTheme.Primary).GridColumn(3)
+                    ).ColumnSpacing(10))
+                    .GridRow(2)
+                : UiHelpers.EmptyState(loading ? "Loading ledger…" : "No ledger data", "Select a period to view full history.")
+                    .GridRow(2),
+
+            new ShinyDataGrid<PartyLedgerRow>()
+                .ItemsSource(report?.Entries ?? [])
+                .Columns($"ledger:{party.IsSupplier}:{party.Id}:{period}:{compact}:{currency}:{BrandTheme.IsDark}", BuildCols)
+                .SortMode(DataGridSortMode.Single)
+                .FilterMode(DataGridFilterMode.Toolbar)
+                .SelectionMode(DataGridSelectionMode.Single)
+                .Striped(true)
+                .Bordered(true)
+                .Dense(compact)
+                .IsLoading(loading)
+                .EmptyText("No ledger entries in this period")
+                .GridRow(3)
+        ).RowSpacing(10);
+    }
+
     private static VisualNode RenderReports(
         string reportKind,
         Action<string> setReportKind,
@@ -1250,7 +1575,8 @@ public sealed class MoreView : HookComponent
         string currency,
         bool loading,
         LayoutTier tier,
-        Func<Task> onShareReport)
+        Func<Task> onShareReport,
+        Action<int> onSelectSaleRow)
     {
         var showDateOrLoc = tier != LayoutTier.Phone;
         var gridKey = $"reports:{reportKind}:{tier}:{currency}:{BrandTheme.IsDark}";
@@ -1614,6 +1940,10 @@ public sealed class MoreView : HookComponent
                 .Dense(tier == LayoutTier.Phone)
                 .IsLoading(loading)
                 .EmptyText("No sales in period")
+                .OnItemSelected(row =>
+                {
+                    if (row is not null) onSelectSaleRow(row.Id);
+                })
         };
 
         return Grid("Auto,Auto,Auto,*", "*",

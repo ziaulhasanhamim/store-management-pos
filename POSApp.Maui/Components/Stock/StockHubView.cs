@@ -49,6 +49,10 @@ public sealed class StockHubView : HookComponent
         {
             tabs.Add(new("adjustments", "Adjustments"));
         }
+        if (canInventory)
+        {
+            tabs.Add(new("manage", "Manage"));
+        }
 
         var (activeSubTab, setActiveSubTab) = UseState(ResolveInitialSubTab(tabs));
 
@@ -61,6 +65,7 @@ public sealed class StockHubView : HookComponent
             "receiving" => new ReceivingView().Tier(_tier),
             "takes" => new StockTakeView().Tier(_tier),
             "adjustments" => new StockAdjustmentView().Tier(_tier),
+            "manage" => new StockManageView().Tier(_tier),
             _ => new StockView().Tier(_tier)
         };
 

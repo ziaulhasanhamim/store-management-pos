@@ -125,6 +125,7 @@ public sealed class PosView : HookComponent
         var (checkingOut, setCheckingOut) = UseState(false);
         var (error, setError) = UseState<string?>(null);
         var (lastReceipt, setLastReceipt) = UseState<SalesResult?>(null);
+        var (viewingBillId, setViewingBillId) = UseState<int?>(null);
 
         var queryRef = UseRef(string.Empty);
         var customerQueryRef = UseRef(string.Empty);
@@ -1004,6 +1005,13 @@ public sealed class PosView : HookComponent
 
                     HStack(8,
                         new ShinyButton()
+                            .Text("View Bill")
+                            .Type(ButtonType.Primary)
+                            .Appearance(ButtonAppearance.Filled)
+                            .HeightRequest(32)
+                            .OnClicked(() => setViewingBillId(receipt.Id)),
+
+                        new ShinyButton()
                             .Text("Copy #")
                             .Type(ButtonType.Secondary)
                             .Appearance(ButtonAppearance.Outlined)
@@ -1542,6 +1550,22 @@ public sealed class PosView : HookComponent
                         .OnClicked(CheckoutAsync)
                 ),
                 padding: 16);
+
+        if (viewingBillId.HasValue)
+        {
+            return Grid("*", "*",
+                new SaleBillPanel()
+                    .SaleId(viewingBillId.Value)
+                    .Tier(_tier)
+                    .OnClose(() => setViewingBillId(null))
+                    .OnVoided(_ =>
+                    {
+                        setLastReceipt(null);
+                        RefreshProducts();
+                    })
+            )
+            .Padding(_tier == LayoutTier.Phone ? 14 : 20);
+        }
 
         if (splitLayout)
         {
