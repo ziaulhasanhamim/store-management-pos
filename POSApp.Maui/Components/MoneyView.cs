@@ -10,6 +10,7 @@ using POSApp.Maui.Services;
 using POSApp.Shared.DTOs;
 using POSApp.Shared.Enums;
 using POSApp.Shared.Services;
+using Shiny.Maui.Controls.Dialogs;
 using Shiny.Maui.Controls.Toast;
 using ButtonAppearance = Shiny.Maui.Controls.ButtonAppearance;
 using ButtonType = Shiny.Maui.Controls.ButtonType;
@@ -36,6 +37,7 @@ public sealed class MoneyView : HookComponent
         var drawerClient = Component.Services.GetRequiredService<ICashDrawerClient>();
         var moneyClient = Component.Services.GetRequiredService<IMoneyEntryClient>();
         var cache = Component.Services.GetRequiredService<AppDataCache>();
+        var dialogs = Component.Services.GetService<IDialogService>();
         var toaster = Component.Services.GetService<IToaster>();
 
         var currency = session.CurrentSession?.CurrencyCode ?? brand.Currency;
@@ -59,6 +61,8 @@ public sealed class MoneyView : HookComponent
         var (expAmount, setExpAmount) = UseState(string.Empty);
         var (expMethod, setExpMethod) = UseState(PaymentMethod.Cash);
         var (expNotes, setExpNotes) = UseState(string.Empty);
+        var (showNewCategory, setShowNewCategory) = UseState(false);
+        var (newCategoryName, setNewCategoryName) = UseState(string.Empty);
 
         var mountedRef = UseRef(true);
         var loadCtsRef = UseRef<CancellationTokenSource?>(null);
@@ -290,6 +294,77 @@ public sealed class MoneyView : HookComponent
             }
         }
 
+        async Task SaveCategoryAsync()
+        {
+            if (saving || expenses is null || !expenses.CanManageCategories) return;
+            var trimmed = newCategoryName.Trim();
+            if (string.IsNullOrWhiteSpace(trimmed))
+            {
+                SafeSet(() => setError("Enter a category name."));
+                return;
+            }
+
+            SafeSet(() =>
+            {
+                setSaving(true);
+                setError(null);
+            });
+            try
+            {
+                var id = await moneyClient.SaveCategoryAsync(new ExpenseCategoryInput(null, trimmed));
+                SafeSet(() =>
+                {
+                    setNewCategoryName(string.Empty);
+                    setShowNewCategory(false);
+                    setExpCategoryId(id);
+                });
+                if (toaster is not null) await toaster.SuccessAsync($"Category \"{trimmed}\" added.");
+                await LoadAsync();
+            }
+            catch (Exception ex)
+            {
+                SafeSet(() => setError(ex.Message));
+            }
+            finally
+            {
+                SafeSet(() => setSaving(false));
+            }
+        }
+
+        async Task DeleteExpenseAsync(MoneyEntryRow row)
+        {
+            if (saving || !row.CanEdit) return;
+            if (dialogs is not null)
+            {
+                var ok = await dialogs.Confirm(
+                    "Delete Expense",
+                    $"Delete {row.Category} expense of {UiHelpers.Money(row.Amount, currency)}?",
+                    "Delete",
+                    "Cancel");
+                if (!ok) return;
+            }
+
+            SafeSet(() =>
+            {
+                setSaving(true);
+                setError(null);
+            });
+            try
+            {
+                await moneyClient.DeleteAsync("expenses", row.Id);
+                if (toaster is not null) await toaster.InfoAsync("Expense deleted.");
+                await LoadAsync();
+            }
+            catch (Exception ex)
+            {
+                SafeSet(() => setError(ex.Message));
+            }
+            finally
+            {
+                SafeSet(() => setSaving(false));
+            }
+        }
+
         return ScrollView(
             VStack(16,
                 Grid(compact ? "Auto,Auto" : "Auto", compact ? "*" : "*,Auto",
@@ -314,7 +389,25 @@ public sealed class MoneyView : HookComponent
             error is not null ? UiHelpers.ErrorBanner(error) : null,
 
             tab == "expenses"
-                ? RenderExpensesTab(expenses, currency, expCategoryId, setExpCategoryId, expAmount, setExpAmount, expMethod, setExpMethod, expNotes, setExpNotes, saving, LogExpenseAsync)
+                ? RenderExpensesTab(
+                    expenses,
+                    currency,
+                    expCategoryId,
+                    setExpCategoryId,
+                    expAmount,
+                    setExpAmount,
+                    expMethod,
+                    setExpMethod,
+                    expNotes,
+                    setExpNotes,
+                    showNewCategory,
+                    setShowNewCategory,
+                    newCategoryName,
+                    setNewCategoryName,
+                    saving,
+                    LogExpenseAsync,
+                    SaveCategoryAsync,
+                    DeleteExpenseAsync)
                 : RenderDrawerTab(drawer, currency, openAmount, setOpenAmount, countAmount, setCountAmount, countNotes, setCountNotes, saving, OpenDrawerAsync, SubmitCountAsync)
         )
         .Padding(compact ? 14 : 20)
@@ -488,8 +581,14 @@ public sealed class MoneyView : HookComponent
         Action<PaymentMethod> setMethod,
         string notes,
         Action<string> setNotes,
+        bool showNewCategory,
+        Action<bool> setShowNewCategory,
+        string newCategoryName,
+        Action<string> setNewCategoryName,
         bool saving,
-        Func<Task> onSave)
+        Func<Task> onSave,
+        Func<Task> onSaveCategory,
+        Func<MoneyEntryRow, Task> onDeleteExpense)
     {
         if (expenses is null)
         {
@@ -506,10 +605,50 @@ public sealed class MoneyView : HookComponent
             expenses.CanCreate
                 ? UiHelpers.Card(
                     VStack(10,
-                        Label("Quick Log Expense")
-                            .TextColor(BrandTheme.TextPrimary)
-                            .FontSize(15)
-                            .FontAttributes(FontAttributes.Bold),
+                        Grid("Auto", "*,Auto",
+                            Label("Quick Log Expense")
+                                .TextColor(BrandTheme.TextPrimary)
+                                .FontSize(15)
+                                .FontAttributes(FontAttributes.Bold)
+                                .VCenter()
+                                .GridColumn(0),
+                            expenses.CanManageCategories
+                                ? new ShinyButton()
+                                    .Text(showNewCategory ? "Cancel" : "+ New Category")
+                                    .Type(ButtonType.Secondary)
+                                    .Appearance(ButtonAppearance.Tonal)
+                                    .HeightRequest(32)
+                                    .OnClicked(() => setShowNewCategory(!showNewCategory))
+                                    .GridColumn(1)
+                                : null
+                        ),
+
+                        expenses.CanManageCategories && showNewCategory
+                            ? Border(
+                                Grid("Auto", "*,Auto",
+                                    new TextEntry()
+                                        .Placeholder("New expense category name")
+                                        .Text(newCategoryName)
+                                        .OnTextChanged((_, e) => setNewCategoryName(e.NewTextValue ?? string.Empty))
+                                        .HeightRequest(40)
+                                        .GridColumn(0),
+                                    new ShinyButton()
+                                        .Text(saving ? "Adding…" : "Add")
+                                        .Type(ButtonType.Primary)
+                                        .Appearance(ButtonAppearance.Filled)
+                                        .IsBusy(saving)
+                                        .HeightRequest(40)
+                                        .Margin(8, 0, 0, 0)
+                                        .OnClicked(onSaveCategory)
+                                        .GridColumn(1)
+                                )
+                                .Padding(10)
+                            )
+                            .BackgroundColor(BrandTheme.CardElevated)
+                            .Stroke(BrandTheme.CardBorder)
+                            .StrokeThickness(1)
+                            .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ChipRadius))
+                            : null,
 
                         HScrollView(
                             HStack(6,
@@ -559,7 +698,7 @@ public sealed class MoneyView : HookComponent
                         : VStack(6,
                             expenses.Rows.Take(25).Select(row =>
                                 Border(
-                                    Grid("Auto", "*,Auto",
+                                    Grid("Auto", "*,Auto,Auto",
                                         VStack(2,
                                             HStack(6,
                                                 Label(row.Category).TextColor(BrandTheme.TextPrimary).FontSize(13).FontAttributes(FontAttributes.Bold),
@@ -575,7 +714,19 @@ public sealed class MoneyView : HookComponent
                                             .FontSize(13)
                                             .FontAttributes(FontAttributes.Bold)
                                             .VCenter()
-                                            .GridColumn(1)
+                                            .Margin(8, 0)
+                                            .GridColumn(1),
+                                        row.CanEdit && !row.IsVoided
+                                            ? new ShinyButton()
+                                                .Text("Delete")
+                                                .Type(ButtonType.Critical)
+                                                .Appearance(ButtonAppearance.Outlined)
+                                                .HeightRequest(30)
+                                                .IsEnabled(!saving)
+                                                .VCenter()
+                                                .OnClicked(() => onDeleteExpense(row))
+                                                .GridColumn(2)
+                                            : null
                                     )
                                     .Padding(10, 8)
                                 )

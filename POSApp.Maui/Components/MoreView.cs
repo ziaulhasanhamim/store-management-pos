@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
 using MauiReactor;
@@ -76,7 +77,10 @@ public sealed class MoreView : HookComponent
         var session = Component.Services.GetRequiredService<SessionController>();
         var customerClient = Component.Services.GetRequiredService<ICustomerDirectoryClient>();
         var supplierClient = Component.Services.GetRequiredService<ISupplierDirectoryClient>();
+        var salesClient = Component.Services.GetRequiredService<ISalesClient>();
+        var receivingClient = Component.Services.GetRequiredService<IReceivingClient>();
         var reportsClient = Component.Services.GetRequiredService<IReportsClient>();
+        var authClient = Component.Services.GetRequiredService<IAuthClient>();
         var cache = Component.Services.GetRequiredService<AppDataCache>();
         var essentials = Component.Services.GetRequiredService<DeviceEssentials>();
         var dialogs = Component.Services.GetService<IDialogService>();
@@ -88,9 +92,23 @@ public sealed class MoreView : HookComponent
 
         var (customers, setCustomers) = UseState<CustomerDirectory?>(cache.Get<CustomerDirectory>("more:customers"));
         var (selectedCustomer, setSelectedCustomer) = UseState<CustomerAccount?>(null);
+        var (showAddCustomer, setShowAddCustomer) = UseState(false);
+        var (newCustName, setNewCustName) = UseState(string.Empty);
+        var (newCustPhone, setNewCustPhone) = UseState(string.Empty);
+        var (newCustBalance, setNewCustBalance) = UseState("0");
 
         var (suppliers, setSuppliers) = UseState<PagedResult<SupplierRow>?>(cache.Get<PagedResult<SupplierRow>>("more:suppliers"));
         var (selectedSupplier, setSelectedSupplier) = UseState<SupplierDetail?>(null);
+        var (showAddSupplier, setShowAddSupplier) = UseState(false);
+        var (newSuppName, setNewSuppName) = UseState(string.Empty);
+        var (newSuppPhone, setNewSuppPhone) = UseState(string.Empty);
+        var (newSuppBalance, setNewSuppBalance) = UseState("0");
+
+        var (currentPwd, setCurrentPwd) = UseState(string.Empty);
+        var (newPwd, setNewPwd) = UseState(string.Empty);
+        var (confirmPwd, setConfirmPwd) = UseState(string.Empty);
+        var (savingPwd, setSavingPwd) = UseState(false);
+        var (savingParty, setSavingParty) = UseState(false);
 
         var (reportKind, setReportKind) = UseState("sales");
         var (period, setPeriod) = UseState("month");
@@ -98,6 +116,8 @@ public sealed class MoreView : HookComponent
         var (purchaseReport, setPurchaseReport) = UseState<ReportPage?>(cache.Get<ReportPage>("more:report:purchases"));
         var (categoryReport, setCategoryReport) = UseState<CategoryPerformanceReportData?>(cache.Get<CategoryPerformanceReportData>("more:report:categories"));
         var (lossReport, setLossReport) = UseState<StockLossReportPage?>(cache.Get<StockLossReportPage>("more:report:loss"));
+        var (purchaseItemsReport, setPurchaseItemsReport) = UseState<PurchaseItemsReport?>(cache.Get<PurchaseItemsReport>("more:report:purchase-items"));
+        var (intelReport, setIntelReport) = UseState<StockIntelligenceReportData?>(cache.Get<StockIntelligenceReportData>("more:report:stock-intel"));
 
         var (loading, setLoading) = UseState(false);
         var (error, setError) = UseState<string?>(null);
@@ -200,6 +220,20 @@ public sealed class MoreView : HookComponent
                             if (ct.IsCancellationRequested) return;
                             cache.Set("more:report:loss", res);
                             SafeSet(() => setLossReport(res));
+                        }
+                        else if (reportKind == "purchase-items")
+                        {
+                            var res = await reportsClient.GetPurchaseItemsReportAsync(period: period, start: start, end: today, page: 1, pageSize: 50, ct: ct);
+                            if (ct.IsCancellationRequested) return;
+                            cache.Set("more:report:purchase-items", res);
+                            SafeSet(() => setPurchaseItemsReport(res));
+                        }
+                        else if (reportKind == "stock-intel")
+                        {
+                            var res = await reportsClient.GetStockIntelligenceAsync(ct: ct);
+                            if (ct.IsCancellationRequested) return;
+                            cache.Set("more:report:stock-intel", res);
+                            SafeSet(() => setIntelReport(res));
                         }
                         else
                         {
@@ -312,6 +346,19 @@ public sealed class MoreView : HookComponent
                     sb.AppendLine($"Total Loss: {UiHelpers.Money(lossReport.TotalFinancialLoss, currency)} ({lossReport.TotalQuantity:0.##} units)");
                     sb.AppendLine($"Events: {lossReport.Rows.Count}");
                     break;
+                case "purchase-items" when purchaseItemsReport is not null:
+                    title = $"Purchase Items Report ({period})";
+                    sb.AppendLine(title);
+                    sb.AppendLine($"Net Value: {UiHelpers.Money(purchaseItemsReport.TotalNetValue, currency)} ({purchaseItemsReport.TotalNetQuantity:0.##} net units)");
+                    sb.AppendLine($"Receipts: {purchaseItemsReport.TotalReceipts} · Suppliers: {purchaseItemsReport.DistinctSuppliers}");
+                    break;
+                case "stock-intel" when intelReport is not null:
+                    title = "Stock Intelligence";
+                    sb.AppendLine(title);
+                    sb.AppendLine($"Inventory Investment: {UiHelpers.Money(intelReport.TotalInventoryInvestment, currency)}");
+                    sb.AppendLine($"Urgent Reorder SKUs: {intelReport.UrgentReorderSkuCount} ({UiHelpers.Money(intelReport.UrgentReorderValue, currency)})");
+                    sb.AppendLine($"Dead Stock SKUs: {intelReport.DeadStockSkuCount} ({UiHelpers.Money(intelReport.TrappedDeadStockValue, currency)})");
+                    break;
                 case "sales" when salesReport is not null:
                     title = $"Sales Report ({period})";
                     sb.AppendLine(title);
@@ -347,6 +394,139 @@ public sealed class MoreView : HookComponent
             _ = LoadSectionAsync();
         }, [_section, reportKind, period]);
 
+        async Task AddCustomerAsync()
+        {
+            if (savingParty) return;
+            var name = newCustName.Trim();
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                SafeSet(() => setError("Enter a customer name."));
+                return;
+            }
+            if (!decimal.TryParse(newCustBalance, NumberStyles.Any, CultureInfo.InvariantCulture, out var opening))
+            {
+                opening = 0m;
+            }
+
+            SafeSet(() =>
+            {
+                setSavingParty(true);
+                setError(null);
+            });
+            try
+            {
+                await salesClient.AddCustomerAsync(new CustomerInput(name, string.IsNullOrWhiteSpace(newCustPhone) ? null : newCustPhone.Trim(), opening));
+                essentials.HapticClick();
+                if (toaster is not null) await toaster.SuccessAsync($"Customer \"{name}\" added.");
+                SafeSet(() =>
+                {
+                    setNewCustName(string.Empty);
+                    setNewCustPhone(string.Empty);
+                    setNewCustBalance("0");
+                    setShowAddCustomer(false);
+                });
+                await LoadSectionAsync();
+            }
+            catch (Exception ex)
+            {
+                SafeSet(() => setError(ex.Message));
+            }
+            finally
+            {
+                SafeSet(() => setSavingParty(false));
+            }
+        }
+
+        async Task AddSupplierAsync()
+        {
+            if (savingParty) return;
+            var name = newSuppName.Trim();
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                SafeSet(() => setError("Enter a supplier name."));
+                return;
+            }
+            if (!decimal.TryParse(newSuppBalance, NumberStyles.Any, CultureInfo.InvariantCulture, out var opening))
+            {
+                opening = 0m;
+            }
+
+            SafeSet(() =>
+            {
+                setSavingParty(true);
+                setError(null);
+            });
+            try
+            {
+                await receivingClient.AddSupplierAsync(new SupplierInput(name, string.IsNullOrWhiteSpace(newSuppPhone) ? null : newSuppPhone.Trim(), opening));
+                essentials.HapticClick();
+                if (toaster is not null) await toaster.SuccessAsync($"Supplier \"{name}\" added.");
+                SafeSet(() =>
+                {
+                    setNewSuppName(string.Empty);
+                    setNewSuppPhone(string.Empty);
+                    setNewSuppBalance("0");
+                    setShowAddSupplier(false);
+                });
+                await LoadSectionAsync();
+            }
+            catch (Exception ex)
+            {
+                SafeSet(() => setError(ex.Message));
+            }
+            finally
+            {
+                SafeSet(() => setSavingParty(false));
+            }
+        }
+
+        async Task HandleChangePasswordAsync()
+        {
+            if (savingPwd) return;
+            if (string.IsNullOrEmpty(currentPwd) || string.IsNullOrEmpty(newPwd))
+            {
+                SafeSet(() => setError("Enter your current and new password."));
+                return;
+            }
+            if (newPwd.Length < 6)
+            {
+                SafeSet(() => setError("New password must be at least 6 characters."));
+                return;
+            }
+            if (!string.Equals(newPwd, confirmPwd, StringComparison.Ordinal))
+            {
+                SafeSet(() => setError("New passwords do not match."));
+                return;
+            }
+
+            SafeSet(() =>
+            {
+                setSavingPwd(true);
+                setError(null);
+            });
+            try
+            {
+                await authClient.ChangePasswordAsync(new ChangePasswordRequest(currentPwd, newPwd));
+                await session.ValidateSessionAsync();
+                essentials.HapticClick();
+                SafeSet(() =>
+                {
+                    setCurrentPwd(string.Empty);
+                    setNewPwd(string.Empty);
+                    setConfirmPwd(string.Empty);
+                });
+                if (toaster is not null) await toaster.SuccessAsync("Password changed successfully.");
+            }
+            catch (Exception ex)
+            {
+                SafeSet(() => setError(ex.Message));
+            }
+            finally
+            {
+                SafeSet(() => setSavingPwd(false));
+            }
+        }
+
         async Task HandleSignOutAsync()
         {
             if (dialogs is not null)
@@ -378,9 +558,15 @@ public sealed class MoreView : HookComponent
 
             VisualNode sectionBody = _section switch
             {
-                "customers" => RenderCustomers(customers, selectedCustomer, setSelectedCustomer, custSearchRef, currency, loading, LoadSectionAsync, InspectCustomerAsync, essentials, toaster),
-                "suppliers" => RenderSuppliers(suppliers, selectedSupplier, setSelectedSupplier, suppSearchRef, currency, loading, LoadSectionAsync, InspectSupplierAsync, essentials, toaster),
-                _ => RenderReports(reportKind, setReportKind, period, setPeriod, salesReport, purchaseReport, categoryReport, lossReport, currency, loading, _tier, ShareCurrentReportAsync)
+                "customers" => RenderCustomers(
+                    customers, selectedCustomer, setSelectedCustomer, custSearchRef,
+                    showAddCustomer, setShowAddCustomer, newCustName, setNewCustName, newCustPhone, setNewCustPhone, newCustBalance, setNewCustBalance, savingParty, AddCustomerAsync,
+                    currency, loading, LoadSectionAsync, InspectCustomerAsync, essentials, toaster),
+                "suppliers" => RenderSuppliers(
+                    suppliers, selectedSupplier, setSelectedSupplier, suppSearchRef,
+                    showAddSupplier, setShowAddSupplier, newSuppName, setNewSuppName, newSuppPhone, setNewSuppPhone, newSuppBalance, setNewSuppBalance, savingParty, AddSupplierAsync,
+                    currency, loading, LoadSectionAsync, InspectSupplierAsync, essentials, toaster),
+                _ => RenderReports(reportKind, setReportKind, period, setPeriod, salesReport, purchaseReport, categoryReport, lossReport, purchaseItemsReport, intelReport, currency, loading, _tier, ShareCurrentReportAsync)
             };
 
             return Grid("Auto,*", "*",
@@ -396,7 +582,9 @@ public sealed class MoreView : HookComponent
             VStack(16,
                 tabBar,
                 error is not null ? UiHelpers.ErrorBanner(error) : null,
-                RenderAccount(brand, connection, session, _themeMode, _onThemeChanged, HandleSignOutAsync, essentials, toaster)
+                RenderAccount(brand, connection, session, _themeMode, _onThemeChanged, HandleSignOutAsync,
+                    currentPwd, setCurrentPwd, newPwd, setNewPwd, confirmPwd, setConfirmPwd, savingPwd, HandleChangePasswordAsync,
+                    essentials, toaster)
             )
             .Padding(pad)
         );
@@ -409,6 +597,14 @@ public sealed class MoreView : HookComponent
         string themeMode,
         Action<string>? onThemeChanged,
         Func<Task> onSignOut,
+        string currentPwd,
+        Action<string> setCurrentPwd,
+        string newPwd,
+        Action<string> setNewPwd,
+        string confirmPwd,
+        Action<string> setConfirmPwd,
+        bool savingPwd,
+        Func<Task> onChangePassword,
         DeviceEssentials essentials,
         IToaster? toaster)
     {
@@ -488,6 +684,40 @@ public sealed class MoreView : HookComponent
 
             UiHelpers.Card(
                 VStack(10,
+                    Label("Change Password")
+                        .TextColor(BrandTheme.TextPrimary)
+                        .FontSize(15)
+                        .FontAttributes(FontAttributes.Bold),
+                    new TextEntry()
+                        .Placeholder("Current password")
+                        .IsPassword(true)
+                        .Text(currentPwd)
+                        .OnTextChanged((_, e) => setCurrentPwd(e.NewTextValue ?? string.Empty))
+                        .HeightRequest(42),
+                    new TextEntry()
+                        .Placeholder("New password (min 6 characters)")
+                        .IsPassword(true)
+                        .Text(newPwd)
+                        .OnTextChanged((_, e) => setNewPwd(e.NewTextValue ?? string.Empty))
+                        .HeightRequest(42),
+                    new TextEntry()
+                        .Placeholder("Confirm new password")
+                        .IsPassword(true)
+                        .Text(confirmPwd)
+                        .OnTextChanged((_, e) => setConfirmPwd(e.NewTextValue ?? string.Empty))
+                        .HeightRequest(42),
+                    new ShinyButton()
+                        .Text(savingPwd ? "Updating…" : "Update Password")
+                        .Type(ButtonType.Primary)
+                        .Appearance(ButtonAppearance.Filled)
+                        .IsBusy(savingPwd)
+                        .HeightRequest(42)
+                        .OnClicked(onChangePassword)
+                ),
+                padding: 18),
+
+            UiHelpers.Card(
+                VStack(10,
                     Label("Environment & Diagnostics")
                         .TextColor(BrandTheme.TextPrimary)
                         .FontSize(15)
@@ -545,6 +775,16 @@ public sealed class MoreView : HookComponent
         CustomerAccount? selected,
         Action<CustomerAccount?> setSelected,
         Ref<string> searchRef,
+        bool showAdd,
+        Action<bool> setShowAdd,
+        string newName,
+        Action<string> setNewName,
+        string newPhone,
+        Action<string> setNewPhone,
+        string newBalance,
+        Action<string> setNewBalance,
+        bool savingParty,
+        Func<Task> onAddCustomer,
         string currency,
         bool loading,
         Func<Task> onSearch,
@@ -587,15 +827,47 @@ public sealed class MoreView : HookComponent
             }
         ];
 
-        return Grid("Auto,Auto,Auto,Auto,*", "*",
+        return Grid("Auto,Auto,Auto,Auto,Auto,*", "*",
             // Row 0: Header
-            Label("Customer Directory")
-                .TextColor(BrandTheme.TextPrimary)
-                .FontSize(16)
-                .FontAttributes(FontAttributes.Bold)
-                .GridRow(0),
+            Grid("Auto", "*,Auto",
+                Label("Customer Directory")
+                    .TextColor(BrandTheme.TextPrimary)
+                    .FontSize(16)
+                    .FontAttributes(FontAttributes.Bold)
+                    .VCenter()
+                    .GridColumn(0),
+                new ShinyButton()
+                    .Text(showAdd ? "Cancel" : "+ Add Customer")
+                    .Type(ButtonType.Primary)
+                    .Appearance(showAdd ? ButtonAppearance.Outlined : ButtonAppearance.Tonal)
+                    .HeightRequest(34)
+                    .OnClicked(() => setShowAdd(!showAdd))
+                    .GridColumn(1)
+            ).GridRow(0),
 
-            // Row 1: Search bar
+            // Row 1: Inline quick-create card
+            showAdd
+                ? UiHelpers.Card(
+                    VStack(8,
+                        Label("New Customer").TextColor(BrandTheme.TextPrimary).FontSize(14).FontAttributes(FontAttributes.Bold),
+                        Grid("Auto", "*,*,*",
+                            new TextEntry().Placeholder("Name *").Text(newName).OnTextChanged((_, e) => setNewName(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(0),
+                            new TextEntry().Placeholder("Phone").Text(newPhone).OnTextChanged((_, e) => setNewPhone(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(1),
+                            new TextEntry().Placeholder("Opening balance").Text(newBalance).OnTextChanged((_, e) => setNewBalance(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(2)
+                        ).ColumnSpacing(8),
+                        new ShinyButton()
+                            .Text(savingParty ? "Saving…" : "Save Customer")
+                            .Type(ButtonType.Primary)
+                            .Appearance(ButtonAppearance.Filled)
+                            .IsBusy(savingParty)
+                            .HeightRequest(38)
+                            .OnClicked(onAddCustomer)
+                            .HStart()
+                    ),
+                    padding: 12).GridRow(1)
+                : BoxView().HeightRequest(0).GridRow(1),
+
+            // Row 2: Search bar
             Grid("Auto", "*,Auto",
                 new TextEntry()
                     .Placeholder("Search customer name or phone…")
@@ -613,19 +885,19 @@ public sealed class MoreView : HookComponent
                     .OnClicked(onSearch)
                     .GridColumn(1)
             )
-            .GridRow(1),
+            .GridRow(2),
 
-            // Row 2: Due / Credit KPIs
+            // Row 3: Due / Credit KPIs
             directory is not null
                 ? Grid("Auto", "*,*",
                     UiHelpers.KpiTile("Total Due", UiHelpers.ShortMoney(directory.Due, currency), "Receivable from customers", BrandTheme.Warning).GridColumn(0),
                     UiHelpers.KpiTile("Total Credit", UiHelpers.ShortMoney(directory.Credit, currency), $"{directory.Listing.Pagination.Total} accounts", BrandTheme.Success).GridColumn(1)
                 )
                 .ColumnSpacing(10)
-                .GridRow(2)
+                .GridRow(3)
                 : null,
 
-            // Row 3: Optional selected customer detail card
+            // Row 4: Optional selected customer detail card
             selected is not null
                 ? UiHelpers.Card(
                     VStack(10,
@@ -697,10 +969,10 @@ public sealed class MoreView : HookComponent
                             : null
                     ),
                     padding: 14)
-                    .GridRow(3)
+                    .GridRow(4)
                 : null,
 
-            // Row 4: DataGrid in '*'
+            // Row 5: DataGrid in '*'
             new ShinyDataGrid<CustomerRow>()
                 .ItemsSource(directory?.Listing.Items ?? [])
                 .Columns($"customers:{currency}:{BrandTheme.IsDark}", BuildColumns)
@@ -715,7 +987,7 @@ public sealed class MoreView : HookComponent
                 {
                     if (row is not null) _ = onInspect(row.Id);
                 })
-                .GridRow(4)
+                .GridRow(5)
         )
         .RowSpacing(10);
     }
@@ -725,6 +997,16 @@ public sealed class MoreView : HookComponent
         SupplierDetail? selected,
         Action<SupplierDetail?> setSelected,
         Ref<string> searchRef,
+        bool showAdd,
+        Action<bool> setShowAdd,
+        string newName,
+        Action<string> setNewName,
+        string newPhone,
+        Action<string> setNewPhone,
+        string newBalance,
+        Action<string> setNewBalance,
+        bool savingParty,
+        Func<Task> onAddSupplier,
         string currency,
         bool loading,
         Func<Task> onSearch,
@@ -776,15 +1058,47 @@ public sealed class MoreView : HookComponent
             }
         ];
 
-        return Grid("Auto,Auto,Auto,*", "*",
+        return Grid("Auto,Auto,Auto,Auto,*", "*",
             // Row 0: Header
-            Label("Supplier Directory")
-                .TextColor(BrandTheme.TextPrimary)
-                .FontSize(16)
-                .FontAttributes(FontAttributes.Bold)
-                .GridRow(0),
+            Grid("Auto", "*,Auto",
+                Label("Supplier Directory")
+                    .TextColor(BrandTheme.TextPrimary)
+                    .FontSize(16)
+                    .FontAttributes(FontAttributes.Bold)
+                    .VCenter()
+                    .GridColumn(0),
+                new ShinyButton()
+                    .Text(showAdd ? "Cancel" : "+ Add Supplier")
+                    .Type(ButtonType.Primary)
+                    .Appearance(showAdd ? ButtonAppearance.Outlined : ButtonAppearance.Tonal)
+                    .HeightRequest(34)
+                    .OnClicked(() => setShowAdd(!showAdd))
+                    .GridColumn(1)
+            ).GridRow(0),
 
-            // Row 1: Search bar
+            // Row 1: Inline quick-create card
+            showAdd
+                ? UiHelpers.Card(
+                    VStack(8,
+                        Label("New Supplier").TextColor(BrandTheme.TextPrimary).FontSize(14).FontAttributes(FontAttributes.Bold),
+                        Grid("Auto", "*,*,*",
+                            new TextEntry().Placeholder("Name *").Text(newName).OnTextChanged((_, e) => setNewName(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(0),
+                            new TextEntry().Placeholder("Phone").Text(newPhone).OnTextChanged((_, e) => setNewPhone(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(1),
+                            new TextEntry().Placeholder("Opening due").Text(newBalance).OnTextChanged((_, e) => setNewBalance(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(2)
+                        ).ColumnSpacing(8),
+                        new ShinyButton()
+                            .Text(savingParty ? "Saving…" : "Save Supplier")
+                            .Type(ButtonType.Primary)
+                            .Appearance(ButtonAppearance.Filled)
+                            .IsBusy(savingParty)
+                            .HeightRequest(38)
+                            .OnClicked(onAddSupplier)
+                            .HStart()
+                    ),
+                    padding: 12).GridRow(1)
+                : BoxView().HeightRequest(0).GridRow(1),
+
+            // Row 2: Search bar
             Grid("Auto", "*,Auto",
                 new TextEntry()
                     .Placeholder("Search supplier name or phone…")
@@ -802,9 +1116,9 @@ public sealed class MoreView : HookComponent
                     .OnClicked(onSearch)
                     .GridColumn(1)
             )
-            .GridRow(1),
+            .GridRow(2),
 
-            // Row 2: Optional selected supplier detail card
+            // Row 3: Optional selected supplier detail card
             selected is not null
                 ? UiHelpers.Card(
                     VStack(10,
@@ -876,10 +1190,10 @@ public sealed class MoreView : HookComponent
                             : null
                     ),
                     padding: 14)
-                    .GridRow(2)
+                    .GridRow(3)
                 : null,
 
-            // Row 3: DataGrid in '*'
+            // Row 4: DataGrid in '*'
             new ShinyDataGrid<SupplierRow>()
                 .ItemsSource(suppliers?.Items ?? [])
                 .Columns($"suppliers:{currency}:{BrandTheme.IsDark}", BuildColumns)
@@ -894,7 +1208,7 @@ public sealed class MoreView : HookComponent
                 {
                     if (row is not null) _ = onInspect(row.Id);
                 })
-                .GridRow(3)
+                .GridRow(4)
         )
         .RowSpacing(10);
     }
@@ -931,6 +1245,8 @@ public sealed class MoreView : HookComponent
         ReportPage? purchaseReport,
         CategoryPerformanceReportData? categoryReport,
         StockLossReportPage? lossReport,
+        PurchaseItemsReport? purchaseItemsReport,
+        StockIntelligenceReportData? intelReport,
         string currency,
         bool loading,
         LayoutTier tier,
@@ -938,6 +1254,8 @@ public sealed class MoreView : HookComponent
     {
         var showDateOrLoc = tier != LayoutTier.Phone;
         var gridKey = $"reports:{reportKind}:{tier}:{currency}:{BrandTheme.IsDark}";
+        string[] reportKeys = ["sales", "purchases", "categories", "loss", "purchase-items", "stock-intel"];
+        var reportTabIndex = Math.Max(0, Array.IndexOf(reportKeys, reportKind));
 
         VisualNode kpiRow = reportKind switch
         {
@@ -959,6 +1277,27 @@ public sealed class MoreView : HookComponent
                     UiHelpers.KpiTile("Reasons", lossReport.Reasons.Count.ToString(), $"{lossReport.Rows.Count} events", BrandTheme.Warning).GridColumn(1)
                 ).ColumnSpacing(10)
                 : UiHelpers.EmptyState(loading ? "Loading stock loss…" : "No stock loss data", "Write-offs and shrinkage will appear here."),
+            "purchase-items" => purchaseItemsReport is not null
+                ? Grid("Auto", "*,*",
+                    UiHelpers.KpiTile("Net Purchased Value", UiHelpers.ShortMoney(purchaseItemsReport.TotalNetValue, currency), $"{purchaseItemsReport.TotalNetQuantity:0.##} net units", BrandTheme.Primary).GridColumn(0),
+                    UiHelpers.KpiTile("Receipts & Suppliers", $"{purchaseItemsReport.TotalReceipts}", $"{purchaseItemsReport.DistinctSuppliers} distinct suppliers", BrandTheme.Info).GridColumn(1)
+                ).ColumnSpacing(10)
+                : UiHelpers.EmptyState(loading ? "Loading purchase items…" : "No purchase items data", "Item-level purchase aggregates will appear here."),
+            "stock-intel" => intelReport is not null
+                ? (tier == LayoutTier.Desktop
+                    ? Grid("Auto", "*,*,*,*",
+                        UiHelpers.KpiTile("Inventory Value", UiHelpers.ShortMoney(intelReport.TotalInventoryInvestment, currency), $"{intelReport.Items.Count} SKUs", BrandTheme.Primary).GridColumn(0),
+                        UiHelpers.KpiTile("Urgent Reorder", UiHelpers.ShortMoney(intelReport.UrgentReorderValue, currency), $"{intelReport.UrgentReorderSkuCount} SKUs", BrandTheme.Danger).GridColumn(1),
+                        UiHelpers.KpiTile("Dead Stock", UiHelpers.ShortMoney(intelReport.TrappedDeadStockValue, currency), $"{intelReport.DeadStockSkuCount} SKUs", BrandTheme.Warning).GridColumn(2),
+                        UiHelpers.KpiTile("Top Performers", $"{intelReport.CapitalCompounderCount + intelReport.CashFlowAnchorCount}", $"{intelReport.CapitalCompounderCount} compounders", BrandTheme.Success).GridColumn(3)
+                    ).ColumnSpacing(10)
+                    : Grid("Auto,Auto", "*,*",
+                        UiHelpers.KpiTile("Inventory Value", UiHelpers.ShortMoney(intelReport.TotalInventoryInvestment, currency), $"{intelReport.Items.Count} SKUs", BrandTheme.Primary, true).GridRow(0).GridColumn(0),
+                        UiHelpers.KpiTile("Urgent Reorder", UiHelpers.ShortMoney(intelReport.UrgentReorderValue, currency), $"{intelReport.UrgentReorderSkuCount} SKUs", BrandTheme.Danger, true).GridRow(0).GridColumn(1),
+                        UiHelpers.KpiTile("Dead Stock", UiHelpers.ShortMoney(intelReport.TrappedDeadStockValue, currency), $"{intelReport.DeadStockSkuCount} SKUs", BrandTheme.Warning, true).GridRow(1).GridColumn(0),
+                        UiHelpers.KpiTile("Top Performers", $"{intelReport.CapitalCompounderCount + intelReport.CashFlowAnchorCount}", $"{intelReport.CashFlowAnchorCount} anchors", BrandTheme.Success, true).GridRow(1).GridColumn(1)
+                    ).RowSpacing(8).ColumnSpacing(8))
+                : UiHelpers.EmptyState(loading ? "Analyzing inventory…" : "No stock intelligence", "Reorder urgency and dead-stock metrics appear here."),
             _ => salesReport is not null
                 ? Grid("Auto", "*,*",
                     UiHelpers.KpiTile("Sales Total", UiHelpers.ShortMoney(salesReport.Total, currency), $"{salesReport.Count} receipts", BrandTheme.Primary).GridColumn(0),
@@ -1107,6 +1446,162 @@ public sealed class MoreView : HookComponent
                 .IsLoading(loading)
                 .EmptyText("Zero stock loss in period"),
 
+            "purchase-items" => new ShinyDataGrid<PurchaseItemRow>()
+                .ItemsSource(purchaseItemsReport?.Rows ?? [])
+                .Columns(gridKey, () =>
+                {
+                    var cols = new List<DataGridColumn>
+                    {
+                        new()
+                        {
+                            Title = "Product",
+                            PropertyName = nameof(PurchaseItemRow.Name),
+                            Width = new GridLength(1.8, GridUnitType.Star),
+                            ValueGetter = x => ((PurchaseItemRow)x).Name
+                        }
+                    };
+                    if (showDateOrLoc)
+                    {
+                        cols.Add(new()
+                        {
+                            Title = "Suppliers",
+                            PropertyName = nameof(PurchaseItemRow.SupplierSummary),
+                            Width = new GridLength(1.2, GridUnitType.Star),
+                            ValueGetter = x => ((PurchaseItemRow)x).SupplierSummary
+                        });
+                    }
+                    cols.Add(new()
+                    {
+                        Title = "Net Qty",
+                        PropertyName = nameof(PurchaseItemRow.NetQuantity),
+                        Width = new GridLength(0.85, GridUnitType.Star),
+                        Alignment = DataGridCellAlignment.End,
+                        ValueGetter = x => ((PurchaseItemRow)x).NetQuantity,
+                        TextFormatter = v => v is decimal d ? $"{d:0.##}" : "—"
+                    });
+                    cols.Add(new()
+                    {
+                        Title = "Avg Cost",
+                        PropertyName = nameof(PurchaseItemRow.AverageUnitCost),
+                        Width = new GridLength(0.95, GridUnitType.Star),
+                        Alignment = DataGridCellAlignment.End,
+                        ValueGetter = x => ((PurchaseItemRow)x).AverageUnitCost,
+                        TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—"
+                    });
+                    cols.Add(new()
+                    {
+                        Title = "Net Value",
+                        PropertyName = nameof(PurchaseItemRow.NetValue),
+                        Width = new GridLength(1.15, GridUnitType.Star),
+                        Alignment = DataGridCellAlignment.End,
+                        ValueGetter = x => ((PurchaseItemRow)x).NetValue,
+                        TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—"
+                    });
+                    return cols;
+                })
+                .SummaryRows(() => [BuildSumRow(nameof(PurchaseItemRow.Name), (nameof(PurchaseItemRow.NetQuantity), "0.##"), (nameof(PurchaseItemRow.NetValue), "N2"))])
+                .SortMode(DataGridSortMode.Single)
+                .FilterMode(DataGridFilterMode.Toolbar)
+                .SelectionMode(DataGridSelectionMode.Single)
+                .Striped(true)
+                .Bordered(true)
+                .Dense(tier == LayoutTier.Phone)
+                .IsLoading(loading)
+                .EmptyText("No purchase items in period"),
+
+            "stock-intel" => new ShinyDataGrid<StockIntelligenceRow>()
+                .ItemsSource(intelReport?.Items ?? [])
+                .Columns(gridKey, () =>
+                {
+                    var cols = new List<DataGridColumn>
+                    {
+                        new()
+                        {
+                            Title = "Product",
+                            PropertyName = nameof(StockIntelligenceRow.ProductName),
+                            Width = new GridLength(1.7, GridUnitType.Star),
+                            ValueGetter = x => ((StockIntelligenceRow)x).ProductName
+                        },
+                        new()
+                        {
+                            Title = "Urgency",
+                            PropertyName = nameof(StockIntelligenceRow.ReorderUrgency),
+                            Width = new GridLength(1.0, GridUnitType.Star),
+                            ValueGetter = x => ((StockIntelligenceRow)x).ReorderUrgency.ToString(),
+                            CellStyle = x => x is StockIntelligenceRow r
+                                ? new DataGridCellStyle
+                                {
+                                    TextColor = r.ReorderUrgency switch
+                                    {
+                                        StockReorderUrgency.Critical => BrandTheme.Danger,
+                                        StockReorderUrgency.OrderSoon => BrandTheme.Warning,
+                                        StockReorderUrgency.Liquidate => BrandTheme.Danger,
+                                        StockReorderUrgency.Healthy => BrandTheme.Success,
+                                        StockReorderUrgency.Overstocked => BrandTheme.Info,
+                                        _ => BrandTheme.TextSecondary
+                                    },
+                                    FontAttributes = FontAttributes.Bold
+                                }
+                                : null
+                        },
+                        new()
+                        {
+                            Title = "Cover",
+                            PropertyName = nameof(StockIntelligenceRow.DaysOfSupply),
+                            Width = new GridLength(0.75, GridUnitType.Star),
+                            Alignment = DataGridCellAlignment.End,
+                            ValueGetter = x => ((StockIntelligenceRow)x).DaysOfSupply,
+                            TextFormatter = v => v is decimal d ? $"{d:0.#}d" : "—",
+                            CellStyle = x => x is StockIntelligenceRow r
+                                ? new DataGridCellStyle
+                                {
+                                    TextColor = r.DaysOfSupply <= r.LeadTimeDays ? BrandTheme.Danger : r.DaysOfSupply <= r.LeadTimeDays * 2 ? BrandTheme.Warning : BrandTheme.Success,
+                                    FontAttributes = FontAttributes.Bold
+                                }
+                                : null
+                        }
+                    };
+                    if (showDateOrLoc)
+                    {
+                        cols.Add(new()
+                        {
+                            Title = "Stock",
+                            PropertyName = nameof(StockIntelligenceRow.CurrentStock),
+                            Width = new GridLength(0.75, GridUnitType.Star),
+                            Alignment = DataGridCellAlignment.End,
+                            ValueGetter = x => ((StockIntelligenceRow)x).CurrentStock,
+                            TextFormatter = v => v is decimal d ? $"{d:0.##}" : "—"
+                        });
+                        cols.Add(new()
+                        {
+                            Title = "Order Qty",
+                            PropertyName = nameof(StockIntelligenceRow.RecommendedOrderQty),
+                            Width = new GridLength(0.85, GridUnitType.Star),
+                            Alignment = DataGridCellAlignment.End,
+                            ValueGetter = x => ((StockIntelligenceRow)x).RecommendedOrderQty,
+                            TextFormatter = v => v is decimal d ? $"{d:0.##}" : "—"
+                        });
+                    }
+                    cols.Add(new()
+                    {
+                        Title = "Tied Up",
+                        PropertyName = nameof(StockIntelligenceRow.TiedUpCapital),
+                        Width = new GridLength(1.05, GridUnitType.Star),
+                        Alignment = DataGridCellAlignment.End,
+                        ValueGetter = x => ((StockIntelligenceRow)x).TiedUpCapital,
+                        TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—"
+                    });
+                    return cols;
+                })
+                .SortMode(DataGridSortMode.Single)
+                .FilterMode(DataGridFilterMode.Toolbar)
+                .SelectionMode(DataGridSelectionMode.Single)
+                .Striped(true)
+                .Bordered(true)
+                .Dense(tier == LayoutTier.Phone)
+                .IsLoading(loading)
+                .EmptyText("No stock intelligence items"),
+
             _ => new ShinyDataGrid<ReportRow>()
                 .ItemsSource(salesReport?.Rows ?? [])
                 .Columns(gridKey, () => BuildReceiptColumns("Customer", showDateOrLoc, currency))
@@ -1145,17 +1640,27 @@ public sealed class MoreView : HookComponent
             )
             .GridRow(0),
 
-            // Row 1: Report type switcher
+            // Row 1: Report type switcher (6 tabs in HScrollView + ButtonGroup)
             HScrollView(
-                UiHelpers.SegmentedTabs(
-                    [
-                        ("sales", "Sales"),
-                        ("purchases", "Purchases"),
-                        ("categories", "Categories"),
-                        ("loss", "Stock Loss")
-                    ],
-                    reportKind,
-                    setReportKind)
+                new ButtonGroup(
+                [
+                    new ShinyButton().Text("Sales").HeightRequest(34),
+                    new ShinyButton().Text("Purchases").HeightRequest(34),
+                    new ShinyButton().Text("Categories").HeightRequest(34),
+                    new ShinyButton().Text("Stock Loss").HeightRequest(34),
+                    new ShinyButton().Text("Purchase Items").HeightRequest(34),
+                    new ShinyButton().Text("Stock Intelligence").HeightRequest(34)
+                ])
+                .SelectionMode(ButtonGroupSelectionMode.Single)
+                .SelectedIndex(reportTabIndex)
+                .OnSelectionChanged((_, e) =>
+                {
+                    if (e.SelectedIndex >= 0 && e.SelectedIndex < reportKeys.Length)
+                    {
+                        var next = reportKeys[e.SelectedIndex];
+                        if (next != reportKind) setReportKind(next);
+                    }
+                })
             )
             .GridRow(1),
 

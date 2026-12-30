@@ -230,7 +230,7 @@ public sealed class AppShell : HookComponent
             "pulse" => new PulseView().Tier(tier).OnNavigate(Navigate),
             "pos" => new PosView().Tier(tier),
             "stock" => new StockHubView().Tier(tier),
-            "money" => new MoneyView().Tier(tier),
+            "money" => new MoneyHubView().Tier(tier),
             "customers" or "suppliers" or "reports" or "account" or "more" =>
                 new MoreView()
                     .Tier(tier)
