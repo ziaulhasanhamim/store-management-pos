@@ -1,4 +1,5 @@
 using POSApp.Services;
+using POSApp.Shared.DTOs;
 using TUnit.Assertions.Should;
 
 namespace POSApp.Tests.Unit.Reports;

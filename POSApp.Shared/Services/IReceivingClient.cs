@@ -11,4 +11,6 @@ public interface IReceivingClient
     Task<int> AddLocationAsync(LocationInput input);
     Task<ReceiveResult> ReceiveAsync(ReceiveCommand command);
     Task<TransferResult> TransferAsync(TransferCommand command);
+    Task<IReadOnlyList<ReceiptRow>> ReceiptsAsync(CancellationToken ct = default);
+    Task<PagedResult<TransferRow>> TransferHistoryAsync(int page = 1, int pageSize = 30, CancellationToken ct = default);
 }

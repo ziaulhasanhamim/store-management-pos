@@ -54,6 +54,16 @@ public sealed class HttpReceivingClient(HttpClient http) : IReceivingClient
         return WriteAsync<ReceiveCommand, ReceiveResult>("api/inventory/receipts", command);
     }
 
+    public Task<IReadOnlyList<ReceiptRow>> ReceiptsAsync(CancellationToken ct = default)
+    {
+        return ReadAsync<IReadOnlyList<ReceiptRow>>("api/inventory/receipts", ct);
+    }
+
+    public Task<PagedResult<TransferRow>> TransferHistoryAsync(int page = 1, int pageSize = 30, CancellationToken ct = default)
+    {
+        return ReadAsync<PagedResult<TransferRow>>($"api/inventory/transfers/history?page={page}&pageSize={pageSize}", ct);
+    }
+
     public async Task<T> ReadAsync<T>(string path, CancellationToken cancellationToken = default)
     {
         using var response = await http.GetAsync(path, cancellationToken);
@@ -100,6 +110,48 @@ public sealed class HttpReceivingClient(HttpClient http) : IReceivingClient
             _cachedToken = null;
         }
         return await ReadResponseAsync<TResult>(response);
+    }
+
+    public async Task<TResult> PutAsync<TInput, TResult>(string path, TInput input, string tokenPath = "api/inventory/antiforgery")
+    {
+        var token = _cachedToken;
+        if (string.IsNullOrEmpty(token))
+        {
+            var responseToken = await ReadAsync<AntiforgeryResponse>(tokenPath);
+            token = _cachedToken = responseToken.Token;
+        }
+
+        using var request = new HttpRequestMessage(HttpMethod.Put, path);
+        request.Content = JsonContent.Create(input);
+        request.Headers.Add("X-CSRF-TOKEN", token);
+
+        using var response = await http.SendAsync(request);
+        if (!response.IsSuccessStatusCode)
+        {
+            _cachedToken = null;
+        }
+        return await ReadResponseAsync<TResult>(response);
+    }
+
+    public async Task WriteNoContentAsync<TInput>(string path, TInput input, HttpMethod? method = null, string tokenPath = "api/inventory/antiforgery")
+    {
+        var token = _cachedToken;
+        if (string.IsNullOrEmpty(token))
+        {
+            var responseToken = await ReadAsync<AntiforgeryResponse>(tokenPath);
+            token = _cachedToken = responseToken.Token;
+        }
+
+        using var request = new HttpRequestMessage(method ?? HttpMethod.Post, path);
+        request.Content = JsonContent.Create(input);
+        request.Headers.Add("X-CSRF-TOKEN", token);
+
+        using var response = await http.SendAsync(request);
+        if (!response.IsSuccessStatusCode)
+        {
+            _cachedToken = null;
+            await ReadResponseAsync<object>(response, allowEmpty: true);
+        }
     }
 
     public async Task DeleteAsync(string path, string tokenPath = "api/inventory/antiforgery")

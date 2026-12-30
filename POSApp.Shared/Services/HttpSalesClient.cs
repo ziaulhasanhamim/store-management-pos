@@ -34,6 +34,16 @@ public sealed class HttpSalesClient(HttpReceivingClient http) : ISalesClient
         return http.ReadOptionalAsync<SaleBill>("api/sales/receipt/" + Uri.EscapeDataString(receiptNumber));
     }
 
+    public Task<SaleBill?> BillAsync(int id, CancellationToken ct = default)
+    {
+        return http.ReadOrNotFoundAsync<SaleBill>($"api/sales/{id}/bill", ct);
+    }
+
+    public Task VoidSaleAsync(int id, RecordCorrectionInput input, CancellationToken ct = default)
+    {
+        return http.WriteNoContentAsync($"api/sales/{id}/void", input, HttpMethod.Post, "api/sales/antiforgery");
+    }
+
     public Task<IReadOnlyList<CustomerOption>> SearchCustomersAsync(string? search, CancellationToken ct = default)
     {
         return http.ReadAsync<IReadOnlyList<CustomerOption>>($"api/sales/customers?search={Uri.EscapeDataString(search ?? "")}&limit=25", ct);

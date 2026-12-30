@@ -72,4 +72,14 @@ public sealed class ServerReceivingClient : IReceivingClient, IDisposable
     {
         return await inventory.ReceiveAsync(await ActorAsync(), command);
     }
+
+    public async Task<IReadOnlyList<ReceiptRow>> ReceiptsAsync(CancellationToken ct = default)
+    {
+        return await inventory.ReceiptsAsync(await ActorAsync(), ct);
+    }
+
+    public async Task<PagedResult<TransferRow>> TransferHistoryAsync(int page = 1, int pageSize = 30, CancellationToken ct = default)
+    {
+        return await transfers.HistoryPageAsync(await ActorAsync(), page, pageSize, ct);
+    }
 }

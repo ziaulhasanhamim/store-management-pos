@@ -12,6 +12,7 @@ public sealed class HttpCatalogClient(HttpReceivingClient http) : ICatalogClient
         int? categoryId = null,
         bool stockedOnly = false,
         string? sort = null,
+        string? archive = null,
         CancellationToken ct = default)
     {
         var query = new List<string>
@@ -24,6 +25,7 @@ public sealed class HttpCatalogClient(HttpReceivingClient http) : ICatalogClient
         if (categoryId.HasValue) query.Add($"categoryId={categoryId.Value}");
         if (stockedOnly) query.Add("stockedOnly=true");
         if (!string.IsNullOrWhiteSpace(sort)) query.Add($"sort={Uri.EscapeDataString(sort)}");
+        if (!string.IsNullOrWhiteSpace(archive)) query.Add($"archive={Uri.EscapeDataString(archive)}");
 
         return http.ReadAsync<CatalogPageDto>("api/catalog/items?" + string.Join("&", query), ct);
     }
@@ -37,6 +39,33 @@ public sealed class HttpCatalogClient(HttpReceivingClient http) : ICatalogClient
     public Task<IReadOnlyList<Lookup>> GetCategoriesAsync(CancellationToken ct = default) =>
         http.ReadAsync<IReadOnlyList<Lookup>>("api/catalog/categories", ct);
 
+    public Task<IReadOnlyList<ProductCategoryRow>> GetCategoryRowsAsync(CancellationToken ct = default) =>
+        http.ReadAsync<IReadOnlyList<ProductCategoryRow>>("api/catalog/categories/rows", ct);
+
+    public Task<int> SaveCategoryAsync(CategoryInput input) =>
+        http.WriteAsync<CategoryInput, int>("api/inventory/items/categories", input);
+
     public Task<ItemLocationOptions> GetLocationsAsync(CancellationToken ct = default) =>
         http.ReadAsync<ItemLocationOptions>("api/catalog/locations", ct);
+
+    public Task<IReadOnlyList<LocationRow>> GetLocationRowsAsync(CancellationToken ct = default) =>
+        http.ReadAsync<IReadOnlyList<LocationRow>>("api/inventory/locations/rows", ct);
+
+    public Task SetLocationSellingAsync(int id, bool canSell) =>
+        http.WriteNoContentAsync($"api/inventory/locations/{id}", new LocationSellingInput(canSell), HttpMethod.Put);
+
+    public Task<ItemRow> UpdateProductAsync(int id, ProductInput input) =>
+        http.PutAsync<ProductInput, ItemRow>($"api/inventory/items/{id}", input);
+
+    public Task SetProductArchiveAsync(int id, string? action) =>
+        http.WriteNoContentAsync($"api/inventory/items/{id}/archive", new ArchiveActionInput(action));
+
+    public Task<int> BulkUpdateProductsAsync(BulkEditInput input) =>
+        http.WriteAsync<BulkEditInput, int>("api/inventory/items/bulk-edit", input);
+
+    public Task<int> BulkArchiveProductsAsync(int[] ids, string? action) =>
+        http.WriteAsync<BulkArchiveInput, int>("api/inventory/items/bulk-archive", new BulkArchiveInput(ids, action));
+
+    public Task<IReadOnlyList<BarcodeLabel>> GetLabelsAsync(int[] ids) =>
+        http.WriteAsync<BarcodeLabelsInput, IReadOnlyList<BarcodeLabel>>("api/inventory/items/labels", new BarcodeLabelsInput(ids));
 }

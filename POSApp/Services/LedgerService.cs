@@ -8,35 +8,6 @@ using POSApp.Security;
 
 namespace POSApp.Services;
 
-public record PartyLedgerReport(
-    int PartyId,
-    string PartyName,
-    string? Phone,
-    string? Address,
-    bool IsSupplier,
-    DateOnly Start,
-    DateOnly End,
-    string Period,
-    decimal OpeningBalance,
-    decimal TotalDebit,
-    decimal TotalCredit,
-    decimal ClosingBalance,
-    IReadOnlyList<PartyLedgerRow> Entries,
-    bool IncludeVoided = false,
-    int VoidedCount = 0
-);
-
-public record PartyLedgerRow(
-    DateTimeOffset Date,
-    string Subject,
-    string? Reference,
-    decimal? Debit,
-    decimal? Credit,
-    decimal Balance,
-    string? Remarks,
-    bool IsVoided = false
-);
-
 public sealed class LedgerService(IServiceScopeFactory scopes, IConfiguration configuration)
 {
     public static (DateOnly Start, DateOnly End, string ResolvedPeriod) ResolveRange(

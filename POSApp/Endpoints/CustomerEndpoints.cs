@@ -12,6 +12,7 @@ public static class CustomerEndpoints
         group.AddEndpointFilter<StoreRequestFilter>();
         group.MapGet("", GetCustomersAsync);
         group.MapGet("/{id:int}", GetCustomerAsync);
+        group.MapGet("/{id:int}/ledger", GetLedgerAsync);
         return group;
     }
 
@@ -45,4 +46,21 @@ public static class CustomerEndpoints
             ? Results.NotFound(new InventoryApiError("Customer not found."))
             : Results.Ok(customer);
     }
+
+    public static Task<PartyLedgerReport> GetLedgerAsync(
+        int id,
+        string? period,
+        DateOnly? start,
+        DateOnly? end,
+        bool? includeVoided,
+        HttpContext context,
+        LedgerService ledgers) =>
+        ledgers.ReadCustomerLedgerAsync(
+            context.User,
+            id,
+            period,
+            start,
+            end,
+            includeVoided ?? false,
+            context.RequestAborted);
 }

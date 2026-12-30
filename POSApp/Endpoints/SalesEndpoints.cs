@@ -13,6 +13,8 @@ public static class SalesEndpoints
         group.MapGet("/drafts/{id:guid}", DraftAsync);
         group.MapDelete("/drafts/{id:guid}", DiscardDraftAsync);
         group.MapGet("/receipt/{number}", FindReceiptAsync);
+        group.MapGet("/{id:int}/bill", BillAsync);
+        group.MapPost("/{id:int}/void", VoidAsync);
         group.MapPost("/complete", CompleteAsync);
         group.MapGet("/customers", SearchCustomersAsync);
         group.MapGet("/customers/{id:int}", GetCustomerAsync);
@@ -50,6 +52,18 @@ public static class SalesEndpoints
     {
         var bill = await sales.FindReceiptAsync(context.User, number, context.RequestAborted);
         return bill is null ? Results.NotFound(new InventoryApiError("Receipt not found.")) : Results.Ok(bill);
+    }
+
+    public static async Task<IResult> BillAsync(int id, HttpContext context, SalesService sales)
+    {
+        var bill = await sales.BillAsync(context.User, id, context.RequestAborted);
+        return bill is null ? Results.NotFound(new InventoryApiError("Sale bill not found.")) : Results.Ok(bill);
+    }
+
+    public static async Task<IResult> VoidAsync(int id, RecordCorrectionInput input, HttpContext context, RecordAdministration records)
+    {
+        await records.ChangeAsync(context.User, "sale", id, input, delete: true, context.RequestAborted);
+        return Results.NoContent();
     }
 
     public static async Task<IResult> DiscardDraftAsync(Guid id, HttpContext context, SalesService sales)

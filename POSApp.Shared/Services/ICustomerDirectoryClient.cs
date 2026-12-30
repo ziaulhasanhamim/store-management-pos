@@ -15,4 +15,12 @@ public interface ICustomerDirectoryClient
         int page = 1,
         int pageSize = 30,
         CancellationToken ct = default);
+
+    Task<PartyLedgerReport> GetLedgerAsync(
+        int id,
+        string? period = null,
+        DateOnly? start = null,
+        DateOnly? end = null,
+        bool includeVoided = false,
+        CancellationToken ct = default);
 }

@@ -18,4 +18,14 @@ public interface ISupplierDirectoryClient
         CancellationToken ct = default);
 
     Task<int> PayAsync(SupplierPaymentInput input, CancellationToken ct = default);
+
+    Task<PartyLedgerReport> GetLedgerAsync(
+        int id,
+        string? period = null,
+        DateOnly? start = null,
+        DateOnly? end = null,
+        bool includeVoided = false,
+        CancellationToken ct = default);
+
+    Task SetArchiveAsync(int id, string? action, CancellationToken ct = default);
 }

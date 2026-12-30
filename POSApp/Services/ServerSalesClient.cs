@@ -7,13 +7,15 @@ public sealed class ServerSalesClient : ISalesClient, IDisposable
 {
     private readonly SalesService sales;
     private readonly CustomerService customers;
+    private readonly RecordAdministration records;
     private readonly AuthenticationStateProvider authentication;
     private Task<AuthenticationState>? currentState;
 
-    public ServerSalesClient(SalesService sales, CustomerService customers, AuthenticationStateProvider authentication)
+    public ServerSalesClient(SalesService sales, CustomerService customers, RecordAdministration records, AuthenticationStateProvider authentication)
     {
         this.sales = sales;
         this.customers = customers;
+        this.records = records;
         this.authentication = authentication;
         authentication.AuthenticationStateChanged += StateChanged;
     }
@@ -61,6 +63,16 @@ public sealed class ServerSalesClient : ISalesClient, IDisposable
     public async Task<SaleBill?> FindReceiptAsync(string receiptNumber)
     {
         return await sales.FindReceiptAsync(await ActorAsync(), receiptNumber);
+    }
+
+    public async Task<SaleBill?> BillAsync(int id, CancellationToken ct = default)
+    {
+        return await sales.BillAsync(await ActorAsync(), id, ct);
+    }
+
+    public async Task VoidSaleAsync(int id, RecordCorrectionInput input, CancellationToken ct = default)
+    {
+        await records.ChangeAsync(await ActorAsync(), "sale", id, input, delete: true, ct);
     }
 
     public async Task<IReadOnlyList<CustomerOption>> SearchCustomersAsync(string? search, CancellationToken ct = default)

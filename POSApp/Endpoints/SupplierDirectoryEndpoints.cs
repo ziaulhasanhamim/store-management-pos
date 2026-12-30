@@ -13,6 +13,8 @@ public static class SupplierDirectoryEndpoints
         group.MapGet("", GetSuppliersAsync);
         group.MapGet("/{id:int}", GetSupplierAsync);
         group.MapPost("/payments", PayAsync).RequireAuthorization(AppPolicies.ManageParties);
+        group.MapGet("/{id:int}/ledger", GetLedgerAsync);
+        group.MapPost("/{id:int}/archive", ArchiveAsync).RequireAuthorization(AppPolicies.ManageParties);
         return group;
     }
 
@@ -54,4 +56,31 @@ public static class SupplierDirectoryEndpoints
         HttpContext context,
         SupplierService suppliers) =>
         suppliers.PayAsync(context.User, input, context.RequestAborted);
+
+    public static Task<PartyLedgerReport> GetLedgerAsync(
+        int id,
+        string? period,
+        DateOnly? start,
+        DateOnly? end,
+        bool? includeVoided,
+        HttpContext context,
+        LedgerService ledgers) =>
+        ledgers.ReadSupplierLedgerAsync(
+            context.User,
+            id,
+            period,
+            start,
+            end,
+            includeVoided ?? false,
+            context.RequestAborted);
+
+    public static async Task<IResult> ArchiveAsync(
+        int id,
+        ArchiveActionInput input,
+        HttpContext context,
+        RecordAdministration records)
+    {
+        await records.SetArchiveAsync(context.User, "supplier", id, input.Action, context.RequestAborted);
+        return Results.NoContent();
+    }
 }

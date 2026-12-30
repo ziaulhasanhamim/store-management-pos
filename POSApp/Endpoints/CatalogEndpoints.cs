@@ -15,6 +15,7 @@ public static class CatalogEndpoints
         group.MapGet("/items/{id:int}", GetItemAsync);
         group.MapGet("/barcode/{code}", FindByBarcodeAsync);
         group.MapGet("/categories", GetCategoriesAsync);
+        group.MapGet("/categories/rows", GetCategoryRowsAsync);
         group.MapGet("/locations", GetLocationsAsync);
         return group;
     }
@@ -27,6 +28,7 @@ public static class CatalogEndpoints
         int? categoryId,
         bool? stockedOnly,
         string? sort,
+        string? archive,
         HttpContext context,
         InventoryService inventory)
     {
@@ -42,14 +44,16 @@ public static class CatalogEndpoints
             stockedOnly: stockedOnly == true,
             sort: sort,
             pageSize: effectivePageSize,
-            categoryId: categoryId);
+            categoryId: categoryId,
+            archive: archive);
         var totalCount = await inventory.CountAsync(
             context.User,
             search,
             ct,
             locationId: locationId,
             stockedOnly: stockedOnly == true,
-            categoryId: categoryId);
+            categoryId: categoryId,
+            archive: archive);
         return new CatalogPageDto(items, totalCount, effectivePage, effectivePageSize);
     }
 
@@ -82,6 +86,9 @@ public static class CatalogEndpoints
             .OrderBy(category => category.Name)
             .Select(category => new Lookup(category.Id, category.Name))
             .ToListAsync(ct);
+
+    public static Task<IReadOnlyList<ProductCategoryRow>> GetCategoryRowsAsync(HttpContext context, InventoryService inventory) =>
+        inventory.CategoryRowsAsync(context.User, context.RequestAborted);
 
     public static Task<ItemLocationOptions> GetLocationsAsync(HttpContext context, InventoryService inventory) =>
         inventory.ItemLocationsAsync(context.User, context.RequestAborted);
