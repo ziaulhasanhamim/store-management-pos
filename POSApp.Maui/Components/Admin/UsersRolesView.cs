@@ -58,40 +58,28 @@ public sealed class UsersRolesView : HookComponent
         var mountedRef = UseRef(true);
         var loadCtsRef = UseRef<CancellationTokenSource?>(null);
 
-        void SafeSet(Action update)
-        {
-            if (!mountedRef.Current) return;
-            UiHelpers.OnMainThread(() =>
-            {
-                if (mountedRef.Current) update();
-            });
-        }
-
         async Task LoadUsersAsync()
         {
             var cts = RequestCancellation.Replace(loadCtsRef, out var ct);
-            SafeSet(() => { setLoading(true); setError(null); });
+            setLoading(true); setError(null);
             try
             {
                 var uTask = adminClient.GetUsersAsync(page: pageNum, pageSize: 30, ct: CancellationToken.None);
                 var lTask = adminClient.GetSellingLocationsAsync(CancellationToken.None);
                 await Task.WhenAll(uTask, lTask);
                 if (ct.IsCancellationRequested) return;
-                SafeSet(() =>
-                {
-                    setUsersPage(uTask.Result);
-                    setLocations(lTask.Result);
-                });
+                setUsersPage(uTask.Result);
+                setLocations(lTask.Result);
             }
             catch (OperationCanceledException) { }
             catch (ObjectDisposedException) { }
             catch (Exception ex)
             {
-                if (!ct.IsCancellationRequested) SafeSet(() => setError($"Unable to load users. {ex.Message}"));
+                if (!ct.IsCancellationRequested) setError($"Unable to load users. {ex.Message}");
             }
             finally
             {
-                if (!ct.IsCancellationRequested) SafeSet(() => setLoading(false));
+                if (!ct.IsCancellationRequested) setLoading(false);
                 RequestCancellation.ReleaseOwned(loadCtsRef, cts);
             }
         }
@@ -99,21 +87,21 @@ public sealed class UsersRolesView : HookComponent
         async Task LoadMatrixAsync()
         {
             var cts = RequestCancellation.Replace(loadCtsRef, out var ct);
-            SafeSet(() => { setLoading(true); setError(null); });
+            setLoading(true); setError(null);
             try
             {
                 var rows = await adminClient.GetRolePermissionsAsync(CancellationToken.None);
-                if (!ct.IsCancellationRequested) SafeSet(() => setMatrix(rows));
+                if (!ct.IsCancellationRequested) setMatrix(rows);
             }
             catch (OperationCanceledException) { }
             catch (ObjectDisposedException) { }
             catch (Exception ex)
             {
-                if (!ct.IsCancellationRequested) SafeSet(() => setError($"Unable to load permissions matrix. {ex.Message}"));
+                if (!ct.IsCancellationRequested) setError($"Unable to load permissions matrix. {ex.Message}");
             }
             finally
             {
-                if (!ct.IsCancellationRequested) SafeSet(() => setLoading(false));
+                if (!ct.IsCancellationRequested) setLoading(false);
                 RequestCancellation.ReleaseOwned(loadCtsRef, cts);
             }
         }
@@ -150,15 +138,15 @@ public sealed class UsersRolesView : HookComponent
             var u = username.Trim();
             if (string.IsNullOrWhiteSpace(u))
             {
-                SafeSet(() => setError("Enter a username."));
+                setError("Enter a username.");
                 return;
             }
             if (!editingUserId.HasValue && string.IsNullOrWhiteSpace(password))
             {
-                SafeSet(() => setError("Password is required when creating a new user."));
+                setError("Password is required when creating a new user.");
                 return;
             }
-            SafeSet(() => { setSaving(true); setError(null); });
+            setSaving(true); setError(null);
             try
             {
                 var input = new AdminUserInput(
@@ -178,11 +166,11 @@ public sealed class UsersRolesView : HookComponent
                     if (toaster is not null) await toaster.SuccessAsync($"Created user \"{u}\".");
                 }
                 essentials.HapticClick();
-                SafeSet(ResetUserForm);
+                ResetUserForm();
                 await LoadUsersAsync();
             }
-            catch (Exception ex) { SafeSet(() => setError(ex.Message)); }
-            finally { SafeSet(() => setSaving(false)); }
+            catch (Exception ex) { setError(ex.Message); }
+            finally { setSaving(false); }
         }
 
         void TogglePermission(string policyName, string roleName)
@@ -203,7 +191,7 @@ public sealed class UsersRolesView : HookComponent
         async Task SaveMatrixAsync()
         {
             if (saving) return;
-            SafeSet(() => { setSaving(true); setError(null); });
+            setSaving(true); setError(null);
             try
             {
                 var granted = new List<RolePermissionEntry>();
@@ -218,8 +206,8 @@ public sealed class UsersRolesView : HookComponent
                 if (toaster is not null) await toaster.SuccessAsync("Role permissions saved.");
                 await LoadMatrixAsync();
             }
-            catch (Exception ex) { SafeSet(() => setError(ex.Message)); }
-            finally { SafeSet(() => setSaving(false)); }
+            catch (Exception ex) { setError(ex.Message); }
+            finally { setSaving(false); }
         }
 
         var pInfo = usersPage?.Pagination;

@@ -51,27 +51,12 @@ public sealed class PulseView : HookComponent
         var mountedRef = UseRef(true);
         var loadCtsRef = UseRef<CancellationTokenSource?>(null);
 
-        void SafeSet(Action update)
-        {
-            if (!mountedRef.Current) return;
-            UiHelpers.OnMainThread(() =>
-            {
-                if (mountedRef.Current)
-                {
-                    update();
-                }
-            });
-        }
-
         async Task LoadAsync()
         {
             var cts = RequestCancellation.Replace(loadCtsRef, out var ct);
 
-            SafeSet(() =>
-            {
-                setLoading(true);
-                setError(null);
-            });
+            setLoading(true);
+            setError(null);
             async Task LoadDashboardAsync()
             {
                 try
@@ -79,7 +64,7 @@ public sealed class PulseView : HookComponent
                     var fresh = await dashboardClient.GetDashboardAsync(CancellationToken.None);
                     if (ct.IsCancellationRequested) return;
                     cache.Set("dashboard", fresh);
-                    SafeSet(() => setData(fresh));
+                    setData(fresh);
                 }
                 catch (OperationCanceledException)
                 {
@@ -91,34 +76,34 @@ public sealed class PulseView : HookComponent
                 {
                     if (!ct.IsCancellationRequested)
                     {
-                        SafeSet(() => setError(ex.Message));
+                        setError(ex.Message);
                     }
                 }
                 catch (Exception ex)
                 {
                     if (!ct.IsCancellationRequested)
                     {
-                        SafeSet(() => setError($"Unable to load store pulse. {ex.Message}"));
+                        setError($"Unable to load store pulse. {ex.Message}");
                     }
                 }
                 finally
                 {
                     if (!ct.IsCancellationRequested)
                     {
-                        SafeSet(() => setLoading(false));
+                        setLoading(false);
                     }
                 }
             }
 
             async Task LoadPaceAsync()
             {
-                SafeSet(() => setPaceLoading(true));
+                setPaceLoading(true);
                 try
                 {
                     var paceResult = await dashboardClient.GetMonthPaceAsync(CancellationToken.None);
                     if (ct.IsCancellationRequested) return;
                     cache.Set("month_pace", paceResult);
-                    SafeSet(() => setPace(paceResult));
+                    setPace(paceResult);
                 }
                 catch (OperationCanceledException)
                 {
@@ -134,7 +119,7 @@ public sealed class PulseView : HookComponent
                 {
                     if (!ct.IsCancellationRequested)
                     {
-                        SafeSet(() => setPaceLoading(false));
+                        setPaceLoading(false);
                     }
                 }
             }

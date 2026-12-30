@@ -68,15 +68,6 @@ public sealed class AdminToolsView : HookComponent
 
         var mountedRef = UseRef(true);
 
-        void SafeSet(Action update)
-        {
-            if (!mountedRef.Current) return;
-            UiHelpers.OnMainThread(() =>
-            {
-                if (mountedRef.Current) update();
-            });
-        }
-
         UseEffect(() =>
         {
             mountedRef.Current = true;
@@ -86,7 +77,7 @@ public sealed class AdminToolsView : HookComponent
         async Task SearchCandidatesAsync()
         {
             if (busy) return;
-            SafeSet(() => { setBusy(true); setError(null); setSelectedIds([]); });
+            setBusy(true); setError(null); setSelectedIds([]);
             try
             {
                 var found = await adminClient.SearchDateCorrectionsAsync(
@@ -94,10 +85,10 @@ public sealed class AdminToolsView : HookComponent
                     query: string.IsNullOrWhiteSpace(query) ? null : query.Trim(),
                     limit: 50,
                     ct: CancellationToken.None);
-                SafeSet(() => setCandidates(found));
+                setCandidates(found);
             }
-            catch (Exception ex) { SafeSet(() => setError(ex.Message)); }
-            finally { SafeSet(() => setBusy(false)); }
+            catch (Exception ex) { setError(ex.Message); }
+            finally { setBusy(false); }
         }
 
         void ToggleCandidate(int id)
@@ -112,17 +103,17 @@ public sealed class AdminToolsView : HookComponent
             if (busy) return;
             if (selectedIds.Count == 0)
             {
-                SafeSet(() => setError("Select at least one record to rewrite its timestamp."));
+                setError("Select at least one record to rewrite its timestamp.");
                 return;
             }
             if (string.IsNullOrWhiteSpace(corrReason))
             {
-                SafeSet(() => setError("A mandatory audit reason is required for date corrections."));
+                setError("A mandatory audit reason is required for date corrections.");
                 return;
             }
             if (!DateTimeOffset.TryParse(newTimestampText.Trim(), CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out var newTs))
             {
-                SafeSet(() => setError("Enter a valid timestamp (e.g., 2026-12-30 14:30)."));
+                setError("Enter a valid timestamp (e.g., 2026-12-30 14:30).");
                 return;
             }
             if (dialogs is not null)
@@ -134,7 +125,7 @@ public sealed class AdminToolsView : HookComponent
                     "Cancel");
                 if (!ok) return;
             }
-            SafeSet(() => { setBusy(true); setError(null); });
+            setBusy(true); setError(null);
             try
             {
                 var updated = await adminClient.BulkDateCorrectionsAsync(new BulkDateCorrectionInput(
@@ -144,29 +135,29 @@ public sealed class AdminToolsView : HookComponent
                     corrReason.Trim()), CancellationToken.None);
                 essentials.HapticLongPress();
                 if (toaster is not null) await toaster.SuccessAsync($"Updated {updated} record timestamp(s).");
-                SafeSet(() => { setSelectedIds([]); setCorrReason(string.Empty); });
+                setSelectedIds([]); setCorrReason(string.Empty);
                 await SearchCandidatesAsync();
             }
-            catch (Exception ex) { SafeSet(() => setError(ex.Message)); }
-            finally { SafeSet(() => setBusy(false)); }
+            catch (Exception ex) { setError(ex.Message); }
+            finally { setBusy(false); }
         }
 
         async Task RunBalanceChecksAsync()
         {
             if (busy) return;
-            SafeSet(() => { setBusy(true); setError(null); });
+            setBusy(true); setError(null);
             try
             {
                 var found = await financeClient.GetBalanceChecksAsync(CancellationToken.None);
-                SafeSet(() => { setIssues(found); setChecksRun(true); });
+                setIssues(found); setChecksRun(true);
                 if (toaster is not null)
                 {
                     if (found.Count == 0) await toaster.SuccessAsync("All balances passed integrity checks.");
                     else await toaster.DangerAsync($"{found.Count} balance issue(s) detected.");
                 }
             }
-            catch (Exception ex) { SafeSet(() => setError(ex.Message)); }
-            finally { SafeSet(() => setBusy(false)); }
+            catch (Exception ex) { setError(ex.Message); }
+            finally { setBusy(false); }
         }
 
         async Task LookupReopenTargetAsync()
@@ -174,22 +165,22 @@ public sealed class AdminToolsView : HookComponent
             if (busy) return;
             if (!int.TryParse(reopenIdText.Trim(), out var id) || id <= 0)
             {
-                SafeSet(() => setError("Enter a valid closed drawer session ID."));
+                setError("Enter a valid closed drawer session ID.");
                 return;
             }
             if (!DateOnly.TryParseExact(reopenDateText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date))
             {
-                SafeSet(() => setError("Enter a valid date in YYYY-MM-DD format."));
+                setError("Enter a valid date in YYYY-MM-DD format.");
                 return;
             }
-            SafeSet(() => { setBusy(true); setError(null); setReopenTarget(null); });
+            setBusy(true); setError(null); setReopenTarget(null);
             try
             {
                 var target = await financeClient.GetReopenTargetAsync("drawer", id, date, CancellationToken.None);
-                SafeSet(() => setReopenTarget(target));
+                setReopenTarget(target);
             }
-            catch (Exception ex) { SafeSet(() => setError(ex.Message)); }
-            finally { SafeSet(() => setBusy(false)); }
+            catch (Exception ex) { setError(ex.Message); }
+            finally { setBusy(false); }
         }
 
         async Task ConfirmReopenAsync()
@@ -197,7 +188,7 @@ public sealed class AdminToolsView : HookComponent
             if (busy || reopenTarget is null) return;
             if (string.IsNullOrWhiteSpace(reopenReason))
             {
-                SafeSet(() => setError("Enter a mandatory reason to reopen this closed shift."));
+                setError("Enter a mandatory reason to reopen this closed shift.");
                 return;
             }
             if (dialogs is not null)
@@ -209,7 +200,7 @@ public sealed class AdminToolsView : HookComponent
                     "Cancel");
                 if (!ok) return;
             }
-            SafeSet(() => { setBusy(true); setError(null); });
+            setBusy(true); setError(null);
             try
             {
                 await financeClient.ReopenAsync(new ReopenInput
@@ -224,10 +215,10 @@ public sealed class AdminToolsView : HookComponent
                 }, CancellationToken.None);
                 essentials.HapticLongPress();
                 if (toaster is not null) await toaster.SuccessAsync($"Reopened {reopenTarget.Title}.");
-                SafeSet(() => { setReopenTarget(null); setReopenReason(string.Empty); setReopenIdText(string.Empty); });
+                setReopenTarget(null); setReopenReason(string.Empty); setReopenIdText(string.Empty);
             }
-            catch (Exception ex) { SafeSet(() => setError(ex.Message)); }
-            finally { SafeSet(() => setBusy(false)); }
+            catch (Exception ex) { setError(ex.Message); }
+            finally { setBusy(false); }
         }
 
         return ScrollView(

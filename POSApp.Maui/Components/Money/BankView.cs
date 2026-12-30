@@ -61,43 +61,31 @@ public sealed class BankView : HookComponent
         var mountedRef = UseRef(true);
         var loadCtsRef = UseRef<CancellationTokenSource?>(null);
 
-        void SafeSet(Action update)
-        {
-            if (!mountedRef.Current) return;
-            UiHelpers.OnMainThread(() =>
-            {
-                if (mountedRef.Current) update();
-            });
-        }
-
         async Task LoadAsync()
         {
             var cts = RequestCancellation.Replace(loadCtsRef, out var ct);
-            SafeSet(() =>
-            {
-                setLoading(true);
-                setError(null);
-            });
+            setLoading(true);
+            setError(null);
             try
             {
                 var res = await financeClient.GetBankAsync(CancellationToken.None);
                 if (ct.IsCancellationRequested) return;
                 cache.Set("money:bank", res);
-                SafeSet(() => setBankPage(res));
+                setBankPage(res);
             }
             catch (OperationCanceledException) { }
             catch (ObjectDisposedException) { }
             catch (InventoryRequestException ex)
             {
-                if (!ct.IsCancellationRequested) SafeSet(() => setError(ex.Message));
+                if (!ct.IsCancellationRequested) setError(ex.Message);
             }
             catch (Exception ex)
             {
-                if (!ct.IsCancellationRequested) SafeSet(() => setError($"Unable to load bank account. {ex.Message}"));
+                if (!ct.IsCancellationRequested) setError($"Unable to load bank account. {ex.Message}");
             }
             finally
             {
-                if (!ct.IsCancellationRequested) SafeSet(() => setLoading(false));
+                if (!ct.IsCancellationRequested) setLoading(false);
                 RequestCancellation.ReleaseOwned(loadCtsRef, cts);
             }
         }
@@ -120,27 +108,24 @@ public sealed class BankView : HookComponent
             if (!decimal.TryParse(amountText, NumberStyles.Any, CultureInfo.InvariantCulture, out var amount)
                 || (action == "adjustment" ? amount == 0 : amount <= 0))
             {
-                SafeSet(() => setError(action == "adjustment"
+                setError(action == "adjustment"
                     ? "Enter a non-zero adjustment amount (use negative to decrease)."
-                    : "Enter an amount greater than 0."));
+                    : "Enter an amount greater than 0.");
                 return;
             }
             if (!DateOnly.TryParseExact(dateText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date))
             {
-                SafeSet(() => setError("Enter a valid date in YYYY-MM-DD format."));
+                setError("Enter a valid date in YYYY-MM-DD format.");
                 return;
             }
             if (action == "adjustment" && string.IsNullOrWhiteSpace(notes))
             {
-                SafeSet(() => setError("Add a reason note for direct bank adjustments."));
+                setError("Add a reason note for direct bank adjustments.");
                 return;
             }
 
-            SafeSet(() =>
-            {
-                setSaving(true);
-                setError(null);
-            });
+            setSaving(true);
+            setError(null);
             try
             {
                 await financeClient.SaveBankAsync(new BankInput
@@ -163,20 +148,17 @@ public sealed class BankView : HookComponent
                     };
                     await toaster.SuccessAsync($"{label} · {UiHelpers.Money(amount, currency)}");
                 }
-                SafeSet(() =>
-                {
-                    setAmountText(string.Empty);
-                    setNotes(string.Empty);
-                });
+                setAmountText(string.Empty);
+                setNotes(string.Empty);
                 await LoadAsync();
             }
             catch (Exception ex)
             {
-                SafeSet(() => setError(ex.Message));
+                setError(ex.Message);
             }
             finally
             {
-                SafeSet(() => setSaving(false));
+                setSaving(false);
             }
         }
 

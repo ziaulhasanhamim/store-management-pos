@@ -77,15 +77,6 @@ public sealed class PayrollView : HookComponent
         var mountedRef = UseRef(true);
         var loadCtsRef = UseRef<CancellationTokenSource?>(null);
 
-        void SafeSet(Action update)
-        {
-            if (!mountedRef.Current) return;
-            UiHelpers.OnMainThread(() =>
-            {
-                if (mountedRef.Current) update();
-            });
-        }
-
         DateOnly ParseMonth() =>
             DateOnly.TryParseExact(monthText.Trim() + "-01", "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var m)
                 ? m
@@ -94,11 +85,8 @@ public sealed class PayrollView : HookComponent
         async Task LoadAsync()
         {
             var cts = RequestCancellation.Replace(loadCtsRef, out var ct);
-            SafeSet(() =>
-            {
-                setLoading(true);
-                setError(null);
-            });
+            setLoading(true);
+            setError(null);
             try
             {
                 var month = ParseMonth();
@@ -111,33 +99,30 @@ public sealed class PayrollView : HookComponent
                     ct: CancellationToken.None);
                 if (ct.IsCancellationRequested) return;
                 cache.Set("money:payroll", res);
-                SafeSet(() =>
+                setBoard(res);
+                var allEmps = res.Setup.AllEmployees ?? res.Setup.Employees;
+                if (!payEmpId.HasValue && allEmps.FirstOrDefault() is { } first)
                 {
-                    setBoard(res);
-                    var allEmps = res.Setup.AllEmployees ?? res.Setup.Employees;
-                    if (!payEmpId.HasValue && allEmps.FirstOrDefault() is { } first)
-                    {
-                        setPayEmpId(first.Id);
-                    }
-                    if (!salaryEmpId.HasValue && allEmps.FirstOrDefault() is { } firstSal)
-                    {
-                        setSalaryEmpId(firstSal.Id);
-                    }
-                });
+                    setPayEmpId(first.Id);
+                }
+                if (!salaryEmpId.HasValue && allEmps.FirstOrDefault() is { } firstSal)
+                {
+                    setSalaryEmpId(firstSal.Id);
+                }
             }
             catch (OperationCanceledException) { }
             catch (ObjectDisposedException) { }
             catch (InventoryRequestException ex)
             {
-                if (!ct.IsCancellationRequested) SafeSet(() => setError(ex.Message));
+                if (!ct.IsCancellationRequested) setError(ex.Message);
             }
             catch (Exception ex)
             {
-                if (!ct.IsCancellationRequested) SafeSet(() => setError($"Unable to load payroll. {ex.Message}"));
+                if (!ct.IsCancellationRequested) setError($"Unable to load payroll. {ex.Message}");
             }
             finally
             {
-                if (!ct.IsCancellationRequested) SafeSet(() => setLoading(false));
+                if (!ct.IsCancellationRequested) setLoading(false);
                 RequestCancellation.ReleaseOwned(loadCtsRef, cts);
             }
         }
@@ -163,19 +148,16 @@ public sealed class PayrollView : HookComponent
             var name = empName.Trim();
             if (string.IsNullOrWhiteSpace(name))
             {
-                SafeSet(() => setError("Enter an employee name."));
+                setError("Enter an employee name.");
                 return;
             }
             if (!decimal.TryParse(empSalary, NumberStyles.Any, CultureInfo.InvariantCulture, out var monthly) || monthly < 0)
             {
-                SafeSet(() => setError("Enter a valid monthly salary (0 or greater)."));
+                setError("Enter a valid monthly salary (0 or greater).");
                 return;
             }
-            SafeSet(() =>
-            {
-                setSaving(true);
-                setError(null);
-            });
+            setSaving(true);
+            setError(null);
             try
             {
                 await financeClient.SaveEmployeeAsync(new EmployeeInput
@@ -187,22 +169,19 @@ public sealed class PayrollView : HookComponent
                 });
                 essentials.HapticClick();
                 if (toaster is not null) await toaster.SuccessAsync(editEmpId.HasValue ? "Employee updated." : "Employee added.");
-                SafeSet(() =>
-                {
-                    setEditEmpId(null);
-                    setEmpName(string.Empty);
-                    setEmpPhone(string.Empty);
-                    setEmpSalary(string.Empty);
-                });
+                setEditEmpId(null);
+                setEmpName(string.Empty);
+                setEmpPhone(string.Empty);
+                setEmpSalary(string.Empty);
                 await LoadAsync();
             }
             catch (Exception ex)
             {
-                SafeSet(() => setError(ex.Message));
+                setError(ex.Message);
             }
             finally
             {
-                SafeSet(() => setSaving(false));
+                setSaving(false);
             }
         }
 
@@ -211,19 +190,16 @@ public sealed class PayrollView : HookComponent
             if (saving) return;
             if (!salaryEmpId.HasValue)
             {
-                SafeSet(() => setError("Select an employee for the monthly salary setup."));
+                setError("Select an employee for the monthly salary setup.");
                 return;
             }
             if (!decimal.TryParse(salaryAmount, NumberStyles.Any, CultureInfo.InvariantCulture, out var amount) || amount <= 0)
             {
-                SafeSet(() => setError("Enter a salary amount greater than 0."));
+                setError("Enter a salary amount greater than 0.");
                 return;
             }
-            SafeSet(() =>
-            {
-                setSaving(true);
-                setError(null);
-            });
+            setSaving(true);
+            setError(null);
             try
             {
                 await financeClient.CreateSalaryAsync(new SalaryInput
@@ -235,20 +211,17 @@ public sealed class PayrollView : HookComponent
                 });
                 essentials.HapticClick();
                 if (toaster is not null) await toaster.SuccessAsync($"Monthly salary set · {UiHelpers.Money(amount, currency)}");
-                SafeSet(() =>
-                {
-                    setSalaryAmount(string.Empty);
-                    setSalaryNotes(string.Empty);
-                });
+                setSalaryAmount(string.Empty);
+                setSalaryNotes(string.Empty);
                 await LoadAsync();
             }
             catch (Exception ex)
             {
-                SafeSet(() => setError(ex.Message));
+                setError(ex.Message);
             }
             finally
             {
-                SafeSet(() => setSaving(false));
+                setSaving(false);
             }
         }
 
@@ -257,19 +230,16 @@ public sealed class PayrollView : HookComponent
             if (saving) return;
             if (!payEmpId.HasValue)
             {
-                SafeSet(() => setError("Select an employee."));
+                setError("Select an employee.");
                 return;
             }
             if (!decimal.TryParse(payAmount, NumberStyles.Any, CultureInfo.InvariantCulture, out var amount) || amount <= 0)
             {
-                SafeSet(() => setError("Enter a payout amount greater than 0."));
+                setError("Enter a payout amount greater than 0.");
                 return;
             }
-            SafeSet(() =>
-            {
-                setSaving(true);
-                setError(null);
-            });
+            setSaving(true);
+            setError(null);
             try
             {
                 var month = ParseMonth();
@@ -288,20 +258,17 @@ public sealed class PayrollView : HookComponent
                 });
                 essentials.HapticClick();
                 if (toaster is not null) await toaster.SuccessAsync($"{payKind} payout recorded · {UiHelpers.Money(amount, currency)}");
-                SafeSet(() =>
-                {
-                    setPayAmount(string.Empty);
-                    setPayNotes(string.Empty);
-                });
+                setPayAmount(string.Empty);
+                setPayNotes(string.Empty);
                 await LoadAsync();
             }
             catch (Exception ex)
             {
-                SafeSet(() => setError(ex.Message));
+                setError(ex.Message);
             }
             finally
             {
-                SafeSet(() => setSaving(false));
+                setSaving(false);
             }
         }
 

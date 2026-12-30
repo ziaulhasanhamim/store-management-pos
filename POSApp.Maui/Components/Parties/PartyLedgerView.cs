@@ -60,19 +60,10 @@ public sealed class PartyLedgerView : HookComponent
         var mountedRef = UseRef(true);
         var loadCtsRef = UseRef<CancellationTokenSource?>(null);
 
-        void SafeSet(Action update)
-        {
-            if (!mountedRef.Current) return;
-            UiHelpers.OnMainThread(() =>
-            {
-                if (mountedRef.Current) update();
-            });
-        }
-
         async Task LoadAsync(string targetPeriod)
         {
             var cts = RequestCancellation.Replace(loadCtsRef, out var ct);
-            SafeSet(() => { setLoading(true); setError(null); });
+            setLoading(true); setError(null);
             try
             {
                 var res = _isSupplier
@@ -80,18 +71,18 @@ public sealed class PartyLedgerView : HookComponent
                     : await customerClient.GetLedgerAsync(_partyId, period: targetPeriod, ct: CancellationToken.None);
                 if (!ct.IsCancellationRequested)
                 {
-                    SafeSet(() => setReport(res));
+                    setReport(res);
                 }
             }
             catch (OperationCanceledException) { }
             catch (ObjectDisposedException) { }
             catch (Exception ex)
             {
-                if (!ct.IsCancellationRequested) SafeSet(() => setError($"Unable to load ledger. {ex.Message}"));
+                if (!ct.IsCancellationRequested) setError($"Unable to load ledger. {ex.Message}");
             }
             finally
             {
-                if (!ct.IsCancellationRequested) SafeSet(() => setLoading(false));
+                if (!ct.IsCancellationRequested) setLoading(false);
                 RequestCancellation.ReleaseOwned(loadCtsRef, cts);
             }
         }

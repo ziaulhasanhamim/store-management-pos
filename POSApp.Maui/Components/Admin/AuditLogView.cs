@@ -43,35 +43,26 @@ public sealed class AuditLogView : HookComponent
         var mountedRef = UseRef(true);
         var loadCtsRef = UseRef<CancellationTokenSource?>(null);
 
-        void SafeSet(Action update)
-        {
-            if (!mountedRef.Current) return;
-            UiHelpers.OnMainThread(() =>
-            {
-                if (mountedRef.Current) update();
-            });
-        }
-
         async Task LoadAsync(int? overridePage = null)
         {
             var cts = RequestCancellation.Replace(loadCtsRef, out var ct);
             var targetPage = overridePage ?? pageNum;
-            SafeSet(() => { setLoading(true); setError(null); });
+            setLoading(true); setError(null);
             try
             {
                 var q = string.IsNullOrWhiteSpace(search) ? null : search.Trim();
                 var res = await adminClient.GetAuditLogAsync(q, page: targetPage, pageSize: 30, ct: CancellationToken.None);
-                if (!ct.IsCancellationRequested) SafeSet(() => setResult(res));
+                if (!ct.IsCancellationRequested) setResult(res);
             }
             catch (OperationCanceledException) { }
             catch (ObjectDisposedException) { }
             catch (Exception ex)
             {
-                if (!ct.IsCancellationRequested) SafeSet(() => setError($"Unable to load audit log. {ex.Message}"));
+                if (!ct.IsCancellationRequested) setError($"Unable to load audit log. {ex.Message}");
             }
             finally
             {
-                if (!ct.IsCancellationRequested) SafeSet(() => setLoading(false));
+                if (!ct.IsCancellationRequested) setLoading(false);
                 RequestCancellation.ReleaseOwned(loadCtsRef, cts);
             }
         }

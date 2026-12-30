@@ -72,15 +72,6 @@ public sealed class CategoryPerformanceReportPage : HookComponent
         var ctsRef = UseRef<CancellationTokenSource?>(null);
         var searchCtsRef = UseRef<CancellationTokenSource?>(null);
 
-        void SafeSet(Action update)
-        {
-            if (!mountedRef.Current) return;
-            UiHelpers.OnMainThread(() =>
-            {
-                if (mountedRef.Current) update();
-            });
-        }
-
         async Task DebounceSearchAsync(string next)
         {
             var cts = RequestCancellation.Replace(searchCtsRef, out var token);
@@ -88,7 +79,7 @@ public sealed class CategoryPerformanceReportPage : HookComponent
             {
                 if (!await RequestCancellation.DelayAsync(220, token)) return;
                 if (!mountedRef.Current || token.IsCancellationRequested) return;
-                SafeSet(() => setAppliedSearch(next.Trim()));
+                setAppliedSearch(next.Trim());
             }
             catch (OperationCanceledException) { }
             catch (ObjectDisposedException) { }
@@ -105,15 +96,12 @@ public sealed class CategoryPerformanceReportPage : HookComponent
 
             if (useCache && cache.Get<CategoryPerformanceReportData>(key) is { } cached)
             {
-                SafeSet(() => setReport(cached));
+                setReport(cached);
             }
 
             var cts = RequestCancellation.Replace(ctsRef, out var token);
-            SafeSet(() =>
-            {
-                setLoading(true);
-                setError(null);
-            });
+            setLoading(true);
+            setError(null);
             try
             {
                 var data = await reportsClient.GetCategoryPerformanceAsync(
@@ -124,18 +112,18 @@ public sealed class CategoryPerformanceReportPage : HookComponent
                 if (mountedRef.Current && !token.IsCancellationRequested)
                 {
                     cache.Set(key, data);
-                    SafeSet(() => setReport(data));
+                    setReport(data);
                 }
             }
             catch (OperationCanceledException) { }
             catch (ObjectDisposedException) { }
             catch (Exception ex)
             {
-                if (mountedRef.Current && !token.IsCancellationRequested) SafeSet(() => setError(ex.Message));
+                if (mountedRef.Current && !token.IsCancellationRequested) setError(ex.Message);
             }
             finally
             {
-                if (mountedRef.Current && !token.IsCancellationRequested) SafeSet(() => setLoading(false));
+                if (mountedRef.Current && !token.IsCancellationRequested) setLoading(false);
                 RequestCancellation.ReleaseOwned(ctsRef, cts);
             }
         }
@@ -175,7 +163,7 @@ public sealed class CategoryPerformanceReportPage : HookComponent
 
         async Task ExportAsync(string format)
         {
-            SafeSet(() => setExporting(true));
+            setExporting(true);
             try
             {
                 var (s, e) = ReportPageChrome.ResolveDateRange(period, customStart, customEnd);
@@ -187,7 +175,7 @@ public sealed class CategoryPerformanceReportPage : HookComponent
             }
             finally
             {
-                SafeSet(() => setExporting(false));
+                setExporting(false);
             }
         }
 

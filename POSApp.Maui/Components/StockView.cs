@@ -220,15 +220,6 @@ public sealed class StockView : HookComponent
 
         const int pageSize = 25;
 
-        void SafeSet(Action update)
-        {
-            if (!mountedRef.Current) return;
-            UiHelpers.OnMainThread(() =>
-            {
-                if (mountedRef.Current) update();
-            });
-        }
-
         async Task LoadMetadataAsync()
         {
             var cts = RequestCancellation.Replace(metaCtsRef, out var ct);
@@ -254,16 +245,13 @@ public sealed class StockView : HookComponent
                 var opts = await optsTask;
 
                 cache.Set("stock:categories", cats);
-                SafeSet(() =>
+                setCategories(cats);
+                setLocations(locs.Locations);
+                setAttrDefs(defs);
+                if (opts is not null)
                 {
-                    setCategories(cats);
-                    setLocations(locs.Locations);
-                    setAttrDefs(defs);
-                    if (opts is not null)
-                    {
-                        setSuppliers(opts.Suppliers);
-                    }
-                });
+                    setSuppliers(opts.Suppliers);
+                }
             }
             catch (OperationCanceledException) { }
             catch (ObjectDisposedException) { }
@@ -284,11 +272,8 @@ public sealed class StockView : HookComponent
             string? targetArchive,
             CancellationToken ct)
         {
-            SafeSet(() =>
-            {
-                setLoading(true);
-                setError(null);
-            });
+            setLoading(true);
+            setError(null);
             try
             {
                 var trimmed = string.IsNullOrWhiteSpace(q) ? null : q.Trim();
@@ -309,11 +294,8 @@ public sealed class StockView : HookComponent
                 {
                     cache.Set("stock:page1", result);
                 }
-                SafeSet(() =>
-                {
-                    setPage(targetPage);
-                    setItemsPage(result);
-                });
+                setPage(targetPage);
+                setItemsPage(result);
             }
             catch (OperationCanceledException) { }
             catch (ObjectDisposedException) { }
@@ -321,14 +303,14 @@ public sealed class StockView : HookComponent
             {
                 if (!ct.IsCancellationRequested)
                 {
-                    SafeSet(() => setError($"Unable to load catalog. {ex.Message}"));
+                    setError($"Unable to load catalog. {ex.Message}");
                 }
             }
             finally
             {
                 if (!ct.IsCancellationRequested)
                 {
-                    SafeSet(() => setLoading(false));
+                    setLoading(false);
                 }
             }
         }
@@ -389,22 +371,16 @@ public sealed class StockView : HookComponent
         async Task LoadDetailAsync(int id)
         {
             var cts = RequestCancellation.Replace(detailCtsRef, out var ct);
-            SafeSet(() =>
-            {
-                setDetailLoading(true);
-                setError(null);
-            });
+            setDetailLoading(true);
+            setError(null);
             try
             {
                 var detail = await catalogClient.GetItemAsync(id, CancellationToken.None);
                 if (!ct.IsCancellationRequested)
                 {
-                    SafeSet(() =>
-                    {
-                        setSelectedDetail(detail);
-                        setEditingProductId(null);
-                        setLabelCopies(1);
-                    });
+                    setSelectedDetail(detail);
+                    setEditingProductId(null);
+                    setLabelCopies(1);
                 }
             }
             catch (OperationCanceledException) { }
@@ -413,14 +389,14 @@ public sealed class StockView : HookComponent
             {
                 if (!ct.IsCancellationRequested)
                 {
-                    SafeSet(() => setError($"Unable to load item details. {ex.Message}"));
+                    setError($"Unable to load item details. {ex.Message}");
                 }
             }
             finally
             {
                 if (!ct.IsCancellationRequested)
                 {
-                    SafeSet(() => setDetailLoading(false));
+                    setDetailLoading(false);
                 }
                 RequestCancellation.ReleaseOwned(detailCtsRef, cts);
             }
@@ -429,7 +405,7 @@ public sealed class StockView : HookComponent
         async Task ExportCatalogAsync(string format)
         {
             if (exporting) return;
-            SafeSet(() => { setExporting(true); setError(null); });
+            setExporting(true); setError(null);
             try
             {
                 var trimmed = string.IsNullOrWhiteSpace(queryRef.Current) ? null : queryRef.Current.Trim();
@@ -450,11 +426,11 @@ public sealed class StockView : HookComponent
             }
             catch (Exception ex)
             {
-                SafeSet(() => setError($"Export failed. {ex.Message}"));
+                setError($"Export failed. {ex.Message}");
             }
             finally
             {
-                SafeSet(() => setExporting(false));
+                setExporting(false);
             }
         }
 
@@ -464,19 +440,19 @@ public sealed class StockView : HookComponent
             var name = newName.Trim();
             if (string.IsNullOrWhiteSpace(name))
             {
-                SafeSet(() => setError("Enter a product name."));
+                setError("Enter a product name.");
                 return;
             }
             var catId = newCategoryId ?? categories.FirstOrDefault()?.Id ?? 0;
             var supId = newSupplierId ?? suppliers.FirstOrDefault()?.Id ?? 0;
             if (catId <= 0)
             {
-                SafeSet(() => setError("Select a category for the new product."));
+                setError("Select a category for the new product.");
                 return;
             }
             if (supId <= 0)
             {
-                SafeSet(() => setError("Select a default supplier for the new product."));
+                setError("Select a default supplier for the new product.");
                 return;
             }
 
@@ -486,7 +462,7 @@ public sealed class StockView : HookComponent
             var unit = string.IsNullOrWhiteSpace(newUnit) ? "piece" : newUnit.Trim();
             var barcode = string.IsNullOrWhiteSpace(newBarcode) ? null : newBarcode.Trim();
 
-            SafeSet(() => { setSavingProduct(true); setError(null); });
+            setSavingProduct(true); setError(null);
             try
             {
                 var created = await receivingClient.SaveProductAsync(new ProductInput
@@ -506,31 +482,28 @@ public sealed class StockView : HookComponent
                     Attributes = BuildAttributeInputs(attrDefs, newAttrs)
                 });
                 essentials.HapticClick();
-                SafeSet(() =>
-                {
-                    setShowNewProduct(false);
-                    setNewName(string.Empty);
-                    setNewBarcode(string.Empty);
-                    setNewAutoBarcode(true);
-                    setNewUnit("piece");
-                    setNewPriceText(string.Empty);
-                    setNewCostText(string.Empty);
-                    setNewReorderText("0");
-                    setNewNonStocked(false);
-                    setNewFractional(false);
-                    setNewDescription(string.Empty);
-                    setNewAttrs([]);
-                });
+                setShowNewProduct(false);
+                setNewName(string.Empty);
+                setNewBarcode(string.Empty);
+                setNewAutoBarcode(true);
+                setNewUnit("piece");
+                setNewPriceText(string.Empty);
+                setNewCostText(string.Empty);
+                setNewReorderText("0");
+                setNewNonStocked(false);
+                setNewFractional(false);
+                setNewDescription(string.Empty);
+                setNewAttrs([]);
                 ApplyFilter(1, categoryId, supplierFilterId, locationFilterId, stockFilter, archiveFilter);
                 if (toaster is not null) await toaster.SuccessAsync($"Created '{created.Name}'");
             }
             catch (Exception ex)
             {
-                SafeSet(() => setError($"Unable to create product. {ex.Message}"));
+                setError($"Unable to create product. {ex.Message}");
             }
             finally
             {
-                SafeSet(() => setSavingProduct(false));
+                setSavingProduct(false);
             }
         }
 
@@ -559,14 +532,14 @@ public sealed class StockView : HookComponent
             var name = editName.Trim();
             if (string.IsNullOrWhiteSpace(name))
             {
-                SafeSet(() => setError("Enter a product name."));
+                setError("Enter a product name.");
                 return;
             }
             var supId = editSupplierId ?? (detail.Item.SupplierId > 0 ? detail.Item.SupplierId : suppliers.FirstOrDefault()?.Id ?? 0);
             var catId = editCategoryId ?? (detail.CategoryId > 0 ? detail.CategoryId : categories.FirstOrDefault()?.Id ?? 0);
             if (catId <= 0 || supId <= 0)
             {
-                SafeSet(() => setError("Select both a valid category and supplier."));
+                setError("Select both a valid category and supplier.");
                 return;
             }
             var price = decimal.TryParse(editPriceText, NumberStyles.Any, CultureInfo.InvariantCulture, out var pv) && pv >= 0m ? pv : 0m;
@@ -576,7 +549,7 @@ public sealed class StockView : HookComponent
             var reorder = int.TryParse(editReorderText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var rv) && rv >= 0 ? rv : 0;
             var barcode = string.IsNullOrWhiteSpace(editBarcode) ? null : editBarcode.Trim();
 
-            SafeSet(() => { setUpdatingProduct(true); setError(null); });
+            setUpdatingProduct(true); setError(null);
             try
             {
                 var updated = await catalogClient.UpdateProductAsync(detail.Item.Id, new ProductInput
@@ -597,17 +570,17 @@ public sealed class StockView : HookComponent
                 });
                 essentials.HapticClick();
                 if (toaster is not null) await toaster.SuccessAsync($"Updated '{updated.Name}'");
-                SafeSet(() => setEditingProductId(null));
+                setEditingProductId(null);
                 await LoadDetailAsync(detail.Item.Id);
                 ApplyFilter(page, categoryId, supplierFilterId, locationFilterId, stockFilter, archiveFilter);
             }
             catch (Exception ex)
             {
-                SafeSet(() => setError($"Unable to update product. {ex.Message}"));
+                setError($"Unable to update product. {ex.Message}");
             }
             finally
             {
-                SafeSet(() => setUpdatingProduct(false));
+                setUpdatingProduct(false);
             }
         }
 
@@ -618,7 +591,7 @@ public sealed class StockView : HookComponent
                 var ok = await dialogs.Confirm($"{label} Product", $"{label} \"{item.Name}\"?", label, "Cancel");
                 if (!ok) return;
             }
-            SafeSet(() => setError(null));
+            setError(null);
             try
             {
                 await catalogClient.SetProductArchiveAsync(item.Id, action);
@@ -629,7 +602,7 @@ public sealed class StockView : HookComponent
             }
             catch (Exception ex)
             {
-                SafeSet(() => setError($"Unable to {label.ToLowerInvariant()} product. {ex.Message}"));
+                setError($"Unable to {label.ToLowerInvariant()} product. {ex.Message}");
             }
         }
 
@@ -645,22 +618,22 @@ public sealed class StockView : HookComponent
                     "Cancel");
                 if (!ok) return;
             }
-            SafeSet(() => { setBulkBusy(true); setError(null); });
+            setBulkBusy(true); setError(null);
             try
             {
                 var count = await catalogClient.BulkArchiveProductsAsync(selectedForBatch.Select(i => i.Id).ToArray(), "archive");
                 essentials.HapticLongPress();
-                SafeSet(() => setSelectedForBatch([]));
+                setSelectedForBatch([]);
                 if (toaster is not null) await toaster.SuccessAsync($"Archived {count} product(s)");
                 ApplyFilter(page, categoryId, supplierFilterId, locationFilterId, stockFilter, archiveFilter);
             }
             catch (Exception ex)
             {
-                SafeSet(() => setError($"Bulk archive failed. {ex.Message}"));
+                setError($"Bulk archive failed. {ex.Message}");
             }
             finally
             {
-                SafeSet(() => setBulkBusy(false));
+                setBulkBusy(false);
             }
         }
 
@@ -678,24 +651,24 @@ public sealed class StockView : HookComponent
             var distinct = ids.Distinct().Take(250).ToArray();
             if (distinct.Length == 0)
             {
-                SafeSet(() => setError("Select one or more items in the table or enter product IDs."));
+                setError("Select one or more items in the table or enter product IDs.");
                 return;
             }
-            SafeSet(() => { setLoadingLabels(true); setError(null); });
+            setLoadingLabels(true); setError(null);
             try
             {
                 var labels = await catalogClient.GetLabelsAsync(distinct);
                 essentials.HapticClick();
-                SafeSet(() => setGeneratedLabels(labels));
+                setGeneratedLabels(labels);
                 if (toaster is not null) await toaster.SuccessAsync($"Generated {labels.Count} label(s)");
             }
             catch (Exception ex)
             {
-                SafeSet(() => setError($"Unable to generate barcode labels. {ex.Message}"));
+                setError($"Unable to generate barcode labels. {ex.Message}");
             }
             finally
             {
-                SafeSet(() => setLoadingLabels(false));
+                setLoadingLabels(false);
             }
         }
 

@@ -55,15 +55,6 @@ public sealed class FinanceSummaryView : HookComponent
         var mountedRef = UseRef(true);
         var loadCtsRef = UseRef<CancellationTokenSource?>(null);
 
-        void SafeSet(Action update)
-        {
-            if (!mountedRef.Current) return;
-            UiHelpers.OnMainThread(() =>
-            {
-                if (mountedRef.Current) update();
-            });
-        }
-
         DateOnly ParseDate() =>
             DateOnly.TryParseExact(dateText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d)
                 ? d
@@ -76,11 +67,8 @@ public sealed class FinanceSummaryView : HookComponent
             var targetPeriod = overridePeriod ?? period;
             var targetLoc = useExplicitLoc ? overrideLoc : locationId;
 
-            SafeSet(() =>
-            {
-                setLoading(true);
-                setError(null);
-            });
+            setLoading(true);
+            setError(null);
             try
             {
                 var res = await financeClient.GetSummaryAsync(
@@ -91,21 +79,21 @@ public sealed class FinanceSummaryView : HookComponent
                     ct: CancellationToken.None);
                 if (ct.IsCancellationRequested) return;
                 cache.Set("money:summary", res);
-                SafeSet(() => setSummary(res));
+                setSummary(res);
             }
             catch (OperationCanceledException) { }
             catch (ObjectDisposedException) { }
             catch (InventoryRequestException ex)
             {
-                if (!ct.IsCancellationRequested) SafeSet(() => setError(ex.Message));
+                if (!ct.IsCancellationRequested) setError(ex.Message);
             }
             catch (Exception ex)
             {
-                if (!ct.IsCancellationRequested) SafeSet(() => setError($"Unable to load summary. {ex.Message}"));
+                if (!ct.IsCancellationRequested) setError($"Unable to load summary. {ex.Message}");
             }
             finally
             {
-                if (!ct.IsCancellationRequested) SafeSet(() => setLoading(false));
+                if (!ct.IsCancellationRequested) setLoading(false);
                 RequestCancellation.ReleaseOwned(loadCtsRef, cts);
             }
         }
@@ -133,11 +121,8 @@ public sealed class FinanceSummaryView : HookComponent
         async Task ExportExcelAsync()
         {
             if (exporting) return;
-            SafeSet(() =>
-            {
-                setExporting(true);
-                setError(null);
-            });
+            setExporting(true);
+            setError(null);
             try
             {
                 var d = ParseDate();
@@ -151,11 +136,11 @@ public sealed class FinanceSummaryView : HookComponent
             }
             catch (Exception ex)
             {
-                SafeSet(() => setError($"Export failed. {ex.Message}"));
+                setError($"Export failed. {ex.Message}");
             }
             finally
             {
-                SafeSet(() => setExporting(false));
+                setExporting(false);
             }
         }
 

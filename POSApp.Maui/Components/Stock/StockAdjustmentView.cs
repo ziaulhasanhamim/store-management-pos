@@ -110,15 +110,6 @@ public sealed class StockAdjustmentView : HookComponent
         var searchCtsRef = UseRef<CancellationTokenSource?>(null);
         var detailCtsRef = UseRef<CancellationTokenSource?>(null);
 
-        void SafeSet(Action update)
-        {
-            if (!mountedRef.Current) return;
-            UiHelpers.OnMainThread(() =>
-            {
-                if (mountedRef.Current) update();
-            });
-        }
-
         async Task LoadLocationsAsync()
         {
             try
@@ -135,40 +126,34 @@ public sealed class StockAdjustmentView : HookComponent
                 await Task.WhenAll(locsTask, optsTask);
                 var opts = await locsTask;
                 var recvOpts = await optsTask;
-                SafeSet(() =>
+                setLocations(opts.Locations);
+                if (!locationId.HasValue)
                 {
-                    setLocations(opts.Locations);
-                    if (!locationId.HasValue)
-                    {
-                        setLocationId(opts.SelectedLocationId ?? opts.Locations.FirstOrDefault()?.Id);
-                    }
-                    if (recvOpts?.WorkingDate is { } wd)
-                    {
-                        setWorkingDate(wd);
-                    }
-                });
+                    setLocationId(opts.SelectedLocationId ?? opts.Locations.FirstOrDefault()?.Id);
+                }
+                if (recvOpts?.WorkingDate is { } wd)
+                {
+                    setWorkingDate(wd);
+                }
             }
             catch (OperationCanceledException) { }
             catch (Exception ex)
             {
-                SafeSet(() => setError($"Unable to load locations. {ex.Message}"));
+                setError($"Unable to load locations. {ex.Message}");
             }
         }
 
         async Task InspectAdjustmentAsync(int id)
         {
             var cts = RequestCancellation.Replace(detailCtsRef, out var ct);
-            SafeSet(() =>
-            {
-                setLoadingDetail(true);
-                setError(null);
-            });
+            setLoadingDetail(true);
+            setError(null);
             try
             {
                 var detail = await adjClient.ReadAsync(id, CancellationToken.None);
                 if (!ct.IsCancellationRequested)
                 {
-                    SafeSet(() => setSelectedDetail(detail));
+                    setSelectedDetail(detail);
                 }
             }
             catch (OperationCanceledException) { }
@@ -177,40 +162,40 @@ public sealed class StockAdjustmentView : HookComponent
             {
                 if (!ct.IsCancellationRequested)
                 {
-                    SafeSet(() => setError($"Unable to load adjustment #{id}. {ex.Message}"));
+                    setError($"Unable to load adjustment #{id}. {ex.Message}");
                 }
             }
             finally
             {
-                if (!ct.IsCancellationRequested) SafeSet(() => setLoadingDetail(false));
+                if (!ct.IsCancellationRequested) setLoadingDetail(false);
                 RequestCancellation.ReleaseOwned(detailCtsRef, cts);
             }
         }
 
         async Task LoadHistoryAsync()
         {
-            SafeSet(() => setLoadingHistory(true));
+            setLoadingHistory(true);
             try
             {
                 var paged = await adjClient.HistoryAsync(1, 50);
-                SafeSet(() => setHistory(paged.Items));
+                setHistory(paged.Items);
             }
             catch { }
             finally
             {
-                SafeSet(() => setLoadingHistory(false));
+                setLoadingHistory(false);
             }
         }
 
         async Task SearchProductsAsync(int locId, string q, CancellationToken ct)
         {
-            SafeSet(() => setSearching(true));
+            setSearching(true);
             try
             {
                 var found = await adjClient.SearchAsync(locId, q.Trim(), CancellationToken.None);
                 if (!ct.IsCancellationRequested)
                 {
-                    SafeSet(() => setSearchResults(found));
+                    setSearchResults(found);
                 }
             }
             catch (OperationCanceledException) { }
@@ -219,14 +204,14 @@ public sealed class StockAdjustmentView : HookComponent
             {
                 if (!ct.IsCancellationRequested)
                 {
-                    SafeSet(() => setError(ex.Message));
+                    setError(ex.Message);
                 }
             }
             finally
             {
                 if (!ct.IsCancellationRequested)
                 {
-                    SafeSet(() => setSearching(false));
+                    setSearching(false);
                 }
             }
         }
@@ -296,7 +281,7 @@ public sealed class StockAdjustmentView : HookComponent
             if (submitting || !locationId.HasValue) return;
             if (lines.Count == 0 || lines.Any(l => ParseAbsDecimal(l.QtyText) <= 0m))
             {
-                SafeSet(() => setError("Add at least one item with a positive quantity."));
+                setError("Add at least one item with a positive quantity.");
                 return;
             }
 
@@ -311,11 +296,8 @@ public sealed class StockAdjustmentView : HookComponent
                 if (!ok) return;
             }
 
-            SafeSet(() =>
-            {
-                setSubmitting(true);
-                setError(null);
-            });
+            setSubmitting(true);
+            setError(null);
             try
             {
                 var entries = lines.Select(l => new StockAdjustmentEntry(
@@ -338,11 +320,8 @@ public sealed class StockAdjustmentView : HookComponent
 
                 var result = await adjClient.CreateAsync(cmd);
                 essentials.HapticLongPress();
-                SafeSet(() =>
-                {
-                    setLines([]);
-                    setNotes(string.Empty);
-                });
+                setLines([]);
+                setNotes(string.Empty);
                 _ = LoadHistoryAsync();
                 if (toaster is not null)
                 {
@@ -351,11 +330,11 @@ public sealed class StockAdjustmentView : HookComponent
             }
             catch (Exception ex)
             {
-                SafeSet(() => setError($"Adjustment failed. {ex.Message}"));
+                setError($"Adjustment failed. {ex.Message}");
             }
             finally
             {
-                SafeSet(() => setSubmitting(false));
+                setSubmitting(false);
             }
         }
 

@@ -73,24 +73,12 @@ public sealed class ClearingView : HookComponent
         var loadCtsRef = UseRef<CancellationTokenSource?>(null);
         var netDirtyRef = UseRef(false);
 
-        void SafeSet(Action update)
-        {
-            if (!mountedRef.Current) return;
-            UiHelpers.OnMainThread(() =>
-            {
-                if (mountedRef.Current) update();
-            });
-        }
-
         async Task LoadAsync()
         {
             var cts = RequestCancellation.Replace(loadCtsRef, out var ct);
 
-            SafeSet(() =>
-            {
-                setLoading(true);
-                setError(null);
-            });
+            setLoading(true);
+            setError(null);
             try
             {
                 var res = await client.ReadAsync(locationFilter, methodFilter, CancellationToken.None);
@@ -99,27 +87,24 @@ public sealed class ClearingView : HookComponent
                 {
                     cache.Set("money:clearing", res);
                 }
-                SafeSet(() =>
-                {
-                    setData(res);
-                    setSelectedItems([]);
-                    netDirtyRef.Current = false;
-                    setNetInput(string.Empty);
-                });
+                setData(res);
+                setSelectedItems([]);
+                netDirtyRef.Current = false;
+                setNetInput(string.Empty);
             }
             catch (OperationCanceledException) { }
             catch (ObjectDisposedException) { }
             catch (InventoryRequestException ex)
             {
-                if (!ct.IsCancellationRequested) SafeSet(() => setError(ex.Message));
+                if (!ct.IsCancellationRequested) setError(ex.Message);
             }
             catch (Exception ex)
             {
-                if (!ct.IsCancellationRequested) SafeSet(() => setError($"Unable to load clearing queue. {ex.Message}"));
+                if (!ct.IsCancellationRequested) setError($"Unable to load clearing queue. {ex.Message}");
             }
             finally
             {
-                if (!ct.IsCancellationRequested) SafeSet(() => setLoading(false));
+                if (!ct.IsCancellationRequested) setLoading(false);
                 RequestCancellation.ReleaseOwned(loadCtsRef, cts);
             }
         }
@@ -165,17 +150,17 @@ public sealed class ClearingView : HookComponent
             if (saving || data is null || !data.CanManagePayouts) return;
             if (selectedItems.Count == 0)
             {
-                SafeSet(() => setError("Select at least one unsettled payment to settle."));
+                setError("Select at least one unsettled payment to settle.");
                 return;
             }
             if (isMixed)
             {
-                SafeSet(() => setError("All selected entries must share the same location and payment method."));
+                setError("All selected entries must share the same location and payment method.");
                 return;
             }
             if (!hasValidNet)
             {
-                SafeSet(() => setError("Enter a valid net received amount (between 0 and gross total)."));
+                setError("Enter a valid net received amount (between 0 and gross total).");
                 return;
             }
 
@@ -190,11 +175,8 @@ public sealed class ClearingView : HookComponent
                 if (!ok) return;
             }
 
-            SafeSet(() =>
-            {
-                setSaving(true);
-                setError(null);
-            });
+            setSaving(true);
+            setError(null);
             try
             {
                 var input = new RecordPayoutInput
@@ -212,23 +194,20 @@ public sealed class ClearingView : HookComponent
                 await client.RecordPayoutAsync(input);
                 essentials.HapticClick();
                 if (toaster is not null) await toaster.SuccessAsync($"Payout settled · {UiHelpers.Money(netAmount, currency)}");
-                SafeSet(() =>
-                {
-                    setSelectedItems([]);
-                    setNetInput(string.Empty);
-                    setReference(string.Empty);
-                    setNotes(string.Empty);
-                    netDirtyRef.Current = false;
-                });
+                setSelectedItems([]);
+                setNetInput(string.Empty);
+                setReference(string.Empty);
+                setNotes(string.Empty);
+                netDirtyRef.Current = false;
                 await LoadAsync();
             }
             catch (Exception ex)
             {
-                SafeSet(() => setError(ex.Message));
+                setError(ex.Message);
             }
             finally
             {
-                SafeSet(() => setSaving(false));
+                setSaving(false);
             }
         }
 

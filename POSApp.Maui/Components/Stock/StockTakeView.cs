@@ -95,35 +95,23 @@ public sealed class StockTakeView : HookComponent
         var mountedRef = UseRef(true);
         var searchCtsRef = UseRef<CancellationTokenSource?>(null);
 
-        void SafeSet(Action update)
-        {
-            if (!mountedRef.Current) return;
-            UiHelpers.OnMainThread(() =>
-            {
-                if (mountedRef.Current) update();
-            });
-        }
-
         async Task LoadHistoryAsync()
         {
-            SafeSet(() =>
-            {
-                setLoadingHistory(true);
-                setError(null);
-            });
+            setLoadingHistory(true);
+            setError(null);
             try
             {
                 var paged = await stockTakeClient.HistoryAsync(1, 50);
-                SafeSet(() => setHistory(paged.Items));
+                setHistory(paged.Items);
             }
             catch (OperationCanceledException) { }
             catch (Exception ex)
             {
-                SafeSet(() => setError($"Unable to load stock takes. {ex.Message}"));
+                setError($"Unable to load stock takes. {ex.Message}");
             }
             finally
             {
-                SafeSet(() => setLoadingHistory(false));
+                setLoadingHistory(false);
             }
         }
 
@@ -132,7 +120,7 @@ public sealed class StockTakeView : HookComponent
             try
             {
                 var opts = await receivingClient.OptionsAsync();
-                SafeSet(() => setLocations(opts.Locations));
+                setLocations(opts.Locations);
             }
             catch { }
         }
@@ -144,11 +132,8 @@ public sealed class StockTakeView : HookComponent
                 var res = await stockTakeClient.BrowseAsync(takeId, q, status == "all" ? "" : status, catId, "name", targetPage, browsePageSize, CancellationToken.None);
                 if (!ct.IsCancellationRequested)
                 {
-                    SafeSet(() =>
-                    {
-                        setBrowsePage(targetPage);
-                        setListData(res);
-                    });
+                    setBrowsePage(targetPage);
+                    setListData(res);
                 }
             }
             catch (OperationCanceledException) { }
@@ -157,68 +142,59 @@ public sealed class StockTakeView : HookComponent
             {
                 if (!ct.IsCancellationRequested)
                 {
-                    SafeSet(() => setError(ex.Message));
+                    setError(ex.Message);
                 }
             }
         }
 
         async Task OpenTakeAsync(int takeId)
         {
-            SafeSet(() =>
-            {
-                setActiveTakeId(takeId);
-                setLoadingActive(true);
-                setSelectedProductId(null);
-                setPadQtyText(string.Empty);
-                setCategoryFilterId(null);
-                setBrowsePage(1);
-                setReviewMode(false);
-                setError(null);
-            });
+            setActiveTakeId(takeId);
+            setLoadingActive(true);
+            setSelectedProductId(null);
+            setPadQtyText(string.Empty);
+            setCategoryFilterId(null);
+            setBrowsePage(1);
+            setReviewMode(false);
+            setError(null);
             try
             {
                 var pg = await stockTakeClient.ReadAsync(takeId);
                 var list = await stockTakeClient.BrowseAsync(takeId, searchText, statusFilter == "all" ? "" : statusFilter, null, "name", 1, browsePageSize);
-                SafeSet(() =>
-                {
-                    setActivePage(pg);
-                    setListData(list);
-                });
+                setActivePage(pg);
+                setListData(list);
             }
             catch (OperationCanceledException) { }
             catch (Exception ex)
             {
-                SafeSet(() => setError($"Unable to open stock take #{takeId}. {ex.Message}"));
+                setError($"Unable to open stock take #{takeId}. {ex.Message}");
             }
             finally
             {
-                SafeSet(() => setLoadingActive(false));
+                setLoadingActive(false);
             }
         }
 
         async Task StartNewTakeAsync(int locationId)
         {
             if (starting) return;
-            SafeSet(() =>
-            {
-                setStarting(true);
-                setError(null);
-            });
+            setStarting(true);
+            setError(null);
             try
             {
                 var newId = await stockTakeClient.StartAsync(new StockTakeStartInput { LocationId = locationId });
-                SafeSet(() => setShowStartPicker(false));
+                setShowStartPicker(false);
                 essentials.HapticClick();
                 if (toaster is not null) await toaster.SuccessAsync($"Started stock take #{newId}");
                 await OpenTakeAsync(newId);
             }
             catch (Exception ex)
             {
-                SafeSet(() => setError($"Unable to start stock take. {ex.Message}"));
+                setError($"Unable to start stock take. {ex.Message}");
             }
             finally
             {
-                SafeSet(() => setStarting(false));
+                setStarting(false);
             }
         }
 
@@ -241,11 +217,8 @@ public sealed class StockTakeView : HookComponent
         async Task SaveCountAsync(int productId, decimal? qty, string toastLabel)
         {
             if (!activeTakeId.HasValue || activePage is null || !activePage.CanEdit || busyAction) return;
-            SafeSet(() =>
-            {
-                setBusyAction(true);
-                setError(null);
-            });
+            setBusyAction(true);
+            setError(null);
             try
             {
                 var snapshotItem = listData?.Rows.FirstOrDefault(r => r.Item.ProductId == productId)?.Item
@@ -255,11 +228,8 @@ public sealed class StockTakeView : HookComponent
                     activeTakeId.Value,
                     new StockTakeSave(activePage.Revision, activePage.Reason, [count]));
 
-                SafeSet(() =>
-                {
-                    setActivePage(updated);
-                    setPadQtyText(qty.HasValue ? qty.Value.ToString("0.##", CultureInfo.InvariantCulture) : string.Empty);
-                });
+                setActivePage(updated);
+                setPadQtyText(qty.HasValue ? qty.Value.ToString("0.##", CultureInfo.InvariantCulture) : string.Empty);
                 await BrowseAsync(activeTakeId.Value, searchText, statusFilter, categoryFilterId, browsePage, CancellationToken.None);
 
                 // Best-effort draft sync
@@ -278,11 +248,11 @@ public sealed class StockTakeView : HookComponent
             }
             catch (Exception ex)
             {
-                SafeSet(() => setError($"Save failed. {ex.Message}"));
+                setError($"Save failed. {ex.Message}");
             }
             finally
             {
-                SafeSet(() => setBusyAction(false));
+                setBusyAction(false);
             }
         }
 
@@ -308,63 +278,54 @@ public sealed class StockTakeView : HookComponent
 
                 if (match is null)
                 {
-                    SafeSet(() => setError($"No item matched barcode '{code}'."));
+                    setError($"No item matched barcode '{code}'.");
                     return;
                 }
 
                 var nextQty = (match.Counted ?? 0m) + 1m;
-                SafeSet(() =>
-                {
-                    setSelectedProductId(match.ProductId);
-                    setSearchText(string.Empty);
-                });
+                setSelectedProductId(match.ProductId);
+                setSearchText(string.Empty);
                 await SaveCountAsync(match.ProductId, nextQty, $"{match.Name}: {nextQty:0.##}");
             }
             catch (Exception ex)
             {
-                SafeSet(() => setError(ex.Message));
+                setError(ex.Message);
             }
         }
 
         async Task RefreshTakeAsync()
         {
             if (!activeTakeId.HasValue || activePage is null || busyAction) return;
-            SafeSet(() =>
-            {
-                setBusyAction(true);
-                setError(null);
-            });
+            setBusyAction(true);
+            setError(null);
             try
             {
                 var updated = await stockTakeClient.RefreshAsync(activeTakeId.Value, new StockTakeRefresh(activePage.Revision));
-                SafeSet(() => setActivePage(updated));
+                setActivePage(updated);
                 await BrowseAsync(activeTakeId.Value, searchText, statusFilter, categoryFilterId, browsePage, CancellationToken.None);
                 if (toaster is not null) await toaster.InfoAsync("Expected quantities refreshed");
             }
             catch (Exception ex)
             {
-                SafeSet(() => setError($"Refresh failed. {ex.Message}"));
+                setError($"Refresh failed. {ex.Message}");
             }
             finally
             {
-                SafeSet(() => setBusyAction(false));
+                setBusyAction(false);
             }
         }
 
         async Task SaveAllAsync()
         {
             if (!activeTakeId.HasValue || activePage is null || !activePage.CanEdit || busyAction) return;
-            SafeSet(() =>
-            {
-                setBusyAction(true);
-                setError(null);
-            });
+            setBusyAction(true);
+            setError(null);
             try
             {
                 var updated = await stockTakeClient.SaveAsync(
                     activeTakeId.Value,
                     new StockTakeSave(activePage.Revision, activePage.Reason, []));
-                SafeSet(() => setActivePage(updated));
+                setActivePage(updated);
 
                 try
                 {
@@ -377,11 +338,11 @@ public sealed class StockTakeView : HookComponent
             }
             catch (Exception ex)
             {
-                SafeSet(() => setError($"Save failed. {ex.Message}"));
+                setError($"Save failed. {ex.Message}");
             }
             finally
             {
-                SafeSet(() => setBusyAction(false));
+                setBusyAction(false);
             }
         }
 
@@ -393,31 +354,25 @@ public sealed class StockTakeView : HookComponent
                 var ok = await dialogs.Confirm("Delete unapplied stock take?", $"Delete draft stock take #{activeTakeId.Value}? All unapplied counts will be lost.", "Delete", "Keep");
                 if (!ok) return;
             }
-            SafeSet(() =>
-            {
-                setBusyAction(true);
-                setError(null);
-            });
+            setBusyAction(true);
+            setError(null);
             try
             {
                 await stockTakeClient.DiscardDraftAsync(activeTakeId.Value);
-                SafeSet(() =>
-                {
-                    setActiveTakeId(null);
-                    setActivePage(null);
-                    setListData(null);
-                    setSelectedProductId(null);
-                });
+                setActiveTakeId(null);
+                setActivePage(null);
+                setListData(null);
+                setSelectedProductId(null);
                 await LoadHistoryAsync();
                 if (toaster is not null) await toaster.InfoAsync("Draft stock take deleted");
             }
             catch (Exception ex)
             {
-                SafeSet(() => setError($"Delete failed. {ex.Message}"));
+                setError($"Delete failed. {ex.Message}");
             }
             finally
             {
-                SafeSet(() => setBusyAction(false));
+                setBusyAction(false);
             }
         }
 
@@ -437,32 +392,26 @@ public sealed class StockTakeView : HookComponent
                 if (!ok) return;
             }
 
-            SafeSet(() =>
-            {
-                setBusyAction(true);
-                setError(null);
-            });
+            setBusyAction(true);
+            setError(null);
             try
             {
                 var applied = await stockTakeClient.ApplyAsync(
                     activeTakeId.Value,
                     new StockTakeApply(Guid.NewGuid(), activePage.Revision, Confirmed: true));
                 essentials.HapticLongPress();
-                SafeSet(() =>
-                {
-                    setActivePage(applied);
-                    setReviewMode(false);
-                });
+                setActivePage(applied);
+                setReviewMode(false);
                 await BrowseAsync(activeTakeId.Value, searchText, statusFilter, categoryFilterId, browsePage, CancellationToken.None);
                 if (toaster is not null) await toaster.SuccessAsync($"Stock take #{applied.Id} applied");
             }
             catch (Exception ex)
             {
-                SafeSet(() => setError($"Apply failed. {ex.Message}"));
+                setError($"Apply failed. {ex.Message}");
             }
             finally
             {
-                SafeSet(() => setBusyAction(false));
+                setBusyAction(false);
             }
         }
 

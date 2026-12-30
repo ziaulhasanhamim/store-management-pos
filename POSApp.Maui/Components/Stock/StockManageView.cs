@@ -115,24 +115,12 @@ public sealed class StockManageView : HookComponent
         var mountedRef = UseRef(true);
         var loadCtsRef = UseRef<CancellationTokenSource?>(null);
 
-        void SafeSet(Action update)
-        {
-            if (!mountedRef.Current) return;
-            UiHelpers.OnMainThread(() =>
-            {
-                if (mountedRef.Current) update();
-            });
-        }
-
         async Task LoadActiveTabAsync()
         {
             var cts = RequestCancellation.Replace(loadCtsRef, out var ct);
 
-            SafeSet(() =>
-            {
-                setLoading(true);
-                setError(null);
-            });
+            setLoading(true);
+            setError(null);
             try
             {
                 switch (subTab)
@@ -140,26 +128,25 @@ public sealed class StockManageView : HookComponent
                     case "categories":
                     {
                         var rows = await catalogClient.GetCategoryRowsAsync(CancellationToken.None);
-                        if (!ct.IsCancellationRequested) SafeSet(() => setCategories(rows));
+                        if (!ct.IsCancellationRequested) setCategories(rows);
                         break;
                     }
                     case "attributes":
                     {
                         var rows = await attrClient.ReadAsync(CancellationToken.None);
-                        if (!ct.IsCancellationRequested) SafeSet(() => setAttributes(rows));
+                        if (!ct.IsCancellationRequested) setAttributes(rows);
                         break;
                     }
                     case "locations":
                     {
                         var rows = await catalogClient.GetLocationRowsAsync(CancellationToken.None);
-                        if (!ct.IsCancellationRequested) SafeSet(() =>
-                        {
+                        if (!ct.IsCancellationRequested) {
                             setLocations(rows);
                             if (selectedLoc is not null)
                             {
                                 setSelectedLoc(rows.FirstOrDefault(r => r.Id == selectedLoc.Id));
                             }
-                        });
+                        }
                         break;
                     }
                     case "bulk":
@@ -182,13 +169,10 @@ public sealed class StockManageView : HookComponent
                         var page = await pageTask;
                         var cats = await catsTask;
                         var opts = await optsTask;
-                        SafeSet(() =>
-                        {
-                            setBulkItems(page.Items);
-                            setBulkSelected([]);
-                            if (cats.Count > 0) setCategories(cats);
-                            if (opts is not null) setBulkSuppliers(opts.Suppliers);
-                        });
+                        setBulkItems(page.Items);
+                        setBulkSelected([]);
+                        if (cats.Count > 0) setCategories(cats);
+                        if (opts is not null) setBulkSuppliers(opts.Suppliers);
                         break;
                     }
                     case "import":
@@ -199,15 +183,12 @@ public sealed class StockManageView : HookComponent
                         if (ct.IsCancellationRequested) return;
                         var history = await historyTask;
                         var locs = await locTask;
-                        SafeSet(() =>
+                        setImportHistory(history);
+                        if (locs.Count > 0)
                         {
-                            setImportHistory(history);
-                            if (locs.Count > 0)
-                            {
-                                setLocations(locs);
-                                if (!importLocationId.HasValue) setImportLocationId(locs[0].Id);
-                            }
-                        });
+                            setLocations(locs);
+                            if (!importLocationId.HasValue) setImportLocationId(locs[0].Id);
+                        }
                         break;
                     }
                 }
@@ -216,15 +197,15 @@ public sealed class StockManageView : HookComponent
             catch (ObjectDisposedException) { }
             catch (InventoryRequestException ex)
             {
-                if (!ct.IsCancellationRequested) SafeSet(() => setError(ex.Message));
+                if (!ct.IsCancellationRequested) setError(ex.Message);
             }
             catch (Exception ex)
             {
-                if (!ct.IsCancellationRequested) SafeSet(() => setError($"Unable to load {subTab}. {ex.Message}"));
+                if (!ct.IsCancellationRequested) setError($"Unable to load {subTab}. {ex.Message}");
             }
             finally
             {
-                if (!ct.IsCancellationRequested) SafeSet(() => setLoading(false));
+                if (!ct.IsCancellationRequested) setLoading(false);
                 RequestCancellation.ReleaseOwned(loadCtsRef, cts);
             }
         }
@@ -258,10 +239,10 @@ public sealed class StockManageView : HookComponent
             var name = catName.Trim();
             if (string.IsNullOrWhiteSpace(name))
             {
-                SafeSet(() => setError("Enter a category name."));
+                setError("Enter a category name.");
                 return;
             }
-            SafeSet(() => { setSaving(true); setError(null); });
+            setSaving(true); setError(null);
             try
             {
                 await catalogClient.SaveCategoryAsync(new CategoryInput
@@ -272,16 +253,16 @@ public sealed class StockManageView : HookComponent
                 });
                 essentials.HapticClick();
                 if (toaster is not null) await toaster.SuccessAsync(editCatId.HasValue ? $"Updated '{name}'" : $"Created '{name}'");
-                SafeSet(ClearCategoryForm);
+                ClearCategoryForm();
                 await LoadActiveTabAsync();
             }
             catch (Exception ex)
             {
-                SafeSet(() => setError(ex.Message));
+                setError(ex.Message);
             }
             finally
             {
-                SafeSet(() => setSaving(false));
+                setSaving(false);
             }
         }
 
@@ -323,7 +304,7 @@ public sealed class StockManageView : HookComponent
             var display = attrDisplay.Trim();
             if (string.IsNullOrWhiteSpace(key) || string.IsNullOrWhiteSpace(display))
             {
-                SafeSet(() => setError("Enter both an attribute key and display name."));
+                setError("Enter both an attribute key and display name.");
                 return;
             }
             var options = attrKind == "Select"
@@ -333,7 +314,7 @@ public sealed class StockManageView : HookComponent
                     .Select(v => new ProductAttributeOptionInput { Value = v, DisplayName = v })
                     .ToList()
                 : [];
-            SafeSet(() => { setSaving(true); setError(null); });
+            setSaving(true); setError(null);
             try
             {
                 await attrClient.SaveAsync(new ProductAttributeDefinitionInput
@@ -352,16 +333,16 @@ public sealed class StockManageView : HookComponent
                 });
                 essentials.HapticClick();
                 if (toaster is not null) await toaster.SuccessAsync(editAttrId > 0 ? $"Updated '{display}'" : $"Created '{display}'");
-                SafeSet(ClearAttrForm);
+                ClearAttrForm();
                 await LoadActiveTabAsync();
             }
             catch (Exception ex)
             {
-                SafeSet(() => setError(ex.Message));
+                setError(ex.Message);
             }
             finally
             {
-                SafeSet(() => setSaving(false));
+                setSaving(false);
             }
         }
 
@@ -372,32 +353,32 @@ public sealed class StockManageView : HookComponent
             var name = newLocName.Trim();
             if (string.IsNullOrWhiteSpace(name))
             {
-                SafeSet(() => setError("Enter a location name."));
+                setError("Enter a location name.");
                 return;
             }
-            SafeSet(() => { setSaving(true); setError(null); });
+            setSaving(true); setError(null);
             try
             {
                 await receivingClient.AddLocationAsync(new LocationInput(name, newLocCanSell));
                 essentials.HapticClick();
                 if (toaster is not null) await toaster.SuccessAsync($"Added location '{name}'");
-                SafeSet(() => { setNewLocName(string.Empty); setNewLocCanSell(true); });
+                setNewLocName(string.Empty); setNewLocCanSell(true);
                 await LoadActiveTabAsync();
             }
             catch (Exception ex)
             {
-                SafeSet(() => setError(ex.Message));
+                setError(ex.Message);
             }
             finally
             {
-                SafeSet(() => setSaving(false));
+                setSaving(false);
             }
         }
 
         async Task ToggleLocationSellingAsync(LocationRow loc)
         {
             if (saving) return;
-            SafeSet(() => { setSaving(true); setError(null); });
+            setSaving(true); setError(null);
             try
             {
                 await catalogClient.SetLocationSellingAsync(loc.Id, !loc.CanSell);
@@ -407,11 +388,11 @@ public sealed class StockManageView : HookComponent
             }
             catch (Exception ex)
             {
-                SafeSet(() => setError(ex.Message));
+                setError(ex.Message);
             }
             finally
             {
-                SafeSet(() => setSaving(false));
+                setSaving(false);
             }
         }
 
@@ -421,7 +402,7 @@ public sealed class StockManageView : HookComponent
             if (saving || bulkSelected.Count == 0) return;
             if (!targetCategoryId.HasValue && !targetSupplierId.HasValue)
             {
-                SafeSet(() => setError("Pick a target category and/or supplier to update."));
+                setError("Pick a target category and/or supplier to update.");
                 return;
             }
             if (dialogs is not null)
@@ -433,7 +414,7 @@ public sealed class StockManageView : HookComponent
                     "Cancel");
                 if (!ok) return;
             }
-            SafeSet(() => { setSaving(true); setError(null); });
+            setSaving(true); setError(null);
             try
             {
                 var updated = await catalogClient.BulkUpdateProductsAsync(new BulkEditInput
@@ -444,16 +425,16 @@ public sealed class StockManageView : HookComponent
                 });
                 essentials.HapticLongPress();
                 if (toaster is not null) await toaster.SuccessAsync($"Updated {updated} product(s)");
-                SafeSet(() => { setTargetCategoryId(null); setTargetSupplierId(null); });
+                setTargetCategoryId(null); setTargetSupplierId(null);
                 await LoadActiveTabAsync();
             }
             catch (Exception ex)
             {
-                SafeSet(() => setError(ex.Message));
+                setError(ex.Message);
             }
             finally
             {
-                SafeSet(() => setSaving(false));
+                setSaving(false);
             }
         }
 
@@ -469,7 +450,7 @@ public sealed class StockManageView : HookComponent
                     "Cancel");
                 if (!ok) return;
             }
-            SafeSet(() => { setSaving(true); setError(null); });
+            setSaving(true); setError(null);
             try
             {
                 var count = await catalogClient.BulkArchiveProductsAsync(bulkSelected.Select(i => i.Id).ToArray(), action);
@@ -479,11 +460,11 @@ public sealed class StockManageView : HookComponent
             }
             catch (Exception ex)
             {
-                SafeSet(() => setError(ex.Message));
+                setError(ex.Message);
             }
             finally
             {
-                SafeSet(() => setSaving(false));
+                setSaving(false);
             }
         }
 
@@ -494,12 +475,12 @@ public sealed class StockManageView : HookComponent
             var json = importJson.Trim();
             if (string.IsNullOrWhiteSpace(json))
             {
-                SafeSet(() => setError("Paste JSON content before enqueuing."));
+                setError("Paste JSON content before enqueuing.");
                 return;
             }
             if (importKind == "stock-adjustment" && !importLocationId.HasValue)
             {
-                SafeSet(() => setError("Select a location for stock adjustment imports."));
+                setError("Select a location for stock adjustment imports.");
                 return;
             }
             if (dialogs is not null)
@@ -511,7 +492,7 @@ public sealed class StockManageView : HookComponent
                     "Cancel");
                 if (!ok) return;
             }
-            SafeSet(() => { setSaving(true); setError(null); });
+            setSaving(true); setError(null);
             try
             {
                 var status = await importClient.EnqueueAsync(importKind, new ImportInput(
@@ -523,16 +504,16 @@ public sealed class StockManageView : HookComponent
                     Notes: importNotes.Trim()));
                 essentials.HapticClick();
                 if (toaster is not null) await toaster.SuccessAsync($"Import queued · {status.Status}");
-                SafeSet(() => { setImportJson(string.Empty); setImportNotes(string.Empty); });
+                setImportJson(string.Empty); setImportNotes(string.Empty);
                 await LoadActiveTabAsync();
             }
             catch (Exception ex)
             {
-                SafeSet(() => setError(ex.Message));
+                setError(ex.Message);
             }
             finally
             {
-                SafeSet(() => setSaving(false));
+                setSaving(false);
             }
         }
 

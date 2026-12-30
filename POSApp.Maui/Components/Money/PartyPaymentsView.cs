@@ -91,15 +91,6 @@ public sealed class PartyPaymentsView : HookComponent
         var loadCtsRef = UseRef<CancellationTokenSource?>(null);
         var searchCtsRef = UseRef<CancellationTokenSource?>(null);
 
-        void SafeSet(Action update)
-        {
-            if (!mountedRef.Current) return;
-            UiHelpers.OnMainThread(() =>
-            {
-                if (mountedRef.Current) update();
-            });
-        }
-
         DateOnly ParseDate() =>
             DateOnly.TryParseExact(dateText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d)
                 ? d
@@ -113,11 +104,8 @@ public sealed class PartyPaymentsView : HookComponent
             var cts = RequestCancellation.Replace(loadCtsRef, out var ct);
             var targetDate = overrideDate ?? ParseDate();
 
-            SafeSet(() =>
-            {
-                setLoading(true);
-                setError(null);
-            });
+            setLoading(true);
+            setError(null);
             try
             {
                 if (subMode == "adjust" && canManageParties)
@@ -129,33 +117,30 @@ public sealed class PartyPaymentsView : HookComponent
                         pageSize: 50,
                         ct: CancellationToken.None);
                     if (ct.IsCancellationRequested) return;
-                    SafeSet(() => setAccountsPage(acct));
+                    setAccountsPage(acct);
                 }
                 else
                 {
                     var res = await moneyClient.ReadAsync(mode, date: targetDate, page: 1, pageSize: 50);
                     if (ct.IsCancellationRequested) return;
                     if (targetDate == today) cache.Set($"money:party:{mode}", res);
-                    SafeSet(() =>
-                    {
-                        setPage(res);
-                        setSelectedLocationId(res.ResolvedCashLocationId ?? res.UserDefaultLocationId ?? res.DrawerBalances.FirstOrDefault()?.LocationId);
-                    });
+                    setPage(res);
+                    setSelectedLocationId(res.ResolvedCashLocationId ?? res.UserDefaultLocationId ?? res.DrawerBalances.FirstOrDefault()?.LocationId);
                 }
             }
             catch (OperationCanceledException) { }
             catch (ObjectDisposedException) { }
             catch (InventoryRequestException ex)
             {
-                if (!ct.IsCancellationRequested) SafeSet(() => setError(ex.Message));
+                if (!ct.IsCancellationRequested) setError(ex.Message);
             }
             catch (Exception ex)
             {
-                if (!ct.IsCancellationRequested) SafeSet(() => setError($"Unable to load payments. {ex.Message}"));
+                if (!ct.IsCancellationRequested) setError($"Unable to load payments. {ex.Message}");
             }
             finally
             {
-                if (!ct.IsCancellationRequested) SafeSet(() => setLoading(false));
+                if (!ct.IsCancellationRequested) setLoading(false);
                 RequestCancellation.ReleaseOwned(loadCtsRef, cts);
             }
         }
@@ -204,7 +189,7 @@ public sealed class PartyPaymentsView : HookComponent
                     var found = await moneyClient.SearchCustomersAsync(q, CancellationToken.None);
                     if (!ct.IsCancellationRequested)
                     {
-                        SafeSet(() => setCustomerMatches(found));
+                        setCustomerMatches(found);
                     }
                 }
                 catch (OperationCanceledException) { }
@@ -236,21 +221,18 @@ public sealed class PartyPaymentsView : HookComponent
             if (saving || page is null) return;
             if (!selectedPartyId.HasValue)
             {
-                SafeSet(() => setError(isCustomer ? "Select a customer first." : "Select a supplier first."));
+                setError(isCustomer ? "Select a customer first." : "Select a supplier first.");
                 return;
             }
             if (parsedAmount <= 0)
             {
-                SafeSet(() => setError("Enter a payment amount greater than 0."));
+                setError("Enter a payment amount greater than 0.");
                 return;
             }
 
-            SafeSet(() =>
-            {
-                setSaving(true);
-                setError(null);
-                setWarnings([]);
-            });
+            setSaving(true);
+            setError(null);
+            setWarnings([]);
             try
             {
                 var input = new MoneyEntryInput
@@ -274,19 +256,16 @@ public sealed class PartyPaymentsView : HookComponent
                         ? $"Payment updated · {UiHelpers.Money(parsedAmount, currency)}"
                         : $"Payment saved · {UiHelpers.Money(parsedAmount, currency)}");
                 }
-                SafeSet(() =>
-                {
-                    setWarnings(res.Warnings ?? []);
-                    setEditingRow(null);
-                    setAmountText(string.Empty);
-                    setReceipt(string.Empty);
-                    setNotes(string.Empty);
-                    setSelectedPartyBalance(afterBalance);
-                });
+                setWarnings(res.Warnings ?? []);
+                setEditingRow(null);
+                setAmountText(string.Empty);
+                setReceipt(string.Empty);
+                setNotes(string.Empty);
+                setSelectedPartyBalance(afterBalance);
                 await LoadAsync();
             }
-            catch (Exception ex) { SafeSet(() => setError(ex.Message)); }
-            finally { SafeSet(() => setSaving(false)); }
+            catch (Exception ex) { setError(ex.Message); }
+            finally { setSaving(false); }
         }
 
         async Task SaveAdjustmentAsync()
@@ -294,20 +273,20 @@ public sealed class PartyPaymentsView : HookComponent
             if (saving || !canManageParties) return;
             if (!selectedPartyId.HasValue)
             {
-                SafeSet(() => setError(isCustomer ? "Select a customer first." : "Select a supplier first."));
+                setError(isCustomer ? "Select a customer first." : "Select a supplier first.");
                 return;
             }
             if (!decimal.TryParse(adjAmount, NumberStyles.Any, CultureInfo.InvariantCulture, out var amt) || (!adjOpening && amt == 0))
             {
-                SafeSet(() => setError(adjOpening ? "Enter a valid opening balance." : "Enter a non-zero adjustment amount (+ or -)."));
+                setError(adjOpening ? "Enter a valid opening balance." : "Enter a non-zero adjustment amount (+ or -).");
                 return;
             }
             if (string.IsNullOrWhiteSpace(adjReason))
             {
-                SafeSet(() => setError("Enter a reason for the balance adjustment."));
+                setError("Enter a reason for the balance adjustment.");
                 return;
             }
-            SafeSet(() => { setSaving(true); setError(null); });
+            setSaving(true); setError(null);
             try
             {
                 await financeClient.AdjustPartyAccountAsync(accountKind, new BalanceAdjustmentInput
@@ -320,11 +299,11 @@ public sealed class PartyPaymentsView : HookComponent
                 });
                 essentials.HapticClick();
                 if (toaster is not null) await toaster.SuccessAsync(adjOpening ? "Opening balance updated." : "Balance adjustment saved.");
-                SafeSet(() => { setAdjAmount(string.Empty); setAdjReason(string.Empty); });
+                setAdjAmount(string.Empty); setAdjReason(string.Empty);
                 await LoadAsync();
             }
-            catch (Exception ex) { SafeSet(() => setError(ex.Message)); }
-            finally { SafeSet(() => setSaving(false)); }
+            catch (Exception ex) { setError(ex.Message); }
+            finally { setSaving(false); }
         }
 
         async Task DeleteRowAsync(MoneyEntryRow row)
@@ -340,21 +319,18 @@ public sealed class PartyPaymentsView : HookComponent
                 if (!ok) return;
             }
 
-            SafeSet(() => { setSaving(true); setError(null); });
+            setSaving(true); setError(null);
             try
             {
                 await moneyClient.DeleteAsync(mode, row.Id);
                 essentials.HapticClick();
                 if (toaster is not null) await toaster.InfoAsync("Payment deleted.");
-                SafeSet(() =>
-                {
-                    setSelectedRow(null);
-                    if (editingRow?.Id == row.Id) setEditingRow(null);
-                });
+                setSelectedRow(null);
+                if (editingRow?.Id == row.Id) setEditingRow(null);
                 await LoadAsync();
             }
-            catch (Exception ex) { SafeSet(() => setError(ex.Message)); }
-            finally { SafeSet(() => setSaving(false)); }
+            catch (Exception ex) { setError(ex.Message); }
+            finally { setSaving(false); }
         }
 
         void StartEdit(MoneyEntryRow row)

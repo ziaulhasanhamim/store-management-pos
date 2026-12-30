@@ -59,15 +59,6 @@ public sealed class SalesTimingReportPage : HookComponent
         var mountedRef = UseRef(true);
         var ctsRef = UseRef<CancellationTokenSource?>(null);
 
-        void SafeSet(Action update)
-        {
-            if (!mountedRef.Current) return;
-            UiHelpers.OnMainThread(() =>
-            {
-                if (mountedRef.Current) update();
-            });
-        }
-
         async Task LoadAsync(bool useCache = true)
         {
             var (start, end) = ReportPageChrome.ResolveDateRange(period, customStart, customEnd);
@@ -75,33 +66,30 @@ public sealed class SalesTimingReportPage : HookComponent
 
             if (useCache && cache.Get<SalesTimingReport>(key) is { } cached)
             {
-                SafeSet(() => setReport(cached));
+                setReport(cached);
             }
 
             var cts = RequestCancellation.Replace(ctsRef, out var token);
-            SafeSet(() =>
-            {
-                setLoading(true);
-                setError(null);
-            });
+            setLoading(true);
+            setError(null);
             try
             {
                 var data = await reportsClient.GetSalesTimingAsync(start, end, locationId, CancellationToken.None);
                 if (mountedRef.Current && !token.IsCancellationRequested)
                 {
                     cache.Set(key, data);
-                    SafeSet(() => setReport(data));
+                    setReport(data);
                 }
             }
             catch (OperationCanceledException) { }
             catch (ObjectDisposedException) { }
             catch (Exception ex)
             {
-                if (mountedRef.Current && !token.IsCancellationRequested) SafeSet(() => setError(ex.Message));
+                if (mountedRef.Current && !token.IsCancellationRequested) setError(ex.Message);
             }
             finally
             {
-                if (mountedRef.Current && !token.IsCancellationRequested) SafeSet(() => setLoading(false));
+                if (mountedRef.Current && !token.IsCancellationRequested) setLoading(false);
                 RequestCancellation.ReleaseOwned(ctsRef, cts);
             }
         }

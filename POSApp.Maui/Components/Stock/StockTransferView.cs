@@ -81,34 +81,19 @@ public sealed class StockTransferView : HookComponent
         var effectiveToId = toLocationId ?? locations.Skip(1).FirstOrDefault()?.Id ?? locations.FirstOrDefault()?.Id;
         var sameLocation = effectiveFromId.HasValue && effectiveToId.HasValue && effectiveFromId.Value == effectiveToId.Value;
 
-        void SafeSet(Action update)
-        {
-            if (!mountedRef.Current) return;
-            UiHelpers.OnMainThread(() =>
-            {
-                if (mountedRef.Current) update();
-            });
-        }
-
         async Task LoadHistoryAsync(int pageNum)
         {
             var cts = RequestCancellation.Replace(historyCtsRef, out var ct);
 
-            SafeSet(() =>
-            {
-                setLoadingHistory(true);
-                setError(null);
-            });
+            setLoadingHistory(true);
+            setError(null);
             try
             {
                 var res = await receivingClient.TransferHistoryAsync(page: pageNum, pageSize: 30, ct: CancellationToken.None);
                 if (!ct.IsCancellationRequested)
                 {
-                    SafeSet(() =>
-                    {
-                        setHistoryPageNum(pageNum);
-                        setHistoryPage(res);
-                    });
+                    setHistoryPageNum(pageNum);
+                    setHistoryPage(res);
                 }
             }
             catch (OperationCanceledException) { }
@@ -117,14 +102,14 @@ public sealed class StockTransferView : HookComponent
             {
                 if (!ct.IsCancellationRequested)
                 {
-                    SafeSet(() => setError($"Unable to load transfer history. {ex.Message}"));
+                    setError($"Unable to load transfer history. {ex.Message}");
                 }
             }
             finally
             {
                 if (!ct.IsCancellationRequested)
                 {
-                    SafeSet(() => setLoadingHistory(false));
+                    setLoadingHistory(false);
                 }
                 RequestCancellation.ReleaseOwned(historyCtsRef, cts);
             }
@@ -132,13 +117,13 @@ public sealed class StockTransferView : HookComponent
 
         async Task LoadSourceItemsAsync(int locId, string query, CancellationToken ct)
         {
-            SafeSet(() => setSearching(true));
+            setSearching(true);
             try
             {
                 var found = await receivingClient.SearchAsync(query.Trim(), CancellationToken.None, locationId: locId, receivableOnly: false);
                 if (!ct.IsCancellationRequested)
                 {
-                    SafeSet(() => setSearchResults(found));
+                    setSearchResults(found);
                 }
             }
             catch (OperationCanceledException) { }
@@ -147,14 +132,14 @@ public sealed class StockTransferView : HookComponent
             {
                 if (!ct.IsCancellationRequested)
                 {
-                    SafeSet(() => setError(ex.Message));
+                    setError(ex.Message);
                 }
             }
             finally
             {
                 if (!ct.IsCancellationRequested)
                 {
-                    SafeSet(() => setSearching(false));
+                    setSearching(false);
                 }
             }
         }
@@ -181,18 +166,15 @@ public sealed class StockTransferView : HookComponent
             try
             {
                 var opts = await receivingClient.OptionsAsync();
-                SafeSet(() =>
+                setLoadedOptions(opts);
+                if (!fromLocationId.HasValue && opts.Locations.Count > 0)
                 {
-                    setLoadedOptions(opts);
-                    if (!fromLocationId.HasValue && opts.Locations.Count > 0)
-                    {
-                        setFromLocationId(opts.Locations[0].Id);
-                    }
-                    if (!toLocationId.HasValue && opts.Locations.Count > 0)
-                    {
-                        setToLocationId(opts.Locations.Skip(1).FirstOrDefault()?.Id ?? opts.Locations[0].Id);
-                    }
-                });
+                    setFromLocationId(opts.Locations[0].Id);
+                }
+                if (!toLocationId.HasValue && opts.Locations.Count > 0)
+                {
+                    setToLocationId(opts.Locations.Skip(1).FirstOrDefault()?.Id ?? opts.Locations[0].Id);
+                }
             }
             catch { }
         }
@@ -290,11 +272,8 @@ public sealed class StockTransferView : HookComponent
                 if (!ok) return;
             }
 
-            SafeSet(() =>
-            {
-                setSubmitting(true);
-                setError(null);
-            });
+            setSubmitting(true);
+            setError(null);
             try
             {
                 var cmd = new TransferCommand(
@@ -309,11 +288,8 @@ public sealed class StockTransferView : HookComponent
 
                 var result = await receivingClient.TransferAsync(cmd);
                 essentials.HapticLongPress();
-                SafeSet(() =>
-                {
-                    setLines([]);
-                    setNotes(string.Empty);
-                });
+                setLines([]);
+                setNotes(string.Empty);
                 _ = DebouncedSearchAsync(effectiveFromId.Value, queryRef.Current);
                 if (toaster is not null)
                 {
@@ -322,11 +298,11 @@ public sealed class StockTransferView : HookComponent
             }
             catch (Exception ex)
             {
-                SafeSet(() => setError($"Transfer failed. {ex.Message}"));
+                setError($"Transfer failed. {ex.Message}");
             }
             finally
             {
-                SafeSet(() => setSubmitting(false));
+                setSubmitting(false);
             }
         }
 

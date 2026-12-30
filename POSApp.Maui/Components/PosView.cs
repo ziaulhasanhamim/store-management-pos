@@ -115,18 +115,6 @@ public sealed class PosView : HookComponent
         var searchCtsRef = UseRef<CancellationTokenSource?>(null);
         var customerCtsRef = UseRef<CancellationTokenSource?>(null);
 
-        void SafeSet(Action update)
-        {
-            if (!mountedRef.Current) return;
-            UiHelpers.OnMainThread(() =>
-            {
-                if (mountedRef.Current)
-                {
-                    update();
-                }
-            });
-        }
-
         void ResetEditor()
         {
             customerQueryRef.Current = string.Empty;
@@ -153,7 +141,7 @@ public sealed class PosView : HookComponent
 
         async Task LoadProductsAsync(int locId, string query, CancellationToken ct)
         {
-            SafeSet(() => setSearching(true));
+            setSearching(true);
             try
             {
                 var found = await salesClient.SearchAsync(locId, string.IsNullOrWhiteSpace(query) ? null : query.Trim(), CancellationToken.None);
@@ -162,7 +150,7 @@ public sealed class PosView : HookComponent
                 {
                     cache.Set($"pos:items:{locId}", found);
                 }
-                SafeSet(() => setProducts(found));
+                setProducts(found);
             }
             catch (OperationCanceledException) { }
             catch (ObjectDisposedException) { }
@@ -170,14 +158,14 @@ public sealed class PosView : HookComponent
             {
                 if (!ct.IsCancellationRequested)
                 {
-                    SafeSet(() => setError(ex.Message));
+                    setError(ex.Message);
                 }
             }
             finally
             {
                 if (!ct.IsCancellationRequested)
                 {
-                    SafeSet(() => setSearching(false));
+                    setSearching(false);
                 }
             }
         }
@@ -216,7 +204,7 @@ public sealed class PosView : HookComponent
             if (string.IsNullOrWhiteSpace(query))
             {
                 RequestCancellation.CancelSlot(customerCtsRef);
-                SafeSet(() => setCustomerResults([]));
+                setCustomerResults([]);
                 return;
             }
             var cts = RequestCancellation.Replace(customerCtsRef, out var ct);
@@ -226,7 +214,7 @@ public sealed class PosView : HookComponent
                 var list = await salesClient.SearchCustomersAsync(query.Trim(), CancellationToken.None);
                 if (!ct.IsCancellationRequested)
                 {
-                    SafeSet(() => setCustomerResults(list));
+                    setCustomerResults(list);
                 }
             }
             catch (OperationCanceledException) { }
@@ -246,19 +234,16 @@ public sealed class PosView : HookComponent
                 cache.Set("pos:options", opts);
                 var defaultLoc = ResolveDefaultLocation(opts);
 
-                SafeSet(() =>
+                setOptions(opts);
+                if (defaultLoc.HasValue && !locationId.HasValue)
                 {
-                    setOptions(opts);
-                    if (defaultLoc.HasValue && !locationId.HasValue)
-                    {
-                        setLocationId(defaultLoc.Value);
-                    }
-                });
+                    setLocationId(defaultLoc.Value);
+                }
             }
             catch (OperationCanceledException) { }
             catch (Exception ex)
             {
-                SafeSet(() => setError($"Unable to load POS options. {ex.Message}"));
+                setError($"Unable to load POS options. {ex.Message}");
             }
         }
 
@@ -349,7 +334,7 @@ public sealed class PosView : HookComponent
                 var ok = await dialogs.Confirm("Clear cart?", "Remove all items from the current cart?", "Clear", "Keep");
                 if (!ok) return;
             }
-            SafeSet(ResetEditor);
+            ResetEditor();
         }
 
         async Task CreateCustomerAsync()
@@ -357,15 +342,12 @@ public sealed class PosView : HookComponent
             var name = newCustName.Trim();
             if (string.IsNullOrWhiteSpace(name))
             {
-                SafeSet(() => setError("Enter a customer name."));
+                setError("Enter a customer name.");
                 return;
             }
             if (creatingCustomer) return;
-            SafeSet(() =>
-            {
-                setCreatingCustomer(true);
-                setError(null);
-            });
+            setCreatingCustomer(true);
+            setError(null);
             try
             {
                 var phone = string.IsNullOrWhiteSpace(newCustPhone) ? null : newCustPhone.Trim();
@@ -373,16 +355,13 @@ public sealed class PosView : HookComponent
                 var id = await salesClient.AddCustomerAsync(new CustomerInput(name, phone, 0m) { Address = addr });
                 var created = new CustomerOption(id, name, 0m) { Phone = phone, Address = addr };
                 essentials.HapticClick();
-                SafeSet(() =>
-                {
-                    setSelectedCustomer(created);
-                    setShowNewCustomer(false);
-                    setNewCustName(string.Empty);
-                    setNewCustPhone(string.Empty);
-                    setNewCustAddress(string.Empty);
-                    setCustomerResults([]);
-                    customerQueryRef.Current = string.Empty;
-                });
+                setSelectedCustomer(created);
+                setShowNewCustomer(false);
+                setNewCustName(string.Empty);
+                setNewCustPhone(string.Empty);
+                setNewCustAddress(string.Empty);
+                setCustomerResults([]);
+                customerQueryRef.Current = string.Empty;
                 if (toaster is not null)
                 {
                     await toaster.SuccessAsync($"Customer '{name}' created");
@@ -390,11 +369,11 @@ public sealed class PosView : HookComponent
             }
             catch (Exception ex)
             {
-                SafeSet(() => setError($"Could not create customer. {ex.Message}"));
+                setError($"Could not create customer. {ex.Message}");
             }
             finally
             {
-                SafeSet(() => setCreatingCustomer(false));
+                setCreatingCustomer(false);
             }
         }
 
@@ -402,34 +381,28 @@ public sealed class PosView : HookComponent
         {
             var num = receiptLookupText.Trim();
             if (string.IsNullOrWhiteSpace(num) || lookupBusy) return;
-            SafeSet(() =>
-            {
-                setLookupBusy(true);
-                setError(null);
-            });
+            setLookupBusy(true);
+            setError(null);
             try
             {
                 var bill = await salesClient.FindReceiptAsync(num);
                 if (bill is null)
                 {
-                    SafeSet(() =>
-                    {
-                        setFoundBill(null);
-                        setError($"Receipt '{num}' was not found.");
-                    });
+                    setFoundBill(null);
+                    setError($"Receipt '{num}' was not found.");
                 }
                 else
                 {
-                    SafeSet(() => setFoundBill(bill));
+                    setFoundBill(bill);
                 }
             }
             catch (Exception ex)
             {
-                SafeSet(() => setError($"Receipt lookup failed. {ex.Message}"));
+                setError($"Receipt lookup failed. {ex.Message}");
             }
             finally
             {
-                SafeSet(() => setLookupBusy(false));
+                setLookupBusy(false);
             }
         }
 
@@ -452,7 +425,7 @@ public sealed class PosView : HookComponent
         {
             var code = queryRef.Current.Trim();
             if (string.IsNullOrEmpty(code) || !locationId.HasValue) return;
-            SafeSet(() => setError(null));
+            setError(null);
 
             var exact = products.FirstOrDefault(p =>
                 string.Equals(p.Barcode, code, StringComparison.OrdinalIgnoreCase));
@@ -460,7 +433,7 @@ public sealed class PosView : HookComponent
             {
                 queryRef.Current = string.Empty;
                 essentials.HapticClick();
-                SafeSet(() => AddToCart(exact));
+                AddToCart(exact);
                 if (toaster is not null) await toaster.SuccessAsync($"Added {exact.Name}");
                 return;
             }
@@ -473,17 +446,17 @@ public sealed class PosView : HookComponent
                     var salesItem = new SalesProduct(row.Id, row.Name, row.Barcode, row.Unit, row.Price, row.Stock, row.AllowFractionUnit, row.IsNonStocked);
                     queryRef.Current = string.Empty;
                     essentials.HapticClick();
-                    SafeSet(() => AddToCart(salesItem));
+                    AddToCart(salesItem);
                     if (toaster is not null) await toaster.SuccessAsync($"Added {row.Name}");
                 }
                 else
                 {
-                    SafeSet(() => setError($"No item matched barcode '{code}'."));
+                    setError($"No item matched barcode '{code}'.");
                 }
             }
             catch (Exception ex)
             {
-                SafeSet(() => setError(ex.Message));
+                setError(ex.Message);
             }
         }
 
@@ -548,21 +521,18 @@ public sealed class PosView : HookComponent
             if (parking || checkingOut || !locationId.HasValue) return;
             if (cart.Count == 0)
             {
-                SafeSet(() => setError("Add at least one item before parking a cart."));
+                setError("Add at least one item before parking a cart.");
                 return;
             }
 
-            SafeSet(() =>
-            {
-                setParking(true);
-                setError(null);
-            });
+            setParking(true);
+            setError(null);
             try
             {
                 var cmd = BuildCommand(locationId.Value);
                 await salesClient.SaveAsync(cmd, complete: false);
                 essentials.HapticClick();
-                SafeSet(ResetEditor);
+                ResetEditor();
                 await LoadOptionsAsync();
                 if (toaster is not null)
                 {
@@ -571,15 +541,15 @@ public sealed class PosView : HookComponent
             }
             catch (InventoryRequestException ex)
             {
-                SafeSet(() => setError(ex.Message));
+                setError(ex.Message);
             }
             catch (Exception ex)
             {
-                SafeSet(() => setError($"Unable to park cart. {ex.Message}"));
+                setError($"Unable to park cart. {ex.Message}");
             }
             finally
             {
-                SafeSet(() => setParking(false));
+                setParking(false);
             }
         }
 
@@ -592,17 +562,14 @@ public sealed class PosView : HookComponent
                 if (!ok) return;
             }
 
-            SafeSet(() =>
-            {
-                setDraftBusy(true);
-                setError(null);
-            });
+            setDraftBusy(true);
+            setError(null);
             try
             {
                 var draft = await salesClient.DraftAsync(row.RequestId);
                 if (draft is null)
                 {
-                    SafeSet(() => setError($"Parked cart #{row.Number} is no longer available."));
+                    setError($"Parked cart #{row.Number} is no longer available.");
                     await LoadOptionsAsync();
                     return;
                 }
@@ -613,37 +580,34 @@ public sealed class PosView : HookComponent
                     try { cust = await salesClient.GetCustomerAsync(draft.CustomerId.Value); } catch { }
                 }
 
-                SafeSet(() =>
+                setLocationId(draft.LocationId);
+                setCart(draft.Lines.Select(l => new CartItem(l.Product, l.Quantity, l.UnitPrice, l.UnitPrice.ToString("0.##", CultureInfo.InvariantCulture))).ToList());
+                setSelectedCustomer(cust);
+                setDiscountText(draft.Discount > 0m ? draft.Discount.ToString("0.##", CultureInfo.InvariantCulture) : string.Empty);
+                setPaymentMethod(draft.Method);
+
+                if (draft.Payments is { Length: > 1 } || (draft.Payments is { Length: 1 } && draft.Payments[0].Amount != draft.Payment))
                 {
-                    setLocationId(draft.LocationId);
-                    setCart(draft.Lines.Select(l => new CartItem(l.Product, l.Quantity, l.UnitPrice, l.UnitPrice.ToString("0.##", CultureInfo.InvariantCulture))).ToList());
-                    setSelectedCustomer(cust);
-                    setDiscountText(draft.Discount > 0m ? draft.Discount.ToString("0.##", CultureInfo.InvariantCulture) : string.Empty);
-                    setPaymentMethod(draft.Method);
+                    setIsSplitPayment(true);
+                    setSplitRows(draft.Payments.Select(p => new SplitTenderRow(Guid.NewGuid(), p.Method, p.Amount.ToString("0.##", CultureInfo.InvariantCulture))).ToList());
+                    setPaymentText(string.Empty);
+                }
+                else
+                {
+                    setIsSplitPayment(false);
+                    setSplitRows([]);
+                    setPaymentText(draft.Payment > 0m ? draft.Payment.ToString("0.##", CultureInfo.InvariantCulture) : string.Empty);
+                }
 
-                    if (draft.Payments is { Length: > 1 } || (draft.Payments is { Length: 1 } && draft.Payments[0].Amount != draft.Payment))
-                    {
-                        setIsSplitPayment(true);
-                        setSplitRows(draft.Payments.Select(p => new SplitTenderRow(Guid.NewGuid(), p.Method, p.Amount.ToString("0.##", CultureInfo.InvariantCulture))).ToList());
-                        setPaymentText(string.Empty);
-                    }
-                    else
-                    {
-                        setIsSplitPayment(false);
-                        setSplitRows([]);
-                        setPaymentText(draft.Payment > 0m ? draft.Payment.ToString("0.##", CultureInfo.InvariantCulture) : string.Empty);
-                    }
-
-                    setRequiresDelivery(draft.RequiresDelivery);
-                    setDeliveryChargeText(draft.DeliveryCharge > 0m ? draft.DeliveryCharge.ToString("0.##", CultureInfo.InvariantCulture) : string.Empty);
-                    setDeliveryCourier(draft.DeliveryCourier ?? string.Empty);
-                    setTrackingNumber(draft.TrackingNumber ?? string.Empty);
-                    setOriginalSaleId(draft.OriginalSaleId);
-                    setActiveDraftRequestId(draft.RequestId);
-                    setDraftRevision(draft.Revision);
-                    setShowParked(false);
-                    if (!splitLayout) setPhonePane("cart");
-                });
+                setRequiresDelivery(draft.RequiresDelivery);
+                setDeliveryChargeText(draft.DeliveryCharge > 0m ? draft.DeliveryCharge.ToString("0.##", CultureInfo.InvariantCulture) : string.Empty);
+                setDeliveryCourier(draft.DeliveryCourier ?? string.Empty);
+                setTrackingNumber(draft.TrackingNumber ?? string.Empty);
+                setOriginalSaleId(draft.OriginalSaleId);
+                setActiveDraftRequestId(draft.RequestId);
+                setDraftRevision(draft.Revision);
+                setShowParked(false);
+                if (!splitLayout) setPhonePane("cart");
                 essentials.HapticClick();
                 if (toaster is not null)
                 {
@@ -652,11 +616,11 @@ public sealed class PosView : HookComponent
             }
             catch (Exception ex)
             {
-                SafeSet(() => setError($"Unable to resume draft. {ex.Message}"));
+                setError($"Unable to resume draft. {ex.Message}");
             }
             finally
             {
-                SafeSet(() => setDraftBusy(false));
+                setDraftBusy(false);
             }
         }
 
@@ -669,21 +633,15 @@ public sealed class PosView : HookComponent
                 if (!ok) return;
             }
 
-            SafeSet(() =>
-            {
-                setDraftBusy(true);
-                setError(null);
-            });
+            setDraftBusy(true);
+            setError(null);
             try
             {
                 await salesClient.DiscardDraftAsync(row.RequestId);
                 if (activeDraftRequestId == row.RequestId)
                 {
-                    SafeSet(() =>
-                    {
-                        setActiveDraftRequestId(null);
-                        setDraftRevision(0L);
-                    });
+                    setActiveDraftRequestId(null);
+                    setDraftRevision(0L);
                 }
                 await LoadOptionsAsync();
                 if (toaster is not null)
@@ -693,11 +651,11 @@ public sealed class PosView : HookComponent
             }
             catch (Exception ex)
             {
-                SafeSet(() => setError($"Unable to discard draft. {ex.Message}"));
+                setError($"Unable to discard draft. {ex.Message}");
             }
             finally
             {
-                SafeSet(() => setDraftBusy(false));
+                setDraftBusy(false);
             }
         }
 
@@ -706,7 +664,7 @@ public sealed class PosView : HookComponent
             if (checkingOut || !locationId.HasValue) return;
             if (cart.Count == 0)
             {
-                SafeSet(() => setError("Add at least one item to complete the sale."));
+                setError("Add at least one item to complete the sale.");
                 return;
             }
             var invalidPriceLine = cart.FirstOrDefault(l =>
@@ -714,26 +672,20 @@ public sealed class PosView : HookComponent
                 && (!decimal.TryParse(l.PriceText, NumberStyles.Number, CultureInfo.InvariantCulture, out var p) || p < 0m));
             if (invalidPriceLine is not null)
             {
-                SafeSet(() => setError($"Enter a valid unit price for {invalidPriceLine.Product.Name}."));
+                setError($"Enter a valid unit price for {invalidPriceLine.Product.Name}.");
                 return;
             }
 
-            SafeSet(() =>
-            {
-                setCheckingOut(true);
-                setError(null);
-            });
+            setCheckingOut(true);
+            setError(null);
             try
             {
                 var cmd = BuildCommand(locationId.Value);
                 var result = await salesClient.SaveAsync(cmd, complete: true);
                 essentials.HapticLongPress();
-                SafeSet(() =>
-                {
-                    setLastReceipt(result);
-                    ResetEditor();
-                    if (!splitLayout) setPhonePane("catalog");
-                });
+                setLastReceipt(result);
+                ResetEditor();
+                if (!splitLayout) setPhonePane("catalog");
                 _ = LoadOptionsAsync();
                 if (toaster is not null)
                 {
@@ -742,15 +694,15 @@ public sealed class PosView : HookComponent
             }
             catch (InventoryRequestException ex)
             {
-                SafeSet(() => setError(ex.Message));
+                setError(ex.Message);
             }
             catch (Exception ex)
             {
-                SafeSet(() => setError($"Checkout failed. {ex.Message}"));
+                setError($"Checkout failed. {ex.Message}");
             }
             finally
             {
-                SafeSet(() => setCheckingOut(false));
+                setCheckingOut(false);
             }
         }
 
@@ -850,7 +802,7 @@ public sealed class PosView : HookComponent
             var cached = cache.Get<IReadOnlyList<SalesProduct>>($"pos:items:{locationId.Value}");
             if (cached is not null && string.IsNullOrWhiteSpace(queryRef.Current))
             {
-                SafeSet(() => setProducts(cached));
+                setProducts(cached);
             }
             _ = DebouncedProductSearchAsync(locationId.Value, queryRef.Current);
         }, [locationId ?? 0]);

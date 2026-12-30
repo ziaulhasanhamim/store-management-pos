@@ -69,23 +69,11 @@ public sealed class DebtsView : HookComponent
         var mountedRef = UseRef(true);
         var loadCtsRef = UseRef<CancellationTokenSource?>(null);
 
-        void SafeSet(Action update)
-        {
-            if (!mountedRef.Current) return;
-            UiHelpers.OnMainThread(() =>
-            {
-                if (mountedRef.Current) update();
-            });
-        }
-
         async Task LoadAsync()
         {
             var cts = RequestCancellation.Replace(loadCtsRef, out var ct);
-            SafeSet(() =>
-            {
-                setLoading(true);
-                setError(null);
-            });
+            setLoading(true);
+            setError(null);
             try
             {
                 var res = await financeClient.GetDebtsAsync(
@@ -96,32 +84,29 @@ public sealed class DebtsView : HookComponent
                     ct: CancellationToken.None);
                 if (ct.IsCancellationRequested) return;
                 cache.Set("money:debts", res);
-                SafeSet(() =>
+                setDebtPage(res);
+                if (!cashLocationId.HasValue && res.Locations.FirstOrDefault() is { } loc)
                 {
-                    setDebtPage(res);
-                    if (!cashLocationId.HasValue && res.Locations.FirstOrDefault() is { } loc)
-                    {
-                        setCashLocationId(loc.Id);
-                    }
-                    if (!selectedLenderId.HasValue && res.Lenders.FirstOrDefault() is { } firstLender)
-                    {
-                        setSelectedLenderId(firstLender.Id);
-                    }
-                });
+                    setCashLocationId(loc.Id);
+                }
+                if (!selectedLenderId.HasValue && res.Lenders.FirstOrDefault() is { } firstLender)
+                {
+                    setSelectedLenderId(firstLender.Id);
+                }
             }
             catch (OperationCanceledException) { }
             catch (ObjectDisposedException) { }
             catch (InventoryRequestException ex)
             {
-                if (!ct.IsCancellationRequested) SafeSet(() => setError(ex.Message));
+                if (!ct.IsCancellationRequested) setError(ex.Message);
             }
             catch (Exception ex)
             {
-                if (!ct.IsCancellationRequested) SafeSet(() => setError($"Unable to load debts & loans. {ex.Message}"));
+                if (!ct.IsCancellationRequested) setError($"Unable to load debts & loans. {ex.Message}");
             }
             finally
             {
-                if (!ct.IsCancellationRequested) SafeSet(() => setLoading(false));
+                if (!ct.IsCancellationRequested) setLoading(false);
                 RequestCancellation.ReleaseOwned(loadCtsRef, cts);
             }
         }
@@ -147,19 +132,16 @@ public sealed class DebtsView : HookComponent
             var name = newLenderName.Trim();
             if (string.IsNullOrWhiteSpace(name))
             {
-                SafeSet(() => setError("Enter a lender name."));
+                setError("Enter a lender name.");
                 return;
             }
             if (!decimal.TryParse(newLenderOpening, NumberStyles.Any, CultureInfo.InvariantCulture, out var opening) || opening < 0)
             {
-                SafeSet(() => setError("Enter a valid opening balance (0 or greater)."));
+                setError("Enter a valid opening balance (0 or greater).");
                 return;
             }
-            SafeSet(() =>
-            {
-                setSaving(true);
-                setError(null);
-            });
+            setSaving(true);
+            setError(null);
             try
             {
                 var id = await financeClient.AddLenderAsync(new LenderInput
@@ -172,23 +154,20 @@ public sealed class DebtsView : HookComponent
                 });
                 essentials.HapticClick();
                 if (toaster is not null) await toaster.SuccessAsync($"Lender \"{name}\" added.");
-                SafeSet(() =>
-                {
-                    setNewLenderName(string.Empty);
-                    setNewLenderPhone(string.Empty);
-                    setNewLenderOpening("0");
-                    setShowAddLender(false);
-                    setSelectedLenderId(id);
-                });
+                setNewLenderName(string.Empty);
+                setNewLenderPhone(string.Empty);
+                setNewLenderOpening("0");
+                setShowAddLender(false);
+                setSelectedLenderId(id);
                 await LoadAsync();
             }
             catch (Exception ex)
             {
-                SafeSet(() => setError(ex.Message));
+                setError(ex.Message);
             }
             finally
             {
-                SafeSet(() => setSaving(false));
+                setSaving(false);
             }
         }
 
@@ -197,19 +176,16 @@ public sealed class DebtsView : HookComponent
             if (saving || debtPage is null) return;
             if (!selectedLenderId.HasValue)
             {
-                SafeSet(() => setError("Select a lender first."));
+                setError("Select a lender first.");
                 return;
             }
             if (!decimal.TryParse(amountText, NumberStyles.Any, CultureInfo.InvariantCulture, out var amount) || amount <= 0)
             {
-                SafeSet(() => setError("Enter an amount greater than 0."));
+                setError("Enter an amount greater than 0.");
                 return;
             }
-            SafeSet(() =>
-            {
-                setSaving(true);
-                setError(null);
-            });
+            setSaving(true);
+            setError(null);
             try
             {
                 await financeClient.PostDebtPaymentAsync(new DebtPaymentInput
@@ -228,20 +204,17 @@ public sealed class DebtsView : HookComponent
                 {
                     await toaster.SuccessAsync($"{entryKind} recorded · {UiHelpers.Money(amount, currency)}");
                 }
-                SafeSet(() =>
-                {
-                    setAmountText(string.Empty);
-                    setNotes(string.Empty);
-                });
+                setAmountText(string.Empty);
+                setNotes(string.Empty);
                 await LoadAsync();
             }
             catch (Exception ex)
             {
-                SafeSet(() => setError(ex.Message));
+                setError(ex.Message);
             }
             finally
             {
-                SafeSet(() => setSaving(false));
+                setSaving(false);
             }
         }
 

@@ -74,15 +74,6 @@ public sealed class StatementsReportPage : HookComponent
         var mountedRef = UseRef(true);
         var ctsRef = UseRef<CancellationTokenSource?>(null);
 
-        void SafeSet(Action update)
-        {
-            if (!mountedRef.Current) return;
-            UiHelpers.OnMainThread(() =>
-            {
-                if (mountedRef.Current) update();
-            });
-        }
-
         async Task LoadAsync()
         {
             var isCustom = period == "custom";
@@ -91,11 +82,8 @@ public sealed class StatementsReportPage : HookComponent
             var apiPeriod = isCustom ? "custom" : period;
 
             var cts = RequestCancellation.Replace(ctsRef, out var token);
-            SafeSet(() =>
-            {
-                setLoading(true);
-                setError(null);
-            });
+            setLoading(true);
+            setError(null);
             try
             {
                 if (ledgerTab == "stock")
@@ -111,14 +99,11 @@ public sealed class StatementsReportPage : HookComponent
                         ct: CancellationToken.None);
                     if (mountedRef.Current && !token.IsCancellationRequested)
                     {
-                        SafeSet(() =>
+                        setStockReport(data);
+                        if (!productId.HasValue && data.ProductId > 0)
                         {
-                            setStockReport(data);
-                            if (!productId.HasValue && data.ProductId > 0)
-                            {
-                                setProductId(data.ProductId);
-                            }
-                        });
+                            setProductId(data.ProductId);
+                        }
                     }
                 }
                 else
@@ -133,7 +118,7 @@ public sealed class StatementsReportPage : HookComponent
                         ct: CancellationToken.None);
                     if (mountedRef.Current && !token.IsCancellationRequested)
                     {
-                        SafeSet(() => setBalanceReport(data));
+                        setBalanceReport(data);
                     }
                 }
             }
@@ -141,11 +126,11 @@ public sealed class StatementsReportPage : HookComponent
             catch (ObjectDisposedException) { }
             catch (Exception ex)
             {
-                if (mountedRef.Current && !token.IsCancellationRequested) SafeSet(() => setError(ex.Message));
+                if (mountedRef.Current && !token.IsCancellationRequested) setError(ex.Message);
             }
             finally
             {
-                if (mountedRef.Current && !token.IsCancellationRequested) SafeSet(() => setLoading(false));
+                if (mountedRef.Current && !token.IsCancellationRequested) setLoading(false);
                 RequestCancellation.ReleaseOwned(ctsRef, cts);
             }
         }

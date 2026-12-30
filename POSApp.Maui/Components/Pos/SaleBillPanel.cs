@@ -84,50 +84,38 @@ public sealed class SaleBillPanel : HookComponent
         var mountedRef = UseRef(true);
         var loadCtsRef = UseRef<CancellationTokenSource?>(null);
 
-        void SafeSet(Action update)
-        {
-            if (!mountedRef.Current) return;
-            UiHelpers.OnMainThread(() =>
-            {
-                if (mountedRef.Current) update();
-            });
-        }
-
         async Task LoadBillAsync(int id)
         {
             var cts = RequestCancellation.Replace(loadCtsRef, out var ct);
 
-            SafeSet(() =>
-            {
-                setLoading(true);
-                setError(null);
-            });
+            setLoading(true);
+            setError(null);
             try
             {
                 var loaded = await salesClient.BillAsync(id, CancellationToken.None);
                 if (ct.IsCancellationRequested) return;
                 if (loaded is null)
                 {
-                    SafeSet(() => setError($"Sale bill #{id} was not found."));
+                    setError($"Sale bill #{id} was not found.");
                 }
                 else
                 {
-                    SafeSet(() => setBill(loaded));
+                    setBill(loaded);
                 }
             }
             catch (OperationCanceledException) { }
             catch (ObjectDisposedException) { }
             catch (InventoryRequestException ex)
             {
-                if (!ct.IsCancellationRequested) SafeSet(() => setError(ex.Message));
+                if (!ct.IsCancellationRequested) setError(ex.Message);
             }
             catch (Exception ex)
             {
-                if (!ct.IsCancellationRequested) SafeSet(() => setError($"Unable to load bill. {ex.Message}"));
+                if (!ct.IsCancellationRequested) setError($"Unable to load bill. {ex.Message}");
             }
             finally
             {
-                if (!ct.IsCancellationRequested) SafeSet(() => setLoading(false));
+                if (!ct.IsCancellationRequested) setLoading(false);
                 RequestCancellation.ReleaseOwned(loadCtsRef, cts);
             }
         }
@@ -181,7 +169,7 @@ public sealed class SaleBillPanel : HookComponent
             var reason = (prompt.Value ?? string.Empty).Trim();
             if (string.IsNullOrWhiteSpace(reason))
             {
-                SafeSet(() => setError("A reason is required to void this sale."));
+                setError("A reason is required to void this sale.");
                 return;
             }
 
@@ -192,11 +180,8 @@ public sealed class SaleBillPanel : HookComponent
                 "Cancel");
             if (!confirmed) return;
 
-            SafeSet(() =>
-            {
-                setVoiding(true);
-                setError(null);
-            });
+            setVoiding(true);
+            setError(null);
             try
             {
                 await salesClient.VoidSaleAsync(bill.Id, new RecordCorrectionInput
@@ -208,32 +193,29 @@ public sealed class SaleBillPanel : HookComponent
                 if (toaster is not null) await toaster.SuccessAsync($"Receipt #{bill.Number} voided");
 
                 var updated = await salesClient.BillAsync(bill.Id);
-                SafeSet(() =>
+                if (updated is not null)
                 {
-                    if (updated is not null)
-                    {
-                        setBill(updated);
-                        _onVoided?.Invoke(updated);
-                    }
-                    else
-                    {
-                        var fallback = bill with { IsVoided = true, VoidedAt = DateTimeOffset.UtcNow, CanVoid = false };
-                        setBill(fallback);
-                        _onVoided?.Invoke(fallback);
-                    }
-                });
+                    setBill(updated);
+                    _onVoided?.Invoke(updated);
+                }
+                else
+                {
+                    var fallback = bill with { IsVoided = true, VoidedAt = DateTimeOffset.UtcNow, CanVoid = false };
+                    setBill(fallback);
+                    _onVoided?.Invoke(fallback);
+                }
             }
             catch (InventoryRequestException ex)
             {
-                SafeSet(() => setError(ex.Message));
+                setError(ex.Message);
             }
             catch (Exception ex)
             {
-                SafeSet(() => setError($"Unable to void sale. {ex.Message}"));
+                setError($"Unable to void sale. {ex.Message}");
             }
             finally
             {
-                SafeSet(() => setVoiding(false));
+                setVoiding(false);
             }
         }
 

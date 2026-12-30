@@ -74,15 +74,6 @@ public sealed class ItemSalesReportPage : HookComponent
         var ctsRef = UseRef<CancellationTokenSource?>(null);
         var searchCtsRef = UseRef<CancellationTokenSource?>(null);
 
-        void SafeSet(Action update)
-        {
-            if (!mountedRef.Current) return;
-            UiHelpers.OnMainThread(() =>
-            {
-                if (mountedRef.Current) update();
-            });
-        }
-
         async Task DebounceSearchAsync(string next)
         {
             var cts = RequestCancellation.Replace(searchCtsRef, out var token);
@@ -90,11 +81,8 @@ public sealed class ItemSalesReportPage : HookComponent
             {
                 if (!await RequestCancellation.DelayAsync(220, token)) return;
                 if (!mountedRef.Current || token.IsCancellationRequested) return;
-                SafeSet(() =>
-                {
-                    setPage(1);
-                    setAppliedSearch(next.Trim());
-                });
+                setPage(1);
+                setAppliedSearch(next.Trim());
             }
             catch (OperationCanceledException) { }
             catch (ObjectDisposedException) { }
@@ -113,15 +101,12 @@ public sealed class ItemSalesReportPage : HookComponent
 
             if (useCache && cache.Get<ProductSalesReport>(key) is { } cached)
             {
-                SafeSet(() => setReport(cached));
+                setReport(cached);
             }
 
             var cts = RequestCancellation.Replace(ctsRef, out var token);
-            SafeSet(() =>
-            {
-                setLoading(true);
-                setError(null);
-            });
+            setLoading(true);
+            setError(null);
             try
             {
                 var data = await reportsClient.GetProductSalesReportAsync(
@@ -136,18 +121,18 @@ public sealed class ItemSalesReportPage : HookComponent
                 if (mountedRef.Current && !token.IsCancellationRequested)
                 {
                     cache.Set(key, data);
-                    SafeSet(() => setReport(data));
+                    setReport(data);
                 }
             }
             catch (OperationCanceledException) { }
             catch (ObjectDisposedException) { }
             catch (Exception ex)
             {
-                if (mountedRef.Current && !token.IsCancellationRequested) SafeSet(() => setError(ex.Message));
+                if (mountedRef.Current && !token.IsCancellationRequested) setError(ex.Message);
             }
             finally
             {
-                if (mountedRef.Current && !token.IsCancellationRequested) SafeSet(() => setLoading(false));
+                if (mountedRef.Current && !token.IsCancellationRequested) setLoading(false);
                 RequestCancellation.ReleaseOwned(ctsRef, cts);
             }
         }
@@ -188,7 +173,7 @@ public sealed class ItemSalesReportPage : HookComponent
 
         async Task ExportAsync(string format)
         {
-            SafeSet(() => setExporting(true));
+            setExporting(true);
             try
             {
                 DateOnly? s = null, e = null;
@@ -201,7 +186,7 @@ public sealed class ItemSalesReportPage : HookComponent
             }
             finally
             {
-                SafeSet(() => setExporting(false));
+                setExporting(false);
             }
         }
 

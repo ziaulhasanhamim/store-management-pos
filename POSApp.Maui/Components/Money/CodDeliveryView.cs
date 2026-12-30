@@ -85,63 +85,48 @@ public sealed class CodDeliveryView : HookComponent
         var loadCtsRef = UseRef<CancellationTokenSource?>(null);
         var codNetDirtyRef = UseRef(false);
 
-        void SafeSet(Action update)
-        {
-            if (!mountedRef.Current) return;
-            UiHelpers.OnMainThread(() =>
-            {
-                if (mountedRef.Current) update();
-            });
-        }
-
         async Task LoadAsync()
         {
             var cts = RequestCancellation.Replace(loadCtsRef, out var ct);
 
-            SafeSet(() =>
-            {
-                setLoading(true);
-                setError(null);
-            });
+            setLoading(true);
+            setError(null);
             try
             {
                 var res = await client.ReadAsync(locationFilter, CancellationToken.None);
                 if (ct.IsCancellationRequested) return;
                 if (!locationFilter.HasValue) cache.Set("money:cod", res);
-                SafeSet(() =>
+                setData(res);
+                setSelectedCod([]);
+                codNetDirtyRef.Current = false;
+                setCodNetInput(string.Empty);
+                if (selectedOrder is not null)
                 {
-                    setData(res);
-                    setSelectedCod([]);
-                    codNetDirtyRef.Current = false;
-                    setCodNetInput(string.Empty);
-                    if (selectedOrder is not null)
-                    {
-                        var refreshed = res.PendingDeliveries.FirstOrDefault(o => o.SaleId == selectedOrder.SaleId);
-                        setSelectedOrder(refreshed);
-                    }
-                });
+                    var refreshed = res.PendingDeliveries.FirstOrDefault(o => o.SaleId == selectedOrder.SaleId);
+                    setSelectedOrder(refreshed);
+                }
 
                 if (subView == "margin")
                 {
                     var m = await client.GetDeliveryMarginReportAsync(locationId: locationFilter, ct: CancellationToken.None);
                     if (ct.IsCancellationRequested) return;
                     if (!locationFilter.HasValue) cache.Set("money:cod:margin", m);
-                    SafeSet(() => setMarginReport(m));
+                    setMarginReport(m);
                 }
             }
             catch (OperationCanceledException) { }
             catch (ObjectDisposedException) { }
             catch (InventoryRequestException ex)
             {
-                if (!ct.IsCancellationRequested) SafeSet(() => setError(ex.Message));
+                if (!ct.IsCancellationRequested) setError(ex.Message);
             }
             catch (Exception ex)
             {
-                if (!ct.IsCancellationRequested) SafeSet(() => setError($"Unable to load COD delivery data. {ex.Message}"));
+                if (!ct.IsCancellationRequested) setError($"Unable to load COD delivery data. {ex.Message}");
             }
             finally
             {
-                if (!ct.IsCancellationRequested) SafeSet(() => setLoading(false));
+                if (!ct.IsCancellationRequested) setLoading(false);
                 RequestCancellation.ReleaseOwned(loadCtsRef, cts);
             }
         }
@@ -173,11 +158,8 @@ public sealed class CodDeliveryView : HookComponent
                 if (!ok) return;
             }
 
-            SafeSet(() =>
-            {
-                setSaving(true);
-                setError(null);
-            });
+            setSaving(true);
+            setError(null);
             try
             {
                 await client.MarkDeliveredAsync(new MarkDeliveredInput
@@ -191,23 +173,20 @@ public sealed class CodDeliveryView : HookComponent
                 });
                 essentials.HapticClick();
                 if (toaster is not null) await toaster.SuccessAsync($"{selectedOrder.SaleNumber} marked delivered.");
-                SafeSet(() =>
-                {
-                    setSelectedOrder(null);
-                    setSettleCodNow(false);
-                    setDeliverRef(string.Empty);
-                    setDeliverNotes(string.Empty);
-                    setShowReturnForm(false);
-                });
+                setSelectedOrder(null);
+                setSettleCodNow(false);
+                setDeliverRef(string.Empty);
+                setDeliverNotes(string.Empty);
+                setShowReturnForm(false);
                 await LoadAsync();
             }
             catch (Exception ex)
             {
-                SafeSet(() => setError(ex.Message));
+                setError(ex.Message);
             }
             finally
             {
-                SafeSet(() => setSaving(false));
+                setSaving(false);
             }
         }
 
@@ -216,17 +195,17 @@ public sealed class CodDeliveryView : HookComponent
             if (saving || selectedOrder is null || data is null) return;
             if (!decimal.TryParse(refundText, NumberStyles.Any, CultureInfo.InvariantCulture, out var refund) || refund < 0)
             {
-                SafeSet(() => setError("Enter a valid refund amount."));
+                setError("Enter a valid refund amount.");
                 return;
             }
             if (!decimal.TryParse(courierCostText, NumberStyles.Any, CultureInfo.InvariantCulture, out var courierCost) || courierCost < 0)
             {
-                SafeSet(() => setError("Enter a valid courier charge expense."));
+                setError("Enter a valid courier charge expense.");
                 return;
             }
             if (!decimal.TryParse(fineText, NumberStyles.Any, CultureInfo.InvariantCulture, out var fine) || fine < 0)
             {
-                SafeSet(() => setError("Enter a valid customer fine amount."));
+                setError("Enter a valid customer fine amount.");
                 return;
             }
 
@@ -240,11 +219,8 @@ public sealed class CodDeliveryView : HookComponent
                 if (!ok) return;
             }
 
-            SafeSet(() =>
-            {
-                setSaving(true);
-                setError(null);
-            });
+            setSaving(true);
+            setError(null);
             try
             {
                 await client.ReturnDeliveryAsync(new ReturnDeliveryInput
@@ -258,24 +234,21 @@ public sealed class CodDeliveryView : HookComponent
                 });
                 essentials.HapticClick();
                 if (toaster is not null) await toaster.SuccessAsync($"{selectedOrder.SaleNumber} returned.");
-                SafeSet(() =>
-                {
-                    setSelectedOrder(null);
-                    setShowReturnForm(false);
-                    setRefundText("0");
-                    setCourierCostText("0");
-                    setFineText("0");
-                    setReturnNotes(string.Empty);
-                });
+                setSelectedOrder(null);
+                setShowReturnForm(false);
+                setRefundText("0");
+                setCourierCostText("0");
+                setFineText("0");
+                setReturnNotes(string.Empty);
                 await LoadAsync();
             }
             catch (Exception ex)
             {
-                SafeSet(() => setError(ex.Message));
+                setError(ex.Message);
             }
             finally
             {
-                SafeSet(() => setSaving(false));
+                setSaving(false);
             }
         }
 
@@ -302,7 +275,7 @@ public sealed class CodDeliveryView : HookComponent
             if (saving || data is null || !data.CanManagePayouts) return;
             if (selectedCod.Count == 0 || codMixedLocation || !codHasValidNet)
             {
-                SafeSet(() => setError("Select COD rows from a single location and enter a valid net received amount."));
+                setError("Select COD rows from a single location and enter a valid net received amount.");
                 return;
             }
 
@@ -317,11 +290,8 @@ public sealed class CodDeliveryView : HookComponent
                 if (!ok) return;
             }
 
-            SafeSet(() =>
-            {
-                setSaving(true);
-                setError(null);
-            });
+            setSaving(true);
+            setError(null);
             try
             {
                 await client.RecordCodPayoutAsync(new RecordPayoutInput
@@ -338,23 +308,20 @@ public sealed class CodDeliveryView : HookComponent
                 });
                 essentials.HapticClick();
                 if (toaster is not null) await toaster.SuccessAsync($"COD payout settled · {UiHelpers.Money(codNet, currency)}");
-                SafeSet(() =>
-                {
-                    setSelectedCod([]);
-                    setCodNetInput(string.Empty);
-                    setCodReference(string.Empty);
-                    setCodNotes(string.Empty);
-                    codNetDirtyRef.Current = false;
-                });
+                setSelectedCod([]);
+                setCodNetInput(string.Empty);
+                setCodReference(string.Empty);
+                setCodNotes(string.Empty);
+                codNetDirtyRef.Current = false;
                 await LoadAsync();
             }
             catch (Exception ex)
             {
-                SafeSet(() => setError(ex.Message));
+                setError(ex.Message);
             }
             finally
             {
-                SafeSet(() => setSaving(false));
+                setSaving(false);
             }
         }
 

@@ -120,29 +120,17 @@ public sealed class ReceivingView : HookComponent
         var searchCtsRef = UseRef<CancellationTokenSource?>(null);
         var receiptsCtsRef = UseRef<CancellationTokenSource?>(null);
 
-        void SafeSet(Action update)
-        {
-            if (!mountedRef.Current) return;
-            UiHelpers.OnMainThread(() =>
-            {
-                if (mountedRef.Current) update();
-            });
-        }
-
         async Task LoadRecentReceiptsAsync()
         {
             var cts = RequestCancellation.Replace(receiptsCtsRef, out var ct);
-            SafeSet(() =>
-            {
-                setLoadingReceipts(true);
-                setError(null);
-            });
+            setLoadingReceipts(true);
+            setError(null);
             try
             {
                 var list = await receivingClient.ReceiptsAsync(CancellationToken.None);
                 if (!ct.IsCancellationRequested)
                 {
-                    SafeSet(() => setRecentReceipts(list));
+                    setRecentReceipts(list);
                 }
             }
             catch (OperationCanceledException) { }
@@ -151,14 +139,14 @@ public sealed class ReceivingView : HookComponent
             {
                 if (!ct.IsCancellationRequested)
                 {
-                    SafeSet(() => setError($"Unable to load recent receipts. {ex.Message}"));
+                    setError($"Unable to load recent receipts. {ex.Message}");
                 }
             }
             finally
             {
                 if (!ct.IsCancellationRequested)
                 {
-                    SafeSet(() => setLoadingReceipts(false));
+                    setLoadingReceipts(false);
                 }
                 RequestCancellation.ReleaseOwned(receiptsCtsRef, cts);
             }
@@ -173,40 +161,37 @@ public sealed class ReceivingView : HookComponent
                 await Task.WhenAll(optsTask, catsTask);
                 var opts = await optsTask;
                 var cats = await catsTask;
-                SafeSet(() =>
+                setOptions(opts);
+                setCategories(cats);
+                if (!locationId.HasValue && opts.Locations.Count > 0)
                 {
-                    setOptions(opts);
-                    setCategories(cats);
-                    if (!locationId.HasValue && opts.Locations.Count > 0)
-                    {
-                        setLocationId(opts.Locations[0].Id);
-                    }
-                    if (!supplierId.HasValue && opts.Suppliers.Count > 0)
-                    {
-                        setSupplierId(opts.Suppliers[0].Id);
-                    }
-                    if (!newProdCategoryId.HasValue && cats.Count > 0)
-                    {
-                        setNewProdCategoryId(cats[0].Id);
-                    }
-                });
+                    setLocationId(opts.Locations[0].Id);
+                }
+                if (!supplierId.HasValue && opts.Suppliers.Count > 0)
+                {
+                    setSupplierId(opts.Suppliers[0].Id);
+                }
+                if (!newProdCategoryId.HasValue && cats.Count > 0)
+                {
+                    setNewProdCategoryId(cats[0].Id);
+                }
             }
             catch (OperationCanceledException) { }
             catch (Exception ex)
             {
-                SafeSet(() => setError($"Unable to load receiving options. {ex.Message}"));
+                setError($"Unable to load receiving options. {ex.Message}");
             }
         }
 
         async Task SearchProductsAsync(string q, CancellationToken ct)
         {
-            SafeSet(() => setSearching(true));
+            setSearching(true);
             try
             {
                 var found = await receivingClient.SearchAsync(q.Trim(), CancellationToken.None, locationId: null, receivableOnly: true);
                 if (!ct.IsCancellationRequested)
                 {
-                    SafeSet(() => setSearchResults(found));
+                    setSearchResults(found);
                 }
             }
             catch (OperationCanceledException) { }
@@ -215,14 +200,14 @@ public sealed class ReceivingView : HookComponent
             {
                 if (!ct.IsCancellationRequested)
                 {
-                    SafeSet(() => setError(ex.Message));
+                    setError(ex.Message);
                 }
             }
             finally
             {
                 if (!ct.IsCancellationRequested)
                 {
-                    SafeSet(() => setSearching(false));
+                    setSearching(false);
                 }
             }
         }
@@ -285,14 +270,14 @@ public sealed class ReceivingView : HookComponent
             var prefill = navState.ConsumeReceivingPrefill();
             if (prefill is not null)
             {
-                SafeSet(() => ApplyEditorState(prefill, $"Prefilled {prefill.Lines.Length} suggested line(s) from Order Intelligence.", false));
+                ApplyEditorState(prefill, $"Prefilled {prefill.Lines.Length} suggested line(s) from Order Intelligence.", false);
             }
             else
             {
                 var saved = draftStore.Load<ReceivingEditorState>(DraftKey);
                 if (saved is not null && (saved.Lines.Length > 0 || !string.IsNullOrWhiteSpace(saved.Invoice) || !string.IsNullOrWhiteSpace(saved.Notes)))
                 {
-                    SafeSet(() => ApplyEditorState(saved, null, true));
+                    ApplyEditorState(saved, null, true);
                 }
             }
 
@@ -433,10 +418,10 @@ public sealed class ReceivingView : HookComponent
             var name = newSupName.Trim();
             if (string.IsNullOrWhiteSpace(name) || creatingSupplier)
             {
-                SafeSet(() => setError("Enter a supplier name."));
+                setError("Enter a supplier name.");
                 return;
             }
-            SafeSet(() => { setCreatingSupplier(true); setError(null); });
+            setCreatingSupplier(true); setError(null);
             try
             {
                 var phone = string.IsNullOrWhiteSpace(newSupPhone) ? null : newSupPhone.Trim();
@@ -444,23 +429,20 @@ public sealed class ReceivingView : HookComponent
                 var id = await receivingClient.AddSupplierAsync(new SupplierInput(name, phone, opening));
                 await LoadOptionsAsync();
                 essentials.HapticClick();
-                SafeSet(() =>
-                {
-                    setSupplierId(id);
-                    setShowNewSupplier(false);
-                    setNewSupName(string.Empty);
-                    setNewSupPhone(string.Empty);
-                    setNewSupDueText(string.Empty);
-                });
+                setSupplierId(id);
+                setShowNewSupplier(false);
+                setNewSupName(string.Empty);
+                setNewSupPhone(string.Empty);
+                setNewSupDueText(string.Empty);
                 if (toaster is not null) await toaster.SuccessAsync($"Supplier '{name}' added");
             }
             catch (Exception ex)
             {
-                SafeSet(() => setError($"Unable to add supplier. {ex.Message}"));
+                setError($"Unable to add supplier. {ex.Message}");
             }
             finally
             {
-                SafeSet(() => setCreatingSupplier(false));
+                setCreatingSupplier(false);
             }
         }
 
@@ -470,17 +452,17 @@ public sealed class ReceivingView : HookComponent
             var name = newProdName.Trim();
             if (string.IsNullOrWhiteSpace(name))
             {
-                SafeSet(() => setError("Enter a product name."));
+                setError("Enter a product name.");
                 return;
             }
             var catId = newProdCategoryId ?? categories.FirstOrDefault()?.Id ?? 0;
             var supId = supplierId ?? options?.Suppliers.FirstOrDefault()?.Id ?? 0;
             if (catId <= 0 || supId <= 0)
             {
-                SafeSet(() => setError("Choose a category and supplier for the new product."));
+                setError("Choose a category and supplier for the new product.");
                 return;
             }
-            SafeSet(() => { setCreatingProduct(true); setError(null); });
+            setCreatingProduct(true); setError(null);
             try
             {
                 var barcode = string.IsNullOrWhiteSpace(newProdBarcode) ? null : newProdBarcode.Trim();
@@ -496,25 +478,22 @@ public sealed class ReceivingView : HookComponent
                     SupplierId = supId
                 });
                 essentials.HapticClick();
-                SafeSet(() =>
-                {
-                    setShowNewProduct(false);
-                    setNewProdName(string.Empty);
-                    setNewProdBarcode(string.Empty);
-                    setNewProdUnit("piece");
-                    setNewProdPrice(string.Empty);
-                    setNewProdCost(string.Empty);
-                });
+                setShowNewProduct(false);
+                setNewProdName(string.Empty);
+                setNewProdBarcode(string.Empty);
+                setNewProdUnit("piece");
+                setNewProdPrice(string.Empty);
+                setNewProdCost(string.Empty);
                 AddLine(created);
                 if (toaster is not null) await toaster.SuccessAsync($"Added '{created.Name}' to receipt");
             }
             catch (Exception ex)
             {
-                SafeSet(() => setError($"Unable to create product. {ex.Message}"));
+                setError($"Unable to create product. {ex.Message}");
             }
             finally
             {
-                SafeSet(() => setCreatingProduct(false));
+                setCreatingProduct(false);
             }
         }
 
@@ -562,22 +541,22 @@ public sealed class ReceivingView : HookComponent
             if (submitting) return;
             if (!supplierId.HasValue || supplierId.Value <= 0)
             {
-                SafeSet(() => setError("Select a supplier."));
+                setError("Select a supplier.");
                 return;
             }
             if (!locationId.HasValue || locationId.Value <= 0)
             {
-                SafeSet(() => setError("Select a destination location."));
+                setError("Select a destination location.");
                 return;
             }
             if (lines.Count == 0 || lines.Any(l => ParseDecimal(l.QuantityText) <= 0m))
             {
-                SafeSet(() => setError("Add at least one line with quantity greater than 0."));
+                setError("Add at least one line with quantity greater than 0.");
                 return;
             }
             if (allowDuplicateInvoice && !string.IsNullOrWhiteSpace(invoice) && string.IsNullOrWhiteSpace(notes))
             {
-                SafeSet(() => setError("Add a note explaining the additional delivery when Allow Duplicate Invoice is checked."));
+                setError("Add a note explaining the additional delivery when Allow Duplicate Invoice is checked.");
                 return;
             }
 
@@ -595,7 +574,7 @@ public sealed class ReceivingView : HookComponent
                 if (!ok) return;
             }
 
-            SafeSet(() => { setSubmitting(true); setError(null); });
+            setSubmitting(true); setError(null);
             try
             {
                 var receiveLines = lines.Select(l =>
@@ -644,7 +623,7 @@ public sealed class ReceivingView : HookComponent
 
                 var result = await receivingClient.ReceiveAsync(cmd);
                 essentials.HapticLongPress();
-                SafeSet(ClearDraftAndReset);
+                ClearDraftAndReset();
                 await LoadOptionsAsync();
                 if (toaster is not null)
                 {
@@ -653,11 +632,11 @@ public sealed class ReceivingView : HookComponent
             }
             catch (Exception ex)
             {
-                SafeSet(() => setError($"Receiving failed. {ex.Message}"));
+                setError($"Receiving failed. {ex.Message}");
             }
             finally
             {
-                SafeSet(() => setSubmitting(false));
+                setSubmitting(false);
             }
         }
 

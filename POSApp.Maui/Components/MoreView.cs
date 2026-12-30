@@ -88,15 +88,6 @@ public sealed class MoreView : HookComponent
 
         var mountedRef = UseRef(true);
 
-        void SafeSet(Action update)
-        {
-            if (!mountedRef.Current) return;
-            UiHelpers.OnMainThread(() =>
-            {
-                if (mountedRef.Current) update();
-            });
-        }
-
         UseEffect(() =>
         {
             mountedRef.Current = true;
@@ -108,36 +99,33 @@ public sealed class MoreView : HookComponent
             if (savingPwd) return;
             if (string.IsNullOrEmpty(currentPwd) || string.IsNullOrEmpty(newPwd))
             {
-                SafeSet(() => setError("Enter your current and new password."));
+                setError("Enter your current and new password.");
                 return;
             }
             if (newPwd.Length < 6)
             {
-                SafeSet(() => setError("New password must be at least 6 characters."));
+                setError("New password must be at least 6 characters.");
                 return;
             }
             if (!string.Equals(newPwd, confirmPwd, StringComparison.Ordinal))
             {
-                SafeSet(() => setError("New passwords do not match."));
+                setError("New passwords do not match.");
                 return;
             }
 
-            SafeSet(() => { setSavingPwd(true); setError(null); });
+            setSavingPwd(true); setError(null);
             try
             {
                 await authClient.ChangePasswordAsync(new ChangePasswordRequest(currentPwd, newPwd));
                 await session.ValidateSessionAsync();
                 essentials.HapticClick();
-                SafeSet(() =>
-                {
-                    setCurrentPwd(string.Empty);
-                    setNewPwd(string.Empty);
-                    setConfirmPwd(string.Empty);
-                });
+                setCurrentPwd(string.Empty);
+                setNewPwd(string.Empty);
+                setConfirmPwd(string.Empty);
                 if (toaster is not null) await toaster.SuccessAsync("Password changed successfully.");
             }
-            catch (Exception ex) { SafeSet(() => setError(ex.Message)); }
-            finally { SafeSet(() => setSavingPwd(false)); }
+            catch (Exception ex) { setError(ex.Message); }
+            finally { setSavingPwd(false); }
         }
 
         async Task HandleSignOutAsync()

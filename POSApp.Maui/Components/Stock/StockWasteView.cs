@@ -90,15 +90,6 @@ public sealed class StockWasteView : HookComponent
         var mountedRef = UseRef(true);
         var searchCtsRef = UseRef<CancellationTokenSource?>(null);
 
-        void SafeSet(Action update)
-        {
-            if (!mountedRef.Current) return;
-            UiHelpers.OnMainThread(() =>
-            {
-                if (mountedRef.Current) update();
-            });
-        }
-
         async Task LoadOptionsAsync()
         {
             try
@@ -115,46 +106,43 @@ public sealed class StockWasteView : HookComponent
                 await Task.WhenAll(locsTask, optsTask);
                 var locOpts = await locsTask;
                 var recvOpts = await optsTask;
-                SafeSet(() =>
+                setLocations(locOpts.Locations);
+                if (!locationId.HasValue)
                 {
-                    setLocations(locOpts.Locations);
-                    if (!locationId.HasValue)
-                    {
-                        setLocationId(locOpts.SelectedLocationId ?? locOpts.Locations.FirstOrDefault()?.Id);
-                    }
-                    if (recvOpts?.WorkingDate is { } wd)
-                    {
-                        setWorkingDate(wd);
-                    }
-                });
+                    setLocationId(locOpts.SelectedLocationId ?? locOpts.Locations.FirstOrDefault()?.Id);
+                }
+                if (recvOpts?.WorkingDate is { } wd)
+                {
+                    setWorkingDate(wd);
+                }
             }
             catch (OperationCanceledException) { }
             catch (Exception ex)
             {
-                SafeSet(() => setError($"Unable to load locations. {ex.Message}"));
+                setError($"Unable to load locations. {ex.Message}");
             }
         }
 
         async Task SearchProductsAsync(int locId, string q, CancellationToken ct)
         {
-            SafeSet(() => setSearching(true));
+            setSearching(true);
             try
             {
                 var found = await adjClient.SearchAsync(locId, q.Trim(), CancellationToken.None);
                 if (!ct.IsCancellationRequested)
                 {
-                    SafeSet(() => setSearchResults(found));
+                    setSearchResults(found);
                 }
             }
             catch (OperationCanceledException) { }
             catch (ObjectDisposedException) { }
             catch (Exception ex)
             {
-                if (!ct.IsCancellationRequested) SafeSet(() => setError(ex.Message));
+                if (!ct.IsCancellationRequested) setError(ex.Message);
             }
             finally
             {
-                if (!ct.IsCancellationRequested) SafeSet(() => setSearching(false));
+                if (!ct.IsCancellationRequested) setSearching(false);
             }
         }
 
@@ -221,7 +209,7 @@ public sealed class StockWasteView : HookComponent
             if (submitting || !locationId.HasValue) return;
             if (lines.Count == 0 || lines.Any(l => ParseNonNeg(l.QtyText) <= 0m))
             {
-                SafeSet(() => setError("Add at least one item with a quantity greater than 0."));
+                setError("Add at least one item with a quantity greater than 0.");
                 return;
             }
             var locName = locations.FirstOrDefault(l => l.Id == locationId.Value)?.Name ?? "Location";
@@ -236,7 +224,7 @@ public sealed class StockWasteView : HookComponent
                 if (!ok) return;
             }
 
-            SafeSet(() => { setSubmitting(true); setError(null); });
+            setSubmitting(true); setError(null);
             try
             {
                 var primaryReason = lines[0].Reason;
@@ -260,11 +248,8 @@ public sealed class StockWasteView : HookComponent
 
                 var result = await adjClient.CreateAsync(cmd);
                 essentials.HapticLongPress();
-                SafeSet(() =>
-                {
-                    setLines([]);
-                    setNotes(string.Empty);
-                });
+                setLines([]);
+                setNotes(string.Empty);
                 if (toaster is not null)
                 {
                     await toaster.SuccessAsync($"Waste recorded (#{result.Id}, {result.ItemCount} item(s))");
@@ -272,11 +257,11 @@ public sealed class StockWasteView : HookComponent
             }
             catch (Exception ex)
             {
-                SafeSet(() => setError($"Unable to record waste. {ex.Message}"));
+                setError($"Unable to record waste. {ex.Message}");
             }
             finally
             {
-                SafeSet(() => setSubmitting(false));
+                setSubmitting(false);
             }
         }
 

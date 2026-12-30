@@ -53,50 +53,38 @@ public sealed class FinanceReportView : HookComponent
         var mountedRef = UseRef(true);
         var loadCtsRef = UseRef<CancellationTokenSource?>(null);
 
-        void SafeSet(Action update)
-        {
-            if (!mountedRef.Current) return;
-            UiHelpers.OnMainThread(() =>
-            {
-                if (mountedRef.Current) update();
-            });
-        }
-
         async Task LoadAsync(string? overrideFrom = null, string? overrideTo = null)
         {
             var f = (overrideFrom ?? fromText).Trim();
             var t = (overrideTo ?? toText).Trim();
             if (!FinancialMonthRange.TryParseMonth(f, out _) || !FinancialMonthRange.TryParseMonth(t, out _))
             {
-                SafeSet(() => setError("Enter both From and To months in YYYY-MM format."));
+                setError("Enter both From and To months in YYYY-MM format.");
                 return;
             }
             var cts = RequestCancellation.Replace(loadCtsRef, out var ct);
-            SafeSet(() =>
-            {
-                setLoading(true);
-                setError(null);
-            });
+            setLoading(true);
+            setError(null);
             try
             {
                 var res = await financeClient.GetMonthRangeAsync(f, t, ct: CancellationToken.None);
                 if (ct.IsCancellationRequested) return;
                 cache.Set("money:report", res);
-                SafeSet(() => setReport(res));
+                setReport(res);
             }
             catch (OperationCanceledException) { }
             catch (ObjectDisposedException) { }
             catch (InventoryRequestException ex)
             {
-                if (!ct.IsCancellationRequested) SafeSet(() => setError(ex.Message));
+                if (!ct.IsCancellationRequested) setError(ex.Message);
             }
             catch (Exception ex)
             {
-                if (!ct.IsCancellationRequested) SafeSet(() => setError($"Unable to load finance report. {ex.Message}"));
+                if (!ct.IsCancellationRequested) setError($"Unable to load finance report. {ex.Message}");
             }
             finally
             {
-                if (!ct.IsCancellationRequested) SafeSet(() => setLoading(false));
+                if (!ct.IsCancellationRequested) setLoading(false);
                 RequestCancellation.ReleaseOwned(loadCtsRef, cts);
             }
         }
@@ -128,14 +116,11 @@ public sealed class FinanceReportView : HookComponent
             var t = toText.Trim();
             if (!FinancialMonthRange.TryParseMonth(f, out _) || !FinancialMonthRange.TryParseMonth(t, out _))
             {
-                SafeSet(() => setError("Enter valid YYYY-MM months before exporting."));
+                setError("Enter valid YYYY-MM months before exporting.");
                 return;
             }
-            SafeSet(() =>
-            {
-                setExporting(true);
-                setError(null);
-            });
+            setExporting(true);
+            setError(null);
             try
             {
                 var path = $"api/finance/report.xlsx?from={Uri.EscapeDataString(f)}&to={Uri.EscapeDataString(t)}";
@@ -148,11 +133,11 @@ public sealed class FinanceReportView : HookComponent
             }
             catch (Exception ex)
             {
-                SafeSet(() => setError($"Export failed. {ex.Message}"));
+                setError($"Export failed. {ex.Message}");
             }
             finally
             {
-                SafeSet(() => setExporting(false));
+                setExporting(false);
             }
         }
 

@@ -66,15 +66,6 @@ public sealed class OrderIntelligenceReportPage : HookComponent
         var mountedRef = UseRef(true);
         var ctsRef = UseRef<CancellationTokenSource?>(null);
 
-        void SafeSet(Action update)
-        {
-            if (!mountedRef.Current) return;
-            UiHelpers.OnMainThread(() =>
-            {
-                if (mountedRef.Current) update();
-            });
-        }
-
         UseEffect(() =>
         {
             _ = Task.Run(async () =>
@@ -88,7 +79,7 @@ public sealed class OrderIntelligenceReportPage : HookComponent
                             .OrderBy(s => s.Name, StringComparer.OrdinalIgnoreCase)
                             .Select(s => new Lookup(s.Id, s.Name))
                             .ToList();
-                        SafeSet(() => setSuppliers(list));
+                        setSuppliers(list);
                     }
                 }
                 catch (OperationCanceledException) { }
@@ -105,15 +96,12 @@ public sealed class OrderIntelligenceReportPage : HookComponent
             var key = CacheKey(supplierId, locationId, includeAll);
             if (!forceRefresh && cache.Get<SupplierOrderIntelligenceData>(key) is { } cached)
             {
-                SafeSet(() => setReport(cached));
+                setReport(cached);
             }
 
             var cts = RequestCancellation.Replace(ctsRef, out var token);
-            SafeSet(() =>
-            {
-                setLoading(true);
-                setError(null);
-            });
+            setLoading(true);
+            setError(null);
             try
             {
                 var data = await reportsClient.GetOrderIntelligenceAsync(
@@ -125,28 +113,25 @@ public sealed class OrderIntelligenceReportPage : HookComponent
                 if (mountedRef.Current && !token.IsCancellationRequested)
                 {
                     cache.Set(key, data);
-                    SafeSet(() =>
+                    setReport(data);
+                    if (suppliers.Count == 0 && data.AvailableSuppliers.Count > 0)
                     {
-                        setReport(data);
-                        if (suppliers.Count == 0 && data.AvailableSuppliers.Count > 0)
-                        {
-                            setSuppliers(data.AvailableSuppliers
-                                .OrderBy(s => s.SupplierName, StringComparer.OrdinalIgnoreCase)
-                                .Select(s => new Lookup(s.SupplierId, s.SupplierName))
-                                .ToList());
-                        }
-                    });
+                        setSuppliers(data.AvailableSuppliers
+                            .OrderBy(s => s.SupplierName, StringComparer.OrdinalIgnoreCase)
+                            .Select(s => new Lookup(s.SupplierId, s.SupplierName))
+                            .ToList());
+                    }
                 }
             }
             catch (OperationCanceledException) { }
             catch (ObjectDisposedException) { }
             catch (Exception ex)
             {
-                if (mountedRef.Current && !token.IsCancellationRequested) SafeSet(() => setError(ex.Message));
+                if (mountedRef.Current && !token.IsCancellationRequested) setError(ex.Message);
             }
             finally
             {
-                if (mountedRef.Current && !token.IsCancellationRequested) SafeSet(() => setLoading(false));
+                if (mountedRef.Current && !token.IsCancellationRequested) setLoading(false);
                 RequestCancellation.ReleaseOwned(ctsRef, cts);
             }
         }
@@ -175,7 +160,7 @@ public sealed class OrderIntelligenceReportPage : HookComponent
                 return;
             }
 
-            SafeSet(() => setOpeningReceiving(true));
+            setOpeningReceiving(true);
             try
             {
                 var prefill = await reportsClient.GetOrderIntelligencePrefillAsync(
@@ -200,13 +185,13 @@ public sealed class OrderIntelligenceReportPage : HookComponent
             }
             finally
             {
-                SafeSet(() => setOpeningReceiving(false));
+                setOpeningReceiving(false);
             }
         }
 
         async Task ExportAsync(string format)
         {
-            SafeSet(() => setExporting(true));
+            setExporting(true);
             try
             {
                 await ReportPageChrome.ExportAsync(
@@ -217,7 +202,7 @@ public sealed class OrderIntelligenceReportPage : HookComponent
             }
             finally
             {
-                SafeSet(() => setExporting(false));
+                setExporting(false);
             }
         }
 

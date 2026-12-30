@@ -72,15 +72,6 @@ public sealed class StockIntelligenceReportPage : HookComponent
         var ctsRef = UseRef<CancellationTokenSource?>(null);
         var searchCtsRef = UseRef<CancellationTokenSource?>(null);
 
-        void SafeSet(Action update)
-        {
-            if (!mountedRef.Current) return;
-            UiHelpers.OnMainThread(() =>
-            {
-                if (mountedRef.Current) update();
-            });
-        }
-
         async Task DebounceSearchAsync(string next)
         {
             var cts = RequestCancellation.Replace(searchCtsRef, out var token);
@@ -88,7 +79,7 @@ public sealed class StockIntelligenceReportPage : HookComponent
             {
                 if (!await RequestCancellation.DelayAsync(220, token)) return;
                 if (!mountedRef.Current || token.IsCancellationRequested) return;
-                SafeSet(() => setAppliedSearch(next.Trim()));
+                setAppliedSearch(next.Trim());
             }
             catch (OperationCanceledException) { }
             catch (ObjectDisposedException) { }
@@ -103,15 +94,12 @@ public sealed class StockIntelligenceReportPage : HookComponent
             var key = CacheKey(locationId);
             if (!forceRefresh && cache.Get<StockIntelligenceReportData>(key) is { } cached)
             {
-                SafeSet(() => setReport(cached));
+                setReport(cached);
             }
 
             var cts = RequestCancellation.Replace(ctsRef, out var token);
-            SafeSet(() =>
-            {
-                setLoading(true);
-                setError(null);
-            });
+            setLoading(true);
+            setError(null);
             try
             {
                 var data = await reportsClient.GetStockIntelligenceAsync(
@@ -121,18 +109,18 @@ public sealed class StockIntelligenceReportPage : HookComponent
                 if (mountedRef.Current && !token.IsCancellationRequested)
                 {
                     cache.Set(key, data);
-                    SafeSet(() => setReport(data));
+                    setReport(data);
                 }
             }
             catch (OperationCanceledException) { }
             catch (ObjectDisposedException) { }
             catch (Exception ex)
             {
-                if (mountedRef.Current && !token.IsCancellationRequested) SafeSet(() => setError(ex.Message));
+                if (mountedRef.Current && !token.IsCancellationRequested) setError(ex.Message);
             }
             finally
             {
-                if (mountedRef.Current && !token.IsCancellationRequested) SafeSet(() => setLoading(false));
+                if (mountedRef.Current && !token.IsCancellationRequested) setLoading(false);
                 RequestCancellation.ReleaseOwned(ctsRef, cts);
             }
         }
@@ -155,7 +143,7 @@ public sealed class StockIntelligenceReportPage : HookComponent
 
         async Task ExportAsync(string format)
         {
-            SafeSet(() => setExporting(true));
+            setExporting(true);
             try
             {
                 await ReportPageChrome.ExportAsync(
@@ -165,7 +153,7 @@ public sealed class StockIntelligenceReportPage : HookComponent
             }
             finally
             {
-                SafeSet(() => setExporting(false));
+                setExporting(false);
             }
         }
 

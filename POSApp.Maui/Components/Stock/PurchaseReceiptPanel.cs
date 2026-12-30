@@ -67,34 +67,22 @@ public sealed class PurchaseReceiptPanel : HookComponent
         var mountedRef = UseRef(true);
         var loadCtsRef = UseRef<CancellationTokenSource?>(null);
 
-        void SafeSet(Action update)
-        {
-            if (!mountedRef.Current) return;
-            UiHelpers.OnMainThread(() =>
-            {
-                if (mountedRef.Current) update();
-            });
-        }
-
         async Task LoadDetailAsync(int id)
         {
             var cts = RequestCancellation.Replace(loadCtsRef, out var ct);
-            SafeSet(() =>
-            {
-                setLoading(true);
-                setError(null);
-            });
+            setLoading(true);
+            setError(null);
             try
             {
                 var loaded = await receivingClient.GetReceiptAsync(id, CancellationToken.None);
                 if (ct.IsCancellationRequested) return;
                 if (loaded is null)
                 {
-                    SafeSet(() => setError($"Purchase receipt #{id} was not found."));
+                    setError($"Purchase receipt #{id} was not found.");
                 }
                 else
                 {
-                    SafeSet(() => setDetail(loaded));
+                    setDetail(loaded);
                 }
             }
             catch (OperationCanceledException) { }
@@ -103,14 +91,14 @@ public sealed class PurchaseReceiptPanel : HookComponent
             {
                 if (!ct.IsCancellationRequested)
                 {
-                    SafeSet(() => setError($"Unable to load receipt #{id}. {ex.Message}"));
+                    setError($"Unable to load receipt #{id}. {ex.Message}");
                 }
             }
             finally
             {
                 if (!ct.IsCancellationRequested)
                 {
-                    SafeSet(() => setLoading(false));
+                    setLoading(false);
                 }
                 RequestCancellation.ReleaseOwned(loadCtsRef, cts);
             }

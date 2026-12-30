@@ -44,48 +44,33 @@ public sealed class LoginView : HookComponent
             };
         }, []);
 
-        void SafeSet(Action update)
-        {
-            if (!mountedRef.Current) return;
-            UiHelpers.OnMainThread(() =>
-            {
-                if (mountedRef.Current)
-                {
-                    update();
-                }
-            });
-        }
-
         async Task HandleLoginAsync()
         {
             if (busy) return;
             if (string.IsNullOrWhiteSpace(username) || string.IsNullOrEmpty(password))
             {
-                SafeSet(() => setError("Enter both username and password."));
+                setError("Enter both username and password.");
                 return;
             }
 
-            SafeSet(() =>
-            {
-                setBusy(true);
-                setError(null);
-            });
+            setBusy(true);
+            setError(null);
             try
             {
                 await session.LoginAsync(username, password);
-                SafeSet(() => setPassword(string.Empty));
+                setPassword(string.Empty);
             }
             catch (InventoryRequestException ex)
             {
-                SafeSet(() => setError(ex.Message));
+                setError(ex.Message);
             }
             catch (Exception ex)
             {
-                SafeSet(() => setError($"Unable to reach {connection.ServerHost}. {ex.Message}"));
+                setError($"Unable to reach {connection.ServerHost}. {ex.Message}");
             }
             finally
             {
-                SafeSet(() => setBusy(false));
+                setBusy(false);
             }
         }
 
@@ -94,48 +79,42 @@ public sealed class LoginView : HookComponent
             if (busy) return;
             if (string.IsNullOrEmpty(currentPassword) || string.IsNullOrEmpty(newPassword))
             {
-                SafeSet(() => setError("Enter your current and new password."));
+                setError("Enter your current and new password.");
                 return;
             }
 
             if (newPassword.Length < 6)
             {
-                SafeSet(() => setError("New password must be at least 6 characters."));
+                setError("New password must be at least 6 characters.");
                 return;
             }
 
             if (!string.Equals(newPassword, confirmPassword, StringComparison.Ordinal))
             {
-                SafeSet(() => setError("New passwords do not match."));
+                setError("New passwords do not match.");
                 return;
             }
 
-            SafeSet(() =>
-            {
-                setBusy(true);
-                setError(null);
-            });
+            setBusy(true);
+            setError(null);
             try
             {
                 await session.ChangePasswordAsync(currentPassword, newPassword);
-                SafeSet(() =>
-                {
-                    setCurrentPassword(string.Empty);
-                    setNewPassword(string.Empty);
-                    setConfirmPassword(string.Empty);
-                });
+                setCurrentPassword(string.Empty);
+                setNewPassword(string.Empty);
+                setConfirmPassword(string.Empty);
             }
             catch (InventoryRequestException ex)
             {
-                SafeSet(() => setError(ex.Message));
+                setError(ex.Message);
             }
             catch (Exception ex)
             {
-                SafeSet(() => setError($"Could not update password. {ex.Message}"));
+                setError($"Could not update password. {ex.Message}");
             }
             finally
             {
-                SafeSet(() => setBusy(false));
+                setBusy(false);
             }
         }
 

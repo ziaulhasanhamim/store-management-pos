@@ -72,37 +72,28 @@ public sealed class SuppliersView : HookComponent
         var loadCtsRef = UseRef<CancellationTokenSource?>(null);
         var detailCtsRef = UseRef<CancellationTokenSource?>(null);
 
-        void SafeSet(Action update)
-        {
-            if (!mountedRef.Current) return;
-            UiHelpers.OnMainThread(() =>
-            {
-                if (mountedRef.Current) update();
-            });
-        }
-
         async Task LoadAsync(int? overridePage = null)
         {
             var cts = RequestCancellation.Replace(loadCtsRef, out var ct);
             var targetPage = overridePage ?? pageNum;
-            SafeSet(() => { setLoading(true); setError(null); });
+            setLoading(true); setError(null);
             try
             {
                 var q = string.IsNullOrWhiteSpace(searchRef.Current) ? null : searchRef.Current.Trim();
                 var res = await supplierClient.GetSuppliersAsync(q, archived: showArchived, page: targetPage, pageSize: 30, ct: CancellationToken.None);
                 if (ct.IsCancellationRequested) return;
                 if (q is null && !showArchived && targetPage == 1) cache.Set("more:suppliers", res);
-                SafeSet(() => setSuppliers(res));
+                setSuppliers(res);
             }
             catch (OperationCanceledException) { }
             catch (ObjectDisposedException) { }
             catch (Exception ex)
             {
-                if (!ct.IsCancellationRequested) SafeSet(() => setError(ex.Message));
+                if (!ct.IsCancellationRequested) setError(ex.Message);
             }
             finally
             {
-                if (!ct.IsCancellationRequested) SafeSet(() => setLoading(false));
+                if (!ct.IsCancellationRequested) setLoading(false);
                 RequestCancellation.ReleaseOwned(loadCtsRef, cts);
             }
         }
@@ -113,13 +104,13 @@ public sealed class SuppliersView : HookComponent
             try
             {
                 var detail = await supplierClient.GetSupplierAsync(id, ct: CancellationToken.None);
-                if (!ct.IsCancellationRequested) SafeSet(() => setSelected(detail));
+                if (!ct.IsCancellationRequested) setSelected(detail);
             }
             catch (OperationCanceledException) { }
             catch (ObjectDisposedException) { }
             catch (Exception ex)
             {
-                if (!ct.IsCancellationRequested) SafeSet(() => setError(ex.Message));
+                if (!ct.IsCancellationRequested) setError(ex.Message);
             }
             finally
             {
@@ -149,28 +140,25 @@ public sealed class SuppliersView : HookComponent
             var name = newName.Trim();
             if (string.IsNullOrWhiteSpace(name))
             {
-                SafeSet(() => setError("Enter a supplier name."));
+                setError("Enter a supplier name.");
                 return;
             }
             if (!decimal.TryParse(newBalance, NumberStyles.Any, CultureInfo.InvariantCulture, out var opening)) opening = 0m;
-            SafeSet(() => { setSaving(true); setError(null); });
+            setSaving(true); setError(null);
             try
             {
                 await receivingClient.AddSupplierAsync(new SupplierInput(name, string.IsNullOrWhiteSpace(newPhone) ? null : newPhone.Trim(), opening));
                 essentials.HapticClick();
                 if (toaster is not null) await toaster.SuccessAsync($"Supplier \"{name}\" added.");
-                SafeSet(() =>
-                {
-                    setNewName(string.Empty);
-                    setNewPhone(string.Empty);
-                    setNewBalance("0");
-                    setShowAdd(false);
-                });
+                setNewName(string.Empty);
+                setNewPhone(string.Empty);
+                setNewBalance("0");
+                setShowAdd(false);
                 await LoadAsync(1);
-                SafeSet(() => setPageNum(1));
+                setPageNum(1);
             }
-            catch (Exception ex) { SafeSet(() => setError(ex.Message)); }
-            finally { SafeSet(() => setSaving(false)); }
+            catch (Exception ex) { setError(ex.Message); }
+            finally { setSaving(false); }
         }
 
         async Task SaveEditAsync()
@@ -179,10 +167,10 @@ public sealed class SuppliersView : HookComponent
             var name = editName.Trim();
             if (string.IsNullOrWhiteSpace(name))
             {
-                SafeSet(() => setError("Supplier name cannot be empty."));
+                setError("Supplier name cannot be empty.");
                 return;
             }
-            SafeSet(() => { setSaving(true); setError(null); });
+            setSaving(true); setError(null);
             try
             {
                 var updated = await supplierClient.UpdateSupplierAsync(
@@ -191,12 +179,12 @@ public sealed class SuppliersView : HookComponent
                     CancellationToken.None);
                 essentials.HapticClick();
                 if (toaster is not null) await toaster.SuccessAsync($"Updated \"{updated.Name}\".");
-                SafeSet(() => setEditingSupplier(null));
+                setEditingSupplier(null);
                 await LoadAsync();
                 await InspectAsync(updated.Id);
             }
-            catch (Exception ex) { SafeSet(() => setError(ex.Message)); }
-            finally { SafeSet(() => setSaving(false)); }
+            catch (Exception ex) { setError(ex.Message); }
+            finally { setSaving(false); }
         }
 
         async Task ToggleArchiveAsync(SupplierRow row)
@@ -208,17 +196,17 @@ public sealed class SuppliersView : HookComponent
                 var ok = await dialogs.Confirm($"{label} Supplier", $"{label} \"{row.Name}\"?", label, "Cancel");
                 if (!ok) return;
             }
-            SafeSet(() => { setSaving(true); setError(null); });
+            setSaving(true); setError(null);
             try
             {
                 await supplierClient.SetArchiveAsync(row.Id, action, CancellationToken.None);
                 essentials.HapticLongPress();
                 if (toaster is not null) await toaster.SuccessAsync($"{label}: {row.Name}");
-                SafeSet(() => { setSelected(null); setEditingSupplier(null); });
+                setSelected(null); setEditingSupplier(null);
                 await LoadAsync();
             }
-            catch (Exception ex) { SafeSet(() => setError(ex.Message)); }
-            finally { SafeSet(() => setSaving(false)); }
+            catch (Exception ex) { setError(ex.Message); }
+            finally { setSaving(false); }
         }
 
         if (ledgerParty is { } lp)

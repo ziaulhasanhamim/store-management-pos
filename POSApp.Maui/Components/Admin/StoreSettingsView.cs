@@ -61,15 +61,6 @@ public sealed class StoreSettingsView : HookComponent
         var mountedRef = UseRef(true);
         var loadCtsRef = UseRef<CancellationTokenSource?>(null);
 
-        void SafeSet(Action update)
-        {
-            if (!mountedRef.Current) return;
-            UiHelpers.OnMainThread(() =>
-            {
-                if (mountedRef.Current) update();
-            });
-        }
-
         void ApplySettings(AppCustomizationSettings s)
         {
             setStoreName(s.StoreName);
@@ -91,22 +82,22 @@ public sealed class StoreSettingsView : HookComponent
         async Task LoadAsync()
         {
             var cts = RequestCancellation.Replace(loadCtsRef, out var ct);
-            SafeSet(() => { setLoading(true); setError(null); });
+            setLoading(true); setError(null);
             try
             {
                 var res = await adminClient.GetSettingsAsync(CancellationToken.None);
                 if (ct.IsCancellationRequested) return;
-                SafeSet(() => ApplySettings(res));
+                ApplySettings(res);
             }
             catch (OperationCanceledException) { }
             catch (ObjectDisposedException) { }
             catch (Exception ex)
             {
-                if (!ct.IsCancellationRequested) SafeSet(() => setError($"Unable to load store settings. {ex.Message}"));
+                if (!ct.IsCancellationRequested) setError($"Unable to load store settings. {ex.Message}");
             }
             finally
             {
-                if (!ct.IsCancellationRequested) SafeSet(() => setLoading(false));
+                if (!ct.IsCancellationRequested) setLoading(false);
                 RequestCancellation.ReleaseOwned(loadCtsRef, cts);
             }
         }
@@ -127,10 +118,10 @@ public sealed class StoreSettingsView : HookComponent
             if (saving) return;
             if (!decimal.TryParse(defaultDeliveryCharge, NumberStyles.Any, CultureInfo.InvariantCulture, out var charge) || charge < 0)
             {
-                SafeSet(() => setError("Enter a valid default delivery charge (0 or greater)."));
+                setError("Enter a valid default delivery charge (0 or greater).");
                 return;
             }
-            SafeSet(() => { setSaving(true); setError(null); });
+            setSaving(true); setError(null);
             try
             {
                 var updated = await adminClient.SaveSettingsAsync(new AppCustomizationInput
@@ -149,13 +140,13 @@ public sealed class StoreSettingsView : HookComponent
                     DefaultDeliveryCharge = charge,
                     ShowPaymentBreakdownOnBill = showPaymentBreakdown
                 }, CancellationToken.None);
-                SafeSet(() => ApplySettings(updated));
+                ApplySettings(updated);
                 await session.ValidateSessionAsync();
                 essentials.HapticClick();
                 if (toaster is not null) await toaster.SuccessAsync("Store settings saved.");
             }
-            catch (Exception ex) { SafeSet(() => setError(ex.Message)); }
-            finally { SafeSet(() => setSaving(false)); }
+            catch (Exception ex) { setError(ex.Message); }
+            finally { setSaving(false); }
         }
 
         async Task ResetAsync()
@@ -170,17 +161,17 @@ public sealed class StoreSettingsView : HookComponent
                     "Cancel");
                 if (!ok) return;
             }
-            SafeSet(() => { setSaving(true); setError(null); });
+            setSaving(true); setError(null);
             try
             {
                 var reset = await adminClient.ResetSettingsAsync(CancellationToken.None);
-                SafeSet(() => ApplySettings(reset));
+                ApplySettings(reset);
                 await session.ValidateSessionAsync();
                 essentials.HapticLongPress();
                 if (toaster is not null) await toaster.InfoAsync("Store settings reset to defaults.");
             }
-            catch (Exception ex) { SafeSet(() => setError(ex.Message)); }
-            finally { SafeSet(() => setSaving(false)); }
+            catch (Exception ex) { setError(ex.Message); }
+            finally { setSaving(false); }
         }
 
         VisualNode Field(string label, string placeholder, string value, Action<string> setter) =>

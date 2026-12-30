@@ -91,15 +91,6 @@ public sealed class MoneyView : HookComponent
         var selectedLocationIdRef = UseRef<int?>(null);
         selectedLocationIdRef.Current = selectedLocationId;
 
-        void SafeSet(Action update)
-        {
-            if (!mountedRef.Current) return;
-            UiHelpers.OnMainThread(() =>
-            {
-                if (mountedRef.Current) update();
-            });
-        }
-
         DateOnly ParseExpenseDate() =>
             DateOnly.TryParseExact(expenseDateText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d)
                 ? d
@@ -109,11 +100,8 @@ public sealed class MoneyView : HookComponent
         {
             var cts = RequestCancellation.Replace(loadCtsRef, out var ct);
 
-            SafeSet(() =>
-            {
-                setLoading(true);
-                setError(null);
-            });
+            setLoading(true);
+            setError(null);
             try
             {
                 if (tab == "expenses")
@@ -134,55 +122,49 @@ public sealed class MoneyView : HookComponent
                     catch { }
 
                     if (ct.IsCancellationRequested) return;
-                    SafeSet(() =>
+                    setExpenses(page);
+                    setCategories(catList);
+                    if (!expCategoryId.HasValue && catList.FirstOrDefault(c => !c.IsArchived) is { } firstCat)
                     {
-                        setExpenses(page);
-                        setCategories(catList);
-                        if (!expCategoryId.HasValue && catList.FirstOrDefault(c => !c.IsArchived) is { } firstCat)
-                        {
-                            setExpCategoryId(firstCat.Id);
-                        }
-                    });
+                        setExpCategoryId(firstCat.Id);
+                    }
                 }
                 else
                 {
                     var page = await drawerClient.GetCashDrawerAsync(ct: CancellationToken.None);
                     if (ct.IsCancellationRequested) return;
                     cache.Set("money:drawer", page);
-                    SafeSet(() =>
+                    setDrawer(page);
+                    var currentLoc = selectedLocationIdRef.Current;
+                    if (!currentLoc.HasValue || !page.Locations.Any(l => l.Id == currentLoc.Value))
                     {
-                        setDrawer(page);
-                        var currentLoc = selectedLocationIdRef.Current;
-                        if (!currentLoc.HasValue || !page.Locations.Any(l => l.Id == currentLoc.Value))
-                        {
-                            var fallbackLoc = page.SelectedLocationId ?? page.Locations.FirstOrDefault()?.Id;
-                            selectedLocationIdRef.Current = fallbackLoc;
-                            setSelectedLocationId(fallbackLoc);
-                        }
-                        if (!xferSourceId.HasValue && page.Locations.Count > 0)
-                        {
-                            setXferSourceId(page.Locations[0].Id);
-                        }
-                        if (!xferDestId.HasValue && page.Locations.Count > 1)
-                        {
-                            setXferDestId(page.Locations[1].Id);
-                        }
-                    });
+                        var fallbackLoc = page.SelectedLocationId ?? page.Locations.FirstOrDefault()?.Id;
+                        selectedLocationIdRef.Current = fallbackLoc;
+                        setSelectedLocationId(fallbackLoc);
+                    }
+                    if (!xferSourceId.HasValue && page.Locations.Count > 0)
+                    {
+                        setXferSourceId(page.Locations[0].Id);
+                    }
+                    if (!xferDestId.HasValue && page.Locations.Count > 1)
+                    {
+                        setXferDestId(page.Locations[1].Id);
+                    }
                 }
             }
             catch (OperationCanceledException) { }
             catch (ObjectDisposedException) { }
             catch (InventoryRequestException ex)
             {
-                if (!ct.IsCancellationRequested) SafeSet(() => setError(ex.Message));
+                if (!ct.IsCancellationRequested) setError(ex.Message);
             }
             catch (Exception ex)
             {
-                if (!ct.IsCancellationRequested) SafeSet(() => setError($"Unable to load money data. {ex.Message}"));
+                if (!ct.IsCancellationRequested) setError($"Unable to load money data. {ex.Message}");
             }
             finally
             {
-                if (!ct.IsCancellationRequested) SafeSet(() => setLoading(false));
+                if (!ct.IsCancellationRequested) setLoading(false);
                 RequestCancellation.ReleaseOwned(loadCtsRef, cts);
             }
         }
@@ -214,11 +196,11 @@ public sealed class MoneyView : HookComponent
             if (saving || drawer is null) return;
             if (!decimal.TryParse(openAmount, NumberStyles.Any, CultureInfo.InvariantCulture, out var amount) || amount < 0)
             {
-                SafeSet(() => setError("Enter a valid opening cash amount (0 or greater)."));
+                setError("Enter a valid opening cash amount (0 or greater).");
                 return;
             }
             var locId = selectedLoc?.Id ?? drawer.SelectedLocationId ?? drawer.Locations.FirstOrDefault()?.Id;
-            SafeSet(() => { setSaving(true); setError(null); });
+            setSaving(true); setError(null);
             try
             {
                 await drawerClient.OpenAsync(new OpenCashInput
@@ -227,12 +209,12 @@ public sealed class MoneyView : HookComponent
                     StockLocationId = locId,
                     OpeningCash = amount
                 });
-                SafeSet(() => setOpenAmount(string.Empty));
+                setOpenAmount(string.Empty);
                 if (toaster is not null) await toaster.SuccessAsync($"Drawer opened · {UiHelpers.Money(amount, currency)}");
                 await LoadAsync();
             }
-            catch (Exception ex) { SafeSet(() => setError(ex.Message)); }
-            finally { SafeSet(() => setSaving(false)); }
+            catch (Exception ex) { setError(ex.Message); }
+            finally { setSaving(false); }
         }
 
         async Task TransferCashAsync()
@@ -240,15 +222,15 @@ public sealed class MoneyView : HookComponent
             if (saving || drawer is null) return;
             if (!xferSourceId.HasValue || !xferDestId.HasValue || xferSourceId == xferDestId)
             {
-                SafeSet(() => setError("Select two different locations for the transfer."));
+                setError("Select two different locations for the transfer.");
                 return;
             }
             if (!decimal.TryParse(xferAmount, NumberStyles.Any, CultureInfo.InvariantCulture, out var amount) || amount <= 0)
             {
-                SafeSet(() => setError("Enter a transfer amount greater than 0."));
+                setError("Enter a transfer amount greater than 0.");
                 return;
             }
-            SafeSet(() => { setSaving(true); setError(null); });
+            setSaving(true); setError(null);
             try
             {
                 await drawerClient.TransferAsync(new CashTransferInput
@@ -259,12 +241,12 @@ public sealed class MoneyView : HookComponent
                     Amount = amount,
                     Notes = xferNotes.Trim()
                 });
-                SafeSet(() => { setXferAmount(string.Empty); setXferNotes(string.Empty); });
+                setXferAmount(string.Empty); setXferNotes(string.Empty);
                 if (toaster is not null) await toaster.SuccessAsync($"Cash transferred · {UiHelpers.Money(amount, currency)}");
                 await LoadAsync();
             }
-            catch (Exception ex) { SafeSet(() => setError(ex.Message)); }
-            finally { SafeSet(() => setSaving(false)); }
+            catch (Exception ex) { setError(ex.Message); }
+            finally { setSaving(false); }
         }
 
         async Task AdjustCashAsync()
@@ -272,16 +254,16 @@ public sealed class MoneyView : HookComponent
             if (saving || drawer is null) return;
             if (!decimal.TryParse(adjAmount, NumberStyles.Any, CultureInfo.InvariantCulture, out var amount) || amount <= 0)
             {
-                SafeSet(() => setError("Enter an adjustment amount greater than 0."));
+                setError("Enter an adjustment amount greater than 0.");
                 return;
             }
             if (string.IsNullOrWhiteSpace(adjNotes))
             {
-                SafeSet(() => setError("Enter a reason note for this manual cash adjustment."));
+                setError("Enter a reason note for this manual cash adjustment.");
                 return;
             }
             var locId = selectedLoc?.Id ?? drawer.SelectedLocationId ?? drawer.Locations.FirstOrDefault()?.Id;
-            SafeSet(() => { setSaving(true); setError(null); });
+            setSaving(true); setError(null);
             try
             {
                 await drawerClient.AdjustAsync(new CashAdjustmentInput
@@ -293,12 +275,12 @@ public sealed class MoneyView : HookComponent
                     Amount = amount,
                     Notes = adjNotes.Trim()
                 });
-                SafeSet(() => { setAdjAmount(string.Empty); setAdjNotes(string.Empty); });
+                setAdjAmount(string.Empty); setAdjNotes(string.Empty);
                 if (toaster is not null) await toaster.SuccessAsync($"{(adjIsPayout ? "Cash payout" : "Cash added")} · {UiHelpers.Money(amount, currency)}");
                 await LoadAsync();
             }
-            catch (Exception ex) { SafeSet(() => setError(ex.Message)); }
-            finally { SafeSet(() => setSaving(false)); }
+            catch (Exception ex) { setError(ex.Message); }
+            finally { setSaving(false); }
         }
 
         async Task AcceptVarianceAsync(CashCountRow pending)
@@ -313,7 +295,7 @@ public sealed class MoneyView : HookComponent
                     "Cancel");
                 if (!ok) return;
             }
-            SafeSet(() => { setSaving(true); setError(null); });
+            setSaving(true); setError(null);
             try
             {
                 await drawerClient.AcceptVarianceAsync(new AcceptVarianceInput
@@ -325,8 +307,8 @@ public sealed class MoneyView : HookComponent
                 if (toaster is not null) await toaster.SuccessAsync("Cash variance accepted.");
                 await LoadAsync();
             }
-            catch (Exception ex) { SafeSet(() => setError(ex.Message)); }
-            finally { SafeSet(() => setSaving(false)); }
+            catch (Exception ex) { setError(ex.Message); }
+            finally { setSaving(false); }
         }
 
         async Task DeleteCountAsync(CashCountRow pending)
@@ -341,15 +323,15 @@ public sealed class MoneyView : HookComponent
                     "Cancel");
                 if (!ok) return;
             }
-            SafeSet(() => { setSaving(true); setError(null); });
+            setSaving(true); setError(null);
             try
             {
                 await drawerClient.DeleteCountAsync(pending.Id);
                 if (toaster is not null) await toaster.InfoAsync("Pending cash count deleted.");
                 await LoadAsync();
             }
-            catch (Exception ex) { SafeSet(() => setError(ex.Message)); }
-            finally { SafeSet(() => setSaving(false)); }
+            catch (Exception ex) { setError(ex.Message); }
+            finally { setSaving(false); }
         }
 
         async Task SubmitCountAsync()
@@ -357,23 +339,23 @@ public sealed class MoneyView : HookComponent
             if (saving || drawer is null) return;
             if (!decimal.TryParse(countAmount, NumberStyles.Any, CultureInfo.InvariantCulture, out var amount) || amount < 0)
             {
-                SafeSet(() => setError("Enter a valid counted cash amount."));
+                setError("Enter a valid counted cash amount.");
                 return;
             }
             var variance = decimal.Round(amount - bookCash, 2, MidpointRounding.AwayFromZero);
             if (variance != 0m && string.IsNullOrWhiteSpace(countNotes))
             {
-                SafeSet(() => setError("Add a note explaining the cash shortage or overage."));
+                setError("Add a note explaining the cash shortage or overage.");
                 return;
             }
             var locId = selectedLoc?.Id ?? drawer.SelectedLocationId ?? drawer.Locations.FirstOrDefault()?.Id ?? 0;
             if (locId <= 0)
             {
-                SafeSet(() => setError("No selling location selected for cash count."));
+                setError("No selling location selected for cash count.");
                 return;
             }
 
-            SafeSet(() => { setSaving(true); setError(null); });
+            setSaving(true); setError(null);
             try
             {
                 await drawerClient.SubmitCountAsync(new CashCountInput
@@ -385,12 +367,12 @@ public sealed class MoneyView : HookComponent
                     ExpectedCash = bookCash,
                     Notes = string.IsNullOrWhiteSpace(countNotes) ? null : countNotes.Trim()
                 });
-                SafeSet(() => { setCountAmount(string.Empty); setCountNotes(string.Empty); });
+                setCountAmount(string.Empty); setCountNotes(string.Empty);
                 if (toaster is not null) await toaster.SuccessAsync("Cash count submitted.");
                 await LoadAsync();
             }
-            catch (Exception ex) { SafeSet(() => setError(ex.Message)); }
-            finally { SafeSet(() => setSaving(false)); }
+            catch (Exception ex) { setError(ex.Message); }
+            finally { setSaving(false); }
         }
 
         async Task SaveExpenseAsync()
@@ -398,16 +380,16 @@ public sealed class MoneyView : HookComponent
             if (saving || expenses is null) return;
             if (!expCategoryId.HasValue)
             {
-                SafeSet(() => setError("Select an expense category."));
+                setError("Select an expense category.");
                 return;
             }
             if (!decimal.TryParse(expAmount, NumberStyles.Any, CultureInfo.InvariantCulture, out var amount) || amount <= 0)
             {
-                SafeSet(() => setError("Enter a valid expense amount greater than 0."));
+                setError("Enter a valid expense amount greater than 0.");
                 return;
             }
 
-            SafeSet(() => { setSaving(true); setError(null); });
+            setSaving(true); setError(null);
             try
             {
                 var input = new MoneyEntryInput
@@ -424,12 +406,9 @@ public sealed class MoneyView : HookComponent
                 };
                 var workingDate = editingExpense is not null ? expenses.Date : expenses.WorkingDate;
                 await moneyClient.SaveAsync("expenses", new MoneyEntryCommand(Guid.NewGuid(), workingDate, [input]));
-                SafeSet(() =>
-                {
-                    setEditingExpense(null);
-                    setExpAmount(string.Empty);
-                    setExpNotes(string.Empty);
-                });
+                setEditingExpense(null);
+                setExpAmount(string.Empty);
+                setExpNotes(string.Empty);
                 if (toaster is not null)
                 {
                     await toaster.SuccessAsync(editingExpense is not null
@@ -438,8 +417,8 @@ public sealed class MoneyView : HookComponent
                 }
                 await LoadAsync();
             }
-            catch (Exception ex) { SafeSet(() => setError(ex.Message)); }
-            finally { SafeSet(() => setSaving(false)); }
+            catch (Exception ex) { setError(ex.Message); }
+            finally { setSaving(false); }
         }
 
         async Task SaveCategoryAsync(int? id, string name, bool isArchived)
@@ -448,25 +427,22 @@ public sealed class MoneyView : HookComponent
             var trimmed = name.Trim();
             if (string.IsNullOrWhiteSpace(trimmed))
             {
-                SafeSet(() => setError("Enter a category name."));
+                setError("Enter a category name.");
                 return;
             }
 
-            SafeSet(() => { setSaving(true); setError(null); });
+            setSaving(true); setError(null);
             try
             {
                 var savedId = await moneyClient.SaveCategoryAsync(new ExpenseCategoryInput(id, trimmed, isArchived));
-                SafeSet(() =>
-                {
-                    setCatNameInput(string.Empty);
-                    setEditCatId(null);
-                    if (!isArchived) setExpCategoryId(savedId);
-                });
+                setCatNameInput(string.Empty);
+                setEditCatId(null);
+                if (!isArchived) setExpCategoryId(savedId);
                 if (toaster is not null) await toaster.SuccessAsync(id.HasValue ? $"Category \"{trimmed}\" updated." : $"Category \"{trimmed}\" added.");
                 await LoadAsync();
             }
-            catch (Exception ex) { SafeSet(() => setError(ex.Message)); }
-            finally { SafeSet(() => setSaving(false)); }
+            catch (Exception ex) { setError(ex.Message); }
+            finally { setSaving(false); }
         }
 
         async Task DeleteExpenseAsync(MoneyEntryRow row)
@@ -482,19 +458,19 @@ public sealed class MoneyView : HookComponent
                 if (!ok) return;
             }
 
-            SafeSet(() => { setSaving(true); setError(null); });
+            setSaving(true); setError(null);
             try
             {
                 await moneyClient.DeleteAsync("expenses", row.Id);
                 if (toaster is not null) await toaster.InfoAsync("Expense deleted.");
                 if (editingExpense?.Id == row.Id)
                 {
-                    SafeSet(() => { setEditingExpense(null); setExpAmount(string.Empty); setExpNotes(string.Empty); });
+                    setEditingExpense(null); setExpAmount(string.Empty); setExpNotes(string.Empty);
                 }
                 await LoadAsync();
             }
-            catch (Exception ex) { SafeSet(() => setError(ex.Message)); }
-            finally { SafeSet(() => setSaving(false)); }
+            catch (Exception ex) { setError(ex.Message); }
+            finally { setSaving(false); }
         }
 
         void ShiftExpenseDate(int deltaDays)

@@ -53,33 +53,24 @@ public sealed class TradingCalendarView : HookComponent
         var mountedRef = UseRef(true);
         var loadCtsRef = UseRef<CancellationTokenSource?>(null);
 
-        void SafeSet(Action update)
-        {
-            if (!mountedRef.Current) return;
-            UiHelpers.OnMainThread(() =>
-            {
-                if (mountedRef.Current) update();
-            });
-        }
-
         async Task LoadAsync()
         {
             var cts = RequestCancellation.Replace(loadCtsRef, out var ct);
-            SafeSet(() => { setLoading(true); setError(null); });
+            setLoading(true); setError(null);
             try
             {
                 var res = await adminClient.GetCalendarAsync(year, CancellationToken.None);
-                if (!ct.IsCancellationRequested) SafeSet(() => setData(res));
+                if (!ct.IsCancellationRequested) setData(res);
             }
             catch (OperationCanceledException) { }
             catch (ObjectDisposedException) { }
             catch (Exception ex)
             {
-                if (!ct.IsCancellationRequested) SafeSet(() => setError($"Unable to load trading calendar. {ex.Message}"));
+                if (!ct.IsCancellationRequested) setError($"Unable to load trading calendar. {ex.Message}");
             }
             finally
             {
-                if (!ct.IsCancellationRequested) SafeSet(() => setLoading(false));
+                if (!ct.IsCancellationRequested) setLoading(false);
                 RequestCancellation.ReleaseOwned(loadCtsRef, cts);
             }
         }
@@ -104,10 +95,10 @@ public sealed class TradingCalendarView : HookComponent
             if (saving) return;
             if (!DateOnly.TryParseExact(dateText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date))
             {
-                SafeSet(() => setError("Enter a valid date in YYYY-MM-DD format."));
+                setError("Enter a valid date in YYYY-MM-DD format.");
                 return;
             }
-            SafeSet(() => { setSaving(true); setError(null); });
+            setSaving(true); setError(null);
             try
             {
                 await adminClient.MarkClosedDayAsync(new MarkNonTradingDayInput
@@ -118,12 +109,12 @@ public sealed class TradingCalendarView : HookComponent
                 }, CancellationToken.None);
                 essentials.HapticClick();
                 if (toaster is not null) await toaster.SuccessAsync($"Marked {date:MMM d, yyyy} as non-trading.");
-                SafeSet(() => setReason(string.Empty));
-                if (date.Year != year) SafeSet(() => setYear(date.Year));
+                setReason(string.Empty);
+                if (date.Year != year) setYear(date.Year);
                 else await LoadAsync();
             }
-            catch (Exception ex) { SafeSet(() => setError(ex.Message)); }
-            finally { SafeSet(() => setSaving(false)); }
+            catch (Exception ex) { setError(ex.Message); }
+            finally { setSaving(false); }
         }
 
         async Task RemoveClosureAsync(NonTradingDayDto row)
@@ -138,7 +129,7 @@ public sealed class TradingCalendarView : HookComponent
                     "Cancel");
                 if (!ok) return;
             }
-            SafeSet(() => { setSaving(true); setError(null); });
+            setSaving(true); setError(null);
             try
             {
                 await adminClient.RemoveClosedDayAsync(row.Id, CancellationToken.None);
@@ -146,8 +137,8 @@ public sealed class TradingCalendarView : HookComponent
                 if (toaster is not null) await toaster.InfoAsync($"Removed closure for {row.Date:MMM d, yyyy}.");
                 await LoadAsync();
             }
-            catch (Exception ex) { SafeSet(() => setError(ex.Message)); }
-            finally { SafeSet(() => setSaving(false)); }
+            catch (Exception ex) { setError(ex.Message); }
+            finally { setSaving(false); }
         }
 
         return ScrollView(
