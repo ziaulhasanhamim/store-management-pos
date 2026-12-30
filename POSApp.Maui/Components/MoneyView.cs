@@ -1,9 +1,11 @@
 using System.Globalization;
 using MauiReactor;
+using static MauiReactor.Component;
 using MauiReactor.Shapes;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Maui;
 using Microsoft.Maui.Graphics;
+using Microsoft.Maui.Layouts;
 using POSApp.Maui.Controls;
 using POSApp.Maui.Resources.Styles;
 using POSApp.Maui.Services;
@@ -42,6 +44,7 @@ public sealed class MoneyView : HookComponent
 
         var currency = session.CurrentSession?.CurrencyCode ?? brand.Currency;
         var compact = _tier == LayoutTier.Phone;
+        var today = DateOnly.FromDateTime(DateTime.Today);
 
         var cachedDrawer = cache.Get<CashDrawerPage>("money:drawer");
         var cachedExpenses = cache.Get<MoneyEntryPage>("money:expenses");
@@ -49,20 +52,39 @@ public sealed class MoneyView : HookComponent
         var (tab, setTab) = UseState("drawer");
         var (drawer, setDrawer) = UseState<CashDrawerPage?>(cachedDrawer);
         var (expenses, setExpenses) = UseState<MoneyEntryPage?>(cachedExpenses);
+        var (categories, setCategories) = UseState<IReadOnlyList<ExpenseCategoryOption>>(cachedExpenses?.Categories ?? []);
         var (loading, setLoading) = UseState(false);
         var (saving, setSaving) = UseState(false);
         var (error, setError) = UseState<string?>(null);
 
+        // Drawer state
         var (selectedLocationId, setSelectedLocationId) = UseState<int?>(cachedDrawer?.SelectedLocationId ?? cachedDrawer?.Locations.FirstOrDefault()?.Id);
         var (countAmount, setCountAmount) = UseState(string.Empty);
         var (countNotes, setCountNotes) = UseState(string.Empty);
 
+        // Drawer extra ops state (open / transfer / adjust)
+        var (drawerOp, setDrawerOp) = UseState("count");
+        var (openAmount, setOpenAmount) = UseState(string.Empty);
+        var (xferSourceId, setXferSourceId) = UseState<int?>(cachedDrawer?.Locations.FirstOrDefault()?.Id);
+        var (xferDestId, setXferDestId) = UseState<int?>(cachedDrawer?.Locations.Skip(1).FirstOrDefault()?.Id);
+        var (xferAmount, setXferAmount) = UseState(string.Empty);
+        var (xferNotes, setXferNotes) = UseState(string.Empty);
+        var (adjIsPayout, setAdjIsPayout) = UseState(false);
+        var (adjAmount, setAdjAmount) = UseState(string.Empty);
+        var (adjNotes, setAdjNotes) = UseState(string.Empty);
+
+        // Expense state
+        var (expenseDateText, setExpenseDateText) = UseState(today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+        var (editingExpense, setEditingExpense) = UseState<MoneyEntryRow?>(null);
         var (expCategoryId, setExpCategoryId) = UseState<int?>(cachedExpenses?.Categories.FirstOrDefault(c => !c.IsArchived)?.Id);
         var (expAmount, setExpAmount) = UseState(string.Empty);
         var (expMethod, setExpMethod) = UseState(PaymentMethod.Cash);
         var (expNotes, setExpNotes) = UseState(string.Empty);
-        var (showNewCategory, setShowNewCategory) = UseState(false);
-        var (newCategoryName, setNewCategoryName) = UseState(string.Empty);
+
+        // Expense categories manager state
+        var (showCatManager, setShowCatManager) = UseState(false);
+        var (editCatId, setEditCatId) = UseState<int?>(null);
+        var (catNameInput, setCatNameInput) = UseState(string.Empty);
 
         var mountedRef = UseRef(true);
         var loadCtsRef = UseRef<CancellationTokenSource?>(null);
@@ -74,14 +96,16 @@ public sealed class MoneyView : HookComponent
             if (!mountedRef.Current) return;
             UiHelpers.OnMainThread(() =>
             {
-                if (mountedRef.Current)
-                {
-                    update();
-                }
+                if (mountedRef.Current) update();
             });
         }
 
-        async Task LoadAsync()
+        DateOnly ParseExpenseDate() =>
+            DateOnly.TryParseExact(expenseDateText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d)
+                ? d
+                : today;
+
+        async Task LoadAsync(DateOnly? overrideExpenseDate = null)
         {
             var cts = RequestCancellation.Replace(loadCtsRef, out var ct);
 
@@ -94,13 +118,27 @@ public sealed class MoneyView : HookComponent
             {
                 if (tab == "expenses")
                 {
-                    var page = await moneyClient.ReadAsync("expenses", page: 1, pageSize: 25);
+                    var targetDate = overrideExpenseDate ?? ParseExpenseDate();
+                    var page = await moneyClient.ReadAsync("expenses", date: targetDate, page: 1, pageSize: 50);
                     if (ct.IsCancellationRequested) return;
-                    cache.Set("money:expenses", page);
+                    if (targetDate == today) cache.Set("money:expenses", page);
+
+                    IReadOnlyList<ExpenseCategoryOption> catList = page.Categories;
+                    try
+                    {
+                        var fetchedCats = await moneyClient.GetCategoriesAsync(CancellationToken.None);
+                        if (fetchedCats.Count > 0) catList = fetchedCats;
+                    }
+                    catch (OperationCanceledException) { return; }
+                    catch (ObjectDisposedException) { return; }
+                    catch { }
+
+                    if (ct.IsCancellationRequested) return;
                     SafeSet(() =>
                     {
                         setExpenses(page);
-                        if (!expCategoryId.HasValue && page.Categories.FirstOrDefault(c => !c.IsArchived) is { } firstCat)
+                        setCategories(catList);
+                        if (!expCategoryId.HasValue && catList.FirstOrDefault(c => !c.IsArchived) is { } firstCat)
                         {
                             setExpCategoryId(firstCat.Id);
                         }
@@ -121,37 +159,30 @@ public sealed class MoneyView : HookComponent
                             selectedLocationIdRef.Current = fallbackLoc;
                             setSelectedLocationId(fallbackLoc);
                         }
+                        if (!xferSourceId.HasValue && page.Locations.Count > 0)
+                        {
+                            setXferSourceId(page.Locations[0].Id);
+                        }
+                        if (!xferDestId.HasValue && page.Locations.Count > 1)
+                        {
+                            setXferDestId(page.Locations[1].Id);
+                        }
                     });
                 }
             }
-            catch (OperationCanceledException)
-            {
-                return;
-            }
-            catch (ObjectDisposedException)
-            {
-                return;
-            }
+            catch (OperationCanceledException) { }
+            catch (ObjectDisposedException) { }
             catch (InventoryRequestException ex)
             {
-                if (!ct.IsCancellationRequested)
-                {
-                    SafeSet(() => setError(ex.Message));
-                }
+                if (!ct.IsCancellationRequested) SafeSet(() => setError(ex.Message));
             }
             catch (Exception ex)
             {
-                if (!ct.IsCancellationRequested)
-                {
-                    SafeSet(() => setError($"Unable to load money data. {ex.Message}"));
-                }
+                if (!ct.IsCancellationRequested) SafeSet(() => setError($"Unable to load money data. {ex.Message}"));
             }
             finally
             {
-                if (!ct.IsCancellationRequested)
-                {
-                    SafeSet(() => setLoading(false));
-                }
+                if (!ct.IsCancellationRequested) SafeSet(() => setLoading(false));
                 RequestCancellation.ReleaseOwned(loadCtsRef, cts);
             }
         }
@@ -178,6 +209,149 @@ public sealed class MoneyView : HookComponent
             ? selectedLoc.Balance
             : drawer?.CurrentCash ?? selectedLoc?.Balance ?? 0m;
 
+        async Task OpenDrawerAsync()
+        {
+            if (saving || drawer is null) return;
+            if (!decimal.TryParse(openAmount, NumberStyles.Any, CultureInfo.InvariantCulture, out var amount) || amount < 0)
+            {
+                SafeSet(() => setError("Enter a valid opening cash amount (0 or greater)."));
+                return;
+            }
+            var locId = selectedLoc?.Id ?? drawer.SelectedLocationId ?? drawer.Locations.FirstOrDefault()?.Id;
+            SafeSet(() => { setSaving(true); setError(null); });
+            try
+            {
+                await drawerClient.OpenAsync(new OpenCashInput
+                {
+                    RequestId = Guid.NewGuid(),
+                    StockLocationId = locId,
+                    OpeningCash = amount
+                });
+                SafeSet(() => setOpenAmount(string.Empty));
+                if (toaster is not null) await toaster.SuccessAsync($"Drawer opened · {UiHelpers.Money(amount, currency)}");
+                await LoadAsync();
+            }
+            catch (Exception ex) { SafeSet(() => setError(ex.Message)); }
+            finally { SafeSet(() => setSaving(false)); }
+        }
+
+        async Task TransferCashAsync()
+        {
+            if (saving || drawer is null) return;
+            if (!xferSourceId.HasValue || !xferDestId.HasValue || xferSourceId == xferDestId)
+            {
+                SafeSet(() => setError("Select two different locations for the transfer."));
+                return;
+            }
+            if (!decimal.TryParse(xferAmount, NumberStyles.Any, CultureInfo.InvariantCulture, out var amount) || amount <= 0)
+            {
+                SafeSet(() => setError("Enter a transfer amount greater than 0."));
+                return;
+            }
+            SafeSet(() => { setSaving(true); setError(null); });
+            try
+            {
+                await drawerClient.TransferAsync(new CashTransferInput
+                {
+                    RequestId = Guid.NewGuid(),
+                    SourceLocationId = xferSourceId.Value,
+                    DestinationLocationId = xferDestId.Value,
+                    Amount = amount,
+                    Notes = xferNotes.Trim()
+                });
+                SafeSet(() => { setXferAmount(string.Empty); setXferNotes(string.Empty); });
+                if (toaster is not null) await toaster.SuccessAsync($"Cash transferred · {UiHelpers.Money(amount, currency)}");
+                await LoadAsync();
+            }
+            catch (Exception ex) { SafeSet(() => setError(ex.Message)); }
+            finally { SafeSet(() => setSaving(false)); }
+        }
+
+        async Task AdjustCashAsync()
+        {
+            if (saving || drawer is null) return;
+            if (!decimal.TryParse(adjAmount, NumberStyles.Any, CultureInfo.InvariantCulture, out var amount) || amount <= 0)
+            {
+                SafeSet(() => setError("Enter an adjustment amount greater than 0."));
+                return;
+            }
+            if (string.IsNullOrWhiteSpace(adjNotes))
+            {
+                SafeSet(() => setError("Enter a reason note for this manual cash adjustment."));
+                return;
+            }
+            var locId = selectedLoc?.Id ?? drawer.SelectedLocationId ?? drawer.Locations.FirstOrDefault()?.Id;
+            SafeSet(() => { setSaving(true); setError(null); });
+            try
+            {
+                await drawerClient.AdjustAsync(new CashAdjustmentInput
+                {
+                    RequestId = Guid.NewGuid(),
+                    SessionId = selectedLoc?.SessionId ?? drawer.Current?.Id,
+                    LocationId = locId,
+                    Payout = adjIsPayout,
+                    Amount = amount,
+                    Notes = adjNotes.Trim()
+                });
+                SafeSet(() => { setAdjAmount(string.Empty); setAdjNotes(string.Empty); });
+                if (toaster is not null) await toaster.SuccessAsync($"{(adjIsPayout ? "Cash payout" : "Cash added")} · {UiHelpers.Money(amount, currency)}");
+                await LoadAsync();
+            }
+            catch (Exception ex) { SafeSet(() => setError(ex.Message)); }
+            finally { SafeSet(() => setSaving(false)); }
+        }
+
+        async Task AcceptVarianceAsync(CashCountRow pending)
+        {
+            if (saving) return;
+            if (dialogs is not null)
+            {
+                var ok = await dialogs.Confirm(
+                    "Accept Cash Variance",
+                    $"Accept variance of {UiHelpers.Money(pending.Variance, currency)} counted by {pending.CountedBy}?",
+                    "Accept",
+                    "Cancel");
+                if (!ok) return;
+            }
+            SafeSet(() => { setSaving(true); setError(null); });
+            try
+            {
+                await drawerClient.AcceptVarianceAsync(new AcceptVarianceInput
+                {
+                    CountId = pending.Id,
+                    Confirmed = true,
+                    Notes = pending.Notes
+                });
+                if (toaster is not null) await toaster.SuccessAsync("Cash variance accepted.");
+                await LoadAsync();
+            }
+            catch (Exception ex) { SafeSet(() => setError(ex.Message)); }
+            finally { SafeSet(() => setSaving(false)); }
+        }
+
+        async Task DeleteCountAsync(CashCountRow pending)
+        {
+            if (saving) return;
+            if (dialogs is not null)
+            {
+                var ok = await dialogs.Confirm(
+                    "Delete Pending Count",
+                    $"Delete the pending cash count of {UiHelpers.Money(pending.CountedCash, currency)}?",
+                    "Delete",
+                    "Cancel");
+                if (!ok) return;
+            }
+            SafeSet(() => { setSaving(true); setError(null); });
+            try
+            {
+                await drawerClient.DeleteCountAsync(pending.Id);
+                if (toaster is not null) await toaster.InfoAsync("Pending cash count deleted.");
+                await LoadAsync();
+            }
+            catch (Exception ex) { SafeSet(() => setError(ex.Message)); }
+            finally { SafeSet(() => setSaving(false)); }
+        }
+
         async Task SubmitCountAsync()
         {
             if (saving || drawer is null) return;
@@ -199,11 +373,7 @@ public sealed class MoneyView : HookComponent
                 return;
             }
 
-            SafeSet(() =>
-            {
-                setSaving(true);
-                setError(null);
-            });
+            SafeSet(() => { setSaving(true); setError(null); });
             try
             {
                 await drawerClient.SubmitCountAsync(new CashCountInput
@@ -215,25 +385,15 @@ public sealed class MoneyView : HookComponent
                     ExpectedCash = bookCash,
                     Notes = string.IsNullOrWhiteSpace(countNotes) ? null : countNotes.Trim()
                 });
-                SafeSet(() =>
-                {
-                    setCountAmount(string.Empty);
-                    setCountNotes(string.Empty);
-                });
+                SafeSet(() => { setCountAmount(string.Empty); setCountNotes(string.Empty); });
                 if (toaster is not null) await toaster.SuccessAsync("Cash count submitted.");
                 await LoadAsync();
             }
-            catch (Exception ex)
-            {
-                SafeSet(() => setError(ex.Message));
-            }
-            finally
-            {
-                SafeSet(() => setSaving(false));
-            }
+            catch (Exception ex) { SafeSet(() => setError(ex.Message)); }
+            finally { SafeSet(() => setSaving(false)); }
         }
 
-        async Task LogExpenseAsync()
+        async Task SaveExpenseAsync()
         {
             if (saving || expenses is null) return;
             if (!expCategoryId.HasValue)
@@ -247,76 +407,66 @@ public sealed class MoneyView : HookComponent
                 return;
             }
 
-            SafeSet(() =>
-            {
-                setSaving(true);
-                setError(null);
-            });
+            SafeSet(() => { setSaving(true); setError(null); });
             try
             {
                 var input = new MoneyEntryInput
                 {
+                    RequestId = Guid.NewGuid(),
+                    Id = editingExpense?.Id,
+                    Revision = editingExpense?.Revision ?? 0,
                     CategoryId = expCategoryId.Value,
-                    PartyId = expenses.Parties.FirstOrDefault()?.Id ?? 0,
-                    StockLocationId = expenses.ResolvedCashLocationId ?? expenses.UserDefaultLocationId,
+                    PartyId = editingExpense?.PartyId ?? expenses.Parties.FirstOrDefault()?.Id ?? 0,
+                    StockLocationId = editingExpense?.StockLocationId ?? expenses.ResolvedCashLocationId ?? expenses.UserDefaultLocationId,
                     Amount = amount,
                     Method = expMethod,
                     Notes = expNotes.Trim()
                 };
-                await moneyClient.SaveAsync("expenses", new MoneyEntryCommand(Guid.NewGuid(), expenses.WorkingDate, [input]));
+                var workingDate = editingExpense is not null ? expenses.Date : expenses.WorkingDate;
+                await moneyClient.SaveAsync("expenses", new MoneyEntryCommand(Guid.NewGuid(), workingDate, [input]));
                 SafeSet(() =>
                 {
+                    setEditingExpense(null);
                     setExpAmount(string.Empty);
                     setExpNotes(string.Empty);
                 });
-                if (toaster is not null) await toaster.SuccessAsync($"Expense logged · {UiHelpers.Money(amount, currency)}");
+                if (toaster is not null)
+                {
+                    await toaster.SuccessAsync(editingExpense is not null
+                        ? $"Expense updated · {UiHelpers.Money(amount, currency)}"
+                        : $"Expense logged · {UiHelpers.Money(amount, currency)}");
+                }
                 await LoadAsync();
             }
-            catch (Exception ex)
-            {
-                SafeSet(() => setError(ex.Message));
-            }
-            finally
-            {
-                SafeSet(() => setSaving(false));
-            }
+            catch (Exception ex) { SafeSet(() => setError(ex.Message)); }
+            finally { SafeSet(() => setSaving(false)); }
         }
 
-        async Task SaveCategoryAsync()
+        async Task SaveCategoryAsync(int? id, string name, bool isArchived)
         {
             if (saving || expenses is null || !expenses.CanManageCategories) return;
-            var trimmed = newCategoryName.Trim();
+            var trimmed = name.Trim();
             if (string.IsNullOrWhiteSpace(trimmed))
             {
                 SafeSet(() => setError("Enter a category name."));
                 return;
             }
 
-            SafeSet(() =>
-            {
-                setSaving(true);
-                setError(null);
-            });
+            SafeSet(() => { setSaving(true); setError(null); });
             try
             {
-                var id = await moneyClient.SaveCategoryAsync(new ExpenseCategoryInput(null, trimmed));
+                var savedId = await moneyClient.SaveCategoryAsync(new ExpenseCategoryInput(id, trimmed, isArchived));
                 SafeSet(() =>
                 {
-                    setNewCategoryName(string.Empty);
-                    setShowNewCategory(false);
-                    setExpCategoryId(id);
+                    setCatNameInput(string.Empty);
+                    setEditCatId(null);
+                    if (!isArchived) setExpCategoryId(savedId);
                 });
-                if (toaster is not null) await toaster.SuccessAsync($"Category \"{trimmed}\" added.");
+                if (toaster is not null) await toaster.SuccessAsync(id.HasValue ? $"Category \"{trimmed}\" updated." : $"Category \"{trimmed}\" added.");
                 await LoadAsync();
             }
-            catch (Exception ex)
-            {
-                SafeSet(() => setError(ex.Message));
-            }
-            finally
-            {
-                SafeSet(() => setSaving(false));
-            }
+            catch (Exception ex) { SafeSet(() => setError(ex.Message)); }
+            finally { SafeSet(() => setSaving(false)); }
         }
 
         async Task DeleteExpenseAsync(MoneyEntryRow row)
@@ -332,89 +482,143 @@ public sealed class MoneyView : HookComponent
                 if (!ok) return;
             }
 
-            SafeSet(() =>
-            {
-                setSaving(true);
-                setError(null);
-            });
+            SafeSet(() => { setSaving(true); setError(null); });
             try
             {
                 await moneyClient.DeleteAsync("expenses", row.Id);
                 if (toaster is not null) await toaster.InfoAsync("Expense deleted.");
+                if (editingExpense?.Id == row.Id)
+                {
+                    SafeSet(() => { setEditingExpense(null); setExpAmount(string.Empty); setExpNotes(string.Empty); });
+                }
                 await LoadAsync();
             }
-            catch (Exception ex)
-            {
-                SafeSet(() => setError(ex.Message));
-            }
-            finally
-            {
-                SafeSet(() => setSaving(false));
-            }
+            catch (Exception ex) { SafeSet(() => setError(ex.Message)); }
+            finally { SafeSet(() => setSaving(false)); }
+        }
+
+        void ShiftExpenseDate(int deltaDays)
+        {
+            var next = ParseExpenseDate().AddDays(deltaDays);
+            setExpenseDateText(next.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+            setEditingExpense(null);
+            _ = LoadAsync(next);
         }
 
         return ScrollView(
             VStack(16,
                 Grid(compact ? "Auto,Auto" : "Auto", compact ? "*" : "*,Auto",
-                UiHelpers.SegmentedTabs(
-                    [("drawer", "Cash Drawer"), ("expenses", "Expenses")],
-                    tab,
-                    setTab)
-                .GridColumn(0),
+                    UiHelpers.SegmentedTabs(
+                        [("drawer", "Cash Drawer"), ("expenses", "Expenses")],
+                        tab,
+                        setTab)
+                    .GridColumn(0),
 
-                new ShinyButton()
-                    .Text(loading ? "Refreshing…" : "Refresh")
-                    .Type(ButtonType.Secondary)
-                    .Appearance(ButtonAppearance.Outlined)
-                    .IsBusy(loading)
-                    .HeightRequest(38)
-                    .Margin(0, compact ? 10 : 0, 0, 0)
-                    .OnClicked(LoadAsync)
-                    .GridRow(compact ? 1 : 0)
-                    .GridColumn(compact ? 0 : 1)
-            ),
+                    new ShinyButton()
+                        .Text(loading ? "Refreshing…" : "Refresh")
+                        .Type(ButtonType.Secondary)
+                        .Appearance(ButtonAppearance.Outlined)
+                        .IsBusy(loading)
+                        .HeightRequest(38)
+                        .Margin(0, compact ? 10 : 0, 0, 0)
+                        .OnClicked(() => _ = LoadAsync())
+                        .GridRow(compact ? 1 : 0)
+                        .GridColumn(compact ? 0 : 1)
+                ),
 
-            error is not null ? UiHelpers.ErrorBanner(error) : null,
+                error is not null ? UiHelpers.ErrorBanner(error) : null,
 
-            tab == "expenses"
-                ? RenderExpensesTab(
-                    expenses,
-                    currency,
-                    expCategoryId,
-                    setExpCategoryId,
-                    expAmount,
-                    setExpAmount,
-                    expMethod,
-                    setExpMethod,
-                    expNotes,
-                    setExpNotes,
-                    showNewCategory,
-                    setShowNewCategory,
-                    newCategoryName,
-                    setNewCategoryName,
-                    saving,
-                    LogExpenseAsync,
-                    SaveCategoryAsync,
-                    DeleteExpenseAsync)
-                : RenderDrawerTab(
-                    drawer,
-                    currency,
-                    canManageDrawer,
-                    selectedLoc,
-                    bookCash,
-                    id =>
-                    {
-                        setSelectedLocationId(id);
-                        setError(null);
-                    },
-                    countAmount,
-                    setCountAmount,
-                    countNotes,
-                    setCountNotes,
-                    saving,
-                    SubmitCountAsync)
-        )
-        .Padding(compact ? 14 : 20)
+                tab == "expenses"
+                    ? RenderExpensesTab(
+                        expenses,
+                        categories,
+                        currency,
+                        expenseDateText,
+                        setExpenseDateText,
+                        ShiftExpenseDate,
+                        () =>
+                        {
+                            setExpenseDateText(today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+                            setEditingExpense(null);
+                            _ = LoadAsync(today);
+                        },
+                        () => _ = LoadAsync(ParseExpenseDate()),
+                        editingExpense,
+                        row =>
+                        {
+                            setEditingExpense(row);
+                            setExpCategoryId(row.CategoryId);
+                            setExpAmount(row.Amount.ToString("0.##", CultureInfo.InvariantCulture));
+                            setExpMethod(row.Method);
+                            setExpNotes(row.Notes);
+                            setError(null);
+                        },
+                        () =>
+                        {
+                            setEditingExpense(null);
+                            setExpAmount(string.Empty);
+                            setExpNotes(string.Empty);
+                        },
+                        expCategoryId,
+                        setExpCategoryId,
+                        expAmount,
+                        setExpAmount,
+                        expMethod,
+                        setExpMethod,
+                        expNotes,
+                        setExpNotes,
+                        showCatManager,
+                        setShowCatManager,
+                        editCatId,
+                        setEditCatId,
+                        catNameInput,
+                        setCatNameInput,
+                        saving,
+                        SaveExpenseAsync,
+                        SaveCategoryAsync,
+                        DeleteExpenseAsync)
+                    : RenderDrawerTab(
+                        drawer,
+                        currency,
+                        canManageDrawer,
+                        selectedLoc,
+                        bookCash,
+                        id =>
+                        {
+                            setSelectedLocationId(id);
+                            setError(null);
+                        },
+                        drawerOp,
+                        setDrawerOp,
+                        countAmount,
+                        setCountAmount,
+                        countNotes,
+                        setCountNotes,
+                        openAmount,
+                        setOpenAmount,
+                        xferSourceId,
+                        setXferSourceId,
+                        xferDestId,
+                        setXferDestId,
+                        xferAmount,
+                        setXferAmount,
+                        xferNotes,
+                        setXferNotes,
+                        adjIsPayout,
+                        setAdjIsPayout,
+                        adjAmount,
+                        setAdjAmount,
+                        adjNotes,
+                        setAdjNotes,
+                        saving,
+                        SubmitCountAsync,
+                        OpenDrawerAsync,
+                        TransferCashAsync,
+                        AdjustCashAsync,
+                        AcceptVarianceAsync,
+                        DeleteCountAsync)
+            )
+            .Padding(compact ? 14 : 20)
         );
     }
 
@@ -434,12 +638,35 @@ public sealed class MoneyView : HookComponent
         CashLocationRow? selectedLoc,
         decimal bookCash,
         Action<int> selectLocation,
+        string drawerOp,
+        Action<string> setDrawerOp,
         string countAmount,
         Action<string> setCountAmount,
         string countNotes,
         Action<string> setCountNotes,
+        string openAmount,
+        Action<string> setOpenAmount,
+        int? xferSourceId,
+        Action<int?> setXferSourceId,
+        int? xferDestId,
+        Action<int?> setXferDestId,
+        string xferAmount,
+        Action<string> setXferAmount,
+        string xferNotes,
+        Action<string> setXferNotes,
+        bool adjIsPayout,
+        Action<bool> setAdjIsPayout,
+        string adjAmount,
+        Action<string> setAdjAmount,
+        string adjNotes,
+        Action<string> setAdjNotes,
         bool saving,
-        Func<Task> onCount)
+        Func<Task> onCount,
+        Func<Task> onOpen,
+        Func<Task> onTransfer,
+        Func<Task> onAdjust,
+        Func<CashCountRow, Task> onAcceptVariance,
+        Func<CashCountRow, Task> onDeleteCount)
     {
         if (drawer is null)
         {
@@ -450,7 +677,7 @@ public sealed class MoneyView : HookComponent
         var lastCountedAt = selectedLoc?.LastCountedAt ?? (isDefaultLoc ? drawer.LastCount?.CountedAt : null);
         var lastCountedCash = selectedLoc?.LastCountedCash ?? (isDefaultLoc ? drawer.LastCount?.CountedCash : null);
         var lastCountedBy = selectedLoc?.LastCountedBy ?? (isDefaultLoc ? drawer.LastCount?.CountedBy : null);
-        var (freshLabel, freshFg, freshBg) = CountFreshness(lastCountedAt);
+        var (freshLabel, freshFg, _) = CountFreshness(lastCountedAt);
 
         var pending = drawer.PendingCount is { } p && (selectedLoc is null || p.LocationId == selectedLoc.Id)
             ? p
@@ -467,18 +694,16 @@ public sealed class MoneyView : HookComponent
                 ? $"Over by {UiHelpers.Money(liveVariance, currency)} — note required"
                 : "Balanced with book cash";
 
+        var canTransfer = drawer.Locations.Count > 1 || drawer.CanManageCashTransfers;
+
         return VStack(14,
-            // Location selector chips when multiple selling locations exist
             drawer.Locations.Count > 1
-                ? HScrollView(
-                    HStack(8,
-                        drawer.Locations.Select(loc =>
-                            UiHelpers.Chip(
-                                $"{loc.Name} · {UiHelpers.ShortMoney(loc.Balance, currency)}",
-                                selectedLoc?.Id == loc.Id,
-                                () => selectLocation(loc.Id)))
-                    )
-                )
+                ? new ShinyFlexLayout(
+                    drawer.Locations.Select(loc => (VisualNode)UiHelpers.Chip(
+                        $"{loc.Name} · {UiHelpers.ShortMoney(loc.Balance, currency)}",
+                        selectedLoc?.Id == loc.Id,
+                        () => selectLocation(loc.Id))).ToArray()
+                ).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(6)
                 : null,
 
             Grid("Auto", "*,*",
@@ -497,11 +722,10 @@ public sealed class MoneyView : HookComponent
             )
             .ColumnSpacing(12),
 
-            // Pending variance review banner
             pending is not null
                 ? Border(
-                    VStack(6,
-                        HStack(8,
+                    VStack(8,
+                        new ShinyFlexLayout([
                             new PillView().Text("PENDING REVIEW").Type(PillType.Warning).FontSize(10),
                             Label(pending.Variance < 0m
                                     ? $"Cash Shortage: {UiHelpers.Money(Math.Abs(pending.Variance), currency)}"
@@ -512,7 +736,7 @@ public sealed class MoneyView : HookComponent
                                 .FontSize(13)
                                 .FontAttributes(FontAttributes.Bold)
                                 .VCenter()
-                        ),
+                        ]).Wrap(FlexWrap.Wrap).ColumnSpacing(8).RowSpacing(4),
                         Label($"Counted by {pending.CountedBy} · {pending.CountedAt.ToLocalTime():MMM d, HH:mm} · Expected {UiHelpers.Money(pending.ExpectedCash, currency)} · Counted {UiHelpers.Money(pending.CountedCash, currency)}")
                             .TextColor(BrandTheme.TextSecondary)
                             .FontSize(11)
@@ -522,6 +746,24 @@ public sealed class MoneyView : HookComponent
                                 .TextColor(BrandTheme.TextMuted)
                                 .FontSize(11)
                                 .LineBreakMode(LineBreakMode.WordWrap)
+                            : null,
+                        canManageDrawer
+                            ? new ShinyFlexLayout([
+                                new ShinyButton()
+                                    .Text("Accept Variance")
+                                    .Type(ButtonType.Primary)
+                                    .Appearance(ButtonAppearance.Filled)
+                                    .HeightRequest(34)
+                                    .IsEnabled(!saving)
+                                    .OnClicked(() => onAcceptVariance(pending)),
+                                new ShinyButton()
+                                    .Text("Delete Count")
+                                    .Type(ButtonType.Critical)
+                                    .Appearance(ButtonAppearance.Outlined)
+                                    .HeightRequest(34)
+                                    .IsEnabled(!saving)
+                                    .OnClicked(() => onDeleteCount(pending))
+                            ]).Wrap(FlexWrap.Wrap).ColumnSpacing(8).RowSpacing(6)
                             : null
                     )
                     .Padding(14)
@@ -532,54 +774,139 @@ public sealed class MoneyView : HookComponent
                 .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.TileRadius))
                 : null,
 
-            // Physical Cash Count (always available for continuous drawers)
             canManageDrawer
                 ? UiHelpers.Card(
                     VStack(10,
-                        VStack(2,
-                            Label("Submit Physical Cash Count")
-                                .TextColor(BrandTheme.TextPrimary)
-                                .FontSize(15)
-                                .FontAttributes(FontAttributes.Bold),
-                            Label($"Verify physical cash in {selectedLoc?.Name ?? "this drawer"} at any time.")
-                                .TextColor(BrandTheme.TextMuted)
-                                .FontSize(12)
-                        ),
-                        new ShinyTextEntry()
-                            .Placeholder($"Counted cash (book {bookCash:0.##})")
-                            .Text(countAmount)
-                            .OnTextChanged((_, e) => setCountAmount(e.NewTextValue ?? string.Empty))
-                            .HeightRequest(44),
-                        hasCountInput
-                            ? Border(
-                                Label(varianceTitle)
-                                    .TextColor(varianceColor)
-                                    .FontSize(12)
-                                    .FontAttributes(FontAttributes.Bold)
-                                    .Padding(12, 8)
-                            )
-                            .BackgroundColor(varianceBg)
-                            .Stroke(varianceBorder)
-                            .StrokeThickness(1)
-                            .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ChipRadius))
-                            : null,
-                        new ShinyTextEntry()
-                            .Placeholder(hasCountInput && liveVariance != 0m ? "Reason for shortage/overage (required)" : "Notes (optional)")
-                            .Text(countNotes)
-                            .OnTextChanged((_, e) => setCountNotes(e.NewTextValue ?? string.Empty))
-                            .HeightRequest(44),
-                        new ShinyButton()
-                            .Text(saving ? "Submitting…" : "Submit Count")
-                            .Type(ButtonType.Primary)
-                            .Appearance(ButtonAppearance.Filled)
-                            .IsBusy(saving)
-                            .HeightRequest(44)
-                            .OnClicked(onCount)
+                        new ShinyFlexLayout([
+                            UiHelpers.Chip("Physical Count", drawerOp == "count", () => setDrawerOp("count")),
+                            UiHelpers.Chip("Open Drawer", drawerOp == "open", () => setDrawerOp("open")),
+                            UiHelpers.Chip("Manual Adjust", drawerOp == "adjust", () => setDrawerOp("adjust")),
+                            canTransfer ? UiHelpers.Chip("Transfer Cash", drawerOp == "transfer", () => setDrawerOp("transfer")) : null
+                        ]).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(6),
+
+                        drawerOp switch
+                        {
+                            "open" => VStack(8,
+                                Label($"Open drawer for {selectedLoc?.Name ?? "selected location"}")
+                                    .TextColor(BrandTheme.TextPrimary).FontSize(14).FontAttributes(FontAttributes.Bold),
+                                new ShinyTextEntry()
+                                    .Placeholder("Opening cash amount")
+                                    .Text(openAmount)
+                                    .OnTextChanged((_, e) => setOpenAmount(e.NewTextValue ?? string.Empty))
+                                    .HeightRequest(42),
+                                new ShinyButton()
+                                    .Text(saving ? "Opening…" : "Open Drawer")
+                                    .Type(ButtonType.Primary)
+                                    .Appearance(ButtonAppearance.Filled)
+                                    .IsBusy(saving)
+                                    .HeightRequest(42)
+                                    .OnClicked(onOpen)),
+
+                            "transfer" => VStack(8,
+                                Label("Inter-location Cash Transfer")
+                                    .TextColor(BrandTheme.TextPrimary).FontSize(14).FontAttributes(FontAttributes.Bold),
+                                Label("From location").TextColor(BrandTheme.TextSecondary).FontSize(11).FontAttributes(FontAttributes.Bold),
+                                new ShinyFlexLayout(
+                                    drawer.Locations.Select(l => (VisualNode)UiHelpers.Chip(
+                                        $"{l.Name} ({UiHelpers.ShortMoney(l.Balance, currency)})",
+                                        xferSourceId == l.Id,
+                                        () => setXferSourceId(l.Id))).ToArray()
+                                ).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(6),
+                                Label("To location").TextColor(BrandTheme.TextSecondary).FontSize(11).FontAttributes(FontAttributes.Bold),
+                                new ShinyFlexLayout(
+                                    drawer.Locations.Select(l => (VisualNode)UiHelpers.Chip(
+                                        l.Name,
+                                        xferDestId == l.Id,
+                                        () => setXferDestId(l.Id))).ToArray()
+                                ).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(6),
+                                new ShinyTextEntry()
+                                    .Placeholder("Transfer amount")
+                                    .Text(xferAmount)
+                                    .OnTextChanged((_, e) => setXferAmount(e.NewTextValue ?? string.Empty))
+                                    .HeightRequest(42),
+                                new ShinyTextEntry()
+                                    .Placeholder("Notes (optional)")
+                                    .Text(xferNotes)
+                                    .OnTextChanged((_, e) => setXferNotes(e.NewTextValue ?? string.Empty))
+                                    .HeightRequest(42),
+                                new ShinyButton()
+                                    .Text(saving ? "Transferring…" : "Transfer Cash")
+                                    .Type(ButtonType.Primary)
+                                    .Appearance(ButtonAppearance.Filled)
+                                    .IsBusy(saving)
+                                    .HeightRequest(42)
+                                    .OnClicked(onTransfer)),
+
+                            "adjust" => VStack(8,
+                                Label($"Manual Cash Adjustment · {selectedLoc?.Name ?? "Drawer"}")
+                                    .TextColor(BrandTheme.TextPrimary).FontSize(14).FontAttributes(FontAttributes.Bold),
+                                new ShinyFlexLayout([
+                                    UiHelpers.Chip("Cash In (+)", !adjIsPayout, () => setAdjIsPayout(false)),
+                                    UiHelpers.Chip("Payout (-)", adjIsPayout, () => setAdjIsPayout(true))
+                                ]).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(6),
+                                new ShinyTextEntry()
+                                    .Placeholder("Amount")
+                                    .Text(adjAmount)
+                                    .OnTextChanged((_, e) => setAdjAmount(e.NewTextValue ?? string.Empty))
+                                    .HeightRequest(42),
+                                new ShinyTextEntry()
+                                    .Placeholder("Reason (required)")
+                                    .Text(adjNotes)
+                                    .OnTextChanged((_, e) => setAdjNotes(e.NewTextValue ?? string.Empty))
+                                    .HeightRequest(42),
+                                new ShinyButton()
+                                    .Text(saving ? "Posting…" : (adjIsPayout ? "Post Payout" : "Add Cash"))
+                                    .Type(ButtonType.Primary)
+                                    .Appearance(ButtonAppearance.Filled)
+                                    .IsBusy(saving)
+                                    .HeightRequest(42)
+                                    .OnClicked(onAdjust)),
+
+                            _ => VStack(8,
+                                VStack(2,
+                                    Label("Submit Physical Cash Count")
+                                        .TextColor(BrandTheme.TextPrimary)
+                                        .FontSize(14)
+                                        .FontAttributes(FontAttributes.Bold),
+                                    Label($"Verify physical cash in {selectedLoc?.Name ?? "this drawer"} at any time.")
+                                        .TextColor(BrandTheme.TextMuted)
+                                        .FontSize(12)
+                                ),
+                                new ShinyTextEntry()
+                                    .Placeholder($"Counted cash (book {bookCash:0.##})")
+                                    .Text(countAmount)
+                                    .OnTextChanged((_, e) => setCountAmount(e.NewTextValue ?? string.Empty))
+                                    .HeightRequest(42),
+                                hasCountInput
+                                    ? Border(
+                                        Label(varianceTitle)
+                                            .TextColor(varianceColor)
+                                            .FontSize(12)
+                                            .FontAttributes(FontAttributes.Bold)
+                                            .Padding(12, 8)
+                                    )
+                                    .BackgroundColor(varianceBg)
+                                    .Stroke(varianceBorder)
+                                    .StrokeThickness(1)
+                                    .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ChipRadius))
+                                    : null,
+                                new ShinyTextEntry()
+                                    .Placeholder(hasCountInput && liveVariance != 0m ? "Reason for shortage/overage (required)" : "Notes (optional)")
+                                    .Text(countNotes)
+                                    .OnTextChanged((_, e) => setCountNotes(e.NewTextValue ?? string.Empty))
+                                    .HeightRequest(42),
+                                new ShinyButton()
+                                    .Text(saving ? "Submitting…" : "Submit Count")
+                                    .Type(ButtonType.Primary)
+                                    .Appearance(ButtonAppearance.Filled)
+                                    .IsBusy(saving)
+                                    .HeightRequest(42)
+                                    .OnClicked(onCount))
+                        }
                     ),
                     padding: 16)
                 : null,
 
-            // Locations summary
             drawer.Locations.Count > 0
                 ? UiHelpers.Card(
                     VStack(8,
@@ -636,7 +963,6 @@ public sealed class MoneyView : HookComponent
                     padding: 16)
                 : null,
 
-            // Movements feed
             UiHelpers.Card(
                 VStack(10,
                     Label($"Recent Movements ({drawer.Movements.Count})")
@@ -680,7 +1006,16 @@ public sealed class MoneyView : HookComponent
 
     private static VisualNode RenderExpensesTab(
         MoneyEntryPage? expenses,
+        IReadOnlyList<ExpenseCategoryOption> categories,
         string currency,
+        string expenseDateText,
+        Action<string> setExpenseDateText,
+        Action<int> shiftDate,
+        Action onToday,
+        Action onLoadDate,
+        MoneyEntryRow? editingExpense,
+        Action<MoneyEntryRow> onStartEdit,
+        Action onCancelEdit,
         int? categoryId,
         Action<int?> setCategoryId,
         string amount,
@@ -689,68 +1024,126 @@ public sealed class MoneyView : HookComponent
         Action<PaymentMethod> setMethod,
         string notes,
         Action<string> setNotes,
-        bool showNewCategory,
-        Action<bool> setShowNewCategory,
-        string newCategoryName,
-        Action<string> setNewCategoryName,
+        bool showCatManager,
+        Action<bool> setShowCatManager,
+        int? editCatId,
+        Action<int?> setEditCatId,
+        string catNameInput,
+        Action<string> setCatNameInput,
         bool saving,
         Func<Task> onSave,
-        Func<Task> onSaveCategory,
+        Func<int?, string, bool, Task> onSaveCategory,
         Func<MoneyEntryRow, Task> onDeleteExpense)
     {
         if (expenses is null)
         {
-            return UiHelpers.EmptyState("Loading expenses…", "Fetching today's expense entries.");
+            return UiHelpers.EmptyState("Loading expenses…", "Fetching expense entries.");
         }
 
         return VStack(14,
+            // Date picker toolbar for historical browsing
+            UiHelpers.Card(
+                new ShinyFlexLayout([
+                    Label("Date").TextColor(BrandTheme.TextSecondary).FontSize(12).FontAttributes(FontAttributes.Bold).VCenter(),
+                    new ShinyButton().Text("‹").Type(ButtonType.Secondary).Appearance(ButtonAppearance.Outlined).HeightRequest(34).WidthRequest(38).OnClicked(() => shiftDate(-1)),
+                    new ShinyTextEntry().Placeholder("YYYY-MM-DD").Text(expenseDateText).OnTextChanged((_, e) => setExpenseDateText(e.NewTextValue ?? string.Empty)).WidthRequest(126).HeightRequest(34),
+                    new ShinyButton().Text("›").Type(ButtonType.Secondary).Appearance(ButtonAppearance.Outlined).HeightRequest(34).WidthRequest(38).OnClicked(() => shiftDate(1)),
+                    new ShinyButton().Text("Today").Type(ButtonType.Secondary).Appearance(ButtonAppearance.Tonal).HeightRequest(34).OnClicked(onToday),
+                    new ShinyButton().Text("Go").Type(ButtonType.Primary).Appearance(ButtonAppearance.Tonal).HeightRequest(34).OnClicked(onLoadDate)
+                ]).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(6),
+                padding: 10),
+
             Grid("Auto", "*,*",
-                UiHelpers.KpiTile("Today's Expenses", UiHelpers.ShortMoney(expenses.Total, currency), $"{expenses.Count} entries logged", BrandTheme.Danger).GridColumn(0),
+                UiHelpers.KpiTile($"Expenses ({expenses.Date:MMM d})", UiHelpers.ShortMoney(expenses.Total, currency), $"{expenses.Count} entries logged", BrandTheme.Danger).GridColumn(0),
                 UiHelpers.KpiTile("Working Date", expenses.Date.ToString("MMM d, yyyy"), expenses.CanCreate ? "Quick entry ready" : "Read-only access", BrandTheme.Info).GridColumn(1)
             )
             .ColumnSpacing(12),
 
-            expenses.CanCreate
+            expenses.CanCreate || editingExpense is not null
                 ? UiHelpers.Card(
                     VStack(10,
-                        Grid("Auto", "*,Auto",
-                            Label("Quick Log Expense")
+                        new ShinyFlexLayout([
+                            Label(editingExpense is not null ? $"Edit Expense (#{editingExpense.Id})" : "Quick Log Expense")
                                 .TextColor(BrandTheme.TextPrimary)
                                 .FontSize(15)
                                 .FontAttributes(FontAttributes.Bold)
-                                .VCenter()
-                                .GridColumn(0),
+                                .VCenter(),
+                            editingExpense is not null
+                                ? new ShinyButton()
+                                    .Text("Cancel Edit")
+                                    .Type(ButtonType.Secondary)
+                                    .Appearance(ButtonAppearance.Outlined)
+                                    .HeightRequest(32)
+                                    .OnClicked(onCancelEdit)
+                                : null,
                             expenses.CanManageCategories
                                 ? new ShinyButton()
-                                    .Text(showNewCategory ? "Cancel" : "+ New Category")
+                                    .Text(showCatManager ? "Hide Categories" : "Manage Categories")
                                     .Type(ButtonType.Secondary)
                                     .Appearance(ButtonAppearance.Tonal)
                                     .HeightRequest(32)
-                                    .OnClicked(() => setShowNewCategory(!showNewCategory))
-                                    .GridColumn(1)
+                                    .OnClicked(() => setShowCatManager(!showCatManager))
                                 : null
-                        ),
+                        ]).Wrap(FlexWrap.Wrap).ColumnSpacing(8).RowSpacing(6),
 
-                        expenses.CanManageCategories && showNewCategory
+                        expenses.CanManageCategories && showCatManager
                             ? Border(
-                                Grid("Auto", "*,Auto",
-                                    new ShinyTextEntry()
-                                        .Placeholder("New expense category name")
-                                        .Text(newCategoryName)
-                                        .OnTextChanged((_, e) => setNewCategoryName(e.NewTextValue ?? string.Empty))
-                                        .HeightRequest(40)
-                                        .GridColumn(0),
-                                    new ShinyButton()
-                                        .Text(saving ? "Adding…" : "Add")
-                                        .Type(ButtonType.Primary)
-                                        .Appearance(ButtonAppearance.Filled)
-                                        .IsBusy(saving)
-                                        .HeightRequest(40)
-                                        .Margin(8, 0, 0, 0)
-                                        .OnClicked(onSaveCategory)
-                                        .GridColumn(1)
-                                )
-                                .Padding(10)
+                                VStack(8,
+                                    Label(editCatId.HasValue ? "Rename Category" : "Add Expense Category")
+                                        .TextColor(BrandTheme.TextSecondary).FontSize(12).FontAttributes(FontAttributes.Bold),
+                                    Grid("Auto", "*,Auto,Auto",
+                                        new ShinyTextEntry()
+                                            .Placeholder("Category name")
+                                            .Text(catNameInput)
+                                            .OnTextChanged((_, e) => setCatNameInput(e.NewTextValue ?? string.Empty))
+                                            .HeightRequest(38)
+                                            .GridColumn(0),
+                                        new ShinyButton()
+                                            .Text(editCatId.HasValue ? "Update" : "Add")
+                                            .Type(ButtonType.Primary)
+                                            .Appearance(ButtonAppearance.Filled)
+                                            .IsBusy(saving)
+                                            .HeightRequest(38)
+                                            .Margin(8, 0, 0, 0)
+                                            .OnClicked(() => onSaveCategory(editCatId, catNameInput, false))
+                                            .GridColumn(1),
+                                        editCatId.HasValue
+                                            ? new ShinyButton()
+                                                .Text("Cancel")
+                                                .Type(ButtonType.Secondary)
+                                                .Appearance(ButtonAppearance.Outlined)
+                                                .HeightRequest(38)
+                                                .Margin(6, 0, 0, 0)
+                                                .OnClicked(() => { setEditCatId(null); setCatNameInput(string.Empty); })
+                                                .GridColumn(2)
+                                            : null
+                                    ),
+                                    categories.Count > 0
+                                        ? VStack(4,
+                                            categories.Select(c =>
+                                                Grid("Auto", "*,Auto,Auto",
+                                                    Label(c.IsArchived ? $"{c.Name} (archived)" : c.Name)
+                                                        .TextColor(c.IsArchived ? BrandTheme.TextMuted : BrandTheme.TextPrimary)
+                                                        .FontSize(12).VCenter().GridColumn(0),
+                                                    new ShinyButton()
+                                                        .Text("Rename")
+                                                        .Type(ButtonType.Secondary)
+                                                        .Appearance(ButtonAppearance.Outlined)
+                                                        .HeightRequest(28)
+                                                        .Margin(6, 0)
+                                                        .OnClicked(() => { setEditCatId(c.Id); setCatNameInput(c.Name); })
+                                                        .GridColumn(1),
+                                                    new ShinyButton()
+                                                        .Text(c.IsArchived ? "Restore" : "Archive")
+                                                        .Type(c.IsArchived ? ButtonType.Primary : ButtonType.Critical)
+                                                        .Appearance(ButtonAppearance.Outlined)
+                                                        .HeightRequest(28)
+                                                        .OnClicked(() => onSaveCategory(c.Id, c.Name, !c.IsArchived))
+                                                        .GridColumn(2)
+                                                ))
+                                        )
+                                        : null
+                                ).Padding(10)
                             )
                             .BackgroundColor(BrandTheme.CardElevated)
                             .Stroke(BrandTheme.CardBorder)
@@ -758,37 +1151,37 @@ public sealed class MoneyView : HookComponent
                             .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ChipRadius))
                             : null,
 
-                        HScrollView(
-                            HStack(6,
-                                expenses.Categories.Where(c => !c.IsArchived).Select(cat =>
-                                    UiHelpers.Chip(cat.Name, categoryId == cat.Id, () => setCategoryId(cat.Id)))
-                            )
-                        ),
+                        new ShinyFlexLayout(
+                            categories.Where(c => !c.IsArchived).Select(cat => (VisualNode)UiHelpers.Chip(
+                                cat.Name,
+                                categoryId == cat.Id,
+                                () => setCategoryId(cat.Id))).ToArray()
+                        ).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(6),
 
                         new ShinyTextEntry()
                             .Placeholder("Amount")
                             .Text(amount)
                             .OnTextChanged((_, e) => setAmount(e.NewTextValue ?? string.Empty))
-                            .HeightRequest(44),
+                            .HeightRequest(42),
 
-                        HStack(6,
+                        new ShinyFlexLayout([
                             UiHelpers.Chip("Cash", method == PaymentMethod.Cash, () => setMethod(PaymentMethod.Cash)),
                             UiHelpers.Chip("Bank", method == PaymentMethod.BankTransfer, () => setMethod(PaymentMethod.BankTransfer)),
                             UiHelpers.Chip("Wallet", method == PaymentMethod.MobileWallet, () => setMethod(PaymentMethod.MobileWallet))
-                        ),
+                        ]).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(6),
 
                         new ShinyTextEntry()
                             .Placeholder("Notes / memo")
                             .Text(notes)
                             .OnTextChanged((_, e) => setNotes(e.NewTextValue ?? string.Empty))
-                            .HeightRequest(44),
+                            .HeightRequest(42),
 
                         new ShinyButton()
-                            .Text(saving ? "Logging…" : "Log Expense")
+                            .Text(saving ? "Saving…" : editingExpense is not null ? "Update Expense" : "Log Expense")
                             .Type(ButtonType.Primary)
                             .Appearance(ButtonAppearance.Filled)
                             .IsBusy(saving)
-                            .HeightRequest(44)
+                            .HeightRequest(42)
                             .OnClicked(onSave)
                     ),
                     padding: 16)
@@ -796,17 +1189,17 @@ public sealed class MoneyView : HookComponent
 
             UiHelpers.Card(
                 VStack(8,
-                    Label($"Today's Entries ({expenses.Rows.Count})")
+                    Label($"Entries ({expenses.Rows.Count})")
                         .TextColor(BrandTheme.TextPrimary)
                         .FontSize(14)
                         .FontAttributes(FontAttributes.Bold),
 
                     expenses.Rows.Count == 0
-                        ? UiHelpers.EmptyState("No expenses today", "Logged expenses will appear here immediately.")
+                        ? UiHelpers.EmptyState("No expenses on this date", "Logged expenses will appear here immediately.")
                         : VStack(6,
-                            expenses.Rows.Take(25).Select(row =>
+                            expenses.Rows.Take(50).Select(row =>
                                 Border(
-                                    Grid("Auto", "*,Auto,Auto",
+                                    Grid("Auto", "*,Auto,Auto,Auto",
                                         VStack(2,
                                             HStack(6,
                                                 Label(row.Category).TextColor(BrandTheme.TextPrimary).FontSize(13).FontAttributes(FontAttributes.Bold),
@@ -826,6 +1219,18 @@ public sealed class MoneyView : HookComponent
                                             .GridColumn(1),
                                         row.CanEdit && !row.IsVoided
                                             ? new ShinyButton()
+                                                .Text("Edit")
+                                                .Type(ButtonType.Secondary)
+                                                .Appearance(ButtonAppearance.Tonal)
+                                                .HeightRequest(30)
+                                                .IsEnabled(!saving)
+                                                .Margin(0, 0, 6, 0)
+                                                .VCenter()
+                                                .OnClicked(() => onStartEdit(row))
+                                                .GridColumn(2)
+                                            : null,
+                                        row.CanEdit && !row.IsVoided
+                                            ? new ShinyButton()
                                                 .Text("Delete")
                                                 .Type(ButtonType.Critical)
                                                 .Appearance(ButtonAppearance.Outlined)
@@ -833,14 +1238,14 @@ public sealed class MoneyView : HookComponent
                                                 .IsEnabled(!saving)
                                                 .VCenter()
                                                 .OnClicked(() => onDeleteExpense(row))
-                                                .GridColumn(2)
+                                                .GridColumn(3)
                                             : null
                                     )
                                     .Padding(10, 8)
                                 )
-                                .BackgroundColor(BrandTheme.CardElevated)
-                                .Stroke(BrandTheme.CardBorder)
-                                .StrokeThickness(1)
+                                .BackgroundColor(editingExpense?.Id == row.Id ? BrandTheme.PrimarySoft : BrandTheme.CardElevated)
+                                .Stroke(editingExpense?.Id == row.Id ? BrandTheme.Primary : BrandTheme.CardBorder)
+                                .StrokeThickness(editingExpense?.Id == row.Id ? 1.5 : 1)
                                 .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ChipRadius)))
                         )
                 ),

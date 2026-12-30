@@ -5,16 +5,23 @@ using Microsoft.Maui;
 using POSApp.Maui.Controls;
 using POSApp.Maui.Resources.Styles;
 using POSApp.Maui.Services;
-using FontAttributes = Microsoft.Maui.Controls.FontAttributes;
-using PillType = Shiny.Maui.Controls.PillType;
+using ButtonGroupSelectionMode = Shiny.Maui.Controls.ButtonGroupSelectionMode;
 
 namespace POSApp.Maui.Components;
 
-/// <summary>
-/// Administration workspace placeholder stub (full 5-tab hub arrives in Wave 4).
-/// </summary>
 public sealed class AdminHubView : HookComponent
 {
+    private sealed record SubTab(string Key, string Label);
+
+    private static readonly SubTab[] Tabs =
+    [
+        new("settings", "Store Settings"),
+        new("users", "Users & Roles"),
+        new("calendar", "Trading Calendar"),
+        new("audit", "Audit Log"),
+        new("tools", "Date Corrections & Health")
+    ];
+
     private LayoutTier _tier = LayoutTier.Desktop;
 
     public AdminHubView Tier(LayoutTier tier)
@@ -27,7 +34,7 @@ public sealed class AdminHubView : HookComponent
     {
         var session = Component.Services.GetRequiredService<SessionController>();
         var canAdmin = session.CurrentSession?.HasPermission("ManageUsers") == true;
-        var pad = _tier == LayoutTier.Phone ? 14 : 20;
+        var padH = _tier == LayoutTier.Phone ? 14 : 20;
 
         if (!canAdmin)
         {
@@ -36,42 +43,51 @@ public sealed class AdminHubView : HookComponent
                     "Administrator access required",
                     "You need the Manage Users permission to access store administration.")
             )
-            .Padding(pad);
+            .Padding(padH);
         }
 
-        return ScrollView(
-            VStack(14,
-                UiHelpers.Card(
-                    VStack(10,
-                        HStack(8,
-                            Label("Administration")
-                                .TextColor(BrandTheme.TextPrimary)
-                                .FontSize(18)
-                                .FontAttributes(FontAttributes.Bold)
-                                .VCenter(),
-                            new PillView()
-                                .Text("Wave 4")
-                                .Type(PillType.Info)
-                                .FontSize(10)
-                                .VCenter()
-                        ),
-                        Label("Manage users & roles, business profile, trading calendar, audit logs, and backups.")
-                            .TextColor(BrandTheme.TextSecondary)
-                            .FontSize(13)
-                    ),
-                    padding: 18),
+        var (activeSubTab, setActiveSubTab) = UseState("settings");
+        var selectedIndex = Math.Max(0, Array.FindIndex(Tabs, t => t.Key == activeSubTab));
 
-                UiHelpers.Card(
-                    VStack(8,
-                        UiHelpers.InfoRow("Users & Roles", "Create accounts, assign permissions, reset passwords"),
-                        UiHelpers.InfoRow("Store Profile", "Business name, receipt footer, tax & currency settings"),
-                        UiHelpers.InfoRow("Trading Calendar", "Open/close business dates and lockouts"),
-                        UiHelpers.InfoRow("Audit Log", "Trace sensitive actions across staff and registers"),
-                        UiHelpers.InfoRow("Backups", "Database snapshots and recovery checks")
-                    ),
-                    padding: 18)
+        VisualNode RenderContent() => activeSubTab switch
+        {
+            "users" => new UsersRolesView().Tier(_tier),
+            "calendar" => new TradingCalendarView().Tier(_tier),
+            "audit" => new AuditLogView().Tier(_tier),
+            "tools" => new AdminToolsView().Tier(_tier),
+            _ => new StoreSettingsView().Tier(_tier)
+        };
+
+        return Grid("Auto,1,*", "*",
+            HScrollView(
+                new ButtonGroup(
+                    Tabs.Select(t => new ShinyButton().Text(t.Label).HeightRequest(36)).ToArray()
+                )
+                .SelectionMode(ButtonGroupSelectionMode.Single)
+                .SelectedIndex(selectedIndex)
+                .OnSelectionChanged((_, e) =>
+                {
+                    if (e.SelectedIndex >= 0 && e.SelectedIndex < Tabs.Length)
+                    {
+                        var next = Tabs[e.SelectedIndex].Key;
+                        if (next != activeSubTab) setActiveSubTab(next);
+                    }
+                })
             )
-            .Padding(pad)
+            .Padding(padH, 10)
+            .BackgroundColor(BrandTheme.CardSurface)
+            .GridRow(0),
+
+            BoxView()
+                .HeightRequest(1)
+                .Color(BrandTheme.CardBorder)
+                .HFill()
+                .GridRow(1),
+
+            Grid("*", "*",
+                RenderContent()
+            )
+            .GridRow(2)
         );
     }
 }

@@ -37,14 +37,22 @@ public sealed class MoneyHubView : HookComponent
         var navState = Component.Services.GetRequiredService<AppNavigationState>();
         var current = session.CurrentSession;
 
+        var canReports = current?.HasPermission("ViewFinancialReports") == true;
         var canClearing = current?.HasPermission("ManagePaymentClearing") == true;
         var canParties = current?.HasPermission("MakeSales") == true
             || current?.HasPermission("ManageInventory") == true
             || current?.HasPermission("ManageParties") == true;
+        var canDebtBanking = current?.HasPermission("ManageDebtAndBanking") == true;
+        var canPayroll = current?.HasPermission("ManagePayroll") == true;
 
         var tabs = UseMemo(() =>
         {
             var list = new List<SubTab> { new("drawer", "Drawer & Expenses") };
+            if (canReports)
+            {
+                list.Add(new("summary", "Summary"));
+                list.Add(new("report", "Finance Report"));
+            }
             if (canClearing)
             {
                 list.Add(new("clearing", "Card & Wallet"));
@@ -54,8 +62,17 @@ public sealed class MoneyHubView : HookComponent
             {
                 list.Add(new("payments", "Party Payments"));
             }
+            if (canDebtBanking)
+            {
+                list.Add(new("bank", "Bank"));
+                list.Add(new("debts", "Debts & Loans"));
+            }
+            if (canPayroll)
+            {
+                list.Add(new("payroll", "Payroll"));
+            }
             return list;
-        }, canClearing, canParties);
+        }, canReports, canClearing, canParties, canDebtBanking, canPayroll);
 
         var (activeSubTab, setActiveSubTab) = UseState(ResolveInitialSubTab(tabs));
 
@@ -74,9 +91,14 @@ public sealed class MoneyHubView : HookComponent
 
         VisualNode RenderContent() => effectiveTab switch
         {
+            "summary" => new FinanceSummaryView().Tier(_tier),
+            "report" => new FinanceReportView().Tier(_tier),
             "clearing" => new ClearingView().Tier(_tier),
             "cod" => new CodDeliveryView().Tier(_tier),
             "payments" => new PartyPaymentsView().Tier(_tier),
+            "bank" => new BankView().Tier(_tier),
+            "debts" => new DebtsView().Tier(_tier),
+            "payroll" => new PayrollView().Tier(_tier),
             _ => new MoneyView().Tier(_tier)
         };
 
