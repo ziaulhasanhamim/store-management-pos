@@ -168,8 +168,6 @@ public sealed class PulseView : HookComponent
         var wide = _tier == LayoutTier.Desktop;
         var currency = session.CurrentSession?.CurrencyCode ?? brand.Currency;
         var username = session.CurrentSession?.Username ?? "Operator";
-        var openDrawers = data?.OpenDrawersCount ?? 0;
-        var totalDrawers = data?.TotalDrawersCount ?? 0;
 
         var alerts = new List<BusinessAlertItem>();
         if (data?.BusinessAlerts is { Count: > 0 }) alerts.AddRange(data.BusinessAlerts);
@@ -208,9 +206,11 @@ public sealed class PulseView : HookComponent
                                         .WidthRequest(7)
                                         .HeightRequest(7)
                                         .CornerRadius(4)
-                                        .Color(openDrawers > 0 ? BrandTheme.Success : BrandTheme.Warning)
+                                        .Color(BrandTheme.Success)
                                         .VCenter(),
-                                    Label(totalDrawers > 0 ? $"{openDrawers}/{totalDrawers} drawers open" : "Drawer status ready")
+                                    Label(data?.LocationName is { Length: > 0 } locName
+                                            ? $"{locName} · Cash Active"
+                                            : "Continuous cash drawer")
                                         .TextColor(BrandTheme.TextSecondary)
                                         .FontSize(11)
                                         .VCenter()

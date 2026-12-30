@@ -53,7 +53,7 @@ public sealed class MoneyView : HookComponent
         var (saving, setSaving) = UseState(false);
         var (error, setError) = UseState<string?>(null);
 
-        var (openAmount, setOpenAmount) = UseState(string.Empty);
+        var (selectedLocationId, setSelectedLocationId) = UseState<int?>(cachedDrawer?.SelectedLocationId ?? cachedDrawer?.Locations.FirstOrDefault()?.Id);
         var (countAmount, setCountAmount) = UseState(string.Empty);
         var (countNotes, setCountNotes) = UseState(string.Empty);
 
@@ -66,6 +66,8 @@ public sealed class MoneyView : HookComponent
 
         var mountedRef = UseRef(true);
         var loadCtsRef = UseRef<CancellationTokenSource?>(null);
+        var selectedLocationIdRef = UseRef<int?>(null);
+        selectedLocationIdRef.Current = selectedLocationId;
 
         void SafeSet(Action update)
         {
@@ -123,7 +125,17 @@ public sealed class MoneyView : HookComponent
                     var page = await drawerClient.GetCashDrawerAsync(ct: ct);
                     if (ct.IsCancellationRequested) return;
                     cache.Set("money:drawer", page);
-                    SafeSet(() => setDrawer(page));
+                    SafeSet(() =>
+                    {
+                        setDrawer(page);
+                        var currentLoc = selectedLocationIdRef.Current;
+                        if (!currentLoc.HasValue || !page.Locations.Any(l => l.Id == currentLoc.Value))
+                        {
+                            var fallbackLoc = page.SelectedLocationId ?? page.Locations.FirstOrDefault()?.Id;
+                            selectedLocationIdRef.Current = fallbackLoc;
+                            setSelectedLocationId(fallbackLoc);
+                        }
+                    });
                 }
             }
             catch (OperationCanceledException)
@@ -168,47 +180,31 @@ public sealed class MoneyView : HookComponent
             _ = LoadAsync();
         }, [tab]);
 
-        async Task OpenDrawerAsync()
-        {
-            if (saving) return;
-            if (!decimal.TryParse(openAmount, NumberStyles.Any, CultureInfo.InvariantCulture, out var amount) || amount < 0)
-            {
-                SafeSet(() => setError("Enter a valid opening cash amount."));
-                return;
-            }
-
-            SafeSet(() =>
-            {
-                setSaving(true);
-                setError(null);
-            });
-            try
-            {
-                await drawerClient.OpenAsync(new OpenCashInput
-                {
-                    StockLocationId = drawer?.SelectedLocationId ?? drawer?.Locations.FirstOrDefault()?.Id,
-                    OpeningCash = amount
-                });
-                SafeSet(() => setOpenAmount(string.Empty));
-                if (toaster is not null) await toaster.SuccessAsync("Cash drawer opened.");
-                await LoadAsync();
-            }
-            catch (Exception ex)
-            {
-                SafeSet(() => setError(ex.Message));
-            }
-            finally
-            {
-                SafeSet(() => setSaving(false));
-            }
-        }
+        var canManageDrawer = session.CurrentSession?.HasPermission("ManageDrawer") == true;
+        var selectedLoc = drawer?.Locations.FirstOrDefault(l => l.Id == selectedLocationId)
+            ?? drawer?.Locations.FirstOrDefault();
+        var bookCash = selectedLoc is not null && selectedLoc.Id != drawer?.SelectedLocationId
+            ? selectedLoc.Balance
+            : drawer?.CurrentCash ?? selectedLoc?.Balance ?? 0m;
 
         async Task SubmitCountAsync()
         {
-            if (saving || drawer?.Current is null) return;
+            if (saving || drawer is null) return;
             if (!decimal.TryParse(countAmount, NumberStyles.Any, CultureInfo.InvariantCulture, out var amount) || amount < 0)
             {
                 SafeSet(() => setError("Enter a valid counted cash amount."));
+                return;
+            }
+            var variance = decimal.Round(amount - bookCash, 2, MidpointRounding.AwayFromZero);
+            if (variance != 0m && string.IsNullOrWhiteSpace(countNotes))
+            {
+                SafeSet(() => setError("Add a note explaining the cash shortage or overage."));
+                return;
+            }
+            var locId = selectedLoc?.Id ?? drawer.SelectedLocationId ?? drawer.Locations.FirstOrDefault()?.Id ?? 0;
+            if (locId <= 0)
+            {
+                SafeSet(() => setError("No selling location selected for cash count."));
                 return;
             }
 
@@ -221,10 +217,11 @@ public sealed class MoneyView : HookComponent
             {
                 await drawerClient.SubmitCountAsync(new CashCountInput
                 {
-                    LocationId = drawer.Current.LocationId ?? drawer.SelectedLocationId ?? 0,
-                    CashDrawerId = drawer.Current.DrawerId,
+                    RequestId = Guid.NewGuid(),
+                    LocationId = locId,
+                    CashDrawerId = drawer.Current?.DrawerId ?? 0,
                     CountedCash = amount,
-                    ExpectedCash = drawer.Current.Expected,
+                    ExpectedCash = bookCash,
                     Notes = string.IsNullOrWhiteSpace(countNotes) ? null : countNotes.Trim()
                 });
                 SafeSet(() =>
@@ -408,78 +405,175 @@ public sealed class MoneyView : HookComponent
                     LogExpenseAsync,
                     SaveCategoryAsync,
                     DeleteExpenseAsync)
-                : RenderDrawerTab(drawer, currency, openAmount, setOpenAmount, countAmount, setCountAmount, countNotes, setCountNotes, saving, OpenDrawerAsync, SubmitCountAsync)
+                : RenderDrawerTab(
+                    drawer,
+                    currency,
+                    canManageDrawer,
+                    selectedLoc,
+                    bookCash,
+                    id =>
+                    {
+                        setSelectedLocationId(id);
+                        setError(null);
+                    },
+                    countAmount,
+                    setCountAmount,
+                    countNotes,
+                    setCountNotes,
+                    saving,
+                    SubmitCountAsync)
         )
         .Padding(compact ? 14 : 20)
         );
     }
 
+    private static (string Label, Color Fg, Color Bg) CountFreshness(DateTimeOffset? countedAt)
+    {
+        if (countedAt is null) return ("Never counted", BrandTheme.DangerSoftFg, BrandTheme.DangerSoft);
+        var hours = (DateTimeOffset.UtcNow - countedAt.Value).TotalHours;
+        if (hours < 24) return ("Counted today", BrandTheme.SuccessSoftFg, BrandTheme.SuccessSoft);
+        if (hours < 48) return ("Counted yesterday", BrandTheme.WarningSoftFg, BrandTheme.WarningSoft);
+        return ("Count overdue", BrandTheme.DangerSoftFg, BrandTheme.DangerSoft);
+    }
+
     private static VisualNode RenderDrawerTab(
         CashDrawerPage? drawer,
         string currency,
-        string openAmount,
-        Action<string> setOpenAmount,
+        bool canManageDrawer,
+        CashLocationRow? selectedLoc,
+        decimal bookCash,
+        Action<int> selectLocation,
         string countAmount,
         Action<string> setCountAmount,
         string countNotes,
         Action<string> setCountNotes,
         bool saving,
-        Func<Task> onOpen,
         Func<Task> onCount)
     {
         if (drawer is null)
         {
-            return UiHelpers.EmptyState("Loading cash drawer…", "Checking drawer session and live movements.");
+            return UiHelpers.EmptyState("Loading cash drawer…", "Checking continuous cash balance and recent counts.");
         }
 
-        var current = drawer.Current;
+        var isDefaultLoc = selectedLoc is null || selectedLoc.Id == drawer.SelectedLocationId;
+        var lastCountedAt = selectedLoc?.LastCountedAt ?? (isDefaultLoc ? drawer.LastCount?.CountedAt : null);
+        var lastCountedCash = selectedLoc?.LastCountedCash ?? (isDefaultLoc ? drawer.LastCount?.CountedCash : null);
+        var lastCountedBy = selectedLoc?.LastCountedBy ?? (isDefaultLoc ? drawer.LastCount?.CountedBy : null);
+        var (freshLabel, freshFg, freshBg) = CountFreshness(lastCountedAt);
+
+        var pending = drawer.PendingCount is { } p && (selectedLoc is null || p.LocationId == selectedLoc.Id)
+            ? p
+            : null;
+
+        var hasCountInput = decimal.TryParse(countAmount, NumberStyles.Any, CultureInfo.InvariantCulture, out var parsedCount) && parsedCount >= 0m;
+        var liveVariance = hasCountInput ? decimal.Round(parsedCount - bookCash, 2, MidpointRounding.AwayFromZero) : 0m;
+        var varianceColor = liveVariance < 0m ? BrandTheme.DangerSoftFg : liveVariance > 0m ? BrandTheme.SkySoftFg : BrandTheme.SuccessSoftFg;
+        var varianceBg = liveVariance < 0m ? BrandTheme.DangerSoft : liveVariance > 0m ? BrandTheme.SkySoft : BrandTheme.SuccessSoft;
+        var varianceBorder = liveVariance < 0m ? BrandTheme.DangerSoftBorder : liveVariance > 0m ? BrandTheme.SkySoftBorder : BrandTheme.SuccessSoftBorder;
+        var varianceTitle = liveVariance < 0m
+            ? $"Shortage of {UiHelpers.Money(Math.Abs(liveVariance), currency)} — note required"
+            : liveVariance > 0m
+                ? $"Over by {UiHelpers.Money(liveVariance, currency)} — note required"
+                : "Balanced with book cash";
 
         return VStack(14,
+            // Location selector chips when multiple selling locations exist
+            drawer.Locations.Count > 1
+                ? HScrollView(
+                    HStack(8,
+                        drawer.Locations.Select(loc =>
+                            UiHelpers.Chip(
+                                $"{loc.Name} · {UiHelpers.ShortMoney(loc.Balance, currency)}",
+                                selectedLoc?.Id == loc.Id,
+                                () => selectLocation(loc.Id)))
+                    )
+                )
+                : null,
+
             Grid("Auto", "*,*",
-                UiHelpers.KpiTile("Current Cash", UiHelpers.ShortMoney(drawer.CurrentCash, currency),
-                    current is not null ? $"Expected {UiHelpers.ShortMoney(current.Expected, currency)}" : "No open session",
-                    BrandTheme.Success).GridColumn(0),
-                UiHelpers.KpiTile("Drawer Status", current is not null ? "OPEN" : "CLOSED",
-                    current is not null ? $"Opened {current.OpenedAt.ToLocalTime():HH:mm} by {current.Cashier}" : "Open a drawer to start",
-                    current is not null ? BrandTheme.Primary : BrandTheme.Warning).GridColumn(1)
+                UiHelpers.KpiTile(
+                    "Book Cash Balance",
+                    UiHelpers.ShortMoney(bookCash, currency),
+                    selectedLoc is not null ? $"{selectedLoc.Name} · {freshLabel}" : $"Continuous drawer · {freshLabel}",
+                    freshFg).GridColumn(0),
+                UiHelpers.KpiTile(
+                    "Last Physically Counted",
+                    lastCountedCash.HasValue ? UiHelpers.ShortMoney(lastCountedCash.Value, currency) : "—",
+                    lastCountedAt.HasValue
+                        ? $"{lastCountedAt.Value.ToLocalTime():MMM d, HH:mm}{(string.IsNullOrWhiteSpace(lastCountedBy) ? "" : $" · {lastCountedBy}")}"
+                        : "No physical count recorded yet",
+                    BrandTheme.Primary).GridColumn(1)
             )
             .ColumnSpacing(12),
 
-            // Open or Count action card
-            current is null
+            // Pending variance review banner
+            pending is not null
+                ? Border(
+                    VStack(6,
+                        HStack(8,
+                            new PillView().Text("PENDING REVIEW").Type(PillType.Warning).FontSize(10),
+                            Label(pending.Variance < 0m
+                                    ? $"Cash Shortage: {UiHelpers.Money(Math.Abs(pending.Variance), currency)}"
+                                    : pending.Variance > 0m
+                                        ? $"Cash Over: {UiHelpers.Money(pending.Variance, currency)}"
+                                        : "Cash Count Balanced")
+                                .TextColor(BrandTheme.TextPrimary)
+                                .FontSize(13)
+                                .FontAttributes(FontAttributes.Bold)
+                                .VCenter()
+                        ),
+                        Label($"Counted by {pending.CountedBy} · {pending.CountedAt.ToLocalTime():MMM d, HH:mm} · Expected {UiHelpers.Money(pending.ExpectedCash, currency)} · Counted {UiHelpers.Money(pending.CountedCash, currency)}")
+                            .TextColor(BrandTheme.TextSecondary)
+                            .FontSize(11)
+                            .LineBreakMode(LineBreakMode.WordWrap),
+                        !string.IsNullOrWhiteSpace(pending.Notes)
+                            ? Label($"Note: {pending.Notes}")
+                                .TextColor(BrandTheme.TextMuted)
+                                .FontSize(11)
+                                .LineBreakMode(LineBreakMode.WordWrap)
+                            : null
+                    )
+                    .Padding(14)
+                )
+                .BackgroundColor(BrandTheme.WarningSoft)
+                .Stroke(BrandTheme.WarningSoftBorder)
+                .StrokeThickness(1)
+                .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.TileRadius))
+                : null,
+
+            // Physical Cash Count (always available for continuous drawers)
+            canManageDrawer
                 ? UiHelpers.Card(
                     VStack(10,
-                        Label("Open Cash Drawer")
-                            .TextColor(BrandTheme.TextPrimary)
-                            .FontSize(15)
-                            .FontAttributes(FontAttributes.Bold),
+                        VStack(2,
+                            Label("Submit Physical Cash Count")
+                                .TextColor(BrandTheme.TextPrimary)
+                                .FontSize(15)
+                                .FontAttributes(FontAttributes.Bold),
+                            Label($"Verify physical cash in {selectedLoc?.Name ?? "this drawer"} at any time.")
+                                .TextColor(BrandTheme.TextMuted)
+                                .FontSize(12)
+                        ),
                         new TextEntry()
-                            .Placeholder("Opening float amount")
-                            .Text(openAmount)
-                            .OnTextChanged((_, e) => setOpenAmount(e.NewTextValue ?? string.Empty))
-                            .HeightRequest(44),
-                        new ShinyButton()
-                            .Text(saving ? "Opening…" : "Open Drawer")
-                            .Type(ButtonType.Primary)
-                            .Appearance(ButtonAppearance.Filled)
-                            .IsBusy(saving)
-                            .HeightRequest(44)
-                            .OnClicked(onOpen)
-                    ),
-                    padding: 16)
-                : UiHelpers.Card(
-                    VStack(10,
-                        Label("Submit Cash Count")
-                            .TextColor(BrandTheme.TextPrimary)
-                            .FontSize(15)
-                            .FontAttributes(FontAttributes.Bold),
-                        new TextEntry()
-                            .Placeholder($"Counted cash (expected {current.Expected:0.##})")
+                            .Placeholder($"Counted cash (book {bookCash:0.##})")
                             .Text(countAmount)
                             .OnTextChanged((_, e) => setCountAmount(e.NewTextValue ?? string.Empty))
                             .HeightRequest(44),
+                        hasCountInput
+                            ? Border(
+                                Label(varianceTitle)
+                                    .TextColor(varianceColor)
+                                    .FontSize(12)
+                                    .FontAttributes(FontAttributes.Bold)
+                                    .Padding(12, 8)
+                            )
+                            .BackgroundColor(varianceBg)
+                            .Stroke(varianceBorder)
+                            .StrokeThickness(1)
+                            .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ChipRadius))
+                            : null,
                         new TextEntry()
-                            .Placeholder("Notes (optional)")
+                            .Placeholder(hasCountInput && liveVariance != 0m ? "Reason for shortage/overage (required)" : "Notes (optional)")
                             .Text(countNotes)
                             .OnTextChanged((_, e) => setCountNotes(e.NewTextValue ?? string.Empty))
                             .HeightRequest(44),
@@ -491,7 +585,8 @@ public sealed class MoneyView : HookComponent
                             .HeightRequest(44)
                             .OnClicked(onCount)
                     ),
-                    padding: 16),
+                    padding: 16)
+                : null,
 
             // Locations summary
             drawer.Locations.Count > 0
@@ -503,26 +598,48 @@ public sealed class MoneyView : HookComponent
                                 .FontSize(14)
                                 .FontAttributes(FontAttributes.Bold),
                             ..drawer.Locations.Select(loc =>
-                                Border(
-                                    Grid("Auto", "*,Auto",
+                            {
+                                var (locFreshLabel, locFg, locBg) = CountFreshness(loc.LastCountedAt);
+                                var isSelected = selectedLoc?.Id == loc.Id;
+                                return Border(
+                                    Grid("Auto", "*,Auto,Auto",
                                         VStack(2,
                                             Label(loc.Name).TextColor(BrandTheme.TextPrimary).FontSize(13).FontAttributes(FontAttributes.Bold),
-                                            Label(loc.SessionId.HasValue ? $"Session #{loc.SessionId}" : (loc.ClosedToday ? "Closed today" : "Standby"))
-                                                .TextColor(BrandTheme.TextMuted).FontSize(11)
+                                            Label(loc.LastCountedAt.HasValue
+                                                    ? $"Last counted {loc.LastCountedAt.Value.ToLocalTime():MMM d, HH:mm}{(string.IsNullOrWhiteSpace(loc.LastCountedBy) ? "" : $" · {loc.LastCountedBy}")}"
+                                                    : "Continuous · Never counted")
+                                                .TextColor(BrandTheme.TextMuted)
+                                                .FontSize(11)
+                                                .LineBreakMode(LineBreakMode.TailTruncation)
                                         ).GridColumn(0),
+                                        Border(
+                                            Label(locFreshLabel)
+                                                .TextColor(locFg)
+                                                .FontSize(10)
+                                                .FontAttributes(FontAttributes.Bold)
+                                                .Padding(8, 3)
+                                        )
+                                        .BackgroundColor(locBg)
+                                        .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ChipRadius))
+                                        .StrokeThickness(0)
+                                        .VCenter()
+                                        .Margin(8, 0)
+                                        .GridColumn(1),
                                         Label(UiHelpers.Money(loc.Balance, currency))
                                             .TextColor(BrandTheme.Success)
                                             .FontSize(13)
                                             .FontAttributes(FontAttributes.Bold)
                                             .VCenter()
-                                            .GridColumn(1)
+                                            .GridColumn(2)
                                     )
                                     .Padding(10, 8)
                                 )
-                                .BackgroundColor(BrandTheme.CardElevated)
-                                .Stroke(BrandTheme.CardBorder)
-                                .StrokeThickness(1)
-                                .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ChipRadius)))
+                                .BackgroundColor(isSelected ? BrandTheme.PrimarySoft : BrandTheme.CardElevated)
+                                .Stroke(isSelected ? BrandTheme.Primary : BrandTheme.CardBorder)
+                                .StrokeThickness(isSelected ? 1.5 : 1)
+                                .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ChipRadius))
+                                .OnTapped(() => selectLocation(loc.Id));
+                            })
                         ]
                     ),
                     padding: 16)

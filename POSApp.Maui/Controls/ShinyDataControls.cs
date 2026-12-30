@@ -130,8 +130,21 @@ public sealed class ShinyVirtualizedGrid<T> : View<NativeVirtualizedGrid> where 
                 native.ItemTemplate = new DataTemplate(() =>
                 {
                     var view = factory();
+                    void ApplyCursor()
+                    {
+                        if (view.Handler?.PlatformView is Microsoft.Maui.Platform.Skia.SkiaView skiaView)
+                        {
+                            skiaView.Cursor = bag.OnSelected is not null
+                                ? Microsoft.Maui.Platform.Skia.SkiaCursor.Hand
+                                : Microsoft.Maui.Platform.Skia.SkiaCursor.Default;
+                        }
+                    }
+
+                    view.HandlerChanged += (_, _) => ApplyCursor();
+                    ApplyCursor();
                     view.BindingContextChanged += (_, _) =>
                     {
+                        ApplyCursor();
                         if (view.BindingContext is T item && bag.BindCell is { } binder)
                         {
                             binder(view, item);
