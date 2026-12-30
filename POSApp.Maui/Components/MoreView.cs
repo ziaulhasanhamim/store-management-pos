@@ -6,6 +6,7 @@ using MauiReactor.Shapes;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Maui;
 using Microsoft.Maui.Graphics;
+using POSApp.Maui.Components.Reports;
 using POSApp.Maui.Controls;
 using POSApp.Maui.Resources.Styles;
 using POSApp.Maui.Services;
@@ -79,7 +80,6 @@ public sealed class MoreView : HookComponent
         var supplierClient = Component.Services.GetRequiredService<ISupplierDirectoryClient>();
         var salesClient = Component.Services.GetRequiredService<ISalesClient>();
         var receivingClient = Component.Services.GetRequiredService<IReceivingClient>();
-        var reportsClient = Component.Services.GetRequiredService<IReportsClient>();
         var authClient = Component.Services.GetRequiredService<IAuthClient>();
         var cache = Component.Services.GetRequiredService<AppDataCache>();
         var essentials = Component.Services.GetRequiredService<DeviceEssentials>();
@@ -119,15 +119,6 @@ public sealed class MoreView : HookComponent
         var (confirmPwd, setConfirmPwd) = UseState(string.Empty);
         var (savingPwd, setSavingPwd) = UseState(false);
         var (savingParty, setSavingParty) = UseState(false);
-
-        var (reportKind, setReportKind) = UseState("sales");
-        var (period, setPeriod) = UseState("month");
-        var (salesReport, setSalesReport) = UseState<ReportPage?>(cache.Get<ReportPage>("more:report:sales"));
-        var (purchaseReport, setPurchaseReport) = UseState<ReportPage?>(cache.Get<ReportPage>("more:report:purchases"));
-        var (categoryReport, setCategoryReport) = UseState<CategoryPerformanceReportData?>(cache.Get<CategoryPerformanceReportData>("more:report:categories"));
-        var (lossReport, setLossReport) = UseState<StockLossReportPage?>(cache.Get<StockLossReportPage>("more:report:loss"));
-        var (purchaseItemsReport, setPurchaseItemsReport) = UseState<PurchaseItemsReport?>(cache.Get<PurchaseItemsReport>("more:report:purchase-items"));
-        var (intelReport, setIntelReport) = UseState<StockIntelligenceReportData?>(cache.Get<StockIntelligenceReportData>("more:report:stock-intel"));
 
         var (loading, setLoading) = UseState(false);
         var (error, setError) = UseState<string?>(null);
@@ -186,59 +177,6 @@ public sealed class MoreView : HookComponent
                         if (ct.IsCancellationRequested) return;
                         if (q is null && !showArchivedSuppliers) cache.Set("more:suppliers", res);
                         SafeSet(() => setSuppliers(res));
-                        break;
-                    }
-                    case "reports":
-                    {
-                        var today = DateOnly.FromDateTime(DateTime.Today);
-                        var start = period switch
-                        {
-                            "today" => today,
-                            "week" => today.AddDays(-6),
-                            _ => new DateOnly(today.Year, today.Month, 1)
-                        };
-                        if (reportKind == "purchases")
-                        {
-                            var res = await reportsClient.GetPurchasesReportAsync(period: period, start: start, end: today, page: 1, pageSize: 50, ct: ct);
-                            if (ct.IsCancellationRequested) return;
-                            cache.Set("more:report:purchases", res);
-                            SafeSet(() => setPurchaseReport(res));
-                        }
-                        else if (reportKind == "categories")
-                        {
-                            var res = await reportsClient.GetCategoryPerformanceAsync(start, today, ct: ct);
-                            if (ct.IsCancellationRequested) return;
-                            cache.Set("more:report:categories", res);
-                            SafeSet(() => setCategoryReport(res));
-                        }
-                        else if (reportKind == "loss")
-                        {
-                            var res = await reportsClient.GetStockLossReportAsync(period: period, start: start, end: today, page: 1, pageSize: 50, ct: ct);
-                            if (ct.IsCancellationRequested) return;
-                            cache.Set("more:report:loss", res);
-                            SafeSet(() => setLossReport(res));
-                        }
-                        else if (reportKind == "purchase-items")
-                        {
-                            var res = await reportsClient.GetPurchaseItemsReportAsync(period: period, start: start, end: today, page: 1, pageSize: 50, ct: ct);
-                            if (ct.IsCancellationRequested) return;
-                            cache.Set("more:report:purchase-items", res);
-                            SafeSet(() => setPurchaseItemsReport(res));
-                        }
-                        else if (reportKind == "stock-intel")
-                        {
-                            var res = await reportsClient.GetStockIntelligenceAsync(ct: ct);
-                            if (ct.IsCancellationRequested) return;
-                            cache.Set("more:report:stock-intel", res);
-                            SafeSet(() => setIntelReport(res));
-                        }
-                        else
-                        {
-                            var res = await reportsClient.GetSalesReportAsync(period: period, start: start, end: today, page: 1, pageSize: 50, ct: ct);
-                            if (ct.IsCancellationRequested) return;
-                            cache.Set("more:report:sales", res);
-                            SafeSet(() => setSalesReport(res));
-                        }
                         break;
                     }
                 }
@@ -410,68 +348,6 @@ public sealed class MoreView : HookComponent
             }
         }
 
-        async Task ShareCurrentReportAsync()
-        {
-            var sb = new StringBuilder();
-            var title = $"{brand.StoreName} Report";
-
-            switch (reportKind)
-            {
-                case "purchases" when purchaseReport is not null:
-                    title = $"Purchases Report ({period})";
-                    sb.AppendLine(title);
-                    sb.AppendLine($"Range: {purchaseReport.Range.Start:MMM d} – {purchaseReport.Range.End:MMM d}");
-                    sb.AppendLine($"Total: {UiHelpers.Money(purchaseReport.Total, currency)} ({purchaseReport.Count} receipts)");
-                    sb.AppendLine($"Paid: {UiHelpers.Money(purchaseReport.Paid, currency)}");
-                    break;
-                case "categories" when categoryReport is not null:
-                    title = $"Category Performance ({period})";
-                    sb.AppendLine(title);
-                    sb.AppendLine($"Revenue: {UiHelpers.Money(categoryReport.TotalRevenue, currency)}");
-                    sb.AppendLine($"Gross Profit: {UiHelpers.Money(categoryReport.TotalProfit, currency)} ({categoryReport.OverallMarginPercent:0.#}% margin)");
-                    foreach (var c in categoryReport.Categories.Take(10))
-                    {
-                        sb.AppendLine($"- {c.CategoryName}: {UiHelpers.Money(c.TotalRevenue, currency)} ({c.MarginPercent:0.#}%)");
-                    }
-                    break;
-                case "loss" when lossReport is not null:
-                    title = $"Stock Loss Report ({period})";
-                    sb.AppendLine(title);
-                    sb.AppendLine($"Total Loss: {UiHelpers.Money(lossReport.TotalFinancialLoss, currency)} ({lossReport.TotalQuantity:0.##} units)");
-                    sb.AppendLine($"Events: {lossReport.Rows.Count}");
-                    break;
-                case "purchase-items" when purchaseItemsReport is not null:
-                    title = $"Purchase Items Report ({period})";
-                    sb.AppendLine(title);
-                    sb.AppendLine($"Net Value: {UiHelpers.Money(purchaseItemsReport.TotalNetValue, currency)} ({purchaseItemsReport.TotalNetQuantity:0.##} net units)");
-                    sb.AppendLine($"Receipts: {purchaseItemsReport.TotalReceipts} · Suppliers: {purchaseItemsReport.DistinctSuppliers}");
-                    break;
-                case "stock-intel" when intelReport is not null:
-                    title = "Stock Intelligence";
-                    sb.AppendLine(title);
-                    sb.AppendLine($"Inventory Investment: {UiHelpers.Money(intelReport.TotalInventoryInvestment, currency)}");
-                    sb.AppendLine($"Urgent Reorder SKUs: {intelReport.UrgentReorderSkuCount} ({UiHelpers.Money(intelReport.UrgentReorderValue, currency)})");
-                    sb.AppendLine($"Dead Stock SKUs: {intelReport.DeadStockSkuCount} ({UiHelpers.Money(intelReport.TrappedDeadStockValue, currency)})");
-                    break;
-                case "sales" when salesReport is not null:
-                    title = $"Sales Report ({period})";
-                    sb.AppendLine(title);
-                    sb.AppendLine($"Range: {salesReport.Range.Start:MMM d} – {salesReport.Range.End:MMM d}");
-                    sb.AppendLine($"Total: {UiHelpers.Money(salesReport.Total, currency)} ({salesReport.Count} receipts)");
-                    sb.AppendLine($"Paid: {UiHelpers.Money(salesReport.Paid, currency)}");
-                    break;
-                default:
-                    if (toaster is not null) await toaster.InfoAsync("Load a report first to share it.");
-                    return;
-            }
-
-            var shared = await essentials.ShareTextAsync(title, sb.ToString().TrimEnd());
-            if (toaster is not null)
-            {
-                await toaster.InfoAsync(shared ? "Report shared" : "Report copied to clipboard");
-            }
-        }
-
         UseEffect(() =>
         {
             mountedRef.Current = true;
@@ -486,7 +362,7 @@ public sealed class MoreView : HookComponent
         UseEffect(() =>
         {
             _ = LoadSectionAsync();
-        }, [_section, reportKind, period, showArchivedSuppliers]);
+        }, [_section, showArchivedSuppliers]);
 
         async Task AddCustomerAsync()
         {
@@ -643,23 +519,28 @@ public sealed class MoreView : HookComponent
                 key => _onSectionChanged?.Invoke(key))
         );
 
+        // Dedicated Reports Hub & per-report pages (never fetch eagerly on hub landing)
+        if (_section == "reports")
+        {
+            return Grid("Auto,*", "*",
+                tabBar.GridRow(0),
+                new ReportsHubView()
+                    .Tier(_tier)
+                    .GridRow(1)
+            )
+            .RowSpacing(12)
+            .Padding(pad);
+        }
+
         // Non-scrolling bounded Grid shell for DataGrid sections (never inside an outer ScrollView!)
-        if (_section is "customers" or "suppliers" or "reports")
+        if (_section is "customers" or "suppliers")
         {
             VisualNode headerWithTabs = error is not null
                 ? VStack(10, tabBar, UiHelpers.ErrorBanner(error))
                 : tabBar;
 
             VisualNode sectionBody;
-            if (_section == "reports" && viewingBillId.HasValue)
-            {
-                sectionBody = new SaleBillPanel()
-                    .SaleId(viewingBillId.Value)
-                    .Tier(_tier)
-                    .OnClose(() => setViewingBillId(null))
-                    .OnVoided(bill => { _ = LoadSectionAsync(); });
-            }
-            else if (ledgerParty is { } lp && _section is "customers" or "suppliers")
+            if (ledgerParty is { } lp && _section is "customers" or "suppliers")
             {
                 sectionBody = RenderFullPartyLedger(
                     lp,
@@ -686,15 +567,14 @@ public sealed class MoreView : HookComponent
                         currency, loading, LoadSectionAsync, InspectCustomerAsync,
                         onOpenLedger: c => _ = LoadPartyLedgerAsync(false, c.Id, c.Name, ledgerPeriod),
                         essentials, toaster),
-                    "suppliers" => RenderSuppliers(
+                    _ => RenderSuppliers(
                         suppliers, selectedSupplier, setSelectedSupplier, suppSearchRef,
                         showArchivedSuppliers, setShowArchivedSuppliers,
                         showAddSupplier, setShowAddSupplier, newSuppName, setNewSuppName, newSuppPhone, setNewSuppPhone, newSuppBalance, setNewSuppBalance, savingParty, AddSupplierAsync,
                         currency, loading, LoadSectionAsync, InspectSupplierAsync,
                         onOpenLedger: s => _ = LoadPartyLedgerAsync(true, s.Id, s.Name, ledgerPeriod),
                         onToggleArchive: s => _ = ToggleSupplierArchiveAsync(s),
-                        essentials, toaster),
-                    _ => RenderReports(reportKind, setReportKind, period, setPeriod, salesReport, purchaseReport, categoryReport, lossReport, purchaseItemsReport, intelReport, currency, loading, _tier, ShareCurrentReportAsync, onSelectSaleRow: id => setViewingBillId(id))
+                        essentials, toaster)
                 };
             }
 
@@ -1556,500 +1436,4 @@ public sealed class MoreView : HookComponent
         ).RowSpacing(10);
     }
 
-    private static VisualNode RenderReports(
-        string reportKind,
-        Action<string> setReportKind,
-        string period,
-        Action<string> setPeriod,
-        ReportPage? salesReport,
-        ReportPage? purchaseReport,
-        CategoryPerformanceReportData? categoryReport,
-        StockLossReportPage? lossReport,
-        PurchaseItemsReport? purchaseItemsReport,
-        StockIntelligenceReportData? intelReport,
-        string currency,
-        bool loading,
-        LayoutTier tier,
-        Func<Task> onShareReport,
-        Action<int> onSelectSaleRow)
-    {
-        var showDateOrLoc = tier != LayoutTier.Phone;
-        var gridKey = $"reports:{reportKind}:{tier}:{currency}:{BrandTheme.IsDark}";
-        string[] reportKeys = ["sales", "purchases", "categories", "loss", "purchase-items", "stock-intel"];
-        var reportTabIndex = Math.Max(0, Array.IndexOf(reportKeys, reportKind));
-
-        VisualNode kpiRow = reportKind switch
-        {
-            "purchases" => purchaseReport is not null
-                ? Grid("Auto", "*,*",
-                    UiHelpers.KpiTile("Purchases Total", UiHelpers.ShortMoney(purchaseReport.Total, currency), $"{purchaseReport.Count} receipts", BrandTheme.Primary).GridColumn(0),
-                    UiHelpers.KpiTile("Paid", UiHelpers.ShortMoney(purchaseReport.Paid, currency), $"{purchaseReport.Range.Start:MMM d} – {purchaseReport.Range.End:MMM d}", BrandTheme.Success).GridColumn(1)
-                ).ColumnSpacing(10)
-                : UiHelpers.EmptyState(loading ? "Loading purchases…" : "No purchases data", "Select a date range to view totals."),
-            "categories" => categoryReport is not null
-                ? Grid("Auto", "*,*",
-                    UiHelpers.KpiTile("Revenue", UiHelpers.ShortMoney(categoryReport.TotalRevenue, currency), $"{categoryReport.Categories.Count} categories", BrandTheme.Primary).GridColumn(0),
-                    UiHelpers.KpiTile("Gross Profit", UiHelpers.ShortMoney(categoryReport.TotalProfit, currency), $"{categoryReport.OverallMarginPercent:0.#}% margin", BrandTheme.Success).GridColumn(1)
-                ).ColumnSpacing(10)
-                : UiHelpers.EmptyState(loading ? "Loading categories…" : "No category data", "Select a date range to view category performance."),
-            "loss" => lossReport is not null
-                ? Grid("Auto", "*,*",
-                    UiHelpers.KpiTile("Total Loss", UiHelpers.ShortMoney(lossReport.TotalFinancialLoss, currency), $"{lossReport.TotalQuantity:0.##} units", BrandTheme.Danger).GridColumn(0),
-                    UiHelpers.KpiTile("Reasons", lossReport.Reasons.Count.ToString(), $"{lossReport.Rows.Count} events", BrandTheme.Warning).GridColumn(1)
-                ).ColumnSpacing(10)
-                : UiHelpers.EmptyState(loading ? "Loading stock loss…" : "No stock loss data", "Write-offs and shrinkage will appear here."),
-            "purchase-items" => purchaseItemsReport is not null
-                ? Grid("Auto", "*,*",
-                    UiHelpers.KpiTile("Net Purchased Value", UiHelpers.ShortMoney(purchaseItemsReport.TotalNetValue, currency), $"{purchaseItemsReport.TotalNetQuantity:0.##} net units", BrandTheme.Primary).GridColumn(0),
-                    UiHelpers.KpiTile("Receipts & Suppliers", $"{purchaseItemsReport.TotalReceipts}", $"{purchaseItemsReport.DistinctSuppliers} distinct suppliers", BrandTheme.Info).GridColumn(1)
-                ).ColumnSpacing(10)
-                : UiHelpers.EmptyState(loading ? "Loading purchase items…" : "No purchase items data", "Item-level purchase aggregates will appear here."),
-            "stock-intel" => intelReport is not null
-                ? (tier == LayoutTier.Desktop
-                    ? Grid("Auto", "*,*,*,*",
-                        UiHelpers.KpiTile("Inventory Value", UiHelpers.ShortMoney(intelReport.TotalInventoryInvestment, currency), $"{intelReport.Items.Count} SKUs", BrandTheme.Primary).GridColumn(0),
-                        UiHelpers.KpiTile("Urgent Reorder", UiHelpers.ShortMoney(intelReport.UrgentReorderValue, currency), $"{intelReport.UrgentReorderSkuCount} SKUs", BrandTheme.Danger).GridColumn(1),
-                        UiHelpers.KpiTile("Dead Stock", UiHelpers.ShortMoney(intelReport.TrappedDeadStockValue, currency), $"{intelReport.DeadStockSkuCount} SKUs", BrandTheme.Warning).GridColumn(2),
-                        UiHelpers.KpiTile("Top Performers", $"{intelReport.CapitalCompounderCount + intelReport.CashFlowAnchorCount}", $"{intelReport.CapitalCompounderCount} compounders", BrandTheme.Success).GridColumn(3)
-                    ).ColumnSpacing(10)
-                    : Grid("Auto,Auto", "*,*",
-                        UiHelpers.KpiTile("Inventory Value", UiHelpers.ShortMoney(intelReport.TotalInventoryInvestment, currency), $"{intelReport.Items.Count} SKUs", BrandTheme.Primary, true).GridRow(0).GridColumn(0),
-                        UiHelpers.KpiTile("Urgent Reorder", UiHelpers.ShortMoney(intelReport.UrgentReorderValue, currency), $"{intelReport.UrgentReorderSkuCount} SKUs", BrandTheme.Danger, true).GridRow(0).GridColumn(1),
-                        UiHelpers.KpiTile("Dead Stock", UiHelpers.ShortMoney(intelReport.TrappedDeadStockValue, currency), $"{intelReport.DeadStockSkuCount} SKUs", BrandTheme.Warning, true).GridRow(1).GridColumn(0),
-                        UiHelpers.KpiTile("Top Performers", $"{intelReport.CapitalCompounderCount + intelReport.CashFlowAnchorCount}", $"{intelReport.CashFlowAnchorCount} anchors", BrandTheme.Success, true).GridRow(1).GridColumn(1)
-                    ).RowSpacing(8).ColumnSpacing(8))
-                : UiHelpers.EmptyState(loading ? "Analyzing inventory…" : "No stock intelligence", "Reorder urgency and dead-stock metrics appear here."),
-            _ => salesReport is not null
-                ? Grid("Auto", "*,*",
-                    UiHelpers.KpiTile("Sales Total", UiHelpers.ShortMoney(salesReport.Total, currency), $"{salesReport.Count} receipts", BrandTheme.Primary).GridColumn(0),
-                    UiHelpers.KpiTile(salesReport.Profit.HasValue ? "Profit" : "Paid",
-                        salesReport.Profit.HasValue ? UiHelpers.ShortMoney(salesReport.Profit.Value, currency) : UiHelpers.ShortMoney(salesReport.Paid, currency),
-                        $"{salesReport.Range.Start:MMM d} – {salesReport.Range.End:MMM d}",
-                        BrandTheme.Success).GridColumn(1)
-                ).ColumnSpacing(10)
-                : UiHelpers.EmptyState(loading ? "Loading sales…" : "No sales data", "Select a date range to view totals.")
-        };
-
-        VisualNode dataGridNode = reportKind switch
-        {
-            "purchases" => new ShinyDataGrid<ReportRow>()
-                .ItemsSource(purchaseReport?.Rows ?? [])
-                .Columns(gridKey, () => BuildReceiptColumns("Supplier", showDateOrLoc, currency))
-                .SummaryRows(() => [BuildSumRow(nameof(ReportRow.Number), (nameof(ReportRow.Total), "N2"), (nameof(ReportRow.Paid), "N2"))])
-                .SortMode(DataGridSortMode.Single)
-                .FilterMode(DataGridFilterMode.Toolbar)
-                .SelectionMode(DataGridSelectionMode.Single)
-                .Striped(true)
-                .Bordered(true)
-                .Dense(tier == LayoutTier.Phone)
-                .IsLoading(loading)
-                .EmptyText("No purchases in period"),
-
-            "categories" => new ShinyDataGrid<CategoryPerformanceRow>()
-                .ItemsSource(categoryReport?.Categories ?? [])
-                .Columns(gridKey, () =>
-                [
-                    new()
-                    {
-                        Title = "Category",
-                        PropertyName = nameof(CategoryPerformanceRow.CategoryName),
-                        Width = new GridLength(2, GridUnitType.Star),
-                        ValueGetter = x => ((CategoryPerformanceRow)x).CategoryName
-                    },
-                    new()
-                    {
-                        Title = "Sold",
-                        PropertyName = nameof(CategoryPerformanceRow.UnitsSold),
-                        Width = new GridLength(0.9, GridUnitType.Star),
-                        Alignment = DataGridCellAlignment.End,
-                        ValueGetter = x => ((CategoryPerformanceRow)x).UnitsSold,
-                        TextFormatter = v => v is decimal d ? $"{d:0.##}" : "—"
-                    },
-                    new()
-                    {
-                        Title = "Revenue",
-                        PropertyName = nameof(CategoryPerformanceRow.TotalRevenue),
-                        Width = new GridLength(1.2, GridUnitType.Star),
-                        Alignment = DataGridCellAlignment.End,
-                        ValueGetter = x => ((CategoryPerformanceRow)x).TotalRevenue,
-                        TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—"
-                    },
-                    new()
-                    {
-                        Title = "Margin %",
-                        PropertyName = nameof(CategoryPerformanceRow.MarginPercent),
-                        Width = new GridLength(0.9, GridUnitType.Star),
-                        Alignment = DataGridCellAlignment.End,
-                        ValueGetter = x => ((CategoryPerformanceRow)x).MarginPercent,
-                        TextFormatter = v => v is decimal d ? $"{d:0.#}%" : "—",
-                        CellStyle = x => x is CategoryPerformanceRow r
-                            ? new DataGridCellStyle
-                            {
-                                TextColor = r.MarginPercent < 10 ? BrandTheme.Danger : r.MarginPercent >= 25 ? BrandTheme.Success : BrandTheme.Warning,
-                                FontAttributes = FontAttributes.Bold
-                            }
-                            : null
-                    }
-                ])
-                .SummaryRows(() => [BuildSumRow(nameof(CategoryPerformanceRow.CategoryName), (nameof(CategoryPerformanceRow.UnitsSold), "0.##"), (nameof(CategoryPerformanceRow.TotalRevenue), "N2"))])
-                .SortMode(DataGridSortMode.Single)
-                .FilterMode(DataGridFilterMode.Toolbar)
-                .SelectionMode(DataGridSelectionMode.Single)
-                .Striped(true)
-                .Bordered(true)
-                .Dense(tier == LayoutTier.Phone)
-                .IsLoading(loading)
-                .EmptyText("No category data in period"),
-
-            "loss" => new ShinyDataGrid<StockLossReportRow>()
-                .ItemsSource(lossReport?.Rows ?? [])
-                .Columns(gridKey, () =>
-                {
-                    var cols = new List<DataGridColumn>
-                    {
-                        new()
-                        {
-                            Title = "Product",
-                            PropertyName = nameof(StockLossReportRow.ProductName),
-                            Width = new GridLength(1.9, GridUnitType.Star),
-                            ValueGetter = x => ((StockLossReportRow)x).ProductName
-                        }
-                    };
-                    if (showDateOrLoc)
-                    {
-                        cols.Add(new()
-                        {
-                            Title = "Location",
-                            PropertyName = nameof(StockLossReportRow.LocationName),
-                            Width = new GridLength(1.1, GridUnitType.Star),
-                            ValueGetter = x => ((StockLossReportRow)x).LocationName
-                        });
-                    }
-                    cols.Add(new()
-                    {
-                        Title = "Reason",
-                        PropertyName = nameof(StockLossReportRow.Reason),
-                        Width = new GridLength(1.1, GridUnitType.Star),
-                        ValueGetter = x => ((StockLossReportRow)x).Reason
-                    });
-                    cols.Add(new()
-                    {
-                        Title = "Qty",
-                        PropertyName = nameof(StockLossReportRow.Quantity),
-                        Width = new GridLength(0.8, GridUnitType.Star),
-                        Alignment = DataGridCellAlignment.End,
-                        ValueGetter = x => ((StockLossReportRow)x).Quantity,
-                        TextFormatter = v => v is decimal d ? $"{d:0.##}" : "—"
-                    });
-                    cols.Add(new()
-                    {
-                        Title = "Loss",
-                        PropertyName = nameof(StockLossReportRow.TotalLoss),
-                        Width = new GridLength(1.1, GridUnitType.Star),
-                        Alignment = DataGridCellAlignment.End,
-                        ValueGetter = x => ((StockLossReportRow)x).TotalLoss,
-                        TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—",
-                        CellStyle = _ => new DataGridCellStyle
-                        {
-                            TextColor = BrandTheme.Danger,
-                            FontAttributes = FontAttributes.Bold
-                        }
-                    });
-                    return cols;
-                })
-                .SummaryRows(() => [BuildSumRow(nameof(StockLossReportRow.ProductName), (nameof(StockLossReportRow.Quantity), "0.##"), (nameof(StockLossReportRow.TotalLoss), "N2"))])
-                .SortMode(DataGridSortMode.Single)
-                .FilterMode(DataGridFilterMode.Toolbar)
-                .SelectionMode(DataGridSelectionMode.Single)
-                .Striped(true)
-                .Bordered(true)
-                .Dense(tier == LayoutTier.Phone)
-                .IsLoading(loading)
-                .EmptyText("Zero stock loss in period"),
-
-            "purchase-items" => new ShinyDataGrid<PurchaseItemRow>()
-                .ItemsSource(purchaseItemsReport?.Rows ?? [])
-                .Columns(gridKey, () =>
-                {
-                    var cols = new List<DataGridColumn>
-                    {
-                        new()
-                        {
-                            Title = "Product",
-                            PropertyName = nameof(PurchaseItemRow.Name),
-                            Width = new GridLength(1.8, GridUnitType.Star),
-                            ValueGetter = x => ((PurchaseItemRow)x).Name
-                        }
-                    };
-                    if (showDateOrLoc)
-                    {
-                        cols.Add(new()
-                        {
-                            Title = "Suppliers",
-                            PropertyName = nameof(PurchaseItemRow.SupplierSummary),
-                            Width = new GridLength(1.2, GridUnitType.Star),
-                            ValueGetter = x => ((PurchaseItemRow)x).SupplierSummary
-                        });
-                    }
-                    cols.Add(new()
-                    {
-                        Title = "Net Qty",
-                        PropertyName = nameof(PurchaseItemRow.NetQuantity),
-                        Width = new GridLength(0.85, GridUnitType.Star),
-                        Alignment = DataGridCellAlignment.End,
-                        ValueGetter = x => ((PurchaseItemRow)x).NetQuantity,
-                        TextFormatter = v => v is decimal d ? $"{d:0.##}" : "—"
-                    });
-                    cols.Add(new()
-                    {
-                        Title = "Avg Cost",
-                        PropertyName = nameof(PurchaseItemRow.AverageUnitCost),
-                        Width = new GridLength(0.95, GridUnitType.Star),
-                        Alignment = DataGridCellAlignment.End,
-                        ValueGetter = x => ((PurchaseItemRow)x).AverageUnitCost,
-                        TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—"
-                    });
-                    cols.Add(new()
-                    {
-                        Title = "Net Value",
-                        PropertyName = nameof(PurchaseItemRow.NetValue),
-                        Width = new GridLength(1.15, GridUnitType.Star),
-                        Alignment = DataGridCellAlignment.End,
-                        ValueGetter = x => ((PurchaseItemRow)x).NetValue,
-                        TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—"
-                    });
-                    return cols;
-                })
-                .SummaryRows(() => [BuildSumRow(nameof(PurchaseItemRow.Name), (nameof(PurchaseItemRow.NetQuantity), "0.##"), (nameof(PurchaseItemRow.NetValue), "N2"))])
-                .SortMode(DataGridSortMode.Single)
-                .FilterMode(DataGridFilterMode.Toolbar)
-                .SelectionMode(DataGridSelectionMode.Single)
-                .Striped(true)
-                .Bordered(true)
-                .Dense(tier == LayoutTier.Phone)
-                .IsLoading(loading)
-                .EmptyText("No purchase items in period"),
-
-            "stock-intel" => new ShinyDataGrid<StockIntelligenceRow>()
-                .ItemsSource(intelReport?.Items ?? [])
-                .Columns(gridKey, () =>
-                {
-                    var cols = new List<DataGridColumn>
-                    {
-                        new()
-                        {
-                            Title = "Product",
-                            PropertyName = nameof(StockIntelligenceRow.ProductName),
-                            Width = new GridLength(1.7, GridUnitType.Star),
-                            ValueGetter = x => ((StockIntelligenceRow)x).ProductName
-                        },
-                        new()
-                        {
-                            Title = "Urgency",
-                            PropertyName = nameof(StockIntelligenceRow.ReorderUrgency),
-                            Width = new GridLength(1.0, GridUnitType.Star),
-                            ValueGetter = x => ((StockIntelligenceRow)x).ReorderUrgency.ToString(),
-                            CellStyle = x => x is StockIntelligenceRow r
-                                ? new DataGridCellStyle
-                                {
-                                    TextColor = r.ReorderUrgency switch
-                                    {
-                                        StockReorderUrgency.Critical => BrandTheme.Danger,
-                                        StockReorderUrgency.OrderSoon => BrandTheme.Warning,
-                                        StockReorderUrgency.Liquidate => BrandTheme.Danger,
-                                        StockReorderUrgency.Healthy => BrandTheme.Success,
-                                        StockReorderUrgency.Overstocked => BrandTheme.Info,
-                                        _ => BrandTheme.TextSecondary
-                                    },
-                                    FontAttributes = FontAttributes.Bold
-                                }
-                                : null
-                        },
-                        new()
-                        {
-                            Title = "Cover",
-                            PropertyName = nameof(StockIntelligenceRow.DaysOfSupply),
-                            Width = new GridLength(0.75, GridUnitType.Star),
-                            Alignment = DataGridCellAlignment.End,
-                            ValueGetter = x => ((StockIntelligenceRow)x).DaysOfSupply,
-                            TextFormatter = v => v is decimal d ? $"{d:0.#}d" : "—",
-                            CellStyle = x => x is StockIntelligenceRow r
-                                ? new DataGridCellStyle
-                                {
-                                    TextColor = r.DaysOfSupply <= r.LeadTimeDays ? BrandTheme.Danger : r.DaysOfSupply <= r.LeadTimeDays * 2 ? BrandTheme.Warning : BrandTheme.Success,
-                                    FontAttributes = FontAttributes.Bold
-                                }
-                                : null
-                        }
-                    };
-                    if (showDateOrLoc)
-                    {
-                        cols.Add(new()
-                        {
-                            Title = "Stock",
-                            PropertyName = nameof(StockIntelligenceRow.CurrentStock),
-                            Width = new GridLength(0.75, GridUnitType.Star),
-                            Alignment = DataGridCellAlignment.End,
-                            ValueGetter = x => ((StockIntelligenceRow)x).CurrentStock,
-                            TextFormatter = v => v is decimal d ? $"{d:0.##}" : "—"
-                        });
-                        cols.Add(new()
-                        {
-                            Title = "Order Qty",
-                            PropertyName = nameof(StockIntelligenceRow.RecommendedOrderQty),
-                            Width = new GridLength(0.85, GridUnitType.Star),
-                            Alignment = DataGridCellAlignment.End,
-                            ValueGetter = x => ((StockIntelligenceRow)x).RecommendedOrderQty,
-                            TextFormatter = v => v is decimal d ? $"{d:0.##}" : "—"
-                        });
-                    }
-                    cols.Add(new()
-                    {
-                        Title = "Tied Up",
-                        PropertyName = nameof(StockIntelligenceRow.TiedUpCapital),
-                        Width = new GridLength(1.05, GridUnitType.Star),
-                        Alignment = DataGridCellAlignment.End,
-                        ValueGetter = x => ((StockIntelligenceRow)x).TiedUpCapital,
-                        TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—"
-                    });
-                    return cols;
-                })
-                .SortMode(DataGridSortMode.Single)
-                .FilterMode(DataGridFilterMode.Toolbar)
-                .SelectionMode(DataGridSelectionMode.Single)
-                .Striped(true)
-                .Bordered(true)
-                .Dense(tier == LayoutTier.Phone)
-                .IsLoading(loading)
-                .EmptyText("No stock intelligence items"),
-
-            _ => new ShinyDataGrid<ReportRow>()
-                .ItemsSource(salesReport?.Rows ?? [])
-                .Columns(gridKey, () => BuildReceiptColumns("Customer", showDateOrLoc, currency))
-                .SummaryRows(() => [BuildSumRow(nameof(ReportRow.Number), (nameof(ReportRow.Total), "N2"), (nameof(ReportRow.Paid), "N2"))])
-                .SortMode(DataGridSortMode.Single)
-                .FilterMode(DataGridFilterMode.Toolbar)
-                .SelectionMode(DataGridSelectionMode.Single)
-                .Striped(true)
-                .Bordered(true)
-                .Dense(tier == LayoutTier.Phone)
-                .IsLoading(loading)
-                .EmptyText("No sales in period")
-                .OnItemSelected(row =>
-                {
-                    if (row is not null) onSelectSaleRow(row.Id);
-                })
-        };
-
-        return Grid("Auto,Auto,Auto,*", "*",
-            // Row 0: Header with period chips + Share Report
-            Grid("Auto", "*,Auto",
-                HScrollView(
-                    HStack(8,
-                        UiHelpers.Chip("Today", period == "today", () => setPeriod("today")),
-                        UiHelpers.Chip("7 Days", period == "week", () => setPeriod("week")),
-                        UiHelpers.Chip("This Month", period == "month", () => setPeriod("month"))
-                    )
-                )
-                .VCenter()
-                .GridColumn(0),
-
-                new ShinyButton()
-                    .Text("Share Report")
-                    .Type(ButtonType.Secondary)
-                    .Appearance(ButtonAppearance.Tonal)
-                    .HeightRequest(36)
-                    .Margin(8, 0, 0, 0)
-                    .OnClicked(onShareReport)
-                    .GridColumn(1)
-            )
-            .GridRow(0),
-
-            // Row 1: Report type switcher (6 tabs in HScrollView + ButtonGroup)
-            HScrollView(
-                new ButtonGroup(
-                [
-                    new ShinyButton().Text("Sales").HeightRequest(34),
-                    new ShinyButton().Text("Purchases").HeightRequest(34),
-                    new ShinyButton().Text("Categories").HeightRequest(34),
-                    new ShinyButton().Text("Stock Loss").HeightRequest(34),
-                    new ShinyButton().Text("Purchase Items").HeightRequest(34),
-                    new ShinyButton().Text("Stock Intelligence").HeightRequest(34)
-                ])
-                .SelectionMode(ButtonGroupSelectionMode.Single)
-                .SelectedIndex(reportTabIndex)
-                .OnSelectionChanged((_, e) =>
-                {
-                    if (e.SelectedIndex >= 0 && e.SelectedIndex < reportKeys.Length)
-                    {
-                        var next = reportKeys[e.SelectedIndex];
-                        if (next != reportKind) setReportKind(next);
-                    }
-                })
-            )
-            .GridRow(1),
-
-            // Row 2: Top 2 KPI cards
-            kpiRow.GridRow(2),
-
-            // Row 3: DataGrid in '*'
-            dataGridNode.GridRow(3)
-        )
-        .RowSpacing(10);
-    }
-
-    private static IReadOnlyList<DataGridColumn> BuildReceiptColumns(string partyTitle, bool showDate, string currency)
-    {
-        var cols = new List<DataGridColumn>
-        {
-            new()
-            {
-                Title = "Receipt #",
-                PropertyName = nameof(ReportRow.Number),
-                Width = new GridLength(1.2, GridUnitType.Star),
-                ValueGetter = x => ((ReportRow)x).Number
-            },
-            new()
-            {
-                Title = partyTitle,
-                PropertyName = nameof(ReportRow.Party),
-                Width = new GridLength(1.6, GridUnitType.Star),
-                ValueGetter = x => ((ReportRow)x).Party
-            }
-        };
-
-        if (showDate)
-        {
-            cols.Add(new()
-            {
-                Title = "Date",
-                PropertyName = nameof(ReportRow.At),
-                Width = new GridLength(1.2, GridUnitType.Star),
-                ValueGetter = x => ((ReportRow)x).At,
-                TextFormatter = v => v is DateTimeOffset dt ? dt.ToLocalTime().ToString("MMM d, HH:mm") : "—"
-            });
-        }
-
-        cols.Add(new()
-        {
-            Title = "Total",
-            PropertyName = nameof(ReportRow.Total),
-            Width = new GridLength(1.1, GridUnitType.Star),
-            Alignment = DataGridCellAlignment.End,
-            ValueGetter = x => ((ReportRow)x).Total,
-            TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—"
-        });
-
-        cols.Add(new()
-        {
-            Title = "Paid",
-            PropertyName = nameof(ReportRow.Paid),
-            Width = new GridLength(1.1, GridUnitType.Star),
-            Alignment = DataGridCellAlignment.End,
-            ValueGetter = x => ((ReportRow)x).Paid,
-            TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—"
-        });
-
-        return cols;
-    }
 }

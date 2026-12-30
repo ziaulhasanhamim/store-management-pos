@@ -52,6 +52,7 @@ public sealed partial class ReportService(IServiceScopeFactory scopes, IConfigur
             var tokens = ReportSearch.Parse(search);
             IQueryable<ReportQueryRow> rows;
             IQueryable<Sale>? saleQuery = null;
+            IQueryable<Purchase>? purchaseQuery = null;
             if (sales)
             {
                 saleQuery = db.Sales.AsNoTracking().Where(sale => !sale.IsDeleted && sale.Status == SaleStatus.Completed
@@ -155,6 +156,7 @@ public sealed partial class ReportService(IServiceScopeFactory scopes, IConfigur
                                 || (i.Product != null && i.Product.Category != null && i.Product.Category.NormalizedName.Contains(termUpper))))
                     };
                 }
+                purchaseQuery = purchases;
                 rows = purchases.Select(purchase => new ReportQueryRow
                 {
                     Id = purchase.Id,
@@ -162,7 +164,9 @@ public sealed partial class ReportService(IServiceScopeFactory scopes, IConfigur
                     Party = purchase.Supplier!.Name,
                     At = purchase.ReceivedAt!.Value,
                     Total = purchase.TotalAmount,
-                    Paid = purchase.Payments.Select(payment => (decimal?)payment.Amount).Sum() ?? 0
+                    DeliveryCharge = 0m,
+                    Paid = purchase.Payments.Select(payment => (decimal?)payment.Amount).Sum() ?? 0,
+                    Cost = 0m
                 });
             }
             var order = string.IsNullOrWhiteSpace(sort) ? "id" : sort;
@@ -170,20 +174,41 @@ public sealed partial class ReportService(IServiceScopeFactory scopes, IConfigur
             {
                 throw new UnauthorizedAccessException("Cost and profit reports require inventory access.");
             }
-            var summary = await rows.GroupBy(_ => 1)
-                .Select(g => new
-                {
-                    Count = g.Count(),
-                    Total = g.Sum(row => (decimal?)row.Total) ?? 0m,
-                    Delivery = g.Sum(row => (decimal?)row.DeliveryCharge) ?? 0m,
-                    Paid = g.Sum(row => (decimal?)row.Paid) ?? 0m
-                })
-                .FirstOrDefaultAsync(ct);
-
-            var count = summary?.Count ?? 0;
-            var total = summary?.Total ?? 0m;
-            var deliveryTotal = summary?.Delivery ?? 0m;
-            var paid = summary?.Paid ?? 0m;
+            int count;
+            decimal total;
+            decimal deliveryTotal;
+            decimal paid;
+            if (sales)
+            {
+                var baseSummary = await saleQuery!.GroupBy(_ => 1)
+                    .Select(g => new
+                    {
+                        Count = g.Count(),
+                        Total = g.Sum(s => (decimal?)(s.TotalAmount - s.DeliveryCharge)) ?? 0m,
+                        Delivery = g.Sum(s => (decimal?)s.DeliveryCharge) ?? 0m
+                    })
+                    .FirstOrDefaultAsync(ct);
+                count = baseSummary?.Count ?? 0;
+                total = baseSummary?.Total ?? 0m;
+                deliveryTotal = baseSummary?.Delivery ?? 0m;
+                paid = await saleQuery!.SelectMany(s => s.Payments)
+                    .SumAsync(p => (decimal?)p.Amount, ct) ?? 0m;
+            }
+            else
+            {
+                var baseSummary = await purchaseQuery!.GroupBy(_ => 1)
+                    .Select(g => new
+                    {
+                        Count = g.Count(),
+                        Total = g.Sum(p => (decimal?)p.TotalAmount) ?? 0m
+                    })
+                    .FirstOrDefaultAsync(ct);
+                count = baseSummary?.Count ?? 0;
+                total = baseSummary?.Total ?? 0m;
+                deliveryTotal = 0m;
+                paid = await purchaseQuery!.SelectMany(p => p.Payments)
+                    .SumAsync(p => (decimal?)p.Amount, ct) ?? 0m;
+            }
             var current = Math.Clamp(page, 1, Math.Max(1, (count + limit - 1) / limit));
             var ordered = order switch
             {
