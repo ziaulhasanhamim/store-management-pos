@@ -13,11 +13,23 @@ using DataGridColumn = Shiny.Maui.Controls.DataGrid.DataGridColumn;
 using DataGridFilterMode = Shiny.Maui.Controls.DataGrid.DataGridFilterMode;
 using DataGridSortMode = Shiny.Maui.Controls.DataGrid.DataGridSortMode;
 using FontAttributes = Microsoft.Maui.Controls.FontAttributes;
+using FlexWrap = Microsoft.Maui.Layouts.FlexWrap;
 
 namespace POSApp.Maui.Components.Reports;
 
 public sealed class StockIntelligenceReportPage : HookComponent
 {
+    private static readonly (string Key, string Label)[] SegmentChips =
+    [
+        ("all", "All"),
+        ("urgent", "Urgent"),
+        ("stockouts", "Stockouts"),
+        ("compounders", "Compounders"),
+        ("cashflow", "Cashflow"),
+        ("raregems", "Rare Gems"),
+        ("dead", "Dead Stock")
+    ];
+
     private LayoutTier _tier = LayoutTier.Desktop;
     private Action? _onBack;
 
@@ -42,15 +54,23 @@ public sealed class StockIntelligenceReportPage : HookComponent
         var essentials = Component.Services.GetRequiredService<DeviceEssentials>();
         var toaster = Component.Services.GetService<IToaster>();
 
-        const string CacheKey = "reports:stock-intel";
         var currency = session.CurrentSession?.CurrencyCode ?? brand.Currency;
+        var canViewCost = session.CurrentSession?.HasPermission("ViewCostPrice") == true;
+        static string CacheKey(int? loc) => $"reports:stock-intel:{loc}";
 
-        var (report, setReport) = UseState<StockIntelligenceReportData?>(cache.Get<StockIntelligenceReportData>(CacheKey));
+        var (locationId, setLocationId) = UseState<int?>(null);
+        var (segment, setSegment) = UseState("all");
+        var (searchText, setSearchText) = UseState(string.Empty);
+        var (appliedSearch, setAppliedSearch) = UseState(string.Empty);
+
+        var (report, setReport) = UseState<StockIntelligenceReportData?>(cache.Get<StockIntelligenceReportData>(CacheKey(null)));
         var (loading, setLoading) = UseState(false);
+        var (exporting, setExporting) = UseState(false);
         var (error, setError) = UseState<string?>(null);
 
         var mountedRef = UseRef(true);
         var ctsRef = UseRef<CancellationTokenSource?>(null);
+        var searchCtsRef = UseRef<CancellationTokenSource?>(null);
 
         void SafeSet(Action update)
         {
@@ -61,8 +81,31 @@ public sealed class StockIntelligenceReportPage : HookComponent
             });
         }
 
+        async Task DebounceSearchAsync(string next)
+        {
+            var cts = RequestCancellation.Replace(searchCtsRef, out var token);
+            try
+            {
+                if (!await RequestCancellation.DelayAsync(220, token)) return;
+                if (!mountedRef.Current || token.IsCancellationRequested) return;
+                SafeSet(() => setAppliedSearch(next.Trim()));
+            }
+            catch (OperationCanceledException) { }
+            catch (ObjectDisposedException) { }
+            finally
+            {
+                RequestCancellation.ReleaseOwned(searchCtsRef, cts);
+            }
+        }
+
         async Task LoadAsync(bool forceRefresh = false)
         {
+            var key = CacheKey(locationId);
+            if (!forceRefresh && cache.Get<StockIntelligenceReportData>(key) is { } cached)
+            {
+                SafeSet(() => setReport(cached));
+            }
+
             var cts = RequestCancellation.Replace(ctsRef, out var token);
             SafeSet(() =>
             {
@@ -71,10 +114,13 @@ public sealed class StockIntelligenceReportPage : HookComponent
             });
             try
             {
-                var data = await reportsClient.GetStockIntelligenceAsync(forceRefresh: forceRefresh, ct: CancellationToken.None);
-                if (!token.IsCancellationRequested)
+                var data = await reportsClient.GetStockIntelligenceAsync(
+                    locationId: locationId,
+                    forceRefresh: forceRefresh,
+                    ct: CancellationToken.None);
+                if (mountedRef.Current && !token.IsCancellationRequested)
                 {
-                    cache.Set(CacheKey, data);
+                    cache.Set(key, data);
                     SafeSet(() => setReport(data));
                 }
             }
@@ -82,11 +128,11 @@ public sealed class StockIntelligenceReportPage : HookComponent
             catch (ObjectDisposedException) { }
             catch (Exception ex)
             {
-                if (!token.IsCancellationRequested) SafeSet(() => setError(ex.Message));
+                if (mountedRef.Current && !token.IsCancellationRequested) SafeSet(() => setError(ex.Message));
             }
             finally
             {
-                if (!token.IsCancellationRequested) SafeSet(() => setLoading(false));
+                if (mountedRef.Current && !token.IsCancellationRequested) SafeSet(() => setLoading(false));
                 RequestCancellation.ReleaseOwned(ctsRef, cts);
             }
         }
@@ -94,7 +140,7 @@ public sealed class StockIntelligenceReportPage : HookComponent
         UseEffect(() =>
         {
             _ = LoadAsync(forceRefresh: false);
-        }, []);
+        }, [locationId]);
 
         UseEffect(() =>
         {
@@ -103,8 +149,25 @@ public sealed class StockIntelligenceReportPage : HookComponent
             {
                 mountedRef.Current = false;
                 RequestCancellation.CancelSlot(ctsRef);
+                RequestCancellation.CancelSlot(searchCtsRef);
             };
         }, []);
+
+        async Task ExportAsync(string format)
+        {
+            SafeSet(() => setExporting(true));
+            try
+            {
+                await ReportPageChrome.ExportAsync(
+                    reportsClient, essentials, toaster,
+                    kind: "stock-intelligence", format: format,
+                    locationId: locationId, search: appliedSearch);
+            }
+            finally
+            {
+                SafeSet(() => setExporting(false));
+            }
+        }
 
         async Task ShareAsync()
         {
@@ -114,62 +177,100 @@ public sealed class StockIntelligenceReportPage : HookComponent
                 return;
             }
             var summary = $"{brand.StoreName} · Stock Intelligence\n" +
-                $"Inventory Value: {UiHelpers.Money(report.TotalInventoryInvestment, currency)}\n" +
-                $"Urgent Reorder SKUs: {report.UrgentReorderSkuCount} ({UiHelpers.Money(report.UrgentReorderValue, currency)})\n" +
-                $"Dead Stock SKUs: {report.DeadStockSkuCount} ({UiHelpers.Money(report.TrappedDeadStockValue, currency)})";
+                $"SKUs: {report.Items.Count}\n" +
+                $"Urgent Reorder SKUs: {report.UrgentReorderSkuCount}" +
+                (canViewCost ? $" ({UiHelpers.Money(report.UrgentReorderValue, currency)})" : "") + "\n" +
+                $"Dead Stock SKUs: {report.DeadStockSkuCount}" +
+                (canViewCost ? $" ({UiHelpers.Money(report.TrappedDeadStockValue, currency)})" : "");
+            if (canViewCost)
+            {
+                summary = $"{brand.StoreName} · Stock Intelligence\nInventory Value: {UiHelpers.Money(report.TotalInventoryInvestment, currency)}\n" +
+                    summary.Split('\n', 2)[1];
+            }
             var shared = await essentials.ShareTextAsync($"{brand.StoreName} Stock Intelligence", summary);
             if (toaster is not null) await toaster.InfoAsync(shared ? "Report shared" : "Report copied to clipboard");
         }
 
-        VisualNode? kpis = report is null
-            ? null
-            : _tier == LayoutTier.Desktop
-                ? Grid("Auto", "*,*,*,*",
-                    UiHelpers.KpiTile("Inventory Value", UiHelpers.ShortMoney(report.TotalInventoryInvestment, currency), $"{report.Items.Count} SKUs", BrandTheme.Primary).GridColumn(0),
-                    UiHelpers.KpiTile("Urgent Reorder", UiHelpers.ShortMoney(report.UrgentReorderValue, currency), $"{report.UrgentReorderSkuCount} SKUs", BrandTheme.Danger).GridColumn(1),
-                    UiHelpers.KpiTile("Dead Stock", UiHelpers.ShortMoney(report.TrappedDeadStockValue, currency), $"{report.DeadStockSkuCount} SKUs", BrandTheme.Warning).GridColumn(2),
-                    UiHelpers.KpiTile("Top Performers", $"{report.CapitalCompounderCount + report.CashFlowAnchorCount}", $"{report.CapitalCompounderCount} compounders", BrandTheme.Success).GridColumn(3)
-                ).ColumnSpacing(10)
-                : Grid("Auto,Auto", "*,*",
-                    UiHelpers.KpiTile("Inventory Value", UiHelpers.ShortMoney(report.TotalInventoryInvestment, currency), $"{report.Items.Count} SKUs", BrandTheme.Primary, true).GridRow(0).GridColumn(0),
-                    UiHelpers.KpiTile("Urgent Reorder", UiHelpers.ShortMoney(report.UrgentReorderValue, currency), $"{report.UrgentReorderSkuCount} SKUs", BrandTheme.Danger, true).GridRow(0).GridColumn(1),
-                    UiHelpers.KpiTile("Dead Stock", UiHelpers.ShortMoney(report.TrappedDeadStockValue, currency), $"{report.DeadStockSkuCount} SKUs", BrandTheme.Warning, true).GridRow(1).GridColumn(0),
-                    UiHelpers.KpiTile("Top Performers", $"{report.CapitalCompounderCount + report.CashFlowAnchorCount}", $"{report.CashFlowAnchorCount} anchors", BrandTheme.Success, true).GridRow(1).GridColumn(1)
-                ).RowSpacing(8).ColumnSpacing(8);
+        var filtered = (report?.Items ?? [])
+            .Where(item => segment switch
+            {
+                "urgent" => item.ReorderUrgency is StockReorderUrgency.Critical or StockReorderUrgency.OrderSoon,
+                "stockouts" => item.CurrentStock <= 0m,
+                "compounders" => item.Segment == StockIntelligenceSegment.CapitalCompounder,
+                "cashflow" => item.Segment == StockIntelligenceSegment.CashFlowAnchor,
+                "raregems" => item.Segment == StockIntelligenceSegment.RareGem,
+                "dead" => item.IsDeadStock || item.Segment == StockIntelligenceSegment.DeadStockTrap || item.ReorderUrgency == StockReorderUrgency.Liquidate,
+                _ => true
+            })
+            .Where(item => string.IsNullOrWhiteSpace(appliedSearch)
+                || item.ProductName.Contains(appliedSearch, StringComparison.OrdinalIgnoreCase)
+                || (item.Barcode?.Contains(appliedSearch, StringComparison.OrdinalIgnoreCase) == true)
+                || item.CategoryName.Contains(appliedSearch, StringComparison.OrdinalIgnoreCase)
+                || item.SupplierName.Contains(appliedSearch, StringComparison.OrdinalIgnoreCase))
+            .ToList();
 
-        return Grid("Auto,Auto,Auto,*", "*",
-            ReportPageChrome.Header(
-                "Stock Intelligence",
-                "Reorder urgency, days of supply & dead-stock capital",
-                () => _onBack?.Invoke(),
-                () => LoadAsync(forceRefresh: true),
-                ShareAsync,
-                loading,
-                refreshLabel: "Recompute")
-                .Margin(0, 0, 0, 12)
-                .GridRow(0),
+        var trainedHint = report is not null
+            ? $"Updated {report.ModelTrainedAt.LocalDateTime:MMM d, HH:mm}" + (report.IsCached ? " · cached" : " · fresh")
+            : "Reorder urgency, days of supply & dead-stock capital";
 
-            error is not null
-                ? ReportPageChrome.ErrorBanner(error, () => _ = LoadAsync(forceRefresh: false))
-                    .Margin(0, 0, 0, 12)
-                    .GridRow(1)
-                : BoxView().WidthRequest(0).HeightRequest(0).GridRow(1),
+        return Grid("Auto,*", "*",
+            VStack(10,
+                ReportPageChrome.Header(
+                    "Stock Intelligence",
+                    trainedHint,
+                    () => _onBack?.Invoke(),
+                    () => LoadAsync(forceRefresh: true),
+                    ShareAsync,
+                    loading,
+                    refreshLabel: "Refresh / Retrain",
+                    onExportCsv: () => ExportAsync("csv"),
+                    onExportJson: () => ExportAsync("json"),
+                    exporting: exporting,
+                    tier: _tier),
 
-            kpis is not null
-                ? Grid("Auto", "*", kpis).Margin(0, 0, 0, 12).GridRow(2)
-                : BoxView().WidthRequest(0).HeightRequest(0).GridRow(2),
+                new ShinyFlexLayout(
+                    SegmentChips.Select(c => UiHelpers.Chip(c.Label, segment == c.Key, () => setSegment(c.Key))).ToArray()
+                )
+                .Wrap(FlexWrap.Wrap)
+                .ColumnSpacing(6)
+                .RowSpacing(6),
+
+                ReportPageChrome.LocationChips(report?.Locations ?? [], locationId, setLocationId),
+
+                ReportPageChrome.SearchBar(searchText, "Filter product, barcode, category or supplier…", val =>
+                {
+                    setSearchText(val);
+                    _ = DebounceSearchAsync(val);
+                }),
+
+                error is not null
+                    ? ReportPageChrome.ErrorBanner(error, () => _ = LoadAsync(forceRefresh: false))
+                    : null,
+
+                report is not null
+                    ? ReportPageChrome.KpiGrid(_tier,
+                        canViewCost
+                            ? UiHelpers.KpiTile("Inventory Value", UiHelpers.ShortMoney(report.TotalInventoryInvestment, currency), $"{report.Items.Count} SKUs", BrandTheme.Primary, _tier == LayoutTier.Phone)
+                            : UiHelpers.KpiTile("Tracked SKUs", $"{report.Items.Count}", $"{filtered.Count} shown", BrandTheme.Primary, _tier == LayoutTier.Phone),
+                        UiHelpers.KpiTile("Urgent Reorder", $"{report.UrgentReorderSkuCount} SKUs", canViewCost ? UiHelpers.ShortMoney(report.UrgentReorderValue, currency) : "Critical / Order Soon", BrandTheme.Danger, _tier == LayoutTier.Phone),
+                        UiHelpers.KpiTile("Dead Stock", $"{report.DeadStockSkuCount} SKUs", canViewCost ? UiHelpers.ShortMoney(report.TrappedDeadStockValue, currency) : "Liquidation candidates", BrandTheme.Warning, _tier == LayoutTier.Phone),
+                        UiHelpers.KpiTile("Top Performers", $"{report.CapitalCompounderCount + report.CashFlowAnchorCount}", $"{report.CapitalCompounderCount} compound · {report.CashFlowAnchorCount} anchor", BrandTheme.Success, _tier == LayoutTier.Phone))
+                    : null
+            )
+            .Margin(0, 0, 0, 10)
+            .GridRow(0),
 
             new ShinyDataGrid<StockIntelligenceRow>()
-                .ItemsSource(report?.Items ?? [])
-                .Columns($"report:stock-intel:{_tier}:{BrandTheme.IsDark}:{currency}", () =>
+                .ItemsSource(filtered)
+                .Columns($"report:stock-intel:{_tier}:{BrandTheme.IsDark}:{currency}:{canViewCost}", () =>
                 {
                     var cols = new List<DataGridColumn>
                     {
-                        new() { Title = "Product", Width = new GridLength(1.7, GridUnitType.Star), ValueGetter = x => ((StockIntelligenceRow)x).ProductName },
+                        new() { Title = "Product", Width = new GridLength(1.65, GridUnitType.Star), ValueGetter = x => ((StockIntelligenceRow)x).ProductName },
                         new()
                         {
                             Title = "Priority",
-                            Width = new GridLength(1.0, GridUnitType.Star),
+                            Width = new GridLength(0.95, GridUnitType.Star),
                             ValueGetter = x => ((StockIntelligenceRow)x).ReorderUrgency.ToString(),
                             CellStyle = x =>
                             {
@@ -193,7 +294,7 @@ public sealed class StockIntelligenceReportPage : HookComponent
                         new()
                         {
                             Title = "Cover",
-                            Width = new GridLength(0.85, GridUnitType.Star),
+                            Width = new GridLength(0.75, GridUnitType.Star),
                             Alignment = DataGridCellAlignment.End,
                             ValueGetter = x => ((StockIntelligenceRow)x).DaysOfSupply,
                             TextFormatter = v => v is decimal d ? $"{d:0}d" : "—",
@@ -215,7 +316,7 @@ public sealed class StockIntelligenceReportPage : HookComponent
                         cols.Add(new()
                         {
                             Title = "Stock",
-                            Width = new GridLength(0.8, GridUnitType.Star),
+                            Width = new GridLength(0.75, GridUnitType.Star),
                             Alignment = DataGridCellAlignment.End,
                             ValueGetter = x => ((StockIntelligenceRow)x).CurrentStock,
                             TextFormatter = v => v is decimal s ? $"{s:0.##}" : "—"
@@ -223,30 +324,41 @@ public sealed class StockIntelligenceReportPage : HookComponent
                         cols.Add(new()
                         {
                             Title = "Order Qty",
-                            Width = new GridLength(0.9, GridUnitType.Star),
+                            Width = new GridLength(0.85, GridUnitType.Star),
                             Alignment = DataGridCellAlignment.End,
                             ValueGetter = x => ((StockIntelligenceRow)x).RecommendedOrderQty,
                             TextFormatter = v => v is decimal q ? $"{q:0.##}" : "—"
                         });
-                        cols.Add(new()
+                        if (canViewCost)
                         {
-                            Title = "Est. Cost",
-                            Width = new GridLength(1.0, GridUnitType.Star),
-                            Alignment = DataGridCellAlignment.End,
-                            ValueGetter = x => ((StockIntelligenceRow)x).EstimatedOrderCost,
-                            TextFormatter = v => v is decimal c ? UiHelpers.Money(c, currency) : "—"
-                        });
+                            cols.Add(new()
+                            {
+                                Title = "Est. Cost",
+                                Width = new GridLength(1.0, GridUnitType.Star),
+                                Alignment = DataGridCellAlignment.End,
+                                ValueGetter = x => ((StockIntelligenceRow)x).EstimatedOrderCost,
+                                TextFormatter = v => v is decimal c ? UiHelpers.Money(c, currency) : "—"
+                            });
+                            cols.Add(new()
+                            {
+                                Title = "Margin %",
+                                Width = new GridLength(0.8, GridUnitType.Star),
+                                Alignment = DataGridCellAlignment.End,
+                                ValueGetter = x => ((StockIntelligenceRow)x).RealizedMarginPercent,
+                                TextFormatter = v => v is decimal m ? $"{m:0.0}%" : "—"
+                            });
+                        }
                     }
                     return cols;
                 })
                 .SortMode(DataGridSortMode.Single)
-                .FilterMode(DataGridFilterMode.Toolbar)
+                .FilterMode(DataGridFilterMode.Menu)
                 .Striped(true)
                 .Bordered(true)
                 .Dense(_tier == LayoutTier.Phone)
                 .IsLoading(loading)
-                .EmptyText("No stock intelligence rows")
-                .GridRow(3)
+                .EmptyText("No items match the selected filter")
+                .GridRow(1)
         );
     }
 }

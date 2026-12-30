@@ -46,15 +46,33 @@ public sealed class PurchaseItemsReportPage : HookComponent
         var toaster = Component.Services.GetService<IToaster>();
 
         var currency = session.CurrentSession?.CurrencyCode ?? brand.Currency;
-        static string CacheKey(string p) => $"reports:purchase-items:{p}";
+        var canViewCost = session.CurrentSession?.HasPermission("ViewCostPrice") == true;
+        var defaultRange = ReportPageChrome.ResolveDateRange("month");
+        const int PageSize = ReportPageChrome.DefaultPageSize;
+
+        string CacheKey(string p, DateOnly? s, DateOnly? e, int? loc, string q, int pg) =>
+            $"reports:purchase-items:{p}:{s}:{e}:{loc}:{q}:{pg}";
 
         var (period, setPeriod) = UseState("month");
-        var (report, setReport) = UseState<PurchaseItemsReport?>(cache.Get<PurchaseItemsReport>(CacheKey("month")));
+        var (startInput, setStartInput) = UseState(defaultRange.Start.ToString("yyyy-MM-dd"));
+        var (endInput, setEndInput) = UseState(defaultRange.End.ToString("yyyy-MM-dd"));
+        var (customStart, setCustomStart) = UseState<DateOnly?>(defaultRange.Start);
+        var (customEnd, setCustomEnd) = UseState<DateOnly?>(defaultRange.End);
+        var (dateError, setDateError) = UseState<string?>(null);
+
+        var (locationId, setLocationId) = UseState<int?>(null);
+        var (searchText, setSearchText) = UseState(string.Empty);
+        var (appliedSearch, setAppliedSearch) = UseState(string.Empty);
+        var (page, setPage) = UseState(1);
+
+        var (report, setReport) = UseState<PurchaseItemsReport?>(cache.Get<PurchaseItemsReport>(CacheKey("month", null, null, null, "", 1)));
         var (loading, setLoading) = UseState(false);
+        var (exporting, setExporting) = UseState(false);
         var (error, setError) = UseState<string?>(null);
 
         var mountedRef = UseRef(true);
         var ctsRef = UseRef<CancellationTokenSource?>(null);
+        var searchCtsRef = UseRef<CancellationTokenSource?>(null);
 
         void SafeSet(Action update)
         {
@@ -65,9 +83,35 @@ public sealed class PurchaseItemsReportPage : HookComponent
             });
         }
 
-        async Task LoadAsync(string p, bool useCache = true)
+        async Task DebounceSearchAsync(string next)
         {
-            if (useCache && cache.Get<PurchaseItemsReport>(CacheKey(p)) is { } cached)
+            var cts = RequestCancellation.Replace(searchCtsRef, out var token);
+            try
+            {
+                if (!await RequestCancellation.DelayAsync(220, token)) return;
+                if (!mountedRef.Current || token.IsCancellationRequested) return;
+                SafeSet(() =>
+                {
+                    setPage(1);
+                    setAppliedSearch(next.Trim());
+                });
+            }
+            catch (OperationCanceledException) { }
+            catch (ObjectDisposedException) { }
+            finally
+            {
+                RequestCancellation.ReleaseOwned(searchCtsRef, cts);
+            }
+        }
+
+        async Task LoadAsync(bool useCache = true)
+        {
+            var isCustom = period == "custom";
+            var s = isCustom ? customStart : null;
+            var e = isCustom ? customEnd : null;
+            var key = CacheKey(period, s, e, locationId, appliedSearch, page);
+
+            if (useCache && cache.Get<PurchaseItemsReport>(key) is { } cached)
             {
                 SafeSet(() => setReport(cached));
             }
@@ -80,10 +124,18 @@ public sealed class PurchaseItemsReportPage : HookComponent
             });
             try
             {
-                var data = await reportsClient.GetPurchaseItemsReportAsync(period: p, page: 1, pageSize: 100, ct: CancellationToken.None);
-                if (!token.IsCancellationRequested)
+                var data = await reportsClient.GetPurchaseItemsReportAsync(
+                    period: isCustom ? null : period,
+                    start: s,
+                    end: e,
+                    locationId: locationId,
+                    search: string.IsNullOrWhiteSpace(appliedSearch) ? null : appliedSearch,
+                    page: page,
+                    pageSize: PageSize,
+                    ct: CancellationToken.None);
+                if (mountedRef.Current && !token.IsCancellationRequested)
                 {
-                    cache.Set(CacheKey(p), data);
+                    cache.Set(key, data);
                     SafeSet(() => setReport(data));
                 }
             }
@@ -91,19 +143,19 @@ public sealed class PurchaseItemsReportPage : HookComponent
             catch (ObjectDisposedException) { }
             catch (Exception ex)
             {
-                if (!token.IsCancellationRequested) SafeSet(() => setError(ex.Message));
+                if (mountedRef.Current && !token.IsCancellationRequested) SafeSet(() => setError(ex.Message));
             }
             finally
             {
-                if (!token.IsCancellationRequested) SafeSet(() => setLoading(false));
+                if (mountedRef.Current && !token.IsCancellationRequested) SafeSet(() => setLoading(false));
                 RequestCancellation.ReleaseOwned(ctsRef, cts);
             }
         }
 
         UseEffect(() =>
         {
-            _ = LoadAsync(period);
-        }, [period]);
+            _ = LoadAsync();
+        }, [period, customStart, customEnd, locationId, appliedSearch, page]);
 
         UseEffect(() =>
         {
@@ -112,8 +164,46 @@ public sealed class PurchaseItemsReportPage : HookComponent
             {
                 mountedRef.Current = false;
                 RequestCancellation.CancelSlot(ctsRef);
+                RequestCancellation.CancelSlot(searchCtsRef);
             };
         }, []);
+
+        void ApplyCustomDates()
+        {
+            if (!ReportPageChrome.TryParseDate(startInput, out var s) || !ReportPageChrome.TryParseDate(endInput, out var e))
+            {
+                setDateError("Enter valid YYYY-MM-DD dates.");
+                return;
+            }
+            if (s > e)
+            {
+                setDateError("Start date must be on or before end date.");
+                return;
+            }
+            setDateError(null);
+            setPage(1);
+            setCustomStart(s);
+            setCustomEnd(e);
+        }
+
+        async Task ExportAsync(string format)
+        {
+            SafeSet(() => setExporting(true));
+            try
+            {
+                DateOnly? s = null, e = null;
+                if (period == "custom") (s, e) = ReportPageChrome.ResolveDateRange("custom", customStart, customEnd);
+                await ReportPageChrome.ExportAsync(
+                    reportsClient, essentials, toaster,
+                    kind: "purchase-items", format: format,
+                    period: period, start: s, end: e,
+                    locationId: locationId, search: appliedSearch);
+            }
+            finally
+            {
+                SafeSet(() => setExporting(false));
+            }
+        }
 
         async Task ShareAsync()
         {
@@ -122,92 +212,129 @@ public sealed class PurchaseItemsReportPage : HookComponent
                 if (toaster is not null) await toaster.InfoAsync("No purchase item data loaded yet");
                 return;
             }
-            var summary = $"{brand.StoreName} · Purchase Items ({ReportPageChrome.PeriodLabel(period)})\n" +
+            var summary = $"{brand.StoreName} · Purchase Items ({ReportPageChrome.PeriodLabel(period, customStart, customEnd)})\n" +
                 $"SKUs: {report.Count}\n" +
                 $"Net Units: {report.TotalNetQuantity:0.##}\n" +
-                $"Net Value: {UiHelpers.Money(report.TotalNetValue, currency)}\n" +
+                (canViewCost ? $"Net Value: {UiHelpers.Money(report.TotalNetValue, currency)}\n" : string.Empty) +
                 $"Suppliers: {report.DistinctSuppliers} · Receipts: {report.TotalReceipts}";
             var shared = await essentials.ShareTextAsync($"{brand.StoreName} Purchase Items", summary);
             if (toaster is not null) await toaster.InfoAsync(shared ? "Report shared" : "Report copied to clipboard");
         }
 
-        return Grid("Auto,Auto,Auto,Auto,*", "*",
-            ReportPageChrome.Header(
-                "Purchase Items",
-                $"Per-item quantities, returns & average unit cost · {ReportPageChrome.PeriodLabel(period)}",
-                () => _onBack?.Invoke(),
-                () => LoadAsync(period, useCache: false),
-                ShareAsync,
-                loading)
-                .Margin(0, 0, 0, 12)
-                .GridRow(0),
+        var label = ReportPageChrome.PeriodLabel(period, customStart, customEnd);
 
-            ReportPageChrome.PeriodBar(period, setPeriod)
-                .Margin(0, 0, 0, 12)
-                .GridRow(1),
+        return Grid("Auto,*,Auto", "*",
+            VStack(10,
+                ReportPageChrome.Header(
+                    "Purchase Items",
+                    $"Per-item quantities, returns & average unit cost · {label}",
+                    () => _onBack?.Invoke(),
+                    () => LoadAsync(useCache: false),
+                    ShareAsync,
+                    loading,
+                    onExportCsv: () => ExportAsync("csv"),
+                    onExportJson: () => ExportAsync("json"),
+                    exporting: exporting,
+                    tier: _tier),
 
-            error is not null
-                ? ReportPageChrome.ErrorBanner(error, () => _ = LoadAsync(period, useCache: false))
-                    .Margin(0, 0, 0, 12)
-                    .GridRow(2)
-                : BoxView().WidthRequest(0).HeightRequest(0).GridRow(2),
+                ReportPageChrome.PeriodBar(period, next =>
+                {
+                    setDateError(null);
+                    setPage(1);
+                    setPeriod(next);
+                }),
 
-            report is not null
-                ? Grid("Auto", "*,*,*",
-                    UiHelpers.KpiTile("Net Purchase Value", UiHelpers.ShortMoney(report.TotalNetValue, currency), $"{report.Count} SKUs", BrandTheme.Info).GridColumn(0),
-                    UiHelpers.KpiTile("Net Units", $"{report.TotalNetQuantity:0.##}", $"Returned {report.TotalReturnedQuantity:0.##}", BrandTheme.Primary).GridColumn(1),
-                    UiHelpers.KpiTile("Suppliers", $"{report.DistinctSuppliers}", $"{report.TotalReceipts} receipts", BrandTheme.Success).GridColumn(2)
-                )
-                .ColumnSpacing(10)
-                .Margin(0, 0, 0, 12)
-                .GridRow(3)
-                : BoxView().WidthRequest(0).HeightRequest(0).GridRow(3),
+                period == "custom"
+                    ? ReportPageChrome.CustomDateBar(startInput, endInput, setStartInput, setEndInput, ApplyCustomDates, dateError, _tier)
+                    : null,
+
+                ReportPageChrome.LocationChips(report?.Locations ?? [], locationId, loc =>
+                {
+                    setPage(1);
+                    setLocationId(loc);
+                }),
+
+                ReportPageChrome.SearchBar(searchText, "Search product, barcode or supplier…", val =>
+                {
+                    setSearchText(val);
+                    _ = DebounceSearchAsync(val);
+                }),
+
+                error is not null
+                    ? ReportPageChrome.ErrorBanner(error, () => _ = LoadAsync(useCache: false))
+                    : null,
+
+                report is not null
+                    ? ReportPageChrome.KpiGrid(_tier,
+                        canViewCost
+                            ? UiHelpers.KpiTile("Net Purchase Value", UiHelpers.ShortMoney(report.TotalNetValue, currency), $"{report.Count} SKUs", BrandTheme.Info, _tier == LayoutTier.Phone)
+                            : UiHelpers.KpiTile("Purchased Units", $"{report.TotalPurchasedQuantity:0.##}", $"{report.Count} SKUs", BrandTheme.Info, _tier == LayoutTier.Phone),
+                        UiHelpers.KpiTile("Net Units", $"{report.TotalNetQuantity:0.##}", $"Returned {report.TotalReturnedQuantity:0.##}", BrandTheme.Primary, _tier == LayoutTier.Phone),
+                        UiHelpers.KpiTile("Suppliers", $"{report.DistinctSuppliers}", $"{report.TotalReceipts} receipts", BrandTheme.Success, _tier == LayoutTier.Phone))
+                    : null
+            )
+            .Margin(0, 0, 0, 10)
+            .GridRow(0),
 
             new ShinyDataGrid<PurchaseItemRow>()
                 .ItemsSource(report?.Rows ?? [])
-                .Columns($"report:purchase-items:{_tier}:{BrandTheme.IsDark}:{currency}", () =>
+                .Columns($"report:purchase-items:{_tier}:{BrandTheme.IsDark}:{currency}:{canViewCost}", () =>
                 {
                     var cols = new List<DataGridColumn>
                     {
                         new() { Title = "Product", Width = new GridLength(1.8, GridUnitType.Star), ValueGetter = x => ((PurchaseItemRow)x).Name },
-                        new() { Title = "Net Qty", Width = new GridLength(0.9, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((PurchaseItemRow)x).NetQuantity, TextFormatter = v => v is decimal q ? $"{q:0.##}" : "—" }
+                        new() { Title = "Net Qty", Width = new GridLength(0.85, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((PurchaseItemRow)x).NetQuantity, TextFormatter = v => v is decimal q ? $"{q:0.##}" : "—" }
                     };
                     if (_tier != LayoutTier.Phone)
                     {
                         cols.Add(new() { Title = "Supplier", Width = new GridLength(1.2, GridUnitType.Star), ValueGetter = x => ((PurchaseItemRow)x).SupplierSummary });
-                        cols.Add(new() { Title = "Avg Cost", Width = new GridLength(1.0, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((PurchaseItemRow)x).AverageUnitCost, TextFormatter = v => v is decimal c ? UiHelpers.Money(c, currency) : "—" });
+                        if (canViewCost)
+                        {
+                            cols.Add(new() { Title = "Avg Cost", Width = new GridLength(1.0, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((PurchaseItemRow)x).AverageUnitCost, TextFormatter = v => v is decimal c ? UiHelpers.Money(c, currency) : "—" });
+                        }
+                        cols.Add(new() { Title = "Returned", Width = new GridLength(0.8, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((PurchaseItemRow)x).ReturnedQuantity, TextFormatter = v => v is decimal r ? $"{r:0.##}" : "—" });
                     }
-                    cols.Add(new()
+                    if (canViewCost)
                     {
-                        Title = "Net Value",
-                        Width = new GridLength(1.1, GridUnitType.Star),
-                        Alignment = DataGridCellAlignment.End,
-                        ValueGetter = x => ((PurchaseItemRow)x).NetValue,
-                        TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—",
-                        CellStyle = _ => new DataGridCellStyle { TextColor = BrandTheme.TextPrimary, FontAttributes = FontAttributes.Bold }
-                    });
+                        cols.Add(new()
+                        {
+                            Title = "Net Value",
+                            Width = new GridLength(1.1, GridUnitType.Star),
+                            Alignment = DataGridCellAlignment.End,
+                            ValueGetter = x => ((PurchaseItemRow)x).NetValue,
+                            TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—",
+                            CellStyle = _ => new DataGridCellStyle { TextColor = BrandTheme.TextPrimary, FontAttributes = FontAttributes.Bold }
+                        });
+                    }
                     return cols;
                 })
                 .SummaryRows(() =>
-                [
-                    new DataGridSummaryRow
+                {
+                    var cells = new List<DataGridSummaryCell>
                     {
-                        Cells =
-                        {
-                            new DataGridSummaryCell { Column = "Product", Text = "Total" },
-                            new DataGridSummaryCell { Column = "Net Qty", Aggregate = DataGridAggregateType.Sum },
-                            new DataGridSummaryCell { Column = "Net Value", Aggregate = DataGridAggregateType.Sum }
-                        }
+                        new() { Column = "Product", Text = "Page Total" },
+                        new() { Column = "Net Qty", Aggregate = DataGridAggregateType.Sum }
+                    };
+                    if (canViewCost)
+                    {
+                        cells.Add(new() { Column = "Net Value", Aggregate = DataGridAggregateType.Sum });
                     }
-                ])
+                    var row = new DataGridSummaryRow();
+                    foreach (var c in cells) row.Cells.Add(c);
+                    return [row];
+                })
                 .SortMode(DataGridSortMode.Single)
-                .FilterMode(DataGridFilterMode.Toolbar)
+                .FilterMode(DataGridFilterMode.Menu)
                 .Striped(true)
                 .Bordered(true)
                 .Dense(_tier == LayoutTier.Phone)
                 .IsLoading(loading)
                 .EmptyText("No purchase items in this period")
-                .GridRow(4)
+                .GridRow(1),
+
+            ReportPageChrome.PaginationFooter(page, report?.Count ?? 0, PageSize, setPage, loading)
+                .Margin(0, 8, 0, 0)
+                .GridRow(2)
         );
     }
 }

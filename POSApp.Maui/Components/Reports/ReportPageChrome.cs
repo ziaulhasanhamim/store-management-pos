@@ -1,30 +1,60 @@
+using System.Globalization;
 using MauiReactor;
 using MauiReactor.Shapes;
 using Microsoft.Maui;
+using Microsoft.Maui.Graphics;
 using POSApp.Maui.Controls;
 using POSApp.Maui.Resources.Styles;
+using POSApp.Maui.Services;
+using POSApp.Shared.DTOs;
+using POSApp.Shared.Services;
+using Shiny.Maui.Controls.Toast;
 using ButtonAppearance = Shiny.Maui.Controls.ButtonAppearance;
 using ButtonGroupSelectionMode = Shiny.Maui.Controls.ButtonGroupSelectionMode;
 using ButtonType = Shiny.Maui.Controls.ButtonType;
 using FontAttributes = Microsoft.Maui.Controls.FontAttributes;
+using FlexWrap = Microsoft.Maui.Layouts.FlexWrap;
+using LineBreakMode = Microsoft.Maui.LineBreakMode;
 
 namespace POSApp.Maui.Components.Reports;
 
 internal static class ReportPageChrome
 {
+    public const int DefaultPageSize = 30;
+
     public static readonly (string Key, string Label)[] Periods =
     [
         ("today", "Today"),
         ("week", "7 Days"),
         ("month", "This Month"),
         ("lastmonth", "Last Month"),
-        ("year", "This Year")
+        ("year", "This Year"),
+        ("custom", "Custom")
     ];
 
-    public static (DateOnly Start, DateOnly End) ResolveDateRange(string period)
+    public static bool TryParseDate(string? raw, out DateOnly date) =>
+        DateOnly.TryParseExact(
+            raw?.Trim(),
+            "yyyy-MM-dd",
+            CultureInfo.InvariantCulture,
+            DateTimeStyles.None,
+            out date);
+
+    public static (DateOnly Start, DateOnly End) ResolveDateRange(
+        string period,
+        DateOnly? customStart = null,
+        DateOnly? customEnd = null)
     {
         var today = DateOnly.FromDateTime(DateTime.Today);
         var first = new DateOnly(today.Year, today.Month, 1);
+
+        if (period == "custom")
+        {
+            var s = customStart ?? first;
+            var e = customEnd ?? today;
+            return s <= e ? (s, e) : (e, s);
+        }
+
         return period switch
         {
             "today" => (today, today),
@@ -35,8 +65,17 @@ internal static class ReportPageChrome
         };
     }
 
-    public static string PeriodLabel(string period)
+    public static string PeriodLabel(
+        string period,
+        DateOnly? customStart = null,
+        DateOnly? customEnd = null)
     {
+        if (period == "custom")
+        {
+            var (s, e) = ResolveDateRange("custom", customStart, customEnd);
+            return $"{s:MMM d, yyyy} – {e:MMM d, yyyy}";
+        }
+
         foreach (var (key, label) in Periods)
         {
             if (key == period) return label;
@@ -44,60 +83,169 @@ internal static class ReportPageChrome
         return "This Month";
     }
 
-    public static Grid Header(
+    public static async Task ExportAsync(
+        IReportsClient reportsClient,
+        DeviceEssentials essentials,
+        IToaster? toaster,
+        string kind,
+        string format,
+        string? period = null,
+        DateOnly? start = null,
+        DateOnly? end = null,
+        int? locationId = null,
+        int? supplierId = null,
+        int? categoryId = null,
+        string? search = null,
+        string? sort = null,
+        int? id = null,
+        bool includeVoided = false)
+    {
+        try
+        {
+            var effectivePeriod = period == "custom" ? null : period;
+            var (bytes, fileName) = await reportsClient.DownloadExportAsync(
+                kind: kind,
+                period: effectivePeriod,
+                start: start,
+                end: end,
+                locationId: locationId,
+                supplierId: supplierId,
+                categoryId: categoryId,
+                search: string.IsNullOrWhiteSpace(search) ? null : search.Trim(),
+                sort: sort,
+                format: format,
+                id: id,
+                includeVoided: includeVoided,
+                ct: CancellationToken.None);
+
+            if (bytes.Length == 0)
+            {
+                if (toaster is not null) await toaster.InfoAsync("Export returned no data.");
+                return;
+            }
+
+            var safeName = string.IsNullOrWhiteSpace(fileName)
+                ? $"{kind}.{format}"
+                : fileName;
+
+            var shared = await essentials.SaveAndShareFileAsync(safeName, bytes, $"Export {safeName}");
+            if (toaster is not null)
+            {
+                await toaster.InfoAsync(shared ? $"Exported {safeName}" : $"{safeName} copied to clipboard");
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (ObjectDisposedException) { }
+        catch (Exception ex)
+        {
+            if (toaster is not null)
+            {
+                await toaster.DangerAsync($"Export failed: {ex.Message}");
+            }
+        }
+    }
+
+    public static VisualNode Header(
         string title,
         string subtitle,
         Action onBack,
         Func<Task> onRefresh,
         Func<Task>? onShare,
         bool loading,
-        string refreshLabel = "Refresh") =>
-        Component.Grid("Auto", "Auto,*,Auto",
+        string refreshLabel = "Refresh",
+        Func<Task>? onExportCsv = null,
+        Func<Task>? onExportJson = null,
+        bool exporting = false,
+        LayoutTier tier = LayoutTier.Desktop)
+    {
+        var actions = new List<VisualNode>
+        {
             new ShinyButton()
-                .Text("← Reports")
+                .Text(refreshLabel)
                 .Type(ButtonType.Secondary)
-                .Appearance(ButtonAppearance.Tonal)
-                .HeightRequest(38)
-                .Margin(0, 0, 12, 0)
-                .OnClicked(onBack)
-                .VCenter()
-                .GridColumn(0),
+                .Appearance(ButtonAppearance.Outlined)
+                .HeightRequest(36)
+                .IsBusy(loading)
+                .OnClicked(async () => await onRefresh())
+        };
 
-            Component.VStack(2,
-                Component.Label(title)
-                    .TextColor(BrandTheme.TextPrimary)
-                    .FontSize(20)
-                    .FontAttributes(FontAttributes.Bold)
-                    .LineBreakMode(Microsoft.Maui.LineBreakMode.TailTruncation),
-                Component.Label(subtitle)
-                    .TextColor(BrandTheme.TextMuted)
-                    .FontSize(12)
-                    .LineBreakMode(Microsoft.Maui.LineBreakMode.TailTruncation)
-            )
-            .VCenter()
-            .GridColumn(1),
-
-            Component.HStack(8,
+        if (onExportCsv is not null)
+        {
+            actions.Add(
                 new ShinyButton()
-                    .Text(refreshLabel)
+                    .Text("CSV")
                     .Type(ButtonType.Secondary)
-                    .Appearance(ButtonAppearance.Outlined)
-                    .HeightRequest(38)
-                    .IsBusy(loading)
-                    .OnClicked(async () => await onRefresh()),
-                onShare is not null
-                    ? new ShinyButton()
-                        .Text("Share")
-                        .Type(ButtonType.Primary)
-                        .Appearance(ButtonAppearance.Tonal)
-                        .HeightRequest(38)
-                        .OnClicked(async () => await onShare())
-                    : null
-            )
-            .VCenter()
-            .Margin(12, 0, 0, 0)
-            .GridColumn(2)
+                    .Appearance(ButtonAppearance.Tonal)
+                    .HeightRequest(36)
+                    .IsBusy(exporting)
+                    .OnClicked(async () => await onExportCsv()));
+        }
+
+        if (onExportJson is not null)
+        {
+            actions.Add(
+                new ShinyButton()
+                    .Text("JSON")
+                    .Type(ButtonType.Secondary)
+                    .Appearance(ButtonAppearance.Tonal)
+                    .HeightRequest(36)
+                    .IsBusy(exporting)
+                    .OnClicked(async () => await onExportJson()));
+        }
+
+        if (onShare is not null)
+        {
+            actions.Add(
+                new ShinyButton()
+                    .Text("Share")
+                    .Type(ButtonType.Primary)
+                    .Appearance(ButtonAppearance.Tonal)
+                    .HeightRequest(36)
+                    .OnClicked(async () => await onShare()));
+        }
+
+        var actionBar = new ShinyFlexLayout(actions.ToArray())
+            .Wrap(FlexWrap.Wrap)
+            .ColumnSpacing(6)
+            .RowSpacing(6);
+
+        var titleBlock = Component.VStack(2,
+            Component.Label(title)
+                .TextColor(BrandTheme.TextPrimary)
+                .FontSize(tier == LayoutTier.Phone ? 18 : 20)
+                .FontAttributes(FontAttributes.Bold)
+                .LineBreakMode(LineBreakMode.TailTruncation),
+            Component.Label(subtitle)
+                .TextColor(BrandTheme.TextMuted)
+                .FontSize(12)
+                .LineBreakMode(LineBreakMode.TailTruncation)
         );
+
+        var backBtn = new ShinyButton()
+            .Text("← Reports")
+            .Type(ButtonType.Secondary)
+            .Appearance(ButtonAppearance.Tonal)
+            .HeightRequest(36)
+            .OnClicked(onBack)
+            .VCenter();
+
+        if (tier == LayoutTier.Phone)
+        {
+            return Component.VStack(8,
+                Component.Grid("Auto", "Auto,*",
+                    backBtn.Margin(0, 0, 10, 0).GridColumn(0),
+                    titleBlock.VCenter().GridColumn(1)
+                ),
+                actionBar
+            );
+        }
+
+        return Component.Grid("Auto", "Auto,*,Auto",
+            backBtn.Margin(0, 0, 12, 0).GridColumn(0),
+            titleBlock.VCenter().GridColumn(1),
+            actionBar.VCenter().Margin(12, 0, 0, 0).GridColumn(2)
+        );
+    }
 
     public static ScrollView PeriodBar(string period, Action<string> onChanged)
     {
@@ -127,6 +275,270 @@ internal static class ReportPageChrome
         );
     }
 
+    public static VisualNode CustomDateBar(
+        string startText,
+        string endText,
+        Action<string> onStartChanged,
+        Action<string> onEndChanged,
+        Action onApply,
+        string? validationError = null,
+        LayoutTier tier = LayoutTier.Desktop)
+    {
+        var startInput = Component.VStack(2,
+            Component.Label("Start Date (YYYY-MM-DD)")
+                .TextColor(BrandTheme.TextMuted)
+                .FontSize(10)
+                .FontAttributes(FontAttributes.Bold),
+            new ShinyTextEntry()
+                .Placeholder("2026-01-01")
+                .Text(startText)
+                .HeightRequest(38)
+                .OnTextChanged((_, e) => onStartChanged(e.NewTextValue ?? string.Empty))
+        );
+
+        var endInput = Component.VStack(2,
+            Component.Label("End Date (YYYY-MM-DD)")
+                .TextColor(BrandTheme.TextMuted)
+                .FontSize(10)
+                .FontAttributes(FontAttributes.Bold),
+            new ShinyTextEntry()
+                .Placeholder("2026-01-31")
+                .Text(endText)
+                .HeightRequest(38)
+                .OnTextChanged((_, e) => onEndChanged(e.NewTextValue ?? string.Empty))
+        );
+
+        var applyBtn = new ShinyButton()
+            .Text("Apply")
+            .Type(ButtonType.Primary)
+            .Appearance(ButtonAppearance.Filled)
+            .HeightRequest(38)
+            .OnClicked(onApply);
+
+        VisualNode row = tier == LayoutTier.Phone
+            ? Component.VStack(8,
+                Component.Grid("Auto", "*,*",
+                    startInput.GridColumn(0),
+                    endInput.GridColumn(1)
+                ).ColumnSpacing(8),
+                applyBtn.HStart())
+            : Component.Grid("Auto", "190,190,Auto",
+                startInput.GridColumn(0),
+                endInput.GridColumn(1),
+                applyBtn.VEnd().GridColumn(2)
+            ).ColumnSpacing(10);
+
+        return Component.Border(
+            Component.VStack(6,
+                row,
+                !string.IsNullOrWhiteSpace(validationError)
+                    ? Component.Label(validationError)
+                        .TextColor(BrandTheme.DangerSoftFg)
+                        .FontSize(11)
+                    : null
+            )
+            .Padding(12, 10)
+        )
+        .BackgroundColor(BrandTheme.CardElevated)
+        .Stroke(BrandTheme.CardBorder)
+        .StrokeThickness(1)
+        .StrokeShape(new RoundRectangle().CornerRadius(BrandTheme.ControlRadius));
+    }
+
+    public static VisualNode LocationChips(
+        IReadOnlyList<Lookup> locations,
+        int? selectedLocationId,
+        Action<int?> onChanged)
+    {
+        if (locations.Count == 0)
+        {
+            return Component.BoxView().WidthRequest(0).HeightRequest(0);
+        }
+
+        var chips = new List<VisualNode>
+        {
+            UiHelpers.Chip("All Locations", !selectedLocationId.HasValue, () => onChanged(null))
+        };
+
+        foreach (var loc in locations)
+        {
+            var locId = loc.Id;
+            chips.Add(UiHelpers.Chip(loc.Name, selectedLocationId == locId, () => onChanged(locId)));
+        }
+
+        return new ShinyFlexLayout(chips.ToArray())
+            .Wrap(FlexWrap.Wrap)
+            .ColumnSpacing(6)
+            .RowSpacing(6);
+    }
+
+    public static VisualNode LocationChips(
+        IReadOnlyList<StockLocationOption> locations,
+        int? selectedLocationId,
+        Action<int?> onChanged) =>
+        LocationChips(
+            locations.Select(l => new Lookup(l.Id, l.Name)).ToList(),
+            selectedLocationId,
+            onChanged);
+
+    public static VisualNode SearchBar(
+        string text,
+        string placeholder,
+        Action<string> onChanged) =>
+        new ShinyTextEntry()
+            .Placeholder(placeholder)
+            .Text(text)
+            .HeightRequest(40)
+            .OnTextChanged((_, e) => onChanged(e.NewTextValue ?? string.Empty));
+
+    public static Border PaginationFooter(
+        int page,
+        int totalCount,
+        int pageSize,
+        Action<int> onPageChanged,
+        bool loading = false)
+    {
+        var totalPages = Math.Max(1, (int)Math.Ceiling(totalCount / (double)Math.Max(1, pageSize)));
+        var safePage = Math.Clamp(page, 1, totalPages);
+
+        return Component.Border(
+            Component.Grid("Auto", "Auto,*,Auto",
+                new ShinyButton()
+                    .Text("← Prev")
+                    .Type(ButtonType.Secondary)
+                    .Appearance(ButtonAppearance.Outlined)
+                    .HeightRequest(34)
+                    .IsEnabled(!loading && safePage > 1)
+                    .OnClicked(() =>
+                    {
+                        if (safePage > 1) onPageChanged(safePage - 1);
+                    })
+                    .GridColumn(0),
+
+                Component.Label($"Page {safePage} of {totalPages} · {totalCount:N0} rows")
+                    .TextColor(BrandTheme.TextSecondary)
+                    .FontSize(12)
+                    .FontAttributes(FontAttributes.Bold)
+                    .HorizontalTextAlignment(TextAlignment.Center)
+                    .VCenter()
+                    .GridColumn(1),
+
+                new ShinyButton()
+                    .Text("Next →")
+                    .Type(ButtonType.Secondary)
+                    .Appearance(ButtonAppearance.Outlined)
+                    .HeightRequest(34)
+                    .IsEnabled(!loading && safePage < totalPages)
+                    .OnClicked(() =>
+                    {
+                        if (safePage < totalPages) onPageChanged(safePage + 1);
+                    })
+                    .GridColumn(2)
+            )
+            .Padding(10, 8)
+        )
+        .BackgroundColor(BrandTheme.CardElevated)
+        .Stroke(BrandTheme.CardBorder)
+        .StrokeThickness(1)
+        .StrokeShape(new RoundRectangle().CornerRadius(BrandTheme.ControlRadius));
+    }
+
+    public static VisualNode KpiGrid(LayoutTier tier, params VisualNode[] tiles)
+    {
+        var valid = tiles.Where(t => t is not null).ToArray();
+        if (valid.Length == 0)
+        {
+            return Component.BoxView().WidthRequest(0).HeightRequest(0);
+        }
+
+        if (tier == LayoutTier.Phone && valid.Length > 2)
+        {
+            var rows = new List<VisualNode>();
+            for (var i = 0; i < valid.Length; i += 2)
+            {
+                var left = valid[i].GridColumn(0);
+                VisualNode right = i + 1 < valid.Length
+                    ? valid[i + 1].GridColumn(1)
+                    : Component.BoxView().WidthRequest(0).HeightRequest(0).GridColumn(1);
+                rows.Add(Component.Grid("Auto", "*,*", left, right).ColumnSpacing(8));
+            }
+            return Component.VStack(8, rows.ToArray());
+        }
+
+        if (tier == LayoutTier.Tablet && valid.Length >= 4)
+        {
+            var rows = new List<VisualNode>();
+            for (var i = 0; i < valid.Length; i += 2)
+            {
+                var left = valid[i].GridColumn(0);
+                VisualNode right = i + 1 < valid.Length
+                    ? valid[i + 1].GridColumn(1)
+                    : Component.BoxView().WidthRequest(0).HeightRequest(0).GridColumn(1);
+                rows.Add(Component.Grid("Auto", "*,*", left, right).ColumnSpacing(10));
+            }
+            return Component.VStack(10, rows.ToArray());
+        }
+
+        var colsSpec = string.Join(",", Enumerable.Repeat("*", valid.Length));
+        return Component.Grid("Auto", colsSpec,
+            valid.Select((t, i) => t.GridColumn(i)).ToArray())
+            .ColumnSpacing(tier == LayoutTier.Phone ? 8 : 10);
+    }
+
+    public static VisualNode HorizontalBarRow(
+        string label,
+        string valueText,
+        double fraction,
+        Color barColor,
+        string? subtitle = null)
+    {
+        var clamped = Math.Clamp(fraction, 0.0, 1.0);
+        var pctText = $"{clamped * 100:0.#}%";
+        var filledStars = Math.Max(clamped > 0 ? 0.03 : 0.0, clamped);
+        var restStars = Math.Max(0.001, 1.0 - filledStars);
+
+        return Component.VStack(4,
+            Component.Grid("Auto", "*,Auto",
+                Component.VStack(1,
+                    Component.Label(label)
+                        .TextColor(BrandTheme.TextPrimary)
+                        .FontSize(12)
+                        .FontAttributes(FontAttributes.Bold)
+                        .LineBreakMode(LineBreakMode.TailTruncation),
+                    !string.IsNullOrWhiteSpace(subtitle)
+                        ? Component.Label(subtitle)
+                            .TextColor(BrandTheme.TextMuted)
+                            .FontSize(10)
+                            .LineBreakMode(LineBreakMode.TailTruncation)
+                        : null
+                ).GridColumn(0),
+                Component.Label(valueText)
+                    .TextColor(BrandTheme.TextSecondary)
+                    .FontSize(12)
+                    .FontAttributes(FontAttributes.Bold)
+                    .VCenter()
+                    .GridColumn(1)
+            ),
+            Component.Border(
+                Component.Grid("Auto", $"{filledStars.ToString("0.000", CultureInfo.InvariantCulture)}*,{restStars.ToString("0.000", CultureInfo.InvariantCulture)}*",
+                    Component.BoxView()
+                        .HeightRequest(8)
+                        .Color(barColor)
+                        .CornerRadius(4)
+                        .GridColumn(0),
+                    Component.BoxView()
+                        .HeightRequest(8)
+                        .Color(Colors.Transparent)
+                        .GridColumn(1)
+                )
+            )
+            .BackgroundColor(BrandTheme.SurfaceSubtle)
+            .StrokeThickness(0)
+            .StrokeShape(new RoundRectangle().CornerRadius(4))
+            .AutomationId($"bar:{label}:{pctText}")
+        );
+    }
+
     public static Border ErrorBanner(string error, Action onRetry) =>
         Component.Border(
             Component.Grid("Auto", "*,Auto",
@@ -138,7 +550,7 @@ internal static class ReportPageChrome
                     Component.Label(error)
                         .TextColor(BrandTheme.DangerSoftFg)
                         .FontSize(12)
-                        .LineBreakMode(Microsoft.Maui.LineBreakMode.WordWrap)
+                        .LineBreakMode(LineBreakMode.WordWrap)
                 )
                 .VCenter()
                 .GridColumn(0),
