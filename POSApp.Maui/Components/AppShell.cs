@@ -31,6 +31,8 @@ public sealed class AppShell : HookComponent
         new("account", "Account & More", "More", "AC", "INSIGHTS & HUB", "Profile, locked server info, appearance, and sign out.")
     ];
 
+    private static readonly string[] NavGroups = PrimaryTabs.Select(i => i.Group).Distinct().ToArray();
+
     private static readonly (string Key, string Label, string Code)[] PhoneTabs =
     [
         ("pulse", "Pulse", "PL"),
@@ -325,7 +327,7 @@ public sealed class AppShell : HookComponent
         string connLabel,
         VisualNode body)
     {
-        var groups = PrimaryTabs.Select(i => i.Group).Distinct().ToList();
+        var groups = NavGroups;
         var user = session.CurrentSession;
         var roleLabel = user?.Roles.FirstOrDefault() ?? "Staff";
 
@@ -345,7 +347,7 @@ public sealed class AppShell : HookComponent
                         .StrokeThickness(0)
                         .WidthRequest(36)
                         .HeightRequest(36)
-                        .BackgroundColor(Color.FromArgb("#1E293B"))
+                        .BackgroundColor(BrandTheme.SidebarLogoBg)
                         .VCenter(),
 
                         VStack(1,
@@ -369,7 +371,7 @@ public sealed class AppShell : HookComponent
                                 VStack(2,
                                     [
                                         Label(group)
-                                            .TextColor(Color.FromArgb("#94A3B8"))
+                                            .TextColor(BrandTheme.SidebarMutedText)
                                             .FontSize(10)
                                             .FontAttributes(FontAttributes.Bold)
                                             .Margin(12, 14, 12, 4),
@@ -389,7 +391,7 @@ public sealed class AppShell : HookComponent
                                                     HStack(10,
                                                         Border(
                                                             Label(item.Code)
-                                                                .TextColor(selected ? BrandTheme.PrimarySoftFg : Color.FromArgb("#94A3B8"))
+                                                                .TextColor(selected ? BrandTheme.PrimarySoftFg : BrandTheme.SidebarMutedText)
                                                                 .FontSize(9)
                                                                 .FontAttributes(FontAttributes.Bold)
                                                                 .HCenter()
@@ -399,11 +401,11 @@ public sealed class AppShell : HookComponent
                                                         .HeightRequest(24)
                                                         .StrokeThickness(0)
                                                         .StrokeShape(RoundRectangle().CornerRadius(6))
-                                                        .BackgroundColor(selected ? Color.FromArgb("#1E3A8A") : Color.FromArgb("#111B2E"))
+                                                        .BackgroundColor(selected ? BrandTheme.SidebarActiveChipBg : BrandTheme.SidebarHover)
                                                         .VCenter(),
 
                                                         Label(item.Label)
-                                                            .TextColor(selected ? Colors.White : Color.FromArgb("#CBD5E1"))
+                                                            .TextColor(selected ? Colors.White : BrandTheme.SidebarInactiveText)
                                                             .FontSize(13)
                                                             .FontAttributes(selected ? FontAttributes.Bold : FontAttributes.None)
                                                             .LineBreakMode(LineBreakMode.TailTruncation)
@@ -454,7 +456,7 @@ public sealed class AppShell : HookComponent
                             ),
                             Grid("Auto", "*,*",
                                 Button(BrandTheme.IsDark ? "Light" : "Dark", toggleTheme)
-                                    .BackgroundColor(Color.FromArgb("#162032"))
+                                    .BackgroundColor(BrandTheme.SidebarChipBg)
                                     .TextColor(Colors.White)
                                     .FontSize(11)
                                     .CornerRadius(7)
@@ -462,8 +464,8 @@ public sealed class AppShell : HookComponent
                                     .MinimumWidthRequest(36)
                                     .GridColumn(0),
                                 Button("Sign out", onSignOut)
-                                    .BackgroundColor(Color.FromArgb("#450A0A"))
-                                    .TextColor(Color.FromArgb("#FCA5A5"))
+                                    .BackgroundColor(BrandTheme.SidebarDangerBg)
+                                    .TextColor(BrandTheme.SidebarDangerFg)
                                     .FontSize(11)
                                     .CornerRadius(7)
                                     .HeightRequest(36)
@@ -559,7 +561,7 @@ public sealed class AppShell : HookComponent
                     .StrokeThickness(0)
                     .WidthRequest(40)
                     .HeightRequest(40)
-                    .BackgroundColor(Color.FromArgb("#1E293B"))
+                    .BackgroundColor(BrandTheme.SidebarLogoBg)
                     .HCenter()
                     .Margin(0, 14, 0, 10)
                     .GridRow(0),
@@ -580,12 +582,12 @@ public sealed class AppShell : HookComponent
 
                                         VStack(3,
                                             Label(item.Code)
-                                                .TextColor(selected ? Colors.White : Color.FromArgb("#CBD5E1"))
+                                                .TextColor(selected ? Colors.White : BrandTheme.SidebarInactiveText)
                                                 .FontSize(12)
                                                 .FontAttributes(FontAttributes.Bold)
                                                 .HCenter(),
                                             Label(item.ShortLabel)
-                                                .TextColor(selected ? BrandTheme.PrimarySoftFg : Color.FromArgb("#94A3B8"))
+                                                .TextColor(selected ? BrandTheme.PrimarySoftFg : BrandTheme.SidebarMutedText)
                                                 .FontSize(10)
                                                 .MaxLines(1)
                                                 .HCenter()
@@ -612,7 +614,7 @@ public sealed class AppShell : HookComponent
                             .HFill()
                             .Margin(0, 0, 0, 4),
                         Button(BrandTheme.IsDark ? "Lt" : "Dk", toggleTheme)
-                            .BackgroundColor(Color.FromArgb("#162032"))
+                            .BackgroundColor(BrandTheme.SidebarChipBg)
                             .TextColor(Colors.White)
                             .FontSize(11)
                             .CornerRadius(8)
@@ -620,8 +622,8 @@ public sealed class AppShell : HookComponent
                             .MinimumWidthRequest(44)
                             .Margin(12, 0),
                         Button("Out", onSignOut)
-                            .BackgroundColor(Color.FromArgb("#450A0A"))
-                            .TextColor(Color.FromArgb("#FCA5A5"))
+                            .BackgroundColor(BrandTheme.SidebarDangerBg)
+                            .TextColor(BrandTheme.SidebarDangerFg)
                             .FontSize(11)
                             .CornerRadius(8)
                             .HeightRequest(44)

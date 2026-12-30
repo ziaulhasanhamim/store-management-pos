@@ -1,44 +1,52 @@
+using System.Collections.Concurrent;
+
 namespace POSApp.Maui.Services;
 
 public sealed class AppDataCache
 {
-    private readonly object _gate = new();
-    private readonly Dictionary<string, object?> _entries = new(StringComparer.Ordinal);
+    private const int MaxEntries = 128;
+    private const int EvictBatchSize = 32;
+
+    private sealed record CacheEntry(object? Value, DateTimeOffset StoredAtUtc);
+
+    private readonly ConcurrentDictionary<string, CacheEntry> _entries = new(StringComparer.Ordinal);
 
     public T? Get<T>(string key)
     {
-        lock (_gate)
+        if (_entries.TryGetValue(key, out var entry) && entry.Value is T typed)
         {
-            if (_entries.TryGetValue(key, out var value) && value is T typed)
-            {
-                return typed;
-            }
-
-            return default;
+            return typed;
         }
+        return default;
     }
+
+    public DateTimeOffset? GetTimestamp(string key) =>
+        _entries.TryGetValue(key, out var entry) ? entry.StoredAtUtc : null;
 
     public void Set<T>(string key, T value)
     {
-        lock (_gate)
+        _entries[key] = new CacheEntry(value, DateTimeOffset.UtcNow);
+        if (_entries.Count > MaxEntries)
         {
-            _entries[key] = value;
+            TrimOldest();
         }
     }
 
-    public void Remove(string key)
-    {
-        lock (_gate)
-        {
-            _entries.Remove(key);
-        }
-    }
+    public void Remove(string key) => _entries.TryRemove(key, out _);
 
-    public void Clear()
+    public void Clear() => _entries.Clear();
+
+    private void TrimOldest()
     {
-        lock (_gate)
+        var oldestKeys = _entries
+            .OrderBy(kv => kv.Value.StoredAtUtc)
+            .Take(EvictBatchSize)
+            .Select(kv => kv.Key)
+            .ToArray();
+
+        foreach (var key in oldestKeys)
         {
-            _entries.Clear();
+            _entries.TryRemove(key, out _);
         }
     }
 }

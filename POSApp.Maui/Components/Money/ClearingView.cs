@@ -162,10 +162,12 @@ public sealed class ClearingView : HookComponent
             }
         }
 
-        var distinctLocations = selectedItems.Select(x => x.StockLocationId).Distinct().Count();
-        var distinctMethods = selectedItems.Select(x => x.Method).Distinct().Count();
-        var isMixed = distinctLocations > 1 || distinctMethods > 1;
-        var grossTotal = selectedItems.Sum(x => x.GrossAmount);
+        var (grossTotal, isMixed, distinctLocations, distinctMethods) = UseMemo(() =>
+        {
+            var locs = selectedItems.Select(x => x.StockLocationId).Distinct().Count();
+            var methods = selectedItems.Select(x => x.Method).Distinct().Count();
+            return (selectedItems.Sum(x => x.GrossAmount), locs > 1 || methods > 1, locs, methods);
+        }, selectedItems);
         var hasValidNet = decimal.TryParse(netInput, NumberStyles.Any, CultureInfo.InvariantCulture, out var netAmount) && netAmount >= 0 && netAmount <= grossTotal;
         var feeAmount = hasValidNet ? Math.Max(0, grossTotal - netAmount) : 0m;
         var feePercent = grossTotal > 0 && hasValidNet ? Math.Round(feeAmount / grossTotal * 100m, 2) : 0m;

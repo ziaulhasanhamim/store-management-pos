@@ -82,64 +82,68 @@ public sealed class PulseView : HookComponent
                 setLoading(true);
                 setError(null);
             });
-            try
+            async Task LoadDashboardAsync()
             {
-                var fresh = await dashboardClient.GetDashboardAsync(ct);
-                if (ct.IsCancellationRequested) return;
-                cache.Set("dashboard", fresh);
-                SafeSet(() => setData(fresh));
-            }
-            catch (OperationCanceledException)
-            {
-                return;
-            }
-            catch (InventoryRequestException ex)
-            {
-                if (!ct.IsCancellationRequested)
+                try
                 {
-                    SafeSet(() => setError(ex.Message));
+                    var fresh = await dashboardClient.GetDashboardAsync(ct);
+                    if (ct.IsCancellationRequested) return;
+                    cache.Set("dashboard", fresh);
+                    SafeSet(() => setData(fresh));
                 }
-            }
-            catch (Exception ex)
-            {
-                if (!ct.IsCancellationRequested)
+                catch (OperationCanceledException)
                 {
-                    SafeSet(() => setError($"Unable to load store pulse. {ex.Message}"));
                 }
-            }
-            finally
-            {
-                if (!ct.IsCancellationRequested)
+                catch (InventoryRequestException ex)
                 {
-                    SafeSet(() => setLoading(false));
+                    if (!ct.IsCancellationRequested)
+                    {
+                        SafeSet(() => setError(ex.Message));
+                    }
+                }
+                catch (Exception ex)
+                {
+                    if (!ct.IsCancellationRequested)
+                    {
+                        SafeSet(() => setError($"Unable to load store pulse. {ex.Message}"));
+                    }
+                }
+                finally
+                {
+                    if (!ct.IsCancellationRequested)
+                    {
+                        SafeSet(() => setLoading(false));
+                    }
                 }
             }
 
-            if (ct.IsCancellationRequested) return;
-
-            SafeSet(() => setPaceLoading(true));
-            try
+            async Task LoadPaceAsync()
             {
-                var paceResult = await dashboardClient.GetMonthPaceAsync(ct);
-                if (ct.IsCancellationRequested) return;
-                cache.Set("month_pace", paceResult);
-                SafeSet(() => setPace(paceResult));
-            }
-            catch (OperationCanceledException)
-            {
-                return;
-            }
-            catch
-            {
-                // Month pace is secondary; keep pulse responsive if unavailable.
-            }
-            finally
-            {
-                if (!ct.IsCancellationRequested)
+                SafeSet(() => setPaceLoading(true));
+                try
                 {
-                    SafeSet(() => setPaceLoading(false));
+                    var paceResult = await dashboardClient.GetMonthPaceAsync(ct);
+                    if (ct.IsCancellationRequested) return;
+                    cache.Set("month_pace", paceResult);
+                    SafeSet(() => setPace(paceResult));
+                }
+                catch (OperationCanceledException)
+                {
+                }
+                catch
+                {
+                    // Month pace is secondary; keep pulse responsive if unavailable.
+                }
+                finally
+                {
+                    if (!ct.IsCancellationRequested)
+                    {
+                        SafeSet(() => setPaceLoading(false));
+                    }
                 }
             }
+
+            await Task.WhenAll(LoadDashboardAsync(), LoadPaceAsync());
         }
 
         UseEffect(() =>

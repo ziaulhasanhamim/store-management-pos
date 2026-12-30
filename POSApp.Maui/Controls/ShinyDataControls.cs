@@ -31,6 +31,7 @@ public sealed class ShinyVirtualizedGrid<T> : View<NativeVirtualizedGrid> where 
         public Action<T>? OnSelected;
     }
 
+    private static readonly Color EmptyTextColor = Color.FromArgb("#94A3B8");
     private static readonly ConditionalWeakTable<NativeVirtualizedGrid, GridBag> Bags = new();
 
     private IReadOnlyList<T> _items = [];
@@ -168,7 +169,7 @@ public sealed class ShinyVirtualizedGrid<T> : View<NativeVirtualizedGrid> where 
                 {
                     Text = _emptyText,
                     FontSize = 13,
-                    TextColor = Color.FromArgb("#94A3B8"),
+                    TextColor = EmptyTextColor,
                     HorizontalTextAlignment = TextAlignment.Center,
                     VerticalTextAlignment = TextAlignment.Center,
                     Padding = new Thickness(24)
@@ -487,12 +488,23 @@ public sealed class ShinyDataGrid<T> : ContentView<NativeDataGrid> where T : cla
 
     private static void OnNativeSelectionChanged(object? sender, DataGridSelectionChangedEventArgs e)
     {
-        if (sender is NativeDataGrid native && Bags.TryGetValue(native, out var bag))
+        if (sender is not NativeDataGrid native || !Bags.TryGetValue(native, out var bag))
         {
-            var items = e.SelectedItems.OfType<T>().ToList();
-            bag.OnSelected?.Invoke(items.FirstOrDefault());
-            bag.OnSelectionChanged?.Invoke(items);
+            return;
         }
+
+        if (bag.OnSelectionChanged is null)
+        {
+            if (bag.OnSelected is { } onSelected)
+            {
+                onSelected(e.SelectedItems.OfType<T>().FirstOrDefault());
+            }
+            return;
+        }
+
+        var items = e.SelectedItems.OfType<T>().ToList();
+        bag.OnSelected?.Invoke(items.FirstOrDefault());
+        bag.OnSelectionChanged(items);
     }
 }
 
@@ -501,6 +513,25 @@ public sealed class ShinyDataGrid<T> : ContentView<NativeDataGrid> where T : cla
 /// </summary>
 public sealed class ShinyProgressBar : ContentView<NativeProgressBar>
 {
+    private sealed class ProgressBag
+    {
+        public bool Initialized;
+        public double AppliedValue;
+        public double AppliedMinimum;
+        public double AppliedMaximum;
+        public double AppliedTrackHeight;
+        public double AppliedCornerRadius;
+        public bool AppliedUseGradient;
+        public bool AppliedIsIndeterminate;
+        public bool AppliedPulseEnabled;
+        public Color? AppliedBarColor;
+        public Color? AppliedTrackColor;
+        public Color? AppliedGradientStartColor;
+        public Color? AppliedGradientEndColor;
+    }
+
+    private static readonly ConditionalWeakTable<NativeProgressBar, ProgressBag> Bags = new();
+
     private double _value;
     private double _minimum;
     private double _maximum = 100;
@@ -535,17 +566,69 @@ public sealed class ShinyProgressBar : ContentView<NativeProgressBar>
         var native = NativeControl;
         if (native is null) return;
 
-        native.Minimum = _minimum;
-        native.Maximum = _maximum;
-        native.TrackHeight = _trackHeight;
-        native.CornerRadius = _cornerRadius;
-        native.UseGradient = _useGradient;
-        native.IsIndeterminate = _isIndeterminate;
-        native.PulseEnabled = _pulseEnabled;
-        if (_barColor is not null) native.BarColor = _barColor;
-        if (_trackColor is not null) native.TrackColor = _trackColor;
-        if (_gradientStartColor is not null) native.GradientStartColor = _gradientStartColor;
-        if (_gradientEndColor is not null) native.GradientEndColor = _gradientEndColor;
-        native.Value = _value;
+        var bag = Bags.GetOrCreateValue(native);
+        var force = !bag.Initialized;
+        bag.Initialized = true;
+
+        if (force || Math.Abs(bag.AppliedMinimum - _minimum) > 0.0001)
+        {
+            bag.AppliedMinimum = _minimum;
+            native.Minimum = _minimum;
+        }
+        if (force || Math.Abs(bag.AppliedMaximum - _maximum) > 0.0001)
+        {
+            bag.AppliedMaximum = _maximum;
+            native.Maximum = _maximum;
+        }
+        if (force || Math.Abs(bag.AppliedTrackHeight - _trackHeight) > 0.0001)
+        {
+            bag.AppliedTrackHeight = _trackHeight;
+            native.TrackHeight = _trackHeight;
+        }
+        if (force || Math.Abs(bag.AppliedCornerRadius - _cornerRadius) > 0.0001)
+        {
+            bag.AppliedCornerRadius = _cornerRadius;
+            native.CornerRadius = _cornerRadius;
+        }
+        if (force || bag.AppliedUseGradient != _useGradient)
+        {
+            bag.AppliedUseGradient = _useGradient;
+            native.UseGradient = _useGradient;
+        }
+        if (force || bag.AppliedIsIndeterminate != _isIndeterminate)
+        {
+            bag.AppliedIsIndeterminate = _isIndeterminate;
+            native.IsIndeterminate = _isIndeterminate;
+        }
+        if (force || bag.AppliedPulseEnabled != _pulseEnabled)
+        {
+            bag.AppliedPulseEnabled = _pulseEnabled;
+            native.PulseEnabled = _pulseEnabled;
+        }
+        if (_barColor is not null && (force || !Equals(bag.AppliedBarColor, _barColor)))
+        {
+            bag.AppliedBarColor = _barColor;
+            native.BarColor = _barColor;
+        }
+        if (_trackColor is not null && (force || !Equals(bag.AppliedTrackColor, _trackColor)))
+        {
+            bag.AppliedTrackColor = _trackColor;
+            native.TrackColor = _trackColor;
+        }
+        if (_gradientStartColor is not null && (force || !Equals(bag.AppliedGradientStartColor, _gradientStartColor)))
+        {
+            bag.AppliedGradientStartColor = _gradientStartColor;
+            native.GradientStartColor = _gradientStartColor;
+        }
+        if (_gradientEndColor is not null && (force || !Equals(bag.AppliedGradientEndColor, _gradientEndColor)))
+        {
+            bag.AppliedGradientEndColor = _gradientEndColor;
+            native.GradientEndColor = _gradientEndColor;
+        }
+        if (force || Math.Abs(bag.AppliedValue - _value) > 0.0001)
+        {
+            bag.AppliedValue = _value;
+            native.Value = _value;
+        }
     }
 }

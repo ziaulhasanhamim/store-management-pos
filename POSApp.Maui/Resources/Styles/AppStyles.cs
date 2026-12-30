@@ -18,6 +18,105 @@ public static class BrandTheme
     public const double ControlRadius = 10;
     public const double ChipRadius = 8;
 
+    private sealed record ThemePalette(
+        Color WindowBackground,
+        Color SidebarBackground,
+        Color SidebarBorder,
+        Color CardSurface,
+        Color CardSurfaceElevated,
+        Color CardElevated,
+        Color CardBorder,
+        Color SurfaceSubtle,
+        Color ImageOutline,
+        Color TextPrimary,
+        Color TextSecondary,
+        Color TextMuted,
+        Color PrimarySoft,
+        Color PrimarySoftBorder,
+        Color PrimarySoftFg,
+        Color Success,
+        Color SuccessSoft,
+        Color SuccessSoftBorder,
+        Color SuccessSoftFg,
+        Color Warning,
+        Color WarningSoft,
+        Color WarningSoftBorder,
+        Color WarningSoftFg,
+        Color Danger,
+        Color DangerSoft,
+        Color DangerSoftBorder,
+        Color DangerSoftFg,
+        Color Info,
+        Color SkySoft,
+        Color SkySoftBorder,
+        Color SkySoftFg);
+
+    private static readonly ThemePalette LightPalette = new(
+        WindowBackground: Color.FromArgb("#F4F6FA"),
+        SidebarBackground: Color.FromArgb("#0F172A"),
+        SidebarBorder: Color.FromArgb("#1E293B"),
+        CardSurface: Color.FromArgb("#FFFFFF"),
+        CardSurfaceElevated: Color.FromArgb("#FFFFFF"),
+        CardElevated: Color.FromArgb("#F8FAFC"),
+        CardBorder: Color.FromArgb("#E2E8F0"),
+        SurfaceSubtle: Color.FromArgb("#EEF2F7"),
+        ImageOutline: Color.FromArgb("#1A000000"),
+        TextPrimary: Color.FromArgb("#0F172A"),
+        TextSecondary: Color.FromArgb("#475569"),
+        TextMuted: Color.FromArgb("#5B6779"),
+        PrimarySoft: Color.FromArgb("#EFF6FF"),
+        PrimarySoftBorder: Color.FromArgb("#BFDBFE"),
+        PrimarySoftFg: Color.FromArgb("#1D4ED8"),
+        Success: Color.FromArgb("#047857"),
+        SuccessSoft: Color.FromArgb("#ECFDF5"),
+        SuccessSoftBorder: Color.FromArgb("#A7F3D0"),
+        SuccessSoftFg: Color.FromArgb("#047857"),
+        Warning: Color.FromArgb("#B45309"),
+        WarningSoft: Color.FromArgb("#FFFBEB"),
+        WarningSoftBorder: Color.FromArgb("#FDE68A"),
+        WarningSoftFg: Color.FromArgb("#B45309"),
+        Danger: Color.FromArgb("#B91C1C"),
+        DangerSoft: Color.FromArgb("#FEF2F2"),
+        DangerSoftBorder: Color.FromArgb("#FECACA"),
+        DangerSoftFg: Color.FromArgb("#B91C1C"),
+        Info: Color.FromArgb("#0369A1"),
+        SkySoft: Color.FromArgb("#F0F9FF"),
+        SkySoftBorder: Color.FromArgb("#BAE6FD"),
+        SkySoftFg: Color.FromArgb("#0369A1"));
+
+    private static readonly ThemePalette DarkPalette = new(
+        WindowBackground: Color.FromArgb("#090D16"),
+        SidebarBackground: Color.FromArgb("#060911"),
+        SidebarBorder: Color.FromArgb("#162032"),
+        CardSurface: Color.FromArgb("#111827"),
+        CardSurfaceElevated: Color.FromArgb("#172033"),
+        CardElevated: Color.FromArgb("#162032"),
+        CardBorder: Color.FromArgb("#1F2B3D"),
+        SurfaceSubtle: Color.FromArgb("#1A2436"),
+        ImageOutline: Color.FromArgb("#1AFFFFFF"),
+        TextPrimary: Color.FromArgb("#F8FAFC"),
+        TextSecondary: Color.FromArgb("#CBD5E1"),
+        TextMuted: Color.FromArgb("#94A3B8"),
+        PrimarySoft: Color.FromArgb("#172554"),
+        PrimarySoftBorder: Color.FromArgb("#1E3A8A"),
+        PrimarySoftFg: Color.FromArgb("#93C5FD"),
+        Success: Color.FromArgb("#6EE7B7"),
+        SuccessSoft: Color.FromArgb("#052E16"),
+        SuccessSoftBorder: Color.FromArgb("#065F46"),
+        SuccessSoftFg: Color.FromArgb("#6EE7B7"),
+        Warning: Color.FromArgb("#FCD34D"),
+        WarningSoft: Color.FromArgb("#3B2406"),
+        WarningSoftBorder: Color.FromArgb("#78350F"),
+        WarningSoftFg: Color.FromArgb("#FCD34D"),
+        Danger: Color.FromArgb("#FCA5A5"),
+        DangerSoft: Color.FromArgb("#450A0A"),
+        DangerSoftBorder: Color.FromArgb("#7F1D1D"),
+        DangerSoftFg: Color.FromArgb("#FCA5A5"),
+        Info: Color.FromArgb("#7DD3FC"),
+        SkySoft: Color.FromArgb("#082F49"),
+        SkySoftBorder: Color.FromArgb("#0C4A6E"),
+        SkySoftFg: Color.FromArgb("#7DD3FC"));
+
     public static MauiTheme Brand { get; } = MauiThemes.Register(MauiThemes.Create(new ThemeOptions
     {
         Id = "retail-pos",
@@ -34,58 +133,75 @@ public static class BrandTheme
     public static bool IsDark =>
         Application.Current?.RequestedTheme != AppTheme.Light;
 
-    // Core Surfaces
-    public static Color WindowBackground => IsDark ? Color.FromArgb("#090D16") : Color.FromArgb("#F4F6FA");
-    public static Color SidebarBackground => IsDark ? Color.FromArgb("#060911") : Color.FromArgb("#0F172A");
-    public static Color SidebarBorder => IsDark ? Color.FromArgb("#162032") : Color.FromArgb("#1E293B");
-    public static Color SidebarHover => Color.FromArgb("#111B2E");
-    public static Color SidebarMutedText => Color.FromArgb("#94A3B8");
-    public static Color SidebarActiveSurface => Color.FromArgb("#172554");
-    public static Color SidebarActiveIndicator => Color.FromArgb(SidebarAccentHex);
+    private static ThemePalette Active => IsDark ? DarkPalette : LightPalette;
 
-    public static Color CardSurface => IsDark ? Color.FromArgb("#111827") : Color.FromArgb("#FFFFFF");
-    public static Color CardSurfaceElevated => IsDark ? Color.FromArgb("#172033") : Color.FromArgb("#FFFFFF");
-    public static Color CardElevated => IsDark ? Color.FromArgb("#162032") : Color.FromArgb("#F8FAFC");
-    public static Color CardBorder => IsDark ? Color.FromArgb("#1F2B3D") : Color.FromArgb("#E2E8F0");
-    public static Color SurfaceSubtle => IsDark ? Color.FromArgb("#1A2436") : Color.FromArgb("#EEF2F7");
-    public static Color ImageOutline => IsDark ? Color.FromArgb("#1AFFFFFF") : Color.FromArgb("#1A000000");
+    // Theme-invariant cached colors (zero hex parsing after startup)
+    public static Color Primary { get; } = Color.FromArgb(PrimaryHex);
+    public static Color PrimaryHover { get; } = Color.FromArgb(PrimaryHoverHex);
+    public static Color SidebarHover { get; } = Color.FromArgb("#111B2E");
+    public static Color SidebarMutedText { get; } = Color.FromArgb("#94A3B8");
+    public static Color SidebarActiveSurface { get; } = Color.FromArgb("#172554");
+    public static Color SidebarActiveIndicator { get; } = Color.FromArgb(SidebarAccentHex);
+    public static Color SidebarActiveChipBg { get; } = Color.FromArgb("#1E3A8A");
+    public static Color SidebarChipBg { get; } = Color.FromArgb("#162032");
+    public static Color SidebarLogoBg { get; } = Color.FromArgb("#1E293B");
+    public static Color SidebarInactiveText { get; } = Color.FromArgb("#CBD5E1");
+    public static Color SidebarDangerBg { get; } = Color.FromArgb("#450A0A");
+    public static Color SidebarDangerFg { get; } = Color.FromArgb("#FCA5A5");
+
+    // Dark checkout bar (light mode) & pure-white scanner label preview tokens
+    public static Color CheckoutStripBg { get; } = Color.FromArgb("#0F172A");
+    public static Color CheckoutStripBorder { get; } = Color.FromArgb("#1E293B");
+    public static Color LabelPaperBg { get; } = Color.FromArgb("#FFFFFF");
+    public static Color LabelInkPrimary { get; } = Color.FromArgb("#0F172A");
+    public static Color LabelInkAccent { get; } = Color.FromArgb("#1D4ED8");
+
+    // Core Surfaces
+    public static Color WindowBackground => Active.WindowBackground;
+    public static Color SidebarBackground => Active.SidebarBackground;
+    public static Color SidebarBorder => Active.SidebarBorder;
+
+    public static Color CardSurface => Active.CardSurface;
+    public static Color CardSurfaceElevated => Active.CardSurfaceElevated;
+    public static Color CardElevated => Active.CardElevated;
+    public static Color CardBorder => Active.CardBorder;
+    public static Color SurfaceSubtle => Active.SurfaceSubtle;
+    public static Color ImageOutline => Active.ImageOutline;
 
     // Typography (WCAG AA contrast on both dark and light surfaces)
-    public static Color TextPrimary => IsDark ? Color.FromArgb("#F8FAFC") : Color.FromArgb("#0F172A");
-    public static Color TextSecondary => IsDark ? Color.FromArgb("#CBD5E1") : Color.FromArgb("#475569");
-    public static Color TextMuted => IsDark ? Color.FromArgb("#94A3B8") : Color.FromArgb("#5B6779");
+    public static Color TextPrimary => Active.TextPrimary;
+    public static Color TextSecondary => Active.TextSecondary;
+    public static Color TextMuted => Active.TextMuted;
 
     // Brand Primary
-    public static Color Primary => Color.FromArgb(PrimaryHex);
-    public static Color PrimaryHover => Color.FromArgb(PrimaryHoverHex);
-    public static Color PrimarySoft => IsDark ? Color.FromArgb("#172554") : Color.FromArgb("#EFF6FF");
-    public static Color PrimarySoftBorder => IsDark ? Color.FromArgb("#1E3A8A") : Color.FromArgb("#BFDBFE");
-    public static Color PrimarySoftFg => IsDark ? Color.FromArgb("#93C5FD") : Color.FromArgb("#1D4ED8");
-    public static Color PrimaryText => PrimarySoftFg;
+    public static Color PrimarySoft => Active.PrimarySoft;
+    public static Color PrimarySoftBorder => Active.PrimarySoftBorder;
+    public static Color PrimarySoftFg => Active.PrimarySoftFg;
+    public static Color PrimaryText => Active.PrimarySoftFg;
 
     // Semantic: Success
-    public static Color Success => IsDark ? Color.FromArgb("#6EE7B7") : Color.FromArgb("#047857");
-    public static Color SuccessSoft => IsDark ? Color.FromArgb("#052E16") : Color.FromArgb("#ECFDF5");
-    public static Color SuccessSoftBorder => IsDark ? Color.FromArgb("#065F46") : Color.FromArgb("#A7F3D0");
-    public static Color SuccessSoftFg => IsDark ? Color.FromArgb("#6EE7B7") : Color.FromArgb("#047857");
+    public static Color Success => Active.Success;
+    public static Color SuccessSoft => Active.SuccessSoft;
+    public static Color SuccessSoftBorder => Active.SuccessSoftBorder;
+    public static Color SuccessSoftFg => Active.SuccessSoftFg;
 
     // Semantic: Warning
-    public static Color Warning => IsDark ? Color.FromArgb("#FCD34D") : Color.FromArgb("#B45309");
-    public static Color WarningSoft => IsDark ? Color.FromArgb("#3B2406") : Color.FromArgb("#FFFBEB");
-    public static Color WarningSoftBorder => IsDark ? Color.FromArgb("#78350F") : Color.FromArgb("#FDE68A");
-    public static Color WarningSoftFg => IsDark ? Color.FromArgb("#FCD34D") : Color.FromArgb("#B45309");
+    public static Color Warning => Active.Warning;
+    public static Color WarningSoft => Active.WarningSoft;
+    public static Color WarningSoftBorder => Active.WarningSoftBorder;
+    public static Color WarningSoftFg => Active.WarningSoftFg;
 
     // Semantic: Danger
-    public static Color Danger => IsDark ? Color.FromArgb("#FCA5A5") : Color.FromArgb("#B91C1C");
-    public static Color DangerSoft => IsDark ? Color.FromArgb("#450A0A") : Color.FromArgb("#FEF2F2");
-    public static Color DangerSoftBorder => IsDark ? Color.FromArgb("#7F1D1D") : Color.FromArgb("#FECACA");
-    public static Color DangerSoftFg => IsDark ? Color.FromArgb("#FCA5A5") : Color.FromArgb("#B91C1C");
+    public static Color Danger => Active.Danger;
+    public static Color DangerSoft => Active.DangerSoft;
+    public static Color DangerSoftBorder => Active.DangerSoftBorder;
+    public static Color DangerSoftFg => Active.DangerSoftFg;
 
     // Semantic: Sky (locked server / live indicator)
-    public static Color Info => IsDark ? Color.FromArgb("#7DD3FC") : Color.FromArgb("#0369A1");
-    public static Color SkySoft => IsDark ? Color.FromArgb("#082F49") : Color.FromArgb("#F0F9FF");
-    public static Color SkySoftBorder => IsDark ? Color.FromArgb("#0C4A6E") : Color.FromArgb("#BAE6FD");
-    public static Color SkySoftFg => IsDark ? Color.FromArgb("#7DD3FC") : Color.FromArgb("#0369A1");
+    public static Color Info => Active.Info;
+    public static Color SkySoft => Active.SkySoft;
+    public static Color SkySoftBorder => Active.SkySoftBorder;
+    public static Color SkySoftFg => Active.SkySoftFg;
 
     public static void ConfigureSkiaTheme()
     {

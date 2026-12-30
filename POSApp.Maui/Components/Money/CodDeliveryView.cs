@@ -302,8 +302,9 @@ public sealed class CodDeliveryView : HookComponent
             }
         }
 
-        var codMixedLocation = selectedCod.Select(x => x.StockLocationId).Distinct().Count() > 1;
-        var codGross = selectedCod.Sum(x => x.GrossAmount);
+        var (codGross, codMixedLocation) = UseMemo(() =>
+            (selectedCod.Sum(x => x.GrossAmount), selectedCod.Select(x => x.StockLocationId).Distinct().Count() > 1),
+            selectedCod);
         var codHasValidNet = decimal.TryParse(codNetInput, NumberStyles.Any, CultureInfo.InvariantCulture, out var codNet) && codNet >= 0 && codNet <= codGross;
         var codFee = codHasValidNet ? Math.Max(0, codGross - codNet) : 0m;
         var codFeePct = codGross > 0 && codHasValidNet ? Math.Round(codFee / codGross * 100m, 2) : 0m;

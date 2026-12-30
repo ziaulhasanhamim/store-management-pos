@@ -39,20 +39,24 @@ public sealed class StockHubView : HookComponent
         var canInventory = current?.HasPermission("ManageInventory") == true;
         var canAdjust = current?.HasPermission("ManageStockAdjustment") == true;
 
-        var tabs = new List<SubTab> { new("catalog", "Catalog") };
-        if (canInventory)
+        var tabs = UseMemo(() =>
         {
-            tabs.Add(new("receiving", "Receiving"));
-            tabs.Add(new("takes", "Stock Takes"));
-        }
-        if (canAdjust)
-        {
-            tabs.Add(new("adjustments", "Adjustments"));
-        }
-        if (canInventory)
-        {
-            tabs.Add(new("manage", "Manage"));
-        }
+            var list = new List<SubTab> { new("catalog", "Catalog") };
+            if (canInventory)
+            {
+                list.Add(new("receiving", "Receiving"));
+                list.Add(new("takes", "Stock Takes"));
+            }
+            if (canAdjust)
+            {
+                list.Add(new("adjustments", "Adjustments"));
+            }
+            if (canInventory)
+            {
+                list.Add(new("manage", "Manage"));
+            }
+            return list;
+        }, canInventory, canAdjust);
 
         var (activeSubTab, setActiveSubTab) = UseState(ResolveInitialSubTab(tabs));
 

@@ -39,16 +39,20 @@ public sealed class MoneyHubView : HookComponent
         var canClearing = current?.HasPermission("ManagePaymentClearing") == true;
         var canParties = current?.HasPermission("ManageParties") == true;
 
-        var tabs = new List<SubTab> { new("drawer", "Drawer & Expenses") };
-        if (canClearing)
+        var tabs = UseMemo(() =>
         {
-            tabs.Add(new("clearing", "Card & Wallet"));
-            tabs.Add(new("cod", "COD Delivery"));
-        }
-        if (canParties)
-        {
-            tabs.Add(new("payments", "Party Payments"));
-        }
+            var list = new List<SubTab> { new("drawer", "Drawer & Expenses") };
+            if (canClearing)
+            {
+                list.Add(new("clearing", "Card & Wallet"));
+                list.Add(new("cod", "COD Delivery"));
+            }
+            if (canParties)
+            {
+                list.Add(new("payments", "Party Payments"));
+            }
+            return list;
+        }, canClearing, canParties);
 
         var (activeSubTab, setActiveSubTab) = UseState(ResolveInitialSubTab(tabs));
 

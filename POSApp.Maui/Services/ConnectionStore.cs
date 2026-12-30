@@ -6,7 +6,10 @@ namespace POSApp.Maui.Services;
 public sealed class ConnectionStore
 {
     private const string ThemeModeKey = "native.theme_mode";
+
     private readonly Uri _serverUri;
+    private readonly string _serverHost;
+    private string? _themeMode;
 
     public ConnectionStore()
     {
@@ -20,20 +23,27 @@ public sealed class ConnectionStore
         {
             _serverUri = new Uri("http://localhost:5168/");
         }
+
+        _serverHost = _serverUri.IsDefaultPort
+            ? _serverUri.Host
+            : $"{_serverUri.Host}:{_serverUri.Port}";
     }
 
     public string ServerUrl => BuildConfig.ServerUrl;
 
     public Uri ServerUri => _serverUri;
 
-    public string ServerHost => _serverUri.IsDefaultPort
-        ? _serverUri.Host
-        : $"{_serverUri.Host}:{_serverUri.Port}";
+    public string ServerHost => _serverHost;
 
     public string ThemeMode
     {
-        get => Preferences.Default.Get(ThemeModeKey, "dark");
-        set => Preferences.Default.Set(ThemeModeKey, value is "light" or "dark" or "system" ? value : "dark");
+        get => _themeMode ??= Preferences.Default.Get(ThemeModeKey, "dark");
+        set
+        {
+            var normalized = value is "light" or "dark" or "system" ? value : "dark";
+            _themeMode = normalized;
+            Preferences.Default.Set(ThemeModeKey, normalized);
+        }
     }
 
     public AppTheme ResolveAppTheme() => ThemeMode switch

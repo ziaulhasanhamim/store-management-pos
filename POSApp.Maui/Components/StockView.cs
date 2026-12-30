@@ -648,7 +648,7 @@ public sealed class StockView : HookComponent
                     Border(
                         VStack(12,
                             Label(item.Name)
-                                .TextColor(Color.FromArgb("#0F172A"))
+                                .TextColor(BrandTheme.LabelInkPrimary)
                                 .FontSize(13)
                                 .FontAttributes(FontAttributes.Bold)
                                 .HCenter()
@@ -670,11 +670,11 @@ public sealed class StockView : HookComponent
                                     .HeightRequest(68),
                                 VStack(3,
                                     Label(codeValue)
-                                        .TextColor(Color.FromArgb("#0F172A"))
+                                        .TextColor(BrandTheme.LabelInkPrimary)
                                         .FontSize(12)
                                         .FontAttributes(FontAttributes.Bold),
                                     Label(UiHelpers.Money(item.Price, currency))
-                                        .TextColor(Color.FromArgb("#1D4ED8"))
+                                        .TextColor(BrandTheme.LabelInkAccent)
                                         .FontSize(14)
                                         .FontAttributes(FontAttributes.Bold)
                                 )
@@ -684,7 +684,7 @@ public sealed class StockView : HookComponent
                         )
                         .Padding(20)
                     )
-                    .BackgroundColor(Color.FromArgb("#FFFFFF"))
+                    .BackgroundColor(BrandTheme.LabelPaperBg)
                     .Stroke(BrandTheme.ImageOutline)
                     .StrokeThickness(1)
                     .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.TileRadius)),
@@ -1008,7 +1008,7 @@ public sealed class StockView : HookComponent
                                         return Border(
                                             VStack(8,
                                                 Label(lbl.Name)
-                                                    .TextColor(Color.FromArgb("#0F172A"))
+                                                    .TextColor(BrandTheme.LabelInkPrimary)
                                                     .FontSize(12)
                                                     .FontAttributes(FontAttributes.Bold)
                                                     .HCenter()
@@ -1021,13 +1021,13 @@ public sealed class StockView : HookComponent
                                                     .HeightRequest(54)
                                                     .HCenter(),
                                                 Label(safeCode)
-                                                    .TextColor(Color.FromArgb("#0F172A"))
+                                                    .TextColor(BrandTheme.LabelInkPrimary)
                                                     .FontSize(11)
                                                     .FontAttributes(FontAttributes.Bold)
                                                     .HCenter()
                                             ).Padding(12)
                                         )
-                                        .BackgroundColor(Color.FromArgb("#FFFFFF"))
+                                        .BackgroundColor(BrandTheme.LabelPaperBg)
                                         .Stroke(BrandTheme.ImageOutline)
                                         .StrokeThickness(1)
                                         .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.TileRadius))

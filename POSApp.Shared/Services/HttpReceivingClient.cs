@@ -7,9 +7,37 @@ namespace POSApp.Shared.Services;
 
 public sealed class HttpReceivingClient(HttpClient http) : IReceivingClient
 {
+    private readonly SemaphoreSlim _tokenLock = new(1, 1);
     private string? _cachedToken;
 
     public void ClearAntiforgeryToken() => _cachedToken = null;
+
+    private async Task<string> GetAntiforgeryTokenAsync(string tokenPath, CancellationToken cancellationToken = default)
+    {
+        var token = _cachedToken;
+        if (!string.IsNullOrEmpty(token))
+        {
+            return token;
+        }
+
+        await _tokenLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            token = _cachedToken;
+            if (!string.IsNullOrEmpty(token))
+            {
+                return token;
+            }
+
+            var responseToken = await ReadAsync<AntiforgeryResponse>(tokenPath, cancellationToken).ConfigureAwait(false);
+            _cachedToken = responseToken.Token;
+            return responseToken.Token;
+        }
+        finally
+        {
+            _tokenLock.Release();
+        }
+    }
     public Task<IReadOnlyList<ItemRow>> SearchAsync(string search, CancellationToken cancellationToken = default, int? locationId = null, bool receivableOnly = false)
     {
         var path = $"api/inventory/items?search={Uri.EscapeDataString(search)}";
@@ -93,12 +121,7 @@ public sealed class HttpReceivingClient(HttpClient http) : IReceivingClient
     public async Task<TResult> WriteAsync<TInput, TResult>(string path, TInput input, string tokenPath = "api/inventory/antiforgery")
     {
         // The same-origin browser sends the Identity and antiforgery cookies automatically.
-        var token = _cachedToken;
-        if (string.IsNullOrEmpty(token))
-        {
-            var responseToken = await ReadAsync<AntiforgeryResponse>(tokenPath);
-            token = _cachedToken = responseToken.Token;
-        }
+        var token = await GetAntiforgeryTokenAsync(tokenPath);
 
         using var request = new HttpRequestMessage(HttpMethod.Post, path);
         request.Content = JsonContent.Create(input);
@@ -114,12 +137,7 @@ public sealed class HttpReceivingClient(HttpClient http) : IReceivingClient
 
     public async Task<TResult> PutAsync<TInput, TResult>(string path, TInput input, string tokenPath = "api/inventory/antiforgery")
     {
-        var token = _cachedToken;
-        if (string.IsNullOrEmpty(token))
-        {
-            var responseToken = await ReadAsync<AntiforgeryResponse>(tokenPath);
-            token = _cachedToken = responseToken.Token;
-        }
+        var token = await GetAntiforgeryTokenAsync(tokenPath);
 
         using var request = new HttpRequestMessage(HttpMethod.Put, path);
         request.Content = JsonContent.Create(input);
@@ -135,12 +153,7 @@ public sealed class HttpReceivingClient(HttpClient http) : IReceivingClient
 
     public async Task WriteNoContentAsync<TInput>(string path, TInput input, HttpMethod? method = null, string tokenPath = "api/inventory/antiforgery")
     {
-        var token = _cachedToken;
-        if (string.IsNullOrEmpty(token))
-        {
-            var responseToken = await ReadAsync<AntiforgeryResponse>(tokenPath);
-            token = _cachedToken = responseToken.Token;
-        }
+        var token = await GetAntiforgeryTokenAsync(tokenPath);
 
         using var request = new HttpRequestMessage(method ?? HttpMethod.Post, path);
         request.Content = JsonContent.Create(input);
@@ -156,12 +169,7 @@ public sealed class HttpReceivingClient(HttpClient http) : IReceivingClient
 
     public async Task DeleteAsync(string path, string tokenPath = "api/inventory/antiforgery")
     {
-        var token = _cachedToken;
-        if (string.IsNullOrEmpty(token))
-        {
-            var responseToken = await ReadAsync<AntiforgeryResponse>(tokenPath);
-            token = _cachedToken = responseToken.Token;
-        }
+        var token = await GetAntiforgeryTokenAsync(tokenPath);
 
         using var request = new HttpRequestMessage(HttpMethod.Delete, path);
         request.Headers.Add("X-CSRF-TOKEN", token);

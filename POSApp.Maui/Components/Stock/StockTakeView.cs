@@ -34,6 +34,8 @@ namespace POSApp.Maui.Components;
 
 public sealed class StockTakeView : HookComponent
 {
+    private static readonly JsonSerializerOptions DraftJsonOptions = new(JsonSerializerDefaults.Web);
+
     private LayoutTier _tier = LayoutTier.Desktop;
 
     public StockTakeView Tier(LayoutTier tier)
@@ -258,7 +260,7 @@ public sealed class StockTakeView : HookComponent
                 {
                     try
                     {
-                        var payload = JsonSerializer.Serialize(new { Revision = updated.Revision, ProductId = productId, Quantity = qty });
+                        var payload = JsonSerializer.Serialize(new { Revision = updated.Revision, ProductId = productId, Quantity = qty }, DraftJsonOptions);
                         await draftClient.SaveAsync($"stock-take:{activeTakeId.Value}", new EditorDraftInput(updated.Revision, payload, Guid.NewGuid()));
                     }
                     catch { }
@@ -359,7 +361,7 @@ public sealed class StockTakeView : HookComponent
 
                 try
                 {
-                    var payload = JsonSerializer.Serialize(new { updated.Revision, updated.Id });
+                    var payload = JsonSerializer.Serialize(new { updated.Revision, updated.Id }, DraftJsonOptions);
                     await draftClient.SaveAsync($"stock-take:{activeTakeId.Value}", new EditorDraftInput(updated.Revision, payload, Guid.NewGuid()));
                 }
                 catch { }

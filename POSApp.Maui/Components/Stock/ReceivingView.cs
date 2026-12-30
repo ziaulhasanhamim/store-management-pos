@@ -321,7 +321,7 @@ public sealed class ReceivingView : HookComponent
                     var c = ParseDecimal(l.CostText);
                     return new ReceivingEditorLine(l.Product, q, c, q > 0m, c >= 0m);
                 }).ToArray());
-            draftStore.Save(DraftKey, state);
+            draftStore.ScheduleSave(DraftKey, state);
         }
 
         void ClearDraftAndReset()
@@ -439,14 +439,17 @@ public sealed class ReceivingView : HookComponent
 
         // Landed Cost allocation
         var extraCost = ParseDecimal(extraCostText);
-        var allocationInputs = lines
-            .Select(l => new LandedCostLineInput(l.Key, ParseDecimal(l.QuantityText), ParseDecimal(l.CostText)))
-            .ToList();
-        var allocation = LandedCostAllocator.Allocate(allocationInputs, extraCost, landedStrategy);
-        var allocMap = allocation.Lines.ToDictionary(a => a.Key);
-
-        var grandTotal = allocation.Lines.Sum(a => a.AdjustedLineTotal);
-        var baseTotal = lines.Sum(l => ParseDecimal(l.QuantityText) * ParseDecimal(l.CostText));
+        var (allocation, allocMap, baseTotal, grandTotal) = UseMemo(() =>
+        {
+            var inputs = lines
+                .Select(l => new LandedCostLineInput(l.Key, ParseDecimal(l.QuantityText), ParseDecimal(l.CostText)))
+                .ToList();
+            var alloc = LandedCostAllocator.Allocate(inputs, extraCost, landedStrategy);
+            var map = alloc.Lines.ToDictionary(a => a.Key);
+            var bTotal = lines.Sum(l => ParseDecimal(l.QuantityText) * ParseDecimal(l.CostText));
+            var gTotal = alloc.Lines.Sum(a => a.AdjustedLineTotal);
+            return (alloc, map, bTotal, gTotal);
+        }, lines, extraCost, landedStrategy);
         var paidNow = Math.Min(grandTotal, ParseDecimal(paymentText));
         var addedToDue = Math.Max(0m, grandTotal - paidNow);
 
@@ -613,11 +616,13 @@ public sealed class ReceivingView : HookComponent
         }
 
         var selectedSupplier = options?.Suppliers.FirstOrDefault(s => s.Id == supplierId);
-        var filteredSuppliers = (options?.Suppliers ?? [])
-            .Where(s => string.IsNullOrWhiteSpace(supplierQuery)
-                || s.Name.Contains(supplierQuery.Trim(), StringComparison.OrdinalIgnoreCase))
-            .Take(8)
-            .ToList();
+        var filteredSuppliers = UseMemo(() =>
+            (options?.Suppliers ?? [])
+                .Where(s => string.IsNullOrWhiteSpace(supplierQuery)
+                    || s.Name.Contains(supplierQuery.Trim(), StringComparison.OrdinalIgnoreCase))
+                .Take(8)
+                .ToList(),
+            options, supplierQuery);
 
         VisualNode RenderSearchPane() =>
             Grid("Auto,*", "*",
