@@ -2,10 +2,9 @@ using System.Data;
 using System.Security.Claims;
 using Microsoft.EntityFrameworkCore;
 using POSApp.Persistence;
+using POSApp.Shared.DTOs;
 
 namespace POSApp.Services;
-
-public sealed record BalanceIssue(string Account, string Reference, decimal Stored, decimal Expected);
 
 public sealed class BalanceIntegrityService(IServiceScopeFactory scopes)
 {

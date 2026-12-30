@@ -26,7 +26,9 @@ public static class CatalogEndpoints
         int? pageSize,
         int? locationId,
         int? categoryId,
+        int? supplierId,
         bool? stockedOnly,
+        bool? outOfStockOnly,
         string? sort,
         string? archive,
         HttpContext context,
@@ -35,24 +37,30 @@ public static class CatalogEndpoints
         var effectivePage = Math.Max(1, page ?? 1);
         var effectivePageSize = Math.Clamp(pageSize ?? 30, 1, 250);
         var ct = context.RequestAborted;
+        var effectiveStockedOnly = stockedOnly == true || outOfStockOnly == true;
+        decimal? maxStock = outOfStockOnly == true ? 0m : null;
         var items = await inventory.ListAsync(
             context.User,
             search,
             effectivePage,
             ct,
             locationId: locationId,
-            stockedOnly: stockedOnly == true,
+            stockedOnly: effectiveStockedOnly,
             sort: sort,
             pageSize: effectivePageSize,
             categoryId: categoryId,
+            supplierId: supplierId,
+            maxStock: maxStock,
             archive: archive);
         var totalCount = await inventory.CountAsync(
             context.User,
             search,
             ct,
             locationId: locationId,
-            stockedOnly: stockedOnly == true,
+            stockedOnly: effectiveStockedOnly,
             categoryId: categoryId,
+            supplierId: supplierId,
+            maxStock: maxStock,
             archive: archive);
         return new CatalogPageDto(items, totalCount, effectivePage, effectivePageSize);
     }

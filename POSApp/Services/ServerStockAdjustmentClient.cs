@@ -27,6 +27,9 @@ public sealed class ServerStockAdjustmentClient : IStockAdjustmentClient, IDispo
     public async Task<PagedResult<StockAdjustmentHistory>> HistoryAsync(int page = 1, int pageSize = 30) =>
         await adjustment.HistoryPageAsync(await ActorAsync(), page, pageSize);
 
+    public async Task<StockAdjustmentDetail> ReadAsync(int id, CancellationToken ct = default) =>
+        await adjustment.ReadAsync(await ActorAsync(), id, ct);
+
     public async Task<StockAdjustmentResult> CreateAsync(StockAdjustmentCommand input) =>
         await adjustment.CreateAsync(await ActorAsync(), input);
 

@@ -872,7 +872,7 @@ public sealed class RecordAdministration(IServiceScopeFactory scopes, IConfigura
         {
             return SetProductArchivesAsync(actor, [id], change, ct);
         }
-        if (kind != "supplier" || change is not ("archive" or "restore"))
+        if (kind is not ("supplier" or "customer") || change is not ("archive" or "restore"))
         {
             throw new ValidationException("Choose a valid archive action.");
         }
@@ -883,17 +883,34 @@ public sealed class RecordAdministration(IServiceScopeFactory scopes, IConfigura
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
             var actorId = await StoreAccess.RequireAsync(db, actor, AppRoles.Admin, ct);
             await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
-            var supplier = await db.Suppliers.Include(item => item.Balance).SingleOrDefaultAsync(item => item.Id == id, ct)
-                ?? throw new ValidationException("Supplier not found.");
             var archived = change == "archive";
-            if (archived && (supplier.Balance?.CurrentBalance ?? 0m) != 0m)
+            if (kind == "supplier")
             {
-                throw new ValidationException("Settle the supplier balance to zero before archiving.");
+                var supplier = await db.Suppliers.Include(item => item.Balance).SingleOrDefaultAsync(item => item.Id == id, ct)
+                    ?? throw new ValidationException("Supplier not found.");
+                if (archived && (supplier.Balance?.CurrentBalance ?? 0m) != 0m)
+                {
+                    throw new ValidationException("Settle the supplier balance to zero before archiving.");
+                }
+                if (ApplyArchiveStatus(db, kind, supplier, change, archived, false, false, actorId, DateTimeOffset.UtcNow))
+                {
+                    await db.SaveChangesAsync(ct);
+                    await transaction.CommitAsync(ct);
+                }
             }
-            if (ApplyArchiveStatus(db, kind, supplier, change, archived, false, false, actorId, DateTimeOffset.UtcNow))
+            else
             {
-                await db.SaveChangesAsync(ct);
-                await transaction.CommitAsync(ct);
+                var customer = await db.Customers.Include(item => item.Balance).SingleOrDefaultAsync(item => item.Id == id, ct)
+                    ?? throw new ValidationException("Customer not found.");
+                if (archived && (customer.Balance?.CurrentBalance ?? 0m) != 0m)
+                {
+                    throw new ValidationException("Settle the customer balance to zero before archiving.");
+                }
+                if (ApplyArchiveStatus(db, kind, customer, change, archived, false, false, actorId, DateTimeOffset.UtcNow))
+                {
+                    await db.SaveChangesAsync(ct);
+                    await transaction.CommitAsync(ct);
+                }
             }
         }, ct);
     }

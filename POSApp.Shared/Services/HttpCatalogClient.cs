@@ -13,6 +13,8 @@ public sealed class HttpCatalogClient(HttpReceivingClient http) : ICatalogClient
         bool stockedOnly = false,
         string? sort = null,
         string? archive = null,
+        int? supplierId = null,
+        bool outOfStockOnly = false,
         CancellationToken ct = default)
     {
         var query = new List<string>
@@ -23,7 +25,9 @@ public sealed class HttpCatalogClient(HttpReceivingClient http) : ICatalogClient
         if (!string.IsNullOrWhiteSpace(search)) query.Add($"search={Uri.EscapeDataString(search)}");
         if (locationId.HasValue) query.Add($"locationId={locationId.Value}");
         if (categoryId.HasValue) query.Add($"categoryId={categoryId.Value}");
+        if (supplierId.HasValue) query.Add($"supplierId={supplierId.Value}");
         if (stockedOnly) query.Add("stockedOnly=true");
+        if (outOfStockOnly) query.Add("outOfStockOnly=true");
         if (!string.IsNullOrWhiteSpace(sort)) query.Add($"sort={Uri.EscapeDataString(sort)}");
         if (!string.IsNullOrWhiteSpace(archive)) query.Add($"archive={Uri.EscapeDataString(archive)}");
 

@@ -17,6 +17,8 @@ public interface ISupplierDirectoryClient
         int pageSize = 30,
         CancellationToken ct = default);
 
+    Task<SupplierRow> UpdateSupplierAsync(int id, PartyUpdateInput input, CancellationToken ct = default);
+
     Task<int> PayAsync(SupplierPaymentInput input, CancellationToken ct = default);
 
     Task<PartyLedgerReport> GetLedgerAsync(

@@ -7,9 +7,14 @@ public static class StockAdjustmentEndpoints
         group.RequireAuthorization(AppPolicies.ManageStockAdjustment);
         group.MapGet("/items", SearchAsync);
         group.MapGet("/history", HistoryAsync);
+        group.MapGet("/{id:int}", ReadAsync);
         group.MapPost("", CreateAsync);
         return group;
     }
+
+    public static Task<StockAdjustmentDetail> ReadAsync(
+        int id, HttpContext context, StockAdjustmentService adjustment) =>
+        adjustment.ReadAsync(context.User, id, context.RequestAborted);
 
     public static Task<IReadOnlyList<StockAdjustmentProduct>> SearchAsync(
         int locationId, string? search, HttpContext context, StockAdjustmentService adjustment) =>

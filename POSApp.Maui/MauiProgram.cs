@@ -24,7 +24,7 @@ namespace POSApp.Maui;
 
 public static class MauiProgram
 {
-    public const int SharedClientCount = 17;
+    public const int SharedClientCount = 19;
 
     public static MauiApp CreateMauiApp()
     {
@@ -137,7 +137,7 @@ public static class MauiProgram
         services.AddSingleton<IPaymentClearingClient>(sp => new HttpPaymentClearingClient(sp.GetRequiredService<HttpReceivingClient>()));
         services.AddSingleton<IDeliveryClearingClient>(sp => new HttpDeliveryClearingClient(sp.GetRequiredService<HttpReceivingClient>()));
 
-        // 7 Wave 1 native clients (RetailPOS does NOT include Servicing)
+        // 9 Wave 1 native clients (RetailPOS does NOT include Servicing)
         services.AddSingleton<IAuthClient>(sp => new HttpAuthClient(sp.GetRequiredService<HttpClient>()));
         services.AddSingleton<IDashboardClient>(sp => new HttpDashboardClient(sp.GetRequiredService<HttpReceivingClient>()));
         services.AddSingleton<ICatalogClient>(sp => new HttpCatalogClient(sp.GetRequiredService<HttpReceivingClient>()));
@@ -145,6 +145,8 @@ public static class MauiProgram
         services.AddSingleton<ICustomerDirectoryClient>(sp => new HttpCustomerDirectoryClient(sp.GetRequiredService<HttpReceivingClient>()));
         services.AddSingleton<ISupplierDirectoryClient>(sp => new HttpSupplierDirectoryClient(sp.GetRequiredService<HttpReceivingClient>()));
         services.AddSingleton<IReportsClient>(sp => new HttpReportsClient(sp.GetRequiredService<HttpReceivingClient>()));
+        services.AddSingleton<IFinanceBookClient>(sp => new HttpFinanceBookClient(sp.GetRequiredService<HttpReceivingClient>()));
+        services.AddSingleton<IAdminClient>(sp => new HttpAdminClient(sp.GetRequiredService<HttpReceivingClient>()));
 
         // Persistent session coordinator
         services.AddSingleton(sp => new SessionController(

@@ -66,15 +66,3 @@ public sealed partial class ReportService
         return new(rows, totals?.Due ?? 0m, totals?.Credit ?? 0m);
     }
 }
-
-public sealed record SalesTimingReport(ReportRange Range, string TimeZone, IReadOnlyList<Lookup> Locations,
-    IReadOnlyList<SalesTimingBucket> Weekdays, IReadOnlyList<SalesTimingBucket> Hours);
-
-public readonly record struct SalesTimingBucket(int Sales, int Returns, decimal NetSales)
-{
-    internal SalesTimingBucket Add(decimal amount, bool isReturn) =>
-        new(Sales + (isReturn ? 0 : 1), Returns + (isReturn ? 1 : 0), NetSales + amount);
-}
-
-public sealed record OutstandingAccount(int Id, string Name, decimal Balance);
-public sealed record OutstandingAccountsReport(PagedResult<OutstandingAccount> Rows, decimal Due, decimal Credit);

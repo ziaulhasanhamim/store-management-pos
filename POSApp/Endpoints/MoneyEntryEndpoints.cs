@@ -1,4 +1,6 @@
 using Microsoft.AspNetCore.Antiforgery;
+using Microsoft.EntityFrameworkCore;
+using POSApp.Persistence;
 
 namespace POSApp.Endpoints;
 
@@ -9,11 +11,22 @@ public static class MoneyEntryEndpoints
         group.RequireAuthorization();
         group.AddEndpointFilter<StoreRequestFilter>();
         group.MapGet("/antiforgery", GetToken);
+        group.MapGet("/categories", GetCategoriesAsync).RequireAuthorization(AppPolicies.RecordExpense);
         group.MapGet("/{kind}", ReadAsync);
         group.MapPost("/{kind}", SaveAsync);
         group.MapDelete("/{kind}/{id:int}", DeleteAsync);
         group.MapPost("/categories", SaveCategoryAsync).RequireAuthorization(AppPolicies.RecordExpense);
         return group;
+    }
+
+    public static async Task<IReadOnlyList<ExpenseCategoryOption>> GetCategoriesAsync(HttpContext context, AppDbContext db)
+    {
+        await StoreAccess.RequireAsync(db, context.User, AppPolicies.RecordExpense, context.RequestAborted);
+        return await db.ExpenseCategories.AsNoTracking()
+            .OrderBy(category => category.Name)
+            .ThenBy(category => category.Id)
+            .Select(category => new ExpenseCategoryOption(category.Id, category.Name, category.IsArchived))
+            .ToListAsync(context.RequestAborted);
     }
 
     public static AntiforgeryResponse GetToken(HttpContext context, IAntiforgery antiforgery)

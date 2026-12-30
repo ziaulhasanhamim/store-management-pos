@@ -16,6 +16,10 @@ public interface ICustomerDirectoryClient
         int pageSize = 30,
         CancellationToken ct = default);
 
+    Task<CustomerRow> UpdateCustomerAsync(int id, PartyUpdateInput input, CancellationToken ct = default);
+
+    Task SetArchiveAsync(int id, string? action, CancellationToken ct = default);
+
     Task<PartyLedgerReport> GetLedgerAsync(
         int id,
         string? period = null,

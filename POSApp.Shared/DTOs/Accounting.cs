@@ -448,3 +448,8 @@ public sealed record ReopenTarget(int Id, string Kind, DateOnly Date, string Tit
 public sealed record OperatingDay(DateOnly Date, bool Opened, bool Closed,
     int OpenDrawers, int ClosedDrawers, int UnopenedDrawers, bool MonthClosed);
 
+public sealed record BalanceIssue(string Account, string Reference, decimal Stored, decimal Expected);
+public sealed record PayrollBoardData(FinancePage Finance, PayrollSetup Setup);
+public sealed record VoidCountInput(string Reason);
+public sealed record PartyUpdateInput(string Name, string? Phone);
+

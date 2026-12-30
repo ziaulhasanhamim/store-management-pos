@@ -12,5 +12,6 @@ public interface IReceivingClient
     Task<ReceiveResult> ReceiveAsync(ReceiveCommand command);
     Task<TransferResult> TransferAsync(TransferCommand command);
     Task<IReadOnlyList<ReceiptRow>> ReceiptsAsync(CancellationToken ct = default);
+    Task<PurchaseDetail?> GetReceiptAsync(int id, CancellationToken ct = default);
     Task<PagedResult<TransferRow>> TransferHistoryAsync(int page = 1, int pageSize = 30, CancellationToken ct = default);
 }

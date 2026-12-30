@@ -2,22 +2,12 @@ using System.Data;
 using System.ComponentModel.DataAnnotations;
 using System.Security.Claims;
 using Microsoft.EntityFrameworkCore;
+using POSApp.Shared.DTOs;
 using POSApp.Shared.Security;
 using POSApp.Persistence;
 using POSApp.Persistence.Entities;
 
 namespace POSApp.Services;
-
-public sealed record DateCorrectionCandidate(
-    int Id,
-    string RecordType,
-    string DisplayTitle,
-    DateTimeOffset CurrentTimestamp,
-    DateOnly BusinessDate,
-    decimal Amount,
-    string? Reference,
-    string? Details
-);
 
 public sealed class DateCorrectionService(IServiceScopeFactory scopes, IConfiguration? configuration = null)
 {

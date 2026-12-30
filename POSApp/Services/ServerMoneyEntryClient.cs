@@ -34,6 +34,12 @@ public sealed class ServerMoneyEntryClient : IMoneyEntryClient, IDisposable
         return await entries.SaveAsync((await StateAsync()).User, kind, input);
     }
 
+    public async Task<IReadOnlyList<ExpenseCategoryOption>> GetCategoriesAsync(CancellationToken ct = default)
+    {
+        var page = await entries.CategoriesPageAsync((await StateAsync()).User, 1, 250, ct);
+        return page.Items;
+    }
+
     public async Task<int> SaveCategoryAsync(ExpenseCategoryInput input)
     {
         return await entries.SaveCategoryAsync((await StateAsync()).User, input);

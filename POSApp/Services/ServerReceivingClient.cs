@@ -10,13 +10,15 @@ public sealed class ServerReceivingClient : IReceivingClient, IDisposable
     private readonly InventoryService inventory;
     private readonly AuthenticationStateProvider authentication;
     private readonly StockTransferService transfers;
+    private readonly ReportService reports;
     private Task<AuthenticationState>? currentState;
 
-    public ServerReceivingClient(InventoryService inventory, AuthenticationStateProvider authentication, StockTransferService transfers)
+    public ServerReceivingClient(InventoryService inventory, AuthenticationStateProvider authentication, StockTransferService transfers, ReportService reports)
     {
         this.inventory = inventory;
         this.authentication = authentication;
         this.transfers = transfers;
+        this.reports = reports;
         authentication.AuthenticationStateChanged += OnAuthenticationStateChanged;
     }
 
@@ -76,6 +78,11 @@ public sealed class ServerReceivingClient : IReceivingClient, IDisposable
     public async Task<IReadOnlyList<ReceiptRow>> ReceiptsAsync(CancellationToken ct = default)
     {
         return await inventory.ReceiptsAsync(await ActorAsync(), ct);
+    }
+
+    public async Task<PurchaseDetail?> GetReceiptAsync(int id, CancellationToken ct = default)
+    {
+        return await reports.PurchaseAsync(await ActorAsync(), id, ct);
     }
 
     public async Task<PagedResult<TransferRow>> TransferHistoryAsync(int page = 1, int pageSize = 30, CancellationToken ct = default)

@@ -27,6 +27,12 @@ public sealed class HttpCustomerDirectoryClient(HttpReceivingClient http) : ICus
         CancellationToken ct = default) =>
         http.ReadOrNotFoundAsync<CustomerAccount>($"api/customers/{id}?page={page}&pageSize={pageSize}", ct);
 
+    public Task<CustomerRow> UpdateCustomerAsync(int id, PartyUpdateInput input, CancellationToken ct = default) =>
+        http.PutAsync<PartyUpdateInput, CustomerRow>($"api/customers/{id}", input, "api/auth/antiforgery");
+
+    public Task SetArchiveAsync(int id, string? action, CancellationToken ct = default) =>
+        http.WriteNoContentAsync($"api/customers/{id}/archive", new ArchiveActionInput(action), HttpMethod.Post, "api/auth/antiforgery");
+
     public Task<PartyLedgerReport> GetLedgerAsync(
         int id,
         string? period = null,

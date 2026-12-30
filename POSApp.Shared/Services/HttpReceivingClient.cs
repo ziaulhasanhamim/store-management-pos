@@ -87,9 +87,50 @@ public sealed class HttpReceivingClient(HttpClient http) : IReceivingClient
         return ReadAsync<IReadOnlyList<ReceiptRow>>("api/inventory/receipts", ct);
     }
 
+    public Task<PurchaseDetail?> GetReceiptAsync(int id, CancellationToken ct = default)
+    {
+        return ReadOrNotFoundAsync<PurchaseDetail>($"api/inventory/receipts/{id}", ct);
+    }
+
     public Task<PagedResult<TransferRow>> TransferHistoryAsync(int page = 1, int pageSize = 30, CancellationToken ct = default)
     {
         return ReadAsync<PagedResult<TransferRow>>($"api/inventory/transfers/history?page={page}&pageSize={pageSize}", ct);
+    }
+
+    public async Task<(byte[] Bytes, string FileName)> ReadBytesAsync(string path, CancellationToken cancellationToken = default)
+    {
+        using var response = await GetSafeAsync(path, cancellationToken);
+        if (!response.IsSuccessStatusCode)
+        {
+            var message = response.StatusCode switch
+            {
+                HttpStatusCode.Unauthorized => "Your session expired. Sign in again.",
+                HttpStatusCode.Forbidden => "Your account no longer has access to this operation.",
+                _ => "The request failed. Please try again."
+            };
+            try
+            {
+                var error = await response.Content.ReadFromJsonAsync<InventoryApiError>(cancellationToken);
+                message = error?.Message ?? message;
+            }
+            catch (JsonException)
+            {
+                // Keep the status-based message if a proxy returned a non-JSON response.
+            }
+            throw new InventoryRequestException(message);
+        }
+
+        var disposition = response.Content.Headers.ContentDisposition;
+        var rawFileName = disposition?.FileNameStar ?? disposition?.FileName;
+        var fileName = !string.IsNullOrWhiteSpace(rawFileName)
+            ? rawFileName.Trim().Trim('"')
+            : Path.GetFileName(path.Split('?', 2)[0]);
+        if (string.IsNullOrWhiteSpace(fileName))
+        {
+            fileName = "export.bin";
+        }
+        var bytes = await response.Content.ReadAsByteArrayAsync(cancellationToken);
+        return (bytes, fileName);
     }
 
     public async Task<T> ReadAsync<T>(string path, CancellationToken cancellationToken = default)

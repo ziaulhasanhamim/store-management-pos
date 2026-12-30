@@ -19,6 +19,11 @@ public sealed class HttpMoneyEntryClient(HttpReceivingClient http) : IMoneyEntry
         return http.WriteAsync<MoneyEntryCommand, MoneyEntryResult>($"api/entries/{kind}", input, "api/entries/antiforgery");
     }
 
+    public Task<IReadOnlyList<ExpenseCategoryOption>> GetCategoriesAsync(CancellationToken ct = default)
+    {
+        return http.ReadAsync<IReadOnlyList<ExpenseCategoryOption>>("api/entries/categories", ct);
+    }
+
     public Task<int> SaveCategoryAsync(ExpenseCategoryInput input)
     {
         return http.WriteAsync<ExpenseCategoryInput, int>("api/entries/categories", input, "api/entries/antiforgery");

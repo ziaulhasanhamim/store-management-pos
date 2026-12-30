@@ -165,3 +165,19 @@ public sealed record PurchaseItemsReport(
     public IReadOnlyList<Lookup> Suppliers { get; init; } = [];
     public IReadOnlyList<Lookup> Categories { get; init; } = [];
 }
+
+public sealed record SalesTimingReport(
+    ReportRange Range,
+    string TimeZone,
+    IReadOnlyList<Lookup> Locations,
+    IReadOnlyList<SalesTimingBucket> Weekdays,
+    IReadOnlyList<SalesTimingBucket> Hours);
+
+public readonly record struct SalesTimingBucket(int Sales, int Returns, decimal NetSales)
+{
+    public SalesTimingBucket Add(decimal amount, bool isReturn) =>
+        new(Sales + (isReturn ? 0 : 1), Returns + (isReturn ? 1 : 0), NetSales + amount);
+}
+
+public sealed record OutstandingAccount(int Id, string Name, decimal Balance);
+public sealed record OutstandingAccountsReport(PagedResult<OutstandingAccount> Rows, decimal Due, decimal Credit);

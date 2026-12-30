@@ -27,4 +27,22 @@ public sealed class HttpCashDrawerClient(HttpReceivingClient http) : ICashDrawer
 
     public Task<int> SubmitCountAsync(CashCountInput input, CancellationToken ct = default) =>
         http.WriteAsync<CashCountInput, int>("api/finance/cash-drawer/count", input, "api/auth/antiforgery");
+
+    public Task CloseAsync(CloseCashInput input, CancellationToken ct = default) =>
+        http.WriteNoContentAsync("api/finance/cash-drawer/close", input, HttpMethod.Post, "api/auth/antiforgery");
+
+    public Task TransferAsync(CashTransferInput input, CancellationToken ct = default) =>
+        http.WriteNoContentAsync("api/finance/cash-drawer/transfer", input, HttpMethod.Post, "api/auth/antiforgery");
+
+    public Task AdjustAsync(CashAdjustmentInput input, CancellationToken ct = default) =>
+        http.WriteNoContentAsync("api/finance/cash-drawer/adjust", input, HttpMethod.Post, "api/auth/antiforgery");
+
+    public Task AcceptVarianceAsync(AcceptVarianceInput input, CancellationToken ct = default) =>
+        http.WriteNoContentAsync("api/finance/cash-drawer/accept-variance", input, HttpMethod.Post, "api/auth/antiforgery");
+
+    public Task DeleteCountAsync(int id, CancellationToken ct = default) =>
+        http.DeleteAsync($"api/finance/cash-drawer/counts/{id}", "api/auth/antiforgery");
+
+    public Task AssignAsync(AssignCashDrawerInput input, CancellationToken ct = default) =>
+        http.WriteNoContentAsync("api/finance/cash-drawer/assign", input, HttpMethod.Post, "api/auth/antiforgery");
 }

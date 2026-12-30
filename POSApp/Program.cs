@@ -184,6 +184,7 @@ app.MapGroup("/api/dashboard").MapDashboardEndpoints();
 app.MapGroup("/api/catalog").MapCatalogEndpoints();
 app.MapGroup("/api/customers").MapCustomerEndpoints();
 app.MapGroup("/api/suppliers").MapSupplierDirectoryEndpoints();
+app.MapGroup("/api/admin").MapAdminEndpoints();
 // Public CSS, JavaScript and Auto's WebAssembly downloads don't need cookie validation.
 app.MapStaticAssets().ShortCircuit();
 app.MapRazorComponents<App>()

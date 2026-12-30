@@ -29,6 +29,9 @@ public sealed class HttpSupplierDirectoryClient(HttpReceivingClient http) : ISup
         CancellationToken ct = default) =>
         http.ReadOrNotFoundAsync<SupplierDetail>($"api/suppliers/{id}?page={page}&pageSize={pageSize}", ct);
 
+    public Task<SupplierRow> UpdateSupplierAsync(int id, PartyUpdateInput input, CancellationToken ct = default) =>
+        http.PutAsync<PartyUpdateInput, SupplierRow>($"api/suppliers/{id}", input, "api/auth/antiforgery");
+
     public Task<int> PayAsync(SupplierPaymentInput input, CancellationToken ct = default) =>
         http.WriteAsync<SupplierPaymentInput, int>("api/suppliers/payments", input, "api/auth/antiforgery");
 
