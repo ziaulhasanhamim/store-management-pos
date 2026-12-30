@@ -102,20 +102,22 @@ file static class TemplateHostCells
     }
 }
 
+[Scaffold(typeof(Shiny.Maui.Controls.Collections.CollectionControlBase))]
+public abstract partial class CollectionControlBase { }
+
+[Scaffold(typeof(Shiny.Maui.Controls.VirtualizedGrid.VirtualizedGrid))]
+public partial class VirtualizedGrid { }
+
 /// <summary>
-/// MauiReactor wrapper over <see cref="NativeVirtualizedGrid"/> with migration-safe state bags
-/// and declarative <see cref="TemplateHost"/> recycled cell rendering.
+/// Typed <see cref="VirtualizedGrid"/> with declarative <see cref="TemplateHost"/> recycled cell rendering.
+/// Standard properties/events are generated via <c>[Scaffold]</c>.
 /// Always place inside a bounded-height slot (e.g. a Grid '*' row), never inside an outer ScrollView.
 /// </summary>
-public sealed class ShinyVirtualizedGrid<T> : View<NativeVirtualizedGrid> where T : class
+public sealed class ShinyVirtualizedGrid<T> : VirtualizedGrid where T : class
 {
     private sealed class GridBag
     {
         public bool Initialized;
-        public IReadOnlyList<T>? AppliedItems;
-        public int AppliedColumnCount = -1;
-        public double AppliedSpacing = -1;
-        public Thickness AppliedPadding = new(-1);
         public string? AppliedEmptyText;
         public bool AppliedHasCustomEmptyView;
         public string? AppliedRenderKey;
@@ -127,10 +129,6 @@ public sealed class ShinyVirtualizedGrid<T> : View<NativeVirtualizedGrid> where 
     private static readonly Color EmptyTextColor = Color.FromArgb("#94A3B8");
     private static readonly ConditionalWeakTable<NativeVirtualizedGrid, GridBag> Bags = new();
 
-    private IReadOnlyList<T> _items = [];
-    private int _columnCount = 1;
-    private double _itemSpacing = 8;
-    private Thickness _cellPadding = Thickness.Zero;
     private string? _emptyText;
     private Func<VisualNode>? _emptyView;
     private Func<T, VisualNode>? _renderItem;
@@ -139,25 +137,7 @@ public sealed class ShinyVirtualizedGrid<T> : View<NativeVirtualizedGrid> where 
 
     public ShinyVirtualizedGrid<T> ItemsSource(IReadOnlyList<T> items)
     {
-        _items = items;
-        return this;
-    }
-
-    public ShinyVirtualizedGrid<T> ColumnCount(int count)
-    {
-        _columnCount = Math.Max(1, count);
-        return this;
-    }
-
-    public ShinyVirtualizedGrid<T> ItemSpacing(double spacing)
-    {
-        _itemSpacing = spacing;
-        return this;
-    }
-
-    public ShinyVirtualizedGrid<T> CellPadding(Thickness padding)
-    {
-        _cellPadding = padding;
+        this.Set(NativeVirtualizedGrid.ItemsSourceProperty, items);
         return this;
     }
 
@@ -189,13 +169,13 @@ public sealed class ShinyVirtualizedGrid<T> : View<NativeVirtualizedGrid> where 
     protected override void OnMount()
     {
         base.OnMount();
-        SyncNative();
+        SyncCustom();
     }
 
     protected override void OnUpdate()
     {
         base.OnUpdate();
-        SyncNative();
+        SyncCustom();
     }
 
     protected override void OnUnmount()
@@ -211,7 +191,7 @@ public sealed class ShinyVirtualizedGrid<T> : View<NativeVirtualizedGrid> where 
         base.OnUnmount();
     }
 
-    private void SyncNative()
+    private void SyncCustom()
     {
         var native = NativeControl;
         if (native is null) return;
@@ -243,24 +223,6 @@ public sealed class ShinyVirtualizedGrid<T> : View<NativeVirtualizedGrid> where 
                     ApplyCursor();
                 },
                 liveRefresh: bag.LiveRefresh));
-        }
-
-        if (bag.AppliedColumnCount != _columnCount)
-        {
-            bag.AppliedColumnCount = _columnCount;
-            native.ColumnCount = _columnCount;
-        }
-
-        if (Math.Abs(bag.AppliedSpacing - _itemSpacing) > 0.001)
-        {
-            bag.AppliedSpacing = _itemSpacing;
-            native.ItemSpacing = _itemSpacing;
-        }
-
-        if (bag.AppliedPadding != _cellPadding)
-        {
-            bag.AppliedPadding = _cellPadding;
-            native.CellPadding = _cellPadding;
         }
 
         var hasCustomEmpty = _emptyView is not null;
@@ -296,12 +258,6 @@ public sealed class ShinyVirtualizedGrid<T> : View<NativeVirtualizedGrid> where 
             bag.AppliedRenderKey = effectiveRenderKey;
             TemplateHostCells.RefreshLiveCells(bag.LiveRefresh);
         }
-
-        if (!ReferenceEquals(bag.AppliedItems, _items))
-        {
-            bag.AppliedItems = _items;
-            native.ItemsSource = _items;
-        }
     }
 
     private static void OnNativeItemSelected(object? sender, CollectionItemEventArgs e)
@@ -316,8 +272,10 @@ public sealed class ShinyVirtualizedGrid<T> : View<NativeVirtualizedGrid> where 
 }
 
 /// <summary>
-/// MauiReactor wrapper over <see cref="NativeDataGrid"/> with migration-safe state bags,
-/// guarded <c>ColumnsKey</c> &amp; <c>ItemsSource</c> updates so user sorting survives React re-renders.
+/// Typed wrapper over <see cref="NativeDataGrid"/> using MauiReactor <c>this.Set(...)</c> BindableProperty
+/// setters (DataGrid exposes EventHandler&lt;object&gt;/EventHandler&lt;bool&gt; which trip
+/// MauiReactor.ScaffoldGenerator 5.0.0-beta.3), guarded <c>ColumnsKey</c> updates, and declarative
+/// <see cref="TemplateHost"/> ValueGetter + CellStyle cell rendering.
 /// Always place inside a bounded-height slot (e.g. a Grid '*' row), never inside an outer ScrollView.
 /// </summary>
 public sealed class ShinyDataGrid<T> : ContentView<NativeDataGrid> where T : class
@@ -326,47 +284,103 @@ public sealed class ShinyDataGrid<T> : ContentView<NativeDataGrid> where T : cla
     {
         public bool Initialized;
         public string? AppliedColumnsKey;
-        public IReadOnlyList<T>? AppliedItems;
-        public bool AppliedStriped;
-        public bool AppliedBordered;
-        public bool AppliedDense;
-        public bool AppliedHorizontalScroll;
-        public int AppliedFrozenColumns;
-        public int AppliedPageSize;
-        public double AppliedRowHeight;
-        public bool AppliedIsLoading;
-        public string? AppliedEmptyText;
-        public DataGridSortMode AppliedSortMode;
-        public DataGridFilterMode AppliedFilterMode;
-        public DataGridSelectionMode AppliedSelectionMode;
         public Action<T?>? OnSelected;
         public Action<IReadOnlyList<T>>? OnSelectionChanged;
     }
 
     private static readonly ConditionalWeakTable<NativeDataGrid, GridBag> Bags = new();
 
-    private IReadOnlyList<T> _items = [];
     private string _columnsKey = string.Empty;
     private Func<IReadOnlyList<DataGridColumn>>? _buildColumns;
     private Func<IReadOnlyList<DataGridSummaryRow>>? _buildSummaryRows;
-    private DataGridSortMode _sortMode = DataGridSortMode.Single;
-    private DataGridFilterMode _filterMode = DataGridFilterMode.Menu;
-    private DataGridSelectionMode _selectionMode = DataGridSelectionMode.Single;
-    private bool _striped = true;
-    private bool _bordered = true;
-    private bool _dense;
-    private bool _horizontalScroll;
-    private int _frozenColumns;
-    private int _pageSize;
-    private double _rowHeight;
-    private bool _isLoading;
-    private string _emptyText = "No records found";
     private Action<T?>? _onItemSelected;
     private Action<IReadOnlyList<T>>? _onSelectionChanged;
 
+    public ShinyDataGrid()
+    {
+        this.Set(NativeDataGrid.SortModeProperty, DataGridSortMode.Single);
+        this.Set(NativeDataGrid.FilterModeProperty, DataGridFilterMode.Menu);
+        this.Set(NativeDataGrid.SelectionModeProperty, DataGridSelectionMode.Single);
+        this.Set(NativeDataGrid.StripedProperty, true);
+        this.Set(NativeDataGrid.BorderedProperty, true);
+        this.Set(NativeDataGrid.EmptyTextProperty, "No records found");
+    }
+
     public ShinyDataGrid<T> ItemsSource(IReadOnlyList<T> items)
     {
-        _items = items;
+        this.Set(NativeDataGrid.ItemsSourceProperty, items);
+        return this;
+    }
+
+    public ShinyDataGrid<T> SortMode(DataGridSortMode mode)
+    {
+        this.Set(NativeDataGrid.SortModeProperty, mode);
+        return this;
+    }
+
+    public ShinyDataGrid<T> FilterMode(DataGridFilterMode mode)
+    {
+        this.Set(NativeDataGrid.FilterModeProperty, mode);
+        return this;
+    }
+
+    public ShinyDataGrid<T> SelectionMode(DataGridSelectionMode mode)
+    {
+        this.Set(NativeDataGrid.SelectionModeProperty, mode);
+        return this;
+    }
+
+    public ShinyDataGrid<T> Striped(bool striped)
+    {
+        this.Set(NativeDataGrid.StripedProperty, striped);
+        return this;
+    }
+
+    public ShinyDataGrid<T> Bordered(bool bordered)
+    {
+        this.Set(NativeDataGrid.BorderedProperty, bordered);
+        return this;
+    }
+
+    public ShinyDataGrid<T> Dense(bool dense)
+    {
+        this.Set(NativeDataGrid.DenseProperty, dense);
+        return this;
+    }
+
+    public ShinyDataGrid<T> HorizontalScroll(bool horizontalScroll)
+    {
+        this.Set(NativeDataGrid.HorizontalScrollProperty, horizontalScroll);
+        return this;
+    }
+
+    public ShinyDataGrid<T> FrozenColumns(int count)
+    {
+        this.Set(NativeDataGrid.FrozenColumnsProperty, Math.Max(0, count));
+        return this;
+    }
+
+    public ShinyDataGrid<T> PageSize(int size)
+    {
+        this.Set(NativeDataGrid.PageSizeProperty, Math.Max(0, size));
+        return this;
+    }
+
+    public ShinyDataGrid<T> RowHeight(double height)
+    {
+        if (height > 0) this.Set(NativeDataGrid.RowHeightProperty, height);
+        return this;
+    }
+
+    public ShinyDataGrid<T> IsLoading(bool loading)
+    {
+        this.Set(NativeDataGrid.IsLoadingProperty, loading);
+        return this;
+    }
+
+    public ShinyDataGrid<T> EmptyText(string text)
+    {
+        this.Set(NativeDataGrid.EmptyTextProperty, text);
         return this;
     }
 
@@ -380,78 +394,6 @@ public sealed class ShinyDataGrid<T> : ContentView<NativeDataGrid> where T : cla
     public ShinyDataGrid<T> SummaryRows(Func<IReadOnlyList<DataGridSummaryRow>> buildSummaryRows)
     {
         _buildSummaryRows = buildSummaryRows;
-        return this;
-    }
-
-    public ShinyDataGrid<T> SortMode(DataGridSortMode mode)
-    {
-        _sortMode = mode;
-        return this;
-    }
-
-    public ShinyDataGrid<T> FilterMode(DataGridFilterMode mode)
-    {
-        _filterMode = mode;
-        return this;
-    }
-
-    public ShinyDataGrid<T> SelectionMode(DataGridSelectionMode mode)
-    {
-        _selectionMode = mode;
-        return this;
-    }
-
-    public ShinyDataGrid<T> Striped(bool striped)
-    {
-        _striped = striped;
-        return this;
-    }
-
-    public ShinyDataGrid<T> Bordered(bool bordered)
-    {
-        _bordered = bordered;
-        return this;
-    }
-
-    public ShinyDataGrid<T> Dense(bool dense)
-    {
-        _dense = dense;
-        return this;
-    }
-
-    public ShinyDataGrid<T> HorizontalScroll(bool horizontalScroll)
-    {
-        _horizontalScroll = horizontalScroll;
-        return this;
-    }
-
-    public ShinyDataGrid<T> FrozenColumns(int count)
-    {
-        _frozenColumns = Math.Max(0, count);
-        return this;
-    }
-
-    public ShinyDataGrid<T> PageSize(int size)
-    {
-        _pageSize = Math.Max(0, size);
-        return this;
-    }
-
-    public ShinyDataGrid<T> RowHeight(double height)
-    {
-        _rowHeight = height;
-        return this;
-    }
-
-    public ShinyDataGrid<T> IsLoading(bool loading)
-    {
-        _isLoading = loading;
-        return this;
-    }
-
-    public ShinyDataGrid<T> EmptyText(string text)
-    {
-        _emptyText = text;
         return this;
     }
 
@@ -470,13 +412,13 @@ public sealed class ShinyDataGrid<T> : ContentView<NativeDataGrid> where T : cla
     protected override void OnMount()
     {
         base.OnMount();
-        SyncNative();
+        SyncCustom();
     }
 
     protected override void OnUpdate()
     {
         base.OnUpdate();
-        SyncNative();
+        SyncCustom();
     }
 
     protected override void OnUnmount()
@@ -491,7 +433,7 @@ public sealed class ShinyDataGrid<T> : ContentView<NativeDataGrid> where T : cla
         base.OnUnmount();
     }
 
-    private void SyncNative()
+    private void SyncCustom()
     {
         var native = NativeControl;
         if (native is null) return;
@@ -504,78 +446,6 @@ public sealed class ShinyDataGrid<T> : ContentView<NativeDataGrid> where T : cla
         {
             bag.Initialized = true;
             native.SelectionChanged += OnNativeSelectionChanged;
-        }
-
-        if (bag.AppliedSortMode != _sortMode)
-        {
-            bag.AppliedSortMode = _sortMode;
-            native.SortMode = _sortMode;
-        }
-
-        if (bag.AppliedFilterMode != _filterMode)
-        {
-            bag.AppliedFilterMode = _filterMode;
-            native.FilterMode = _filterMode;
-        }
-
-        if (bag.AppliedSelectionMode != _selectionMode)
-        {
-            bag.AppliedSelectionMode = _selectionMode;
-            native.SelectionMode = _selectionMode;
-        }
-
-        if (bag.AppliedStriped != _striped)
-        {
-            bag.AppliedStriped = _striped;
-            native.Striped = _striped;
-        }
-
-        if (bag.AppliedBordered != _bordered)
-        {
-            bag.AppliedBordered = _bordered;
-            native.Bordered = _bordered;
-        }
-
-        if (bag.AppliedDense != _dense)
-        {
-            bag.AppliedDense = _dense;
-            native.Dense = _dense;
-        }
-
-        if (bag.AppliedHorizontalScroll != _horizontalScroll)
-        {
-            bag.AppliedHorizontalScroll = _horizontalScroll;
-            native.HorizontalScroll = _horizontalScroll;
-        }
-
-        if (bag.AppliedFrozenColumns != _frozenColumns)
-        {
-            bag.AppliedFrozenColumns = _frozenColumns;
-            native.FrozenColumns = _frozenColumns;
-        }
-
-        if (bag.AppliedPageSize != _pageSize)
-        {
-            bag.AppliedPageSize = _pageSize;
-            native.PageSize = _pageSize;
-        }
-
-        if (_rowHeight > 0 && Math.Abs(bag.AppliedRowHeight - _rowHeight) > 0.001)
-        {
-            bag.AppliedRowHeight = _rowHeight;
-            native.RowHeight = _rowHeight;
-        }
-
-        if (bag.AppliedIsLoading != _isLoading)
-        {
-            bag.AppliedIsLoading = _isLoading;
-            native.IsLoading = _isLoading;
-        }
-
-        if (bag.AppliedEmptyText != _emptyText)
-        {
-            bag.AppliedEmptyText = _emptyText;
-            native.EmptyText = _emptyText;
         }
 
         if (!string.Equals(bag.AppliedColumnsKey, _columnsKey, StringComparison.Ordinal))
@@ -599,12 +469,6 @@ public sealed class ShinyDataGrid<T> : ContentView<NativeDataGrid> where T : cla
                     native.SummaryRows.Add(row);
                 }
             }
-        }
-
-        if (!ReferenceEquals(bag.AppliedItems, _items))
-        {
-            bag.AppliedItems = _items;
-            native.ItemsSource = _items;
         }
     }
 
@@ -750,126 +614,28 @@ public sealed class ShinyDataGrid<T> : ContentView<NativeDataGrid> where T : cla
 }
 
 /// <summary>
-/// Manual MauiReactor wrapper over <see cref="NativeProgressBar"/> (avoids ScaffoldGenerator EventHandler&lt;double&gt; bug).
+/// MauiReactor wrapper over <see cref="NativeProgressBar"/> using <c>this.Set(...)</c> BindableProperty
+/// setters (ProgressBar exposes EventHandler&lt;double&gt; which trips MauiReactor.ScaffoldGenerator 5.0.0-beta.3).
 /// </summary>
 public sealed class ShinyProgressBar : ContentView<NativeProgressBar>
 {
-    private sealed class ProgressBag
+    public ShinyProgressBar()
     {
-        public bool Initialized;
-        public double AppliedValue;
-        public double AppliedMinimum;
-        public double AppliedMaximum;
-        public double AppliedTrackHeight;
-        public double AppliedCornerRadius;
-        public bool AppliedUseGradient;
-        public bool AppliedIsIndeterminate;
-        public bool AppliedPulseEnabled;
-        public Color? AppliedBarColor;
-        public Color? AppliedTrackColor;
-        public Color? AppliedGradientStartColor;
-        public Color? AppliedGradientEndColor;
+        this.Set(NativeProgressBar.MaximumProperty, 100d);
+        this.Set(NativeProgressBar.TrackHeightProperty, 8d);
+        this.Set(NativeProgressBar.CornerRadiusProperty, 4d);
     }
 
-    private static readonly ConditionalWeakTable<NativeProgressBar, ProgressBag> Bags = new();
-
-    private double _value;
-    private double _minimum;
-    private double _maximum = 100;
-    private double _trackHeight = 8;
-    private double _cornerRadius = 4;
-    private bool _useGradient;
-    private bool _isIndeterminate;
-    private bool _pulseEnabled;
-    private Color? _barColor;
-    private Color? _trackColor;
-    private Color? _gradientStartColor;
-    private Color? _gradientEndColor;
-
-    public ShinyProgressBar Value(double value) { _value = value; return this; }
-    public ShinyProgressBar Minimum(double value) { _minimum = value; return this; }
-    public ShinyProgressBar Maximum(double value) { _maximum = value; return this; }
-    public ShinyProgressBar TrackHeight(double value) { _trackHeight = value; return this; }
-    public ShinyProgressBar CornerRadius(double value) { _cornerRadius = value; return this; }
-    public ShinyProgressBar UseGradient(bool value) { _useGradient = value; return this; }
-    public ShinyProgressBar IsIndeterminate(bool value) { _isIndeterminate = value; return this; }
-    public ShinyProgressBar PulseEnabled(bool value) { _pulseEnabled = value; return this; }
-    public ShinyProgressBar BarColor(Color color) { _barColor = color; return this; }
-    public ShinyProgressBar TrackColor(Color color) { _trackColor = color; return this; }
-    public ShinyProgressBar GradientStartColor(Color color) { _gradientStartColor = color; return this; }
-    public ShinyProgressBar GradientEndColor(Color color) { _gradientEndColor = color; return this; }
-
-    protected override void OnMount() { base.OnMount(); Sync(); }
-    protected override void OnUpdate() { base.OnUpdate(); Sync(); }
-
-    private void Sync()
-    {
-        var native = NativeControl;
-        if (native is null) return;
-
-        var bag = Bags.GetOrCreateValue(native);
-        var force = !bag.Initialized;
-        bag.Initialized = true;
-
-        if (force || Math.Abs(bag.AppliedMinimum - _minimum) > 0.0001)
-        {
-            bag.AppliedMinimum = _minimum;
-            native.Minimum = _minimum;
-        }
-        if (force || Math.Abs(bag.AppliedMaximum - _maximum) > 0.0001)
-        {
-            bag.AppliedMaximum = _maximum;
-            native.Maximum = _maximum;
-        }
-        if (force || Math.Abs(bag.AppliedTrackHeight - _trackHeight) > 0.0001)
-        {
-            bag.AppliedTrackHeight = _trackHeight;
-            native.TrackHeight = _trackHeight;
-        }
-        if (force || Math.Abs(bag.AppliedCornerRadius - _cornerRadius) > 0.0001)
-        {
-            bag.AppliedCornerRadius = _cornerRadius;
-            native.CornerRadius = _cornerRadius;
-        }
-        if (force || bag.AppliedUseGradient != _useGradient)
-        {
-            bag.AppliedUseGradient = _useGradient;
-            native.UseGradient = _useGradient;
-        }
-        if (force || bag.AppliedIsIndeterminate != _isIndeterminate)
-        {
-            bag.AppliedIsIndeterminate = _isIndeterminate;
-            native.IsIndeterminate = _isIndeterminate;
-        }
-        if (force || bag.AppliedPulseEnabled != _pulseEnabled)
-        {
-            bag.AppliedPulseEnabled = _pulseEnabled;
-            native.PulseEnabled = _pulseEnabled;
-        }
-        if (_barColor is not null && (force || !Equals(bag.AppliedBarColor, _barColor)))
-        {
-            bag.AppliedBarColor = _barColor;
-            native.BarColor = _barColor;
-        }
-        if (_trackColor is not null && (force || !Equals(bag.AppliedTrackColor, _trackColor)))
-        {
-            bag.AppliedTrackColor = _trackColor;
-            native.TrackColor = _trackColor;
-        }
-        if (_gradientStartColor is not null && (force || !Equals(bag.AppliedGradientStartColor, _gradientStartColor)))
-        {
-            bag.AppliedGradientStartColor = _gradientStartColor;
-            native.GradientStartColor = _gradientStartColor;
-        }
-        if (_gradientEndColor is not null && (force || !Equals(bag.AppliedGradientEndColor, _gradientEndColor)))
-        {
-            bag.AppliedGradientEndColor = _gradientEndColor;
-            native.GradientEndColor = _gradientEndColor;
-        }
-        if (force || Math.Abs(bag.AppliedValue - _value) > 0.0001)
-        {
-            bag.AppliedValue = _value;
-            native.Value = _value;
-        }
-    }
+    public ShinyProgressBar Value(double value) { this.Set(NativeProgressBar.ValueProperty, value); return this; }
+    public ShinyProgressBar Minimum(double value) { this.Set(NativeProgressBar.MinimumProperty, value); return this; }
+    public ShinyProgressBar Maximum(double value) { this.Set(NativeProgressBar.MaximumProperty, value); return this; }
+    public ShinyProgressBar TrackHeight(double value) { this.Set(NativeProgressBar.TrackHeightProperty, value); return this; }
+    public ShinyProgressBar CornerRadius(double value) { this.Set(NativeProgressBar.CornerRadiusProperty, value); return this; }
+    public ShinyProgressBar UseGradient(bool value) { this.Set(NativeProgressBar.UseGradientProperty, value); return this; }
+    public ShinyProgressBar IsIndeterminate(bool value) { this.Set(NativeProgressBar.IsIndeterminateProperty, value); return this; }
+    public ShinyProgressBar PulseEnabled(bool value) { this.Set(NativeProgressBar.PulseEnabledProperty, value); return this; }
+    public ShinyProgressBar BarColor(Color color) { this.Set(NativeProgressBar.BarColorProperty, color); return this; }
+    public ShinyProgressBar TrackColor(Color color) { this.Set(NativeProgressBar.TrackColorProperty, color); return this; }
+    public ShinyProgressBar GradientStartColor(Color color) { this.Set(NativeProgressBar.GradientStartColorProperty, color); return this; }
+    public ShinyProgressBar GradientEndColor(Color color) { this.Set(NativeProgressBar.GradientEndColorProperty, color); return this; }
 }

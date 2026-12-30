@@ -51,7 +51,7 @@ partial class ChipGroup { }
 [Scaffold(typeof(Shiny.Maui.Controls.ButtonGroup))]
 partial class ButtonGroup { }
 
-// Note: DataGrid & VirtualizedGrid are wrapped manually (AOT-safe ValueGetter + migration-safe state bags) in ShinyDataControls.cs.
+// Note: VirtualizedGrid is scaffolded via [Scaffold] in ShinyDataControls.cs; DataGrid uses this.Set(...) directly because EventHandler<object>/EventHandler<bool> trips MauiReactor.ScaffoldGenerator 5.0.0-beta.3.
 
 [Scaffold(typeof(Shiny.Maui.Controls.Expander))]
 partial class Expander
