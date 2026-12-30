@@ -34,10 +34,13 @@ public sealed class MoneyHubView : HookComponent
     public override VisualNode Render()
     {
         var session = Component.Services.GetRequiredService<SessionController>();
+        var navState = Component.Services.GetRequiredService<AppNavigationState>();
         var current = session.CurrentSession;
 
         var canClearing = current?.HasPermission("ManagePaymentClearing") == true;
-        var canParties = current?.HasPermission("ManageParties") == true;
+        var canParties = current?.HasPermission("MakeSales") == true
+            || current?.HasPermission("ManageInventory") == true
+            || current?.HasPermission("ManageParties") == true;
 
         var tabs = UseMemo(() =>
         {
@@ -55,6 +58,15 @@ public sealed class MoneyHubView : HookComponent
         }, canClearing, canParties);
 
         var (activeSubTab, setActiveSubTab) = UseState(ResolveInitialSubTab(tabs));
+
+        UseEffect(() =>
+        {
+            var requested = navState.ConsumeMoneyTab();
+            if (!string.IsNullOrEmpty(requested) && tabs.Any(t => t.Key == requested))
+            {
+                setActiveSubTab(requested);
+            }
+        }, []);
 
         var effectiveTab = tabs.Any(t => t.Key == activeSubTab) ? activeSubTab : "drawer";
         var selectedIndex = Math.Max(0, tabs.FindIndex(t => t.Key == effectiveTab));

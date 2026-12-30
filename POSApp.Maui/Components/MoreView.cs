@@ -39,6 +39,7 @@ public sealed class MoreView : HookComponent
     private string _section = "account";
     private string _themeMode = "dark";
     private Action<string>? _onSectionChanged;
+    private Action<string>? _onNavigate;
     private Action<string>? _onThemeChanged;
 
     public MoreView Tier(LayoutTier tier)
@@ -56,6 +57,12 @@ public sealed class MoreView : HookComponent
     public MoreView OnSectionChanged(Action<string> callback)
     {
         _onSectionChanged = callback;
+        return this;
+    }
+
+    public MoreView OnNavigate(Action<string> callback)
+    {
+        _onNavigate = callback;
         return this;
     }
 
@@ -143,7 +150,7 @@ public sealed class MoreView : HookComponent
 
         async Task LoadSectionAsync()
         {
-            if (_section == "account")
+            if (_section is "account" or "menu")
             {
                 RequestCancellation.CancelSlot(sectionCtsRef);
                 SafeSet(() => setLoading(false));
@@ -507,9 +514,30 @@ public sealed class MoreView : HookComponent
             await session.LogoutAsync();
         }
 
+        var canAdmin = session.CurrentSession?.HasPermission("ManageUsers") == true;
+
+        if (_section == "menu")
+        {
+            return ScrollView(
+                RenderQuickLaunchMenu(canAdmin, compact, key =>
+                {
+                    if (key is "receiving" or "stock" or "admin")
+                    {
+                        _onNavigate?.Invoke(key);
+                    }
+                    else
+                    {
+                        _onSectionChanged?.Invoke(key);
+                    }
+                })
+                .Padding(pad)
+            );
+        }
+
         var tabBar = HScrollView(
             UiHelpers.SegmentedTabs(
                 [
+                    ("menu", "All"),
                     ("account", "Account"),
                     ("customers", "Customers"),
                     ("suppliers", "Suppliers"),
@@ -596,6 +624,86 @@ public sealed class MoreView : HookComponent
                     essentials, toaster)
             )
             .Padding(pad)
+        );
+    }
+
+    private static VStack RenderQuickLaunchMenu(bool canAdmin, bool compact, Action<string> onLaunch)
+    {
+        VisualNode Tile(string code, string title, string subtitle, Color accent, Action onTap) =>
+            Border(
+                Grid("Auto", "Auto,*,Auto",
+                    Border(
+                        Label(code)
+                            .TextColor(Colors.White)
+                            .FontSize(12)
+                            .FontAttributes(FontAttributes.Bold)
+                            .HCenter()
+                            .VCenter()
+                    )
+                    .WidthRequest(40)
+                    .HeightRequest(40)
+                    .BackgroundColor(accent)
+                    .StrokeThickness(0)
+                    .StrokeShape(RoundRectangle().CornerRadius(10))
+                    .VCenter()
+                    .GridColumn(0),
+
+                    VStack(2,
+                        Label(title)
+                            .TextColor(BrandTheme.TextPrimary)
+                            .FontSize(14)
+                            .FontAttributes(FontAttributes.Bold),
+                        Label(subtitle)
+                            .TextColor(BrandTheme.TextMuted)
+                            .FontSize(11)
+                            .LineBreakMode(LineBreakMode.TailTruncation)
+                    )
+                    .Margin(12, 0, 0, 0)
+                    .VCenter()
+                    .GridColumn(1),
+
+                    Label("›")
+                        .TextColor(BrandTheme.TextMuted)
+                        .FontSize(20)
+                        .VCenter()
+                        .GridColumn(2)
+                )
+                .Padding(14, 12)
+            )
+            .BackgroundColor(BrandTheme.CardSurface)
+            .Stroke(BrandTheme.CardBorder)
+            .StrokeThickness(1)
+            .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.TileRadius))
+            .OnTapped(onTap);
+
+        return VStack(16,
+            VStack(8,
+                Label("OPERATIONS")
+                    .TextColor(BrandTheme.TextMuted)
+                    .FontSize(10)
+                    .FontAttributes(FontAttributes.Bold),
+                Tile("RC", "Receiving & Purchases", "Receive stock, supplier returns, and receipts", BrandTheme.Primary, () => onLaunch("receiving")),
+                Tile("ST", "Stock Ops", "Stock takes, damage & waste, adjustments, transfers", BrandTheme.Warning, () => onLaunch("stock"))
+            ),
+            VStack(8,
+                Label("PEOPLE & FINANCE")
+                    .TextColor(BrandTheme.TextMuted)
+                    .FontSize(10)
+                    .FontAttributes(FontAttributes.Bold),
+                Tile("CU", "Customers", "Customer accounts, dues, and ledger statements", BrandTheme.Success, () => onLaunch("customers")),
+                Tile("SP", "Suppliers", "Supplier payables, archives, and ledgers", BrandTheme.Info, () => onLaunch("suppliers"))
+            ),
+            VStack(8,
+                Label("INSIGHTS & SYSTEM")
+                    .TextColor(BrandTheme.TextMuted)
+                    .FontSize(10)
+                    .FontAttributes(FontAttributes.Bold),
+                Tile("RP", "Reports", "Sales, purchases, margin matrix, and stock loss", BrandTheme.Primary, () => onLaunch("reports")),
+                canAdmin
+                    ? Tile("AD", "Administration", "Users, store settings, calendar, audit & backups", BrandTheme.Danger, () => onLaunch("admin"))
+                    : null,
+                Tile("AC", "Account & Settings", "Theme, password, server diagnostics, sign out", BrandTheme.TextSecondary, () => onLaunch("account"))
+            )
         );
     }
 

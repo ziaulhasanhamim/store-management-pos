@@ -55,7 +55,8 @@ public sealed class StockTransferView : HookComponent
         var dialogs = Component.Services.GetService<IDialogService>();
         var toaster = Component.Services.GetService<IToaster>();
 
-        var locations = _options?.Locations ?? [];
+        var (loadedOptions, setLoadedOptions) = UseState<ReceivingOptions?>(_options);
+        var locations = (_options ?? loadedOptions)?.Locations ?? [];
         var (fromLocationId, setFromLocationId) = UseState<int?>(locations.FirstOrDefault()?.Id);
         var (toLocationId, setToLocationId) = UseState<int?>(locations.Skip(1).FirstOrDefault()?.Id ?? locations.FirstOrDefault()?.Id);
 
@@ -174,9 +175,32 @@ public sealed class StockTransferView : HookComponent
             }
         }
 
+        async Task LoadOptionsIfNeededAsync()
+        {
+            if (_options is not null) return;
+            try
+            {
+                var opts = await receivingClient.OptionsAsync();
+                SafeSet(() =>
+                {
+                    setLoadedOptions(opts);
+                    if (!fromLocationId.HasValue && opts.Locations.Count > 0)
+                    {
+                        setFromLocationId(opts.Locations[0].Id);
+                    }
+                    if (!toLocationId.HasValue && opts.Locations.Count > 0)
+                    {
+                        setToLocationId(opts.Locations.Skip(1).FirstOrDefault()?.Id ?? opts.Locations[0].Id);
+                    }
+                });
+            }
+            catch { }
+        }
+
         UseEffect(() =>
         {
             mountedRef.Current = true;
+            _ = LoadOptionsIfNeededAsync();
             return () =>
             {
                 mountedRef.Current = false;
@@ -280,7 +304,7 @@ public sealed class StockTransferView : HookComponent
                     Lines: lines.Select(l => new TransferLine(l.Product.Id, ParseDecimal(l.QuantityText))).ToList(),
                     Notes: notes.Trim())
                 {
-                    WorkingDate = _options?.WorkingDate
+                    WorkingDate = (_options ?? loadedOptions)?.WorkingDate
                 };
 
                 var result = await receivingClient.TransferAsync(cmd);

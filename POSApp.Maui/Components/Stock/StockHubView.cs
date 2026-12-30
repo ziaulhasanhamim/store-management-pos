@@ -9,6 +9,10 @@ using ButtonGroupSelectionMode = Shiny.Maui.Controls.ButtonGroupSelectionMode;
 
 namespace POSApp.Maui.Components;
 
+/// <summary>
+/// Stock Ops Hub hosting Stock Takes, Damage & Waste, Adjustments, Transfers, and Manage.
+/// (Catalog & Receiving are promoted to top-level destinations in AppShell.)
+/// </summary>
 public sealed class StockHubView : HookComponent
 {
     private sealed record SubTab(string Key, string Label);
@@ -28,7 +32,7 @@ public sealed class StockHubView : HookComponent
         {
             return raw;
         }
-        return allowed.FirstOrDefault()?.Key ?? "catalog";
+        return allowed.FirstOrDefault()?.Key ?? "takes";
     }
 
     public override VisualNode Render()
@@ -41,11 +45,14 @@ public sealed class StockHubView : HookComponent
 
         var tabs = UseMemo(() =>
         {
-            var list = new List<SubTab> { new("catalog", "Catalog") };
+            var list = new List<SubTab>();
             if (canInventory)
             {
-                list.Add(new("receiving", "Receiving"));
                 list.Add(new("takes", "Stock Takes"));
+            }
+            if (canAdjust || canInventory)
+            {
+                list.Add(new("waste", "Damage & Waste"));
             }
             if (canAdjust)
             {
@@ -53,6 +60,7 @@ public sealed class StockHubView : HookComponent
             }
             if (canInventory)
             {
+                list.Add(new("transfers", "Transfers"));
                 list.Add(new("manage", "Manage"));
             }
             return list;
@@ -60,17 +68,26 @@ public sealed class StockHubView : HookComponent
 
         var (activeSubTab, setActiveSubTab) = UseState(ResolveInitialSubTab(tabs));
 
-        var effectiveTab = tabs.Any(t => t.Key == activeSubTab) ? activeSubTab : "catalog";
+        if (tabs.Count == 0)
+        {
+            return VStack(12,
+                UiHelpers.EmptyState(
+                    "Stock Ops restricted",
+                    "You need Inventory or Stock Adjustment permissions to access Stock Ops."))
+                .Padding(_tier == LayoutTier.Phone ? 14 : 20);
+        }
+
+        var effectiveTab = tabs.Any(t => t.Key == activeSubTab) ? activeSubTab : tabs[0].Key;
         var selectedIndex = Math.Max(0, tabs.FindIndex(t => t.Key == effectiveTab));
         var padH = _tier == LayoutTier.Phone ? 14 : 20;
 
         VisualNode RenderContent() => effectiveTab switch
         {
-            "receiving" => new ReceivingView().Tier(_tier),
-            "takes" => new StockTakeView().Tier(_tier),
+            "waste" => new StockWasteView().Tier(_tier),
             "adjustments" => new StockAdjustmentView().Tier(_tier),
+            "transfers" => Grid("*", "*", new StockTransferView().Tier(_tier)).Padding(padH),
             "manage" => new StockManageView().Tier(_tier),
-            _ => new StockView().Tier(_tier)
+            _ => new StockTakeView().Tier(_tier)
         };
 
         if (tabs.Count == 1)

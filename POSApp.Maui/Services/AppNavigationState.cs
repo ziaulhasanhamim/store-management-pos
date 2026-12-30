@@ -1,0 +1,43 @@
+using POSApp.Shared.DTOs;
+
+namespace POSApp.Maui.Services;
+
+/// <summary>
+/// Singleton cross-tab navigation and prefill coordinator.
+/// </summary>
+public sealed class AppNavigationState
+{
+    public ReceivingEditorState? PendingReceivingPrefill { get; set; }
+
+    public string? PendingMoneyTab { get; set; }
+
+    public Action<string>? NavigateHandler { get; set; }
+
+    public void NavigateTo(string key) => NavigateHandler?.Invoke(key);
+
+    public void OpenReceivingWithPrefill(ReceivingEditorState prefill)
+    {
+        PendingReceivingPrefill = prefill;
+        NavigateHandler?.Invoke("receiving");
+    }
+
+    public ReceivingEditorState? ConsumeReceivingPrefill()
+    {
+        var value = PendingReceivingPrefill;
+        PendingReceivingPrefill = null;
+        return value;
+    }
+
+    public void OpenMoneyTab(string tabKey)
+    {
+        PendingMoneyTab = tabKey;
+        NavigateHandler?.Invoke("money");
+    }
+
+    public string? ConsumeMoneyTab()
+    {
+        var value = PendingMoneyTab;
+        PendingMoneyTab = null;
+        return value;
+    }
+}

@@ -212,6 +212,46 @@ public sealed class DeviceEssentials(IServiceProvider services)
         }
     }
 
+    /// <summary>
+    /// Writes exported bytes to the app cache directory and opens the native share sheet.
+    /// Falls back to clipboard copy for text-based formats when file sharing is unavailable.
+    /// </summary>
+    public async Task<bool> SaveAndShareFileAsync(string fileName, byte[] bytes, string? title = null)
+    {
+        if (bytes.Length == 0 || string.IsNullOrWhiteSpace(fileName)) return false;
+        try
+        {
+            var safeName = Path.GetFileName(fileName);
+            var cacheDir = Microsoft.Maui.Storage.FileSystem.CacheDirectory;
+            var fullPath = Path.Combine(cacheDir, safeName);
+            await File.WriteAllBytesAsync(fullPath, bytes);
+            try
+            {
+                var share = services.GetService<IShare>() ?? Share.Default;
+                await share.RequestAsync(new ShareFileRequest
+                {
+                    Title = title ?? safeName,
+                    File = new ShareFile(fullPath)
+                });
+                return true;
+            }
+            catch
+            {
+                if (safeName.EndsWith(".csv", StringComparison.OrdinalIgnoreCase)
+                    || safeName.EndsWith(".json", StringComparison.OrdinalIgnoreCase)
+                    || safeName.EndsWith(".txt", StringComparison.OrdinalIgnoreCase))
+                {
+                    await CopyTextAsync(System.Text.Encoding.UTF8.GetString(bytes));
+                }
+                return false;
+            }
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     public void HapticClick()
     {
         try

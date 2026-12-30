@@ -814,24 +814,31 @@ public sealed class StockManageView : HookComponent
                                 .FontSize(12)
                                 .VCenter()
                         ),
-                        categories.Count > 0
-                            ? HScrollView(
-                                HStack(6,
-                                    [
-                                        Label("Category:").TextColor(BrandTheme.TextSecondary).FontSize(11).VCenter(),
-                                        ..categories.Take(12).Select(c => UiHelpers.Chip(c.Name, targetCategoryId == c.Id, () => setTargetCategoryId(targetCategoryId == c.Id ? null : c.Id)))
-                                    ])
-                            )
-                            : null,
-                        bulkSuppliers.Count > 0
-                            ? HScrollView(
-                                HStack(6,
-                                    [
-                                        Label("Supplier:").TextColor(BrandTheme.TextSecondary).FontSize(11).VCenter(),
-                                        ..bulkSuppliers.Take(12).Select(s => UiHelpers.Chip(s.Name, targetSupplierId == s.Id, () => setTargetSupplierId(targetSupplierId == s.Id ? null : s.Id)))
-                                    ])
-                            )
-                            : null,
+                        Grid(compact ? "Auto,Auto" : "Auto", compact ? "*" : "*,*",
+                            new SearchablePicker<ProductCategoryRow>()
+                                .Items(categories)
+                                .IdSelector(c => c.Id)
+                                .LabelSelector(c => c.Name)
+                                .SubtitleSelector(c => $"{c.ProductCount} product(s)")
+                                .SelectedId(targetCategoryId)
+                                .Placeholder("Target Category (unchanged)")
+                                .SearchPlaceholder("Filter categories…")
+                                .AllowClear()
+                                .OnSelectedId(id => setTargetCategoryId(id))
+                                .GridRow(0)
+                                .GridColumn(0),
+                            new SearchablePicker<SupplierOption>()
+                                .Items(bulkSuppliers)
+                                .IdSelector(s => s.Id)
+                                .LabelSelector(s => s.Name)
+                                .SelectedId(targetSupplierId)
+                                .Placeholder("Target Supplier (unchanged)")
+                                .SearchPlaceholder("Filter suppliers…")
+                                .AllowClear()
+                                .OnSelectedId(id => setTargetSupplierId(id))
+                                .GridRow(compact ? 1 : 0)
+                                .GridColumn(compact ? 0 : 1)
+                        ).ColumnSpacing(8).RowSpacing(6),
                         HScrollView(
                             HStack(8,
                                 new ShinyButton()

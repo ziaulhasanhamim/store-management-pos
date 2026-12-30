@@ -23,21 +23,24 @@ public sealed class AppShell : HookComponent
     [
         new("pulse", "Pulse", "Pulse", "PL", "STORE", "Live sales, cash position, month pace, and alerts."),
         new("pos", "Express POS", "POS", "PS", "STORE", "Barcode search, cart, customer lookup, and checkout."),
-        new("stock", "Stock & Barcodes", "Stock", "ST", "STORE", "Live catalog, location balances, and label previews."),
-        new("money", "Cash & Money", "Money", "CS", "STORE", "Drawer status, counts, movements, and daily expenses."),
-        new("customers", "Customers", "Dues", "CU", "INSIGHTS & HUB", "Customer accounts, dues, and ledger history."),
-        new("suppliers", "Suppliers", "Supply", "SP", "INSIGHTS & HUB", "Supplier payables and account ledgers."),
-        new("reports", "Reports", "Report", "RP", "INSIGHTS & HUB", "Sales, purchases, category margin, and stock loss."),
-        new("account", "Account & More", "More", "AC", "INSIGHTS & HUB", "Profile, locked server info, appearance, and sign out.")
+        new("catalog", "Catalog & Items", "Catalog", "CT", "STORE", "Full catalog, filters, custom attributes, and barcode labels."),
+        new("receiving", "Receiving & Purchases", "Receive", "RC", "STORE", "Purchase receiving, supplier returns, and receipt history."),
+        new("stock", "Stock Ops", "Stock", "ST", "STORE", "Stock takes, damage & waste, adjustments, transfers, and setup."),
+        new("money", "Cash & Finance", "Money", "CS", "FINANCE & PEOPLE", "Drawer status, counts, clearing, and party payments."),
+        new("customers", "Customers", "Dues", "CU", "FINANCE & PEOPLE", "Customer accounts, dues, and ledger history."),
+        new("suppliers", "Suppliers", "Supply", "SP", "FINANCE & PEOPLE", "Supplier payables and account ledgers."),
+        new("reports", "Reports", "Report", "RP", "INSIGHTS & SYSTEM", "Sales, purchases, category margin, and stock loss."),
+        new("admin", "Administration", "Admin", "AD", "INSIGHTS & SYSTEM", "Users, store settings, trading calendar, audit log, and backups."),
+        new("account", "Account & More", "More", "AC", "INSIGHTS & SYSTEM", "Profile, locked server info, appearance, and sign out.")
     ];
 
-    private static readonly string[] NavGroups = PrimaryTabs.Select(i => i.Group).Distinct().ToArray();
+    private static readonly string[] TabletRailKeys = ["pulse", "pos", "catalog", "receiving", "stock", "money"];
 
     private static readonly (string Key, string Label, string Code)[] PhoneTabs =
     [
         ("pulse", "Pulse", "PL"),
         ("pos", "POS", "PS"),
-        ("stock", "Stock", "ST"),
+        ("catalog", "Catalog", "CT"),
         ("money", "Money", "CS"),
         ("more", "More", "MR")
     ];
@@ -48,15 +51,18 @@ public sealed class AppShell : HookComponent
     private static string ResolveInitialTab()
     {
         var raw = Environment.GetEnvironmentVariable("SKIA_SNAPSHOT_TAB")?.Trim().ToLowerInvariant();
-        return raw is "pulse" or "pos" or "stock" or "money" or "customers" or "suppliers" or "reports" or "account" or "more"
+        return raw is "pulse" or "pos" or "catalog" or "receiving" or "stock" or "money"
+            or "customers" or "suppliers" or "reports" or "admin" or "account" or "more"
             ? raw
             : "pulse";
     }
 
     private static string ResolveInitialMoreSection(string initialTab) =>
-        initialTab is "customers" or "suppliers" or "reports" or "account"
+        initialTab is "customers" or "suppliers" or "reports" or "account" or "menu"
             ? initialTab
-            : "account";
+            : initialTab == "more"
+                ? "menu"
+                : "account";
 
     private int _sessionVersion;
 
@@ -65,6 +71,7 @@ public sealed class AppShell : HookComponent
         var brand = Component.Services.GetRequiredService<AppBrandConfig>();
         var connection = Component.Services.GetRequiredService<ConnectionStore>();
         var session = Component.Services.GetRequiredService<SessionController>();
+        var navState = Component.Services.GetRequiredService<AppNavigationState>();
         var essentials = Component.Services.GetRequiredService<DeviceEssentials>();
         var dialogs = Component.Services.GetService<IDialogService>();
         var shortcuts = Component.Services.GetService<IKeyboardShortcutService>();
@@ -99,7 +106,12 @@ public sealed class AppShell : HookComponent
 
         void Navigate(string key)
         {
-            if (key is "customers" or "suppliers" or "reports" or "account")
+            if (key == "more")
+            {
+                setMoreSection("menu");
+                setActiveKey("more");
+            }
+            else if (key is "customers" or "suppliers" or "reports" or "account")
             {
                 setMoreSection(key);
                 setActiveKey(key);
@@ -162,6 +174,17 @@ public sealed class AppShell : HookComponent
 
             session.SessionChanged += OnChanged;
             essentials.ConnectivityChanged += OnConnectivityChanged;
+            navState.NavigateHandler = key =>
+            {
+                if (!mountedRef.Current) return;
+                UiHelpers.OnMainThread(() =>
+                {
+                    if (mountedRef.Current)
+                    {
+                        navigateRef.Current(key);
+                    }
+                });
+            };
             _ = session.ValidateSessionAsync();
 
             var shortcutHandles = new List<IDisposable>();
@@ -192,9 +215,10 @@ public sealed class AppShell : HookComponent
 
                         Reg("Primary+1", () => navigateRef.Current("pulse"));
                         Reg("Primary+2", () => navigateRef.Current("pos"));
-                        Reg("Primary+3", () => navigateRef.Current("stock"));
-                        Reg("Primary+4", () => navigateRef.Current("money"));
-                        Reg("Primary+5", () => navigateRef.Current(tierRef.Current == LayoutTier.Phone ? "more" : "reports"));
+                        Reg("Primary+3", () => navigateRef.Current("catalog"));
+                        Reg("Primary+4", () => navigateRef.Current(tierRef.Current == LayoutTier.Phone ? "money" : "receiving"));
+                        Reg("Primary+5", () => navigateRef.Current(tierRef.Current == LayoutTier.Phone ? "more" : "stock"));
+                        Reg("Primary+6", () => navigateRef.Current("money"));
                         Reg("Primary+D", () => toggleThemeRef.Current());
                     }
                 }
@@ -209,6 +233,7 @@ public sealed class AppShell : HookComponent
                 mountedRef.Current = false;
                 session.SessionChanged -= OnChanged;
                 essentials.ConnectivityChanged -= OnConnectivityChanged;
+                navState.NavigateHandler = null;
                 foreach (var handle in shortcutHandles)
                 {
                     try { handle.Dispose(); } catch { }
@@ -223,25 +248,39 @@ public sealed class AppShell : HookComponent
         var isDesktop = tier == LayoutTier.Desktop;
         var isTablet = tier == LayoutTier.Tablet;
 
+        var canAdmin = session.CurrentSession?.HasPermission("ManageUsers") == true;
+        var visibleNavItems = PrimaryTabs
+            .Where(item => item.Key != "admin" || canAdmin)
+            .ToArray();
+
         var activeItem = activeKey == "more"
-            ? PrimaryTabs.First(t => t.Key == moreSection)
-            : PrimaryTabs.FirstOrDefault(t => t.Key == activeKey) ?? PrimaryTabs[0];
+            ? (moreSection == "menu"
+                ? new NavItem("more", "More & Hub", "More", "MR", "INSIGHTS & SYSTEM", "Operations, people, reports, administration, and account.")
+                : visibleNavItems.FirstOrDefault(t => t.Key == moreSection) ?? visibleNavItems[0])
+            : visibleNavItems.FirstOrDefault(t => t.Key == activeKey) ?? visibleNavItems[0];
 
         VisualNode RenderBody() => activeKey switch
         {
             "pulse" => new PulseView().Tier(tier).OnNavigate(Navigate),
             "pos" => new PosView().Tier(tier),
+            "catalog" => new StockView().Tier(tier),
+            "receiving" => new ReceivingView().Tier(tier),
             "stock" => new StockHubView().Tier(tier),
             "money" => new MoneyHubView().Tier(tier),
+            "admin" => new AdminHubView().Tier(tier),
             "customers" or "suppliers" or "reports" or "account" or "more" =>
                 new MoreView()
                     .Tier(tier)
-                    .Section(moreSection)
+                    .Section(activeKey == "more" ? moreSection : activeKey)
                     .OnSectionChanged(s =>
                     {
                         setMoreSection(s);
-                        if (isDesktop || isTablet) setActiveKey(s);
+                        if (isDesktop || isTablet)
+                        {
+                            setActiveKey(s == "menu" ? "account" : s);
+                        }
                     })
+                    .OnNavigate(Navigate)
                     .ThemeMode(themeMode)
                     .OnThemeChanged(SetTheme),
             _ => new PulseView().Tier(tier).OnNavigate(Navigate)
@@ -250,10 +289,10 @@ public sealed class AppShell : HookComponent
         VisualNode shellContent = showLogin
             ? new LoginView()
             : isDesktop
-                ? RenderDesktopLayout(brand, session, activeKey, Navigate, activeItem, ToggleTheme, () => _ = ConfirmSignOutAsync(), isOnline, connLabel, RenderBody())
+                ? RenderDesktopLayout(brand, session, visibleNavItems, activeKey, Navigate, activeItem, ToggleTheme, () => _ = ConfirmSignOutAsync(), isOnline, connLabel, RenderBody())
                 : isTablet
-                    ? RenderTabletRailLayout(brand, activeKey, Navigate, activeItem, ToggleTheme, () => _ = ConfirmSignOutAsync(), isOnline, connLabel, RenderBody())
-                    : RenderPhoneLayout(brand, activeKey, setActiveKey, Navigate, activeItem, ToggleTheme, isOnline, connLabel, RenderBody());
+                    ? RenderTabletRailLayout(brand, visibleNavItems, activeKey, Navigate, activeItem, ToggleTheme, () => _ = ConfirmSignOutAsync(), isOnline, connLabel, RenderBody())
+                    : RenderPhoneLayout(brand, activeKey, setActiveKey, setMoreSection, Navigate, activeItem, ToggleTheme, isOnline, connLabel, RenderBody());
 
         return Window(
             ContentPage(brand.AppName,
@@ -318,6 +357,7 @@ public sealed class AppShell : HookComponent
     private static VisualNode RenderDesktopLayout(
         AppBrandConfig brand,
         SessionController session,
+        IReadOnlyList<NavItem> navItems,
         string activeKey,
         Action<string> navigate,
         NavItem activeItem,
@@ -327,7 +367,7 @@ public sealed class AppShell : HookComponent
         string connLabel,
         VisualNode body)
     {
-        var groups = NavGroups;
+        var groups = navItems.Select(i => i.Group).Distinct().ToArray();
         var user = session.CurrentSession;
         var roleLabel = user?.Roles.FirstOrDefault() ?? "Staff";
 
@@ -376,7 +416,7 @@ public sealed class AppShell : HookComponent
                                             .FontAttributes(FontAttributes.Bold)
                                             .Margin(12, 14, 12, 4),
 
-                                        ..PrimaryTabs.Where(i => i.Group == group).Select(item =>
+                                        ..navItems.Where(i => i.Group == group).Select(item =>
                                         {
                                             var selected = item.Key == activeKey;
                                             return Border(
@@ -538,6 +578,7 @@ public sealed class AppShell : HookComponent
 
     private static VisualNode RenderTabletRailLayout(
         AppBrandConfig brand,
+        IReadOnlyList<NavItem> navItems,
         string activeKey,
         Action<string> navigate,
         NavItem activeItem,
@@ -547,6 +588,13 @@ public sealed class AppShell : HookComponent
         string connLabel,
         VisualNode body)
     {
+        var railItems = TabletRailKeys
+            .Select(k => navItems.FirstOrDefault(t => t.Key == k))
+            .Where(t => t is not null)
+            .Cast<NavItem>()
+            .Append(new NavItem("more", "More & Hub", "More", "MR", "INSIGHTS & SYSTEM", "All other modules"))
+            .ToArray();
+
         return Grid("*", "84,1,*",
             // 84px Icon Rail
             Border(
@@ -568,9 +616,11 @@ public sealed class AppShell : HookComponent
 
                     ScrollView(
                         VStack(6,
-                            PrimaryTabs.Select(item =>
+                            railItems.Select(item =>
                             {
-                                var selected = item.Key == activeKey;
+                                var selected = item.Key == "more"
+                                    ? activeKey is "more" or "customers" or "suppliers" or "reports" or "admin" or "account"
+                                    : item.Key == activeKey;
                                 return Border(
                                     Grid("Auto", "3,*",
                                         BoxView()
@@ -685,6 +735,7 @@ public sealed class AppShell : HookComponent
         AppBrandConfig brand,
         string activeKey,
         Action<string> setActiveKey,
+        Action<string> setMoreSection,
         Action<string> navigate,
         NavItem activeItem,
         Action toggleTheme,
@@ -692,7 +743,7 @@ public sealed class AppShell : HookComponent
         string connLabel,
         VisualNode body)
     {
-        var activeTab = activeKey is "customers" or "suppliers" or "reports" or "account" or "more"
+        var activeTab = activeKey is "receiving" or "stock" or "customers" or "suppliers" or "reports" or "admin" or "account" or "more"
             ? "more"
             : activeKey;
 
@@ -806,6 +857,7 @@ public sealed class AppShell : HookComponent
                     {
                         if (tab.Key == "more")
                         {
+                            setMoreSection("menu");
                             setActiveKey("more");
                         }
                         else

@@ -81,7 +81,12 @@ public sealed class StockTakeView : HookComponent
         var (blindMode, setBlindMode) = UseState(false);
         var (inputMode, setInputMode) = UseState("scan"); // "scan" | "type"
         var (statusFilter, setStatusFilter) = UseState("all"); // "all" | "uncounted" | "counted" | "differences" | "matched"
+        var (categoryFilterId, setCategoryFilterId) = UseState<int?>(null);
+        var (browsePage, setBrowsePage) = UseState(1);
+        var (reviewMode, setReviewMode) = UseState(false);
         var (searchText, setSearchText) = UseState(string.Empty);
+
+        const int browsePageSize = 50;
 
         var (selectedProductId, setSelectedProductId) = UseState<int?>(null);
         var (padQtyText, setPadQtyText) = UseState(string.Empty);
@@ -132,14 +137,18 @@ public sealed class StockTakeView : HookComponent
             catch { }
         }
 
-        async Task BrowseAsync(int takeId, string? q, string status, CancellationToken ct)
+        async Task BrowseAsync(int takeId, string? q, string status, int? catId, int targetPage, CancellationToken ct)
         {
             try
             {
-                var res = await stockTakeClient.BrowseAsync(takeId, q, status == "all" ? "" : status, null, "name", 1, 200, CancellationToken.None);
+                var res = await stockTakeClient.BrowseAsync(takeId, q, status == "all" ? "" : status, catId, "name", targetPage, browsePageSize, CancellationToken.None);
                 if (!ct.IsCancellationRequested)
                 {
-                    SafeSet(() => setListData(res));
+                    SafeSet(() =>
+                    {
+                        setBrowsePage(targetPage);
+                        setListData(res);
+                    });
                 }
             }
             catch (OperationCanceledException) { }
@@ -161,12 +170,15 @@ public sealed class StockTakeView : HookComponent
                 setLoadingActive(true);
                 setSelectedProductId(null);
                 setPadQtyText(string.Empty);
+                setCategoryFilterId(null);
+                setBrowsePage(1);
+                setReviewMode(false);
                 setError(null);
             });
             try
             {
                 var pg = await stockTakeClient.ReadAsync(takeId);
-                var list = await stockTakeClient.BrowseAsync(takeId, searchText, statusFilter == "all" ? "" : statusFilter, null, "name", 1, 200);
+                var list = await stockTakeClient.BrowseAsync(takeId, searchText, statusFilter == "all" ? "" : statusFilter, null, "name", 1, browsePageSize);
                 SafeSet(() =>
                 {
                     setActivePage(pg);
@@ -210,13 +222,13 @@ public sealed class StockTakeView : HookComponent
             }
         }
 
-        async Task DebouncedBrowseAsync(int takeId, string q, string status)
+        async Task DebouncedBrowseAsync(int takeId, string q, string status, int? catId = null, int targetPage = 1)
         {
             var cts = RequestCancellation.Replace(searchCtsRef, out var ct);
             try
             {
                 if (!await RequestCancellation.DelayAsync(200, ct)) return;
-                await BrowseAsync(takeId, q, status, ct);
+                await BrowseAsync(takeId, q, status, catId ?? categoryFilterId, targetPage, ct);
             }
             catch (OperationCanceledException) { }
             catch (ObjectDisposedException) { }
@@ -248,7 +260,7 @@ public sealed class StockTakeView : HookComponent
                     setActivePage(updated);
                     setPadQtyText(qty.HasValue ? qty.Value.ToString("0.##", CultureInfo.InvariantCulture) : string.Empty);
                 });
-                await BrowseAsync(activeTakeId.Value, searchText, statusFilter, CancellationToken.None);
+                await BrowseAsync(activeTakeId.Value, searchText, statusFilter, categoryFilterId, browsePage, CancellationToken.None);
 
                 // Best-effort draft sync
                 _ = Task.Run(async () =>
@@ -326,7 +338,7 @@ public sealed class StockTakeView : HookComponent
             {
                 var updated = await stockTakeClient.RefreshAsync(activeTakeId.Value, new StockTakeRefresh(activePage.Revision));
                 SafeSet(() => setActivePage(updated));
-                await BrowseAsync(activeTakeId.Value, searchText, statusFilter, CancellationToken.None);
+                await BrowseAsync(activeTakeId.Value, searchText, statusFilter, categoryFilterId, browsePage, CancellationToken.None);
                 if (toaster is not null) await toaster.InfoAsync("Expected quantities refreshed");
             }
             catch (Exception ex)
@@ -436,8 +448,12 @@ public sealed class StockTakeView : HookComponent
                     activeTakeId.Value,
                     new StockTakeApply(Guid.NewGuid(), activePage.Revision, Confirmed: true));
                 essentials.HapticLongPress();
-                SafeSet(() => setActivePage(applied));
-                await BrowseAsync(activeTakeId.Value, searchText, statusFilter, CancellationToken.None);
+                SafeSet(() =>
+                {
+                    setActivePage(applied);
+                    setReviewMode(false);
+                });
+                await BrowseAsync(activeTakeId.Value, searchText, statusFilter, categoryFilterId, browsePage, CancellationToken.None);
                 if (toaster is not null) await toaster.SuccessAsync($"Stock take #{applied.Id} applied");
             }
             catch (Exception ex)
@@ -807,7 +823,100 @@ public sealed class StockTakeView : HookComponent
                 padding: 14);
         }
 
-        return Grid("Auto,Auto,Auto,*,Auto", "*",
+        // 2-STEP REVIEW DISCREPANCIES VIEW BEFORE FINAL APPLY
+        if (reviewMode && activePage is not null)
+        {
+            var discrepancies = activePage.Items
+                .Where(i => i.Counted.HasValue && (i.Difference ?? 0m) != 0m)
+                .OrderBy(i => i.Value ?? 0m)
+                .ToList();
+            var netVariance = activePage.Items.Sum(i => i.Value ?? 0m);
+
+            IReadOnlyList<DataGridColumn> BuildReviewCols() =>
+            [
+                new() { Title = "Product", PropertyName = nameof(StockTakeLine.Name), Width = new GridLength(2.0, GridUnitType.Star), ValueGetter = x => ((StockTakeLine)x).Name },
+                new() { Title = "Expected", PropertyName = nameof(StockTakeLine.Expected), Width = new GridLength(0.9, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((StockTakeLine)x).Expected, TextFormatter = v => v is decimal d ? $"{d:0.##}" : "—" },
+                new() { Title = "Counted", PropertyName = nameof(StockTakeLine.Counted), Width = new GridLength(0.9, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((StockTakeLine)x).Counted, TextFormatter = v => v is decimal d ? $"{d:0.##}" : "—" },
+                new()
+                {
+                    Title = "Diff",
+                    PropertyName = nameof(StockTakeLine.Difference),
+                    Width = new GridLength(0.85, GridUnitType.Star),
+                    Alignment = DataGridCellAlignment.End,
+                    ValueGetter = x => ((StockTakeLine)x).Difference,
+                    TextFormatter = v => v is decimal d ? $"{d:+0.##;-0.##;0}" : "—",
+                    CellStyle = x => x is StockTakeLine l
+                        ? new DataGridCellStyle { TextColor = (l.Difference ?? 0m) < 0m ? BrandTheme.Danger : BrandTheme.Success, FontAttributes = FontAttributes.Bold }
+                        : null
+                },
+                new()
+                {
+                    Title = "Impact",
+                    PropertyName = nameof(StockTakeLine.Value),
+                    Width = new GridLength(1.1, GridUnitType.Star),
+                    Alignment = DataGridCellAlignment.End,
+                    ValueGetter = x => ((StockTakeLine)x).Value,
+                    TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—"
+                }
+            ];
+
+            return Grid("Auto,Auto,*,Auto", "*",
+                Grid("Auto", "*,Auto",
+                    VStack(2,
+                        Label($"Review Discrepancies · {activePage.Location}")
+                            .TextColor(BrandTheme.TextPrimary)
+                            .FontSize(16)
+                            .FontAttributes(FontAttributes.Bold),
+                        Label("Verify every variance before applying permanent stock adjustments.")
+                            .TextColor(BrandTheme.TextSecondary)
+                            .FontSize(12)
+                    ).GridColumn(0),
+                    new ShinyButton()
+                        .Text("← Back to Counting")
+                        .Type(ButtonType.Secondary)
+                        .Appearance(ButtonAppearance.Outlined)
+                        .HeightRequest(36)
+                        .OnClicked(() => setReviewMode(false))
+                        .GridColumn(1)
+                ).GridRow(0),
+
+                Grid(_tier == LayoutTier.Phone ? "Auto,Auto" : "Auto", _tier == LayoutTier.Phone ? "*,*" : "*,*,*,*",
+                    UiHelpers.KpiTile("Counted", $"{countedCount}", $"{uncountedCount} uncounted", BrandTheme.Info, compact: _tier == LayoutTier.Phone).GridRow(0).GridColumn(0),
+                    UiHelpers.KpiTile("Shortages", $"{shortagesCount}", "Negative variance", BrandTheme.Danger, compact: _tier == LayoutTier.Phone).GridRow(0).GridColumn(1),
+                    UiHelpers.KpiTile("Extras", $"{extrasCount}", "Positive variance", BrandTheme.Warning, compact: _tier == LayoutTier.Phone).GridRow(_tier == LayoutTier.Phone ? 1 : 0).GridColumn(_tier == LayoutTier.Phone ? 0 : 2),
+                    UiHelpers.KpiTile("Net Variance", UiHelpers.Money(netVariance, currency), $"{discrepancies.Count} item(s)", netVariance < 0m ? BrandTheme.Danger : BrandTheme.Success, compact: _tier == LayoutTier.Phone).GridRow(_tier == LayoutTier.Phone ? 1 : 0).GridColumn(_tier == LayoutTier.Phone ? 1 : 3)
+                ).ColumnSpacing(8).RowSpacing(8).GridRow(1),
+
+                new ShinyDataGrid<StockTakeLine>()
+                    .ItemsSource(discrepancies)
+                    .Columns($"st-review:{_tier}:{currency}:{BrandTheme.IsDark}", BuildReviewCols)
+                    .SortMode(DataGridSortMode.Single)
+                    .SelectionMode(DataGridSelectionMode.None)
+                    .Striped(true)
+                    .Bordered(true)
+                    .Dense(_tier == LayoutTier.Phone)
+                    .EmptyText("No discrepancies found — all counted items match expected stock!")
+                    .GridRow(2),
+
+                Grid("Auto", "*,Auto",
+                    (error is not null ? (VisualNode)UiHelpers.ErrorBanner(error) : BoxView().Color(Colors.Transparent)).GridColumn(0),
+                    new ShinyButton()
+                        .Text(busyAction ? "Applying…" : "Confirm & Apply")
+                        .Type(ButtonType.Primary)
+                        .Appearance(ButtonAppearance.Filled)
+                        .IsBusy(busyAction)
+                        .HeightRequest(44)
+                        .OnClicked(ApplyTakeAsync)
+                        .GridColumn(1)
+                ).ColumnSpacing(10).GridRow(3)
+            )
+            .RowSpacing(12)
+            .Padding(pad);
+        }
+
+        var totalBrowsePages = listData is null ? 1 : Math.Max(1, (int)Math.Ceiling(listData.Count / (double)Math.Max(1, listData.PageSize)));
+
+        return Grid("Auto,Auto,Auto,*,Auto,Auto", "*",
             // Row 0: Header toolbar
             HScrollView(
                 HStack(8,
@@ -886,8 +995,8 @@ public sealed class StockTakeView : HookComponent
             )
             .GridRow(1),
 
-            // Row 2: Status filter ButtonGroup + Search/Scan input
-            Grid(_tier == LayoutTier.Phone ? "Auto,Auto" : "Auto", _tier == LayoutTier.Phone ? "*" : "Auto,*",
+            // Row 2: Status filter ButtonGroup + Category Picker + Search/Scan input
+            Grid(_tier == LayoutTier.Phone ? "Auto,Auto,Auto" : "Auto", _tier == LayoutTier.Phone ? "*" : "Auto,200,*",
                 HScrollView(
                     new ButtonGroup(
                         statusOptions.Select(s => new ShinyButton().Text(s.Label).HeightRequest(32)).ToArray()
@@ -902,13 +1011,32 @@ public sealed class StockTakeView : HookComponent
                             setStatusFilter(next);
                             if (activeTakeId.HasValue)
                             {
-                                _ = DebouncedBrowseAsync(activeTakeId.Value, searchText, next);
+                                _ = DebouncedBrowseAsync(activeTakeId.Value, searchText, next, categoryFilterId, 1);
                             }
                         }
                     })
                 )
                 .GridRow(0)
                 .GridColumn(0),
+
+                new SearchablePicker<Lookup>()
+                    .Items(listData?.Categories ?? [])
+                    .IdSelector(c => c.Id)
+                    .LabelSelector(c => c.Name)
+                    .SelectedId(categoryFilterId)
+                    .AllLabel("All Categories")
+                    .AllowClear()
+                    .SearchPlaceholder("Filter category…")
+                    .OnSelectedId(id =>
+                    {
+                        setCategoryFilterId(id);
+                        if (activeTakeId.HasValue)
+                        {
+                            _ = BrowseAsync(activeTakeId.Value, searchText, effectiveStatus, id, 1, CancellationToken.None);
+                        }
+                    })
+                    .GridRow(_tier == LayoutTier.Phone ? 1 : 0)
+                    .GridColumn(_tier == LayoutTier.Phone ? 0 : 1),
 
                 Grid("Auto", "*,Auto",
                     new ShinyTextEntry()
@@ -920,24 +1048,24 @@ public sealed class StockTakeView : HookComponent
                             setSearchText(val);
                             if (activeTakeId.HasValue && inputMode == "type")
                             {
-                                _ = DebouncedBrowseAsync(activeTakeId.Value, val, effectiveStatus);
+                                _ = DebouncedBrowseAsync(activeTakeId.Value, val, effectiveStatus, categoryFilterId, 1);
                             }
                         })
-                        .HeightRequest(38)
+                        .HeightRequest(40)
                         .GridColumn(0),
                     inputMode == "scan"
                         ? new ShinyButton()
                             .Text("Scan +1")
                             .Type(ButtonType.Primary)
                             .Appearance(ButtonAppearance.Tonal)
-                            .HeightRequest(38)
+                            .HeightRequest(40)
                             .Margin(6, 0, 0, 0)
                             .OnClicked(HandleScanPlusOneAsync)
                             .GridColumn(1)
                         : null
                 )
-                .GridRow(_tier == LayoutTier.Phone ? 1 : 0)
-                .GridColumn(_tier == LayoutTier.Phone ? 0 : 1)
+                .GridRow(_tier == LayoutTier.Phone ? 2 : 0)
+                .GridColumn(_tier == LayoutTier.Phone ? 0 : 2)
             )
             .ColumnSpacing(10)
             .RowSpacing(8)
@@ -1001,7 +1129,47 @@ public sealed class StockTakeView : HookComponent
                 .RowSpacing(8))
                 .GridRow(3),
 
-            // Row 4: Footer Actions (only when CanEdit)
+            // Row 4: Pagination footer
+            listData is not null
+                ? Grid("Auto", "Auto,*,Auto",
+                    new ShinyButton()
+                        .Text("Prev")
+                        .Type(ButtonType.Secondary)
+                        .Appearance(ButtonAppearance.Outlined)
+                        .IsEnabled(browsePage > 1)
+                        .HeightRequest(34)
+                        .OnClicked(() =>
+                        {
+                            if (activeTakeId.HasValue)
+                            {
+                                _ = BrowseAsync(activeTakeId.Value, searchText, effectiveStatus, categoryFilterId, Math.Max(1, browsePage - 1), CancellationToken.None);
+                            }
+                        })
+                        .GridColumn(0),
+                    Label($"Page {browsePage} of {totalBrowsePages} · {listData.Count} matching")
+                        .TextColor(BrandTheme.TextSecondary)
+                        .FontSize(12)
+                        .HCenter()
+                        .VCenter()
+                        .GridColumn(1),
+                    new ShinyButton()
+                        .Text("Next")
+                        .Type(ButtonType.Secondary)
+                        .Appearance(ButtonAppearance.Outlined)
+                        .IsEnabled(browsePage < totalBrowsePages)
+                        .HeightRequest(34)
+                        .OnClicked(() =>
+                        {
+                            if (activeTakeId.HasValue)
+                            {
+                                _ = BrowseAsync(activeTakeId.Value, searchText, effectiveStatus, categoryFilterId, Math.Min(totalBrowsePages, browsePage + 1), CancellationToken.None);
+                            }
+                        })
+                        .GridColumn(2)
+                ).GridRow(4)
+                : null,
+
+            // Row 5: Footer Actions (only when CanEdit)
             canEdit
                 ? Grid("Auto", "Auto,*,Auto,Auto",
                     new ShinyButton()
@@ -1022,16 +1190,16 @@ public sealed class StockTakeView : HookComponent
                         .OnClicked(SaveAllAsync)
                         .GridColumn(2),
                     new ShinyButton()
-                        .Text(busyAction ? "Working…" : "Review & Apply")
+                        .Text("Review Discrepancies →")
                         .Type(ButtonType.Primary)
                         .Appearance(ButtonAppearance.Filled)
-                        .IsBusy(busyAction)
+                        .IsEnabled(!busyAction)
                         .HeightRequest(40)
-                        .OnClicked(ApplyTakeAsync)
+                        .OnClicked(() => setReviewMode(true))
                         .GridColumn(3)
                 )
                 .ColumnSpacing(8)
-                .GridRow(4)
+                .GridRow(5)
                 : null
         )
         .RowSpacing(10)
