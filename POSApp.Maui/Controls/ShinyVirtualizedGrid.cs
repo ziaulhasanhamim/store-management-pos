@@ -4,7 +4,7 @@ using Microsoft.Maui;
 using Microsoft.Maui.Controls;
 using Microsoft.Maui.Graphics;
 using Shiny.Maui.Controls.Collections;
-using NativeVirtualizedGrid = Shiny.Maui.Controls.VirtualizedGrid.VirtualizedGrid;
+using ShinyVirtualizedGridControl = Shiny.Maui.Controls.VirtualizedGrid.VirtualizedGrid;
 
 namespace POSApp.Maui.Controls;
 
@@ -28,9 +28,9 @@ public sealed class ShinyVirtualizedGrid<T> : Component where T : class
     }
 
     private static readonly Color EmptyTextColor = Color.FromArgb("#94A3B8");
-    private static readonly ConditionalWeakTable<NativeVirtualizedGrid, GridBag> Bags = new();
+    private static readonly ConditionalWeakTable<ShinyVirtualizedGridControl, GridBag> Bags = new();
 
-    private NativeVirtualizedGrid? _native;
+    private ShinyVirtualizedGridControl? _control;
     private IReadOnlyList<T> _items = [];
     private int _columnCount = 1;
     private double _itemSpacing;
@@ -53,62 +53,62 @@ public sealed class ShinyVirtualizedGrid<T> : Component where T : class
     public ShinyVirtualizedGrid<T> OnItemSelected(Action<T> handler) { _onItemSelected = handler; return this; }
 
     public override VisualNode Render() =>
-        new VirtualizedGrid(AttachNative)
+        new VirtualizedGrid(AttachControl)
             .ColumnCount(_columnCount)
             .ItemSpacing(_itemSpacing)
             .CellPadding(_cellPadding)
-            .Set(NativeVirtualizedGrid.ItemsSourceProperty, _items);
+            .Set(ShinyVirtualizedGridControl.ItemsSourceProperty, _items);
 
     protected override void OnUpdate()
     {
         base.OnUpdate();
-        if (_native is not null)
+        if (_control is not null)
         {
-            SyncCustom(_native);
+            SyncCustom(_control);
         }
     }
 
     protected override void OnWillUnmount()
     {
-        if (_native is { } native && Bags.TryGetValue(native, out var bag))
+        if (_control is { } control && Bags.TryGetValue(control, out var bag))
         {
-            native.ItemSelected -= OnNativeItemSelected;
+            control.ItemSelected -= OnControlItemSelected;
             bag.Initialized = false;
             bag.OnSelected = null;
             bag.RenderItem = null;
             bag.LiveRefresh.Clear();
         }
-        _native = null;
+        _control = null;
         base.OnWillUnmount();
     }
 
-    private void AttachNative(NativeVirtualizedGrid? native)
+    private void AttachControl(ShinyVirtualizedGridControl? control)
     {
-        if (_native is not null && !ReferenceEquals(_native, native) && Bags.TryGetValue(_native, out var prevBag))
+        if (_control is not null && !ReferenceEquals(_control, control) && Bags.TryGetValue(_control, out var prevBag))
         {
-            _native.ItemSelected -= OnNativeItemSelected;
+            _control.ItemSelected -= OnControlItemSelected;
             prevBag.Initialized = false;
         }
 
-        _native = native;
-        if (native is not null)
+        _control = control;
+        if (control is not null)
         {
-            SyncCustom(native);
+            SyncCustom(control);
         }
     }
 
-    private void SyncCustom(NativeVirtualizedGrid native)
+    private void SyncCustom(ShinyVirtualizedGridControl control)
     {
-        var bag = Bags.GetOrCreateValue(native);
+        var bag = Bags.GetOrCreateValue(control);
         bag.OnSelected = _onItemSelected;
         bag.RenderItem = _renderItem;
 
         if (!bag.Initialized)
         {
             bag.Initialized = true;
-            native.ItemSelected += OnNativeItemSelected;
+            control.ItemSelected += OnControlItemSelected;
 
-            native.ItemTemplate = new DataTemplate(() => TemplateHostCells.CreateCell<T>(
+            control.ItemTemplate = new DataTemplate(() => TemplateHostCells.CreateCell<T>(
                 item => bag.RenderItem?.Invoke(item),
                 onCreated: container =>
                 {
@@ -136,7 +136,7 @@ public sealed class ShinyVirtualizedGrid<T> : Component where T : class
                 bag.AppliedHasCustomEmptyView = true;
                 bag.AppliedEmptyText = null;
                 var factory = _emptyView!;
-                native.EmptyViewTemplate = new DataTemplate(() => TemplateHost.Create(factory()).NativeElement);
+                control.EmptyViewTemplate = new DataTemplate(() => TemplateHost.Create(factory()).NativeElement);
             }
         }
         else if (bag.AppliedHasCustomEmptyView || bag.AppliedEmptyText != _emptyText)
@@ -144,7 +144,7 @@ public sealed class ShinyVirtualizedGrid<T> : Component where T : class
             bag.AppliedHasCustomEmptyView = false;
             bag.AppliedEmptyText = _emptyText;
             var emptyText = _emptyText;
-            native.EmptyViewTemplate = string.IsNullOrWhiteSpace(emptyText)
+            control.EmptyViewTemplate = string.IsNullOrWhiteSpace(emptyText)
                 ? null
                 : new DataTemplate(() => TemplateHost.Create(
                     new MauiReactor.Label(emptyText)
@@ -163,10 +163,10 @@ public sealed class ShinyVirtualizedGrid<T> : Component where T : class
         }
     }
 
-    private static void OnNativeItemSelected(object? sender, CollectionItemEventArgs e)
+    private static void OnControlItemSelected(object? sender, CollectionItemEventArgs e)
     {
-        if (sender is NativeVirtualizedGrid native
-            && Bags.TryGetValue(native, out var bag)
+        if (sender is ShinyVirtualizedGridControl control
+            && Bags.TryGetValue(control, out var bag)
             && e.Item is T item)
         {
             bag.OnSelected?.Invoke(item);

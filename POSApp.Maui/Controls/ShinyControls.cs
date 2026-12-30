@@ -1,8 +1,8 @@
 using MauiReactor;
 using Microsoft.Maui.Graphics;
 using Shiny.Maui.Controls.DataGrid;
-using NativeDataGrid = Shiny.Maui.Controls.DataGrid.DataGrid;
-using NativeProgressBar = Shiny.Maui.Controls.ProgressBar;
+using ShinyDataGridControl = Shiny.Maui.Controls.DataGrid.DataGrid;
+using ShinyProgressBarControl = Shiny.Maui.Controls.ProgressBar;
 
 namespace POSApp.Maui.Controls;
 
@@ -140,39 +140,39 @@ partial class SkeletonView
 // EventHandler<object>/EventHandler<bool>/EventHandler<double> events trigger CS1001 in ScaffoldGenerator.
 // These are minimal, uncustomized direct wrappers exposing only raw BindableProperty setters.
 
-public sealed class DataGrid : ContentView<NativeDataGrid>
+public sealed class DataGrid : ContentView<ShinyDataGridControl>
 {
-    public DataGrid(Action<NativeDataGrid?>? componentRefAction = null) : base(componentRefAction) { }
+    public DataGrid(Action<ShinyDataGridControl?>? componentRefAction = null) : base(componentRefAction) { }
 
-    public DataGrid ItemsSource(object? items) { this.Set(NativeDataGrid.ItemsSourceProperty, items); return this; }
-    public DataGrid SortMode(DataGridSortMode mode) { this.Set(NativeDataGrid.SortModeProperty, mode); return this; }
-    public DataGrid FilterMode(DataGridFilterMode mode) { this.Set(NativeDataGrid.FilterModeProperty, mode); return this; }
-    public DataGrid SelectionMode(DataGridSelectionMode mode) { this.Set(NativeDataGrid.SelectionModeProperty, mode); return this; }
-    public DataGrid Striped(bool striped) { this.Set(NativeDataGrid.StripedProperty, striped); return this; }
-    public DataGrid Bordered(bool bordered) { this.Set(NativeDataGrid.BorderedProperty, bordered); return this; }
-    public DataGrid Dense(bool dense) { this.Set(NativeDataGrid.DenseProperty, dense); return this; }
-    public DataGrid HorizontalScroll(bool horizontalScroll) { this.Set(NativeDataGrid.HorizontalScrollProperty, horizontalScroll); return this; }
-    public DataGrid FrozenColumns(int count) { this.Set(NativeDataGrid.FrozenColumnsProperty, count); return this; }
-    public DataGrid PageSize(int size) { this.Set(NativeDataGrid.PageSizeProperty, size); return this; }
-    public DataGrid RowHeight(double height) { this.Set(NativeDataGrid.RowHeightProperty, height); return this; }
-    public DataGrid IsLoading(bool loading) { this.Set(NativeDataGrid.IsLoadingProperty, loading); return this; }
-    public DataGrid EmptyText(string text) { this.Set(NativeDataGrid.EmptyTextProperty, text); return this; }
+    public DataGrid ItemsSource(object? items) { this.Set(ShinyDataGridControl.ItemsSourceProperty, items); return this; }
+    public DataGrid SortMode(DataGridSortMode mode) { this.Set(ShinyDataGridControl.SortModeProperty, mode); return this; }
+    public DataGrid FilterMode(DataGridFilterMode mode) { this.Set(ShinyDataGridControl.FilterModeProperty, mode); return this; }
+    public DataGrid SelectionMode(DataGridSelectionMode mode) { this.Set(ShinyDataGridControl.SelectionModeProperty, mode); return this; }
+    public DataGrid Striped(bool striped) { this.Set(ShinyDataGridControl.StripedProperty, striped); return this; }
+    public DataGrid Bordered(bool bordered) { this.Set(ShinyDataGridControl.BorderedProperty, bordered); return this; }
+    public DataGrid Dense(bool dense) { this.Set(ShinyDataGridControl.DenseProperty, dense); return this; }
+    public DataGrid HorizontalScroll(bool horizontalScroll) { this.Set(ShinyDataGridControl.HorizontalScrollProperty, horizontalScroll); return this; }
+    public DataGrid FrozenColumns(int count) { this.Set(ShinyDataGridControl.FrozenColumnsProperty, count); return this; }
+    public DataGrid PageSize(int size) { this.Set(ShinyDataGridControl.PageSizeProperty, size); return this; }
+    public DataGrid RowHeight(double height) { this.Set(ShinyDataGridControl.RowHeightProperty, height); return this; }
+    public DataGrid IsLoading(bool loading) { this.Set(ShinyDataGridControl.IsLoadingProperty, loading); return this; }
+    public DataGrid EmptyText(string text) { this.Set(ShinyDataGridControl.EmptyTextProperty, text); return this; }
 }
 
-public sealed class ProgressBar : ContentView<NativeProgressBar>
+public sealed class ProgressBar : ContentView<ShinyProgressBarControl>
 {
-    public ProgressBar(Action<NativeProgressBar?>? componentRefAction = null) : base(componentRefAction) { }
+    public ProgressBar(Action<ShinyProgressBarControl?>? componentRefAction = null) : base(componentRefAction) { }
 
-    public ProgressBar Value(double value) { this.Set(NativeProgressBar.ValueProperty, value); return this; }
-    public ProgressBar Minimum(double value) { this.Set(NativeProgressBar.MinimumProperty, value); return this; }
-    public ProgressBar Maximum(double value) { this.Set(NativeProgressBar.MaximumProperty, value); return this; }
-    public ProgressBar TrackHeight(double value) { this.Set(NativeProgressBar.TrackHeightProperty, value); return this; }
-    public ProgressBar CornerRadius(double value) { this.Set(NativeProgressBar.CornerRadiusProperty, value); return this; }
-    public ProgressBar UseGradient(bool value) { this.Set(NativeProgressBar.UseGradientProperty, value); return this; }
-    public ProgressBar IsIndeterminate(bool value) { this.Set(NativeProgressBar.IsIndeterminateProperty, value); return this; }
-    public ProgressBar PulseEnabled(bool value) { this.Set(NativeProgressBar.PulseEnabledProperty, value); return this; }
-    public ProgressBar BarColor(Color color) { this.Set(NativeProgressBar.BarColorProperty, color); return this; }
-    public ProgressBar TrackColor(Color color) { this.Set(NativeProgressBar.TrackColorProperty, color); return this; }
-    public ProgressBar GradientStartColor(Color color) { this.Set(NativeProgressBar.GradientStartColorProperty, color); return this; }
-    public ProgressBar GradientEndColor(Color color) { this.Set(NativeProgressBar.GradientEndColorProperty, color); return this; }
+    public ProgressBar Value(double value) { this.Set(ShinyProgressBarControl.ValueProperty, value); return this; }
+    public ProgressBar Minimum(double value) { this.Set(ShinyProgressBarControl.MinimumProperty, value); return this; }
+    public ProgressBar Maximum(double value) { this.Set(ShinyProgressBarControl.MaximumProperty, value); return this; }
+    public ProgressBar TrackHeight(double value) { this.Set(ShinyProgressBarControl.TrackHeightProperty, value); return this; }
+    public ProgressBar CornerRadius(double value) { this.Set(ShinyProgressBarControl.CornerRadiusProperty, value); return this; }
+    public ProgressBar UseGradient(bool value) { this.Set(ShinyProgressBarControl.UseGradientProperty, value); return this; }
+    public ProgressBar IsIndeterminate(bool value) { this.Set(ShinyProgressBarControl.IsIndeterminateProperty, value); return this; }
+    public ProgressBar PulseEnabled(bool value) { this.Set(ShinyProgressBarControl.PulseEnabledProperty, value); return this; }
+    public ProgressBar BarColor(Color color) { this.Set(ShinyProgressBarControl.BarColorProperty, color); return this; }
+    public ProgressBar TrackColor(Color color) { this.Set(ShinyProgressBarControl.TrackColorProperty, color); return this; }
+    public ProgressBar GradientStartColor(Color color) { this.Set(ShinyProgressBarControl.GradientStartColorProperty, color); return this; }
+    public ProgressBar GradientEndColor(Color color) { this.Set(ShinyProgressBarControl.GradientEndColorProperty, color); return this; }
 }

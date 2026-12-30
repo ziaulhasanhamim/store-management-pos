@@ -1,7 +1,7 @@
 using MauiReactor;
 using Microsoft.Maui;
 using Microsoft.Maui.Controls;
-using NativeTextEntry = Shiny.Maui.Controls.TextEntry;
+using ShinyTextEntryControl = Shiny.Maui.Controls.TextEntry;
 
 namespace POSApp.Maui.Controls;
 
@@ -12,7 +12,7 @@ namespace POSApp.Maui.Controls;
 /// </summary>
 public sealed class ShinyTextEntry : Component
 {
-    private NativeTextEntry? _native;
+    private ShinyTextEntryControl? _control;
     private string? _placeholder;
     private string? _text;
     private Action<object?, TextChangedEventArgs>? _onTextChanged;
@@ -36,7 +36,7 @@ public sealed class ShinyTextEntry : Component
 
     public override VisualNode Render()
     {
-        var entry = new TextEntry(AttachNative)
+        var entry = new TextEntry(AttachControl)
             .IsPassword(_isPassword);
 
         if (_placeholder is not null) entry.Placeholder(_placeholder);
@@ -53,37 +53,37 @@ public sealed class ShinyTextEntry : Component
     protected override void OnUpdate()
     {
         base.OnUpdate();
-        if (_native is not null)
+        if (_control is not null)
         {
-            NormalizeSkiaLayout(_native);
+            NormalizeSkiaLayout(_control);
         }
     }
 
     protected override void OnWillUnmount()
     {
-        _native = null;
+        _control = null;
         base.OnWillUnmount();
     }
 
-    private void AttachNative(NativeTextEntry? native)
+    private void AttachControl(ShinyTextEntryControl? control)
     {
-        _native = native;
-        if (native is not null)
+        _control = control;
+        if (control is not null)
         {
-            NormalizeSkiaLayout(native);
+            NormalizeSkiaLayout(control);
         }
     }
 
-    private static void NormalizeSkiaLayout(NativeTextEntry native)
+    private static void NormalizeSkiaLayout(ShinyTextEntryControl control)
     {
-        if (native.Content is not Microsoft.Maui.Controls.Grid outerGrid
+        if (control.Content is not Microsoft.Maui.Controls.Grid outerGrid
             || outerGrid.Children.Count == 0
             || outerGrid.Children[0] is not Microsoft.Maui.Controls.Border border)
         {
             return;
         }
 
-        var isClassic = native.Variant == Shiny.Maui.Controls.TextEntryVariant.Classic;
+        var isClassic = control.Variant == Shiny.Maui.Controls.TextEntryVariant.Classic;
 
         if (isClassic
             && border.Content is Microsoft.Maui.Controls.Grid innerGrid
@@ -94,16 +94,16 @@ public sealed class ShinyTextEntry : Component
             entryHost.Padding = Thickness.Zero;
         }
 
-        if (native.HeightRequest > 0 && native.HeightRequest < 40)
+        if (control.HeightRequest > 0 && control.HeightRequest < 40)
         {
-            native.HeightRequest = 40;
+            control.HeightRequest = 40;
         }
 
         if (outerGrid.RowDefinitions.Count > 0)
         {
-            var shouldBoundRow = native.HeightRequest > 0
-                && string.IsNullOrEmpty(native.HintText)
-                && !native.ShowCharacterCount
+            var shouldBoundRow = control.HeightRequest > 0
+                && string.IsNullOrEmpty(control.HintText)
+                && !control.ShowCharacterCount
                 && isClassic;
 
             if (shouldBoundRow)

@@ -5,7 +5,7 @@ using Microsoft.Maui;
 using Microsoft.Maui.Controls;
 using Microsoft.Maui.Graphics;
 using Shiny.Maui.Controls.DataGrid;
-using NativeDataGrid = Shiny.Maui.Controls.DataGrid.DataGrid;
+using ShinyDataGridControl = Shiny.Maui.Controls.DataGrid.DataGrid;
 
 namespace POSApp.Maui.Controls;
 
@@ -25,11 +25,11 @@ public sealed class ShinyDataGrid<T> : Component where T : class
         public Action<IReadOnlyList<T>>? OnSelectionChanged;
     }
 
-    private static readonly ConditionalWeakTable<NativeDataGrid, GridBag> Bags = new();
+    private static readonly ConditionalWeakTable<ShinyDataGridControl, GridBag> Bags = new();
     private static readonly Color DarkDefaultCellText = Color.FromArgb("#CBD5E1");
     private static readonly Color LightDefaultCellText = Color.FromArgb("#475569");
 
-    private NativeDataGrid? _native;
+    private ShinyDataGridControl? _control;
     private IReadOnlyList<T> _items = [];
     private DataGridSortMode _sortMode = DataGridSortMode.Single;
     private DataGridFilterMode _filterMode = DataGridFilterMode.Menu;
@@ -74,7 +74,7 @@ public sealed class ShinyDataGrid<T> : Component where T : class
 
     public override VisualNode Render()
     {
-        var grid = new DataGrid(AttachNative)
+        var grid = new DataGrid(AttachControl)
             .ItemsSource(_items)
             .SortMode(_sortMode)
             .FilterMode(_filterMode)
@@ -104,79 +104,79 @@ public sealed class ShinyDataGrid<T> : Component where T : class
     protected override void OnUpdate()
     {
         base.OnUpdate();
-        if (_native is not null)
+        if (_control is not null)
         {
-            SyncCustom(_native);
+            SyncCustom(_control);
         }
     }
 
     protected override void OnWillUnmount()
     {
-        if (_native is { } native && Bags.TryGetValue(native, out var bag))
+        if (_control is { } control && Bags.TryGetValue(control, out var bag))
         {
-            native.SelectionChanged -= OnNativeSelectionChanged;
+            control.SelectionChanged -= OnControlSelectionChanged;
             bag.Initialized = false;
             bag.OnSelected = null;
             bag.OnSelectionChanged = null;
         }
-        _native = null;
+        _control = null;
         base.OnWillUnmount();
     }
 
-    private void AttachNative(NativeDataGrid? native)
+    private void AttachControl(ShinyDataGridControl? control)
     {
-        if (_native is not null && !ReferenceEquals(_native, native) && Bags.TryGetValue(_native, out var prevBag))
+        if (_control is not null && !ReferenceEquals(_control, control) && Bags.TryGetValue(_control, out var prevBag))
         {
-            _native.SelectionChanged -= OnNativeSelectionChanged;
+            _control.SelectionChanged -= OnControlSelectionChanged;
             prevBag.Initialized = false;
         }
 
-        _native = native;
-        if (native is not null)
+        _control = control;
+        if (control is not null)
         {
-            SyncCustom(native);
+            SyncCustom(control);
         }
     }
 
-    private void SyncCustom(NativeDataGrid native)
+    private void SyncCustom(ShinyDataGridControl control)
     {
-        var bag = Bags.GetOrCreateValue(native);
+        var bag = Bags.GetOrCreateValue(control);
         bag.OnSelected = _onItemSelected;
         bag.OnSelectionChanged = _onSelectionChanged;
 
         if (!bag.Initialized)
         {
             bag.Initialized = true;
-            native.SelectionChanged += OnNativeSelectionChanged;
+            control.SelectionChanged += OnControlSelectionChanged;
         }
 
         if (!string.Equals(bag.AppliedColumnsKey, _columnsKey, StringComparison.Ordinal))
         {
             bag.AppliedColumnsKey = _columnsKey;
-            native.Columns.Clear();
+            control.Columns.Clear();
             if (_buildColumns is not null)
             {
                 foreach (var col in _buildColumns())
                 {
-                    EnsureValueGetterCellTemplate(col, native);
-                    native.Columns.Add(col);
+                    EnsureValueGetterCellTemplate(col, control);
+                    control.Columns.Add(col);
                 }
             }
 
-            native.SummaryRows.Clear();
+            control.SummaryRows.Clear();
             if (_buildSummaryRows is not null)
             {
                 foreach (var row in _buildSummaryRows())
                 {
-                    native.SummaryRows.Add(row);
+                    control.SummaryRows.Add(row);
                 }
             }
         }
     }
 
-    private static void OnNativeSelectionChanged(object? sender, DataGridSelectionChangedEventArgs e)
+    private static void OnControlSelectionChanged(object? sender, DataGridSelectionChangedEventArgs e)
     {
-        if (sender is not NativeDataGrid native || !Bags.TryGetValue(native, out var bag))
+        if (sender is not ShinyDataGridControl control || !Bags.TryGetValue(control, out var bag))
         {
             return;
         }
@@ -202,7 +202,7 @@ public sealed class ShinyDataGrid<T> : Component where T : class
         return app?.RequestedTheme == AppTheme.Light ? LightDefaultCellText : DarkDefaultCellText;
     }
 
-    private static void EnsureValueGetterCellTemplate(DataGridColumn col, NativeDataGrid native)
+    private static void EnsureValueGetterCellTemplate(DataGridColumn col, ShinyDataGridControl control)
     {
         if (col.CellTemplate is not null || col.ValueGetter is null)
         {
@@ -231,7 +231,7 @@ public sealed class ShinyDataGrid<T> : Component where T : class
                 .VerticalTextAlignment(TextAlignment.Center)
                 .HorizontalTextAlignment(alignment)
                 .LineBreakMode(col.Wrap ? LineBreakMode.WordWrap : LineBreakMode.TailTruncation)
-                .Padding(native.Dense ? new Thickness(10, 6) : new Thickness(16, 12))
+                .Padding(control.Dense ? new Thickness(10, 6) : new Thickness(16, 12))
                 .MaxLines(col.MaxLines > 0 ? col.MaxLines : (col.Wrap ? -1 : 1))
                 .TextColor(textColor)
                 .FontAttributes(style?.FontAttributes ?? FontAttributes.None)
