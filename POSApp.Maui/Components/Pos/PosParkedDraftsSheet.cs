@@ -10,30 +10,11 @@ using ButtonAppearance = Shiny.Maui.Controls.ButtonAppearance;
 using ButtonType = Shiny.Maui.Controls.ButtonType;
 using FontAttributes = Microsoft.Maui.Controls.FontAttributes;
 using LineBreakMode = Microsoft.Maui.LineBreakMode;
-using NativeBorder = Microsoft.Maui.Controls.Border;
-using NativeButton = Microsoft.Maui.Controls.Button;
-using NativeGrid = Microsoft.Maui.Controls.Grid;
-using NativeLabel = Microsoft.Maui.Controls.Label;
-using NativeRoundRectangle = Microsoft.Maui.Controls.Shapes.RoundRectangle;
-using NativeVStack = Microsoft.Maui.Controls.VerticalStackLayout;
-using NativeHStack = Microsoft.Maui.Controls.HorizontalStackLayout;
-using NativeView = Microsoft.Maui.Controls.View;
-using NativeColDef = Microsoft.Maui.Controls.ColumnDefinition;
-using NativeLayoutOptions = Microsoft.Maui.Controls.LayoutOptions;
 
 namespace POSApp.Maui.Components;
 
 internal static class PosParkedDraftsSheet
 {
-    private sealed class DraftCellRefs
-    {
-        public required NativeBorder Root;
-        public required NativeLabel NumberLabel;
-        public required NativeLabel CustomerLabel;
-        public required NativeLabel TotalLabel;
-        public SalesDraftRow? BoundRow;
-    }
-
     public static VisualNode Render(
         IReadOnlyList<SalesDraftRow> drafts,
         string currency,
@@ -42,142 +23,6 @@ internal static class PosParkedDraftsSheet
         Action<SalesDraftRow> onResume,
         Action<SalesDraftRow> onDiscard)
     {
-        NativeView CreateDraftCell()
-        {
-            var numberLabel = new NativeLabel
-            {
-                FontSize = 13,
-                FontAttributes = FontAttributes.Bold,
-                LineBreakMode = LineBreakMode.TailTruncation
-            };
-
-            var customerLabel = new NativeLabel
-            {
-                FontSize = 11,
-                LineBreakMode = LineBreakMode.TailTruncation
-            };
-
-            var totalLabel = new NativeLabel
-            {
-                FontSize = 13,
-                FontAttributes = FontAttributes.Bold,
-                HorizontalTextAlignment = TextAlignment.End,
-                VerticalOptions = NativeLayoutOptions.Center
-            };
-
-            var resumeBtn = new NativeButton
-            {
-                Text = "Resume",
-                FontSize = 11,
-                FontAttributes = FontAttributes.Bold,
-                HeightRequest = 34,
-                CornerRadius = 8,
-                Padding = new Thickness(12, 0),
-                VerticalOptions = NativeLayoutOptions.Center
-            };
-
-            var discardBtn = new NativeButton
-            {
-                Text = "Discard",
-                FontSize = 11,
-                FontAttributes = FontAttributes.Bold,
-                HeightRequest = 34,
-                CornerRadius = 8,
-                Padding = new Thickness(10, 0),
-                VerticalOptions = NativeLayoutOptions.Center
-            };
-
-            var leftCol = new NativeVStack
-            {
-                Spacing = 2,
-                VerticalOptions = NativeLayoutOptions.Center,
-                Children = { numberLabel, customerLabel }
-            };
-
-            var actionsRow = new NativeHStack
-            {
-                Spacing = 6,
-                VerticalOptions = NativeLayoutOptions.Center,
-                Children = { totalLabel, resumeBtn, discardBtn }
-            };
-
-            var grid = new NativeGrid
-            {
-                ColumnDefinitions =
-                {
-                    new NativeColDef(GridLength.Star),
-                    new NativeColDef(GridLength.Auto)
-                },
-                ColumnSpacing = 12,
-                Padding = new Thickness(14, 10)
-            };
-            NativeGrid.SetColumn(leftCol, 0);
-            grid.Children.Add(leftCol);
-            NativeGrid.SetColumn(actionsRow, 1);
-            grid.Children.Add(actionsRow);
-
-            var root = new NativeBorder
-            {
-                StrokeThickness = 1,
-                StrokeShape = new NativeRoundRectangle { CornerRadius = new CornerRadius(BrandTheme.TileRadius) },
-                Content = grid
-            };
-
-            var refs = new DraftCellRefs
-            {
-                Root = root,
-                NumberLabel = numberLabel,
-                CustomerLabel = customerLabel,
-                TotalLabel = totalLabel
-            };
-
-            resumeBtn.Clicked += (_, _) =>
-            {
-                if (refs.BoundRow is { } row)
-                {
-                    onResume(row);
-                }
-            };
-
-            discardBtn.Clicked += (_, _) =>
-            {
-                if (refs.BoundRow is { } row)
-                {
-                    onDiscard(row);
-                }
-            };
-
-            resumeBtn.BackgroundColor = BrandTheme.Primary;
-            resumeBtn.TextColor = Colors.White;
-            discardBtn.BackgroundColor = BrandTheme.DangerSoft;
-            discardBtn.TextColor = BrandTheme.DangerSoftFg;
-            discardBtn.BorderColor = BrandTheme.DangerSoftBorder;
-            discardBtn.BorderWidth = 1;
-
-            root.Resources["refs"] = refs;
-            return root;
-        }
-
-        void BindDraftCell(NativeView view, SalesDraftRow row)
-        {
-            if (view is not NativeBorder border
-                || !border.Resources.TryGetValue("refs", out var obj)
-                || obj is not DraftCellRefs r)
-            {
-                return;
-            }
-
-            r.BoundRow = row;
-            r.Root.BackgroundColor = BrandTheme.CardElevated;
-            r.Root.Stroke = BrandTheme.CardBorder;
-            r.NumberLabel.Text = string.IsNullOrWhiteSpace(row.Number) ? "Draft" : $"#{row.Number}";
-            r.NumberLabel.TextColor = BrandTheme.TextPrimary;
-            r.CustomerLabel.Text = string.IsNullOrWhiteSpace(row.Customer) ? "Walk-in" : row.Customer;
-            r.CustomerLabel.TextColor = BrandTheme.TextSecondary;
-            r.TotalLabel.Text = UiHelpers.Money(row.Total, currency);
-            r.TotalLabel.TextColor = BrandTheme.PrimaryText;
-        }
-
         return Border(
             Grid("Auto,1,*", "*",
                 // Header
@@ -219,7 +64,63 @@ internal static class PosParkedDraftsSheet
                     .ItemSpacing(8)
                     .CellPadding(new Thickness(14, 12))
                     .EmptyText(busy ? "Loading parked carts…" : "No parked carts")
-                    .ItemCell(CreateDraftCell, BindDraftCell)
+                    .RenderItem(row =>
+                        Border(
+                            Grid("Auto", "*,Auto",
+                                VStack(2,
+                                    Label(string.IsNullOrWhiteSpace(row.Number) ? "Draft" : $"#{row.Number}")
+                                        .TextColor(BrandTheme.TextPrimary)
+                                        .FontSize(13)
+                                        .FontAttributes(FontAttributes.Bold)
+                                        .LineBreakMode(LineBreakMode.TailTruncation),
+                                    Label(string.IsNullOrWhiteSpace(row.Customer) ? "Walk-in" : row.Customer)
+                                        .TextColor(BrandTheme.TextSecondary)
+                                        .FontSize(11)
+                                        .LineBreakMode(LineBreakMode.TailTruncation)
+                                )
+                                .VCenter()
+                                .GridColumn(0),
+                                HStack(6,
+                                    Label(UiHelpers.Money(row.Total, currency))
+                                        .TextColor(BrandTheme.PrimaryText)
+                                        .FontSize(13)
+                                        .FontAttributes(FontAttributes.Bold)
+                                        .HorizontalTextAlignment(TextAlignment.End)
+                                        .VCenter(),
+                                    Button("Resume", () => onResume(row))
+                                        .FontSize(11)
+                                        .FontAttributes(FontAttributes.Bold)
+                                        .HeightRequest(34)
+                                        .CornerRadius(8)
+                                        .Padding(12, 0)
+                                        .BackgroundColor(BrandTheme.Primary)
+                                        .TextColor(Colors.White)
+                                        .IsEnabled(!busy)
+                                        .VCenter(),
+                                    Button("Discard", () => onDiscard(row))
+                                        .FontSize(11)
+                                        .FontAttributes(FontAttributes.Bold)
+                                        .HeightRequest(34)
+                                        .CornerRadius(8)
+                                        .Padding(10, 0)
+                                        .BackgroundColor(BrandTheme.DangerSoft)
+                                        .TextColor(BrandTheme.DangerSoftFg)
+                                        .BorderColor(BrandTheme.DangerSoftBorder)
+                                        .BorderWidth(1)
+                                        .IsEnabled(!busy)
+                                        .VCenter()
+                                )
+                                .VCenter()
+                                .GridColumn(1)
+                            )
+                            .ColumnSpacing(12)
+                            .Padding(14, 10)
+                        )
+                        .BackgroundColor(BrandTheme.CardElevated)
+                        .Stroke(BrandTheme.CardBorder)
+                        .StrokeThickness(1)
+                        .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.TileRadius)),
+                        renderKey: $"{currency}:{busy}")
                     .GridRow(2)
             )
         )

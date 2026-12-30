@@ -25,14 +25,6 @@ using DataGridSortMode = Shiny.Maui.Controls.DataGrid.DataGridSortMode;
 using FontAttributes = Microsoft.Maui.Controls.FontAttributes;
 using LineBreakMode = Microsoft.Maui.LineBreakMode;
 using PillType = Shiny.Maui.Controls.PillType;
-using NativeBorder = Microsoft.Maui.Controls.Border;
-using NativeGrid = Microsoft.Maui.Controls.Grid;
-using NativeLabel = Microsoft.Maui.Controls.Label;
-using NativeRoundRectangle = Microsoft.Maui.Controls.Shapes.RoundRectangle;
-using NativeVStack = Microsoft.Maui.Controls.VerticalStackLayout;
-using NativeView = Microsoft.Maui.Controls.View;
-using NativeColDef = Microsoft.Maui.Controls.ColumnDefinition;
-using NativeLayoutOptions = Microsoft.Maui.Controls.LayoutOptions;
 
 namespace POSApp.Maui.Components;
 
@@ -41,15 +33,6 @@ public sealed class ReceivingView : HookComponent
     private const string DraftKey = "receiving-draft";
 
     private sealed record PurchaseLine(Guid Key, ItemRow Product, string QuantityText, string CostText);
-
-    private sealed class ReceivableCellRefs
-    {
-        public required NativeBorder Root;
-        public required NativeLabel NameLabel;
-        public required NativeLabel MetaLabel;
-        public required NativeLabel CostLabel;
-        public required NativeLabel AddLabel;
-    }
 
     private LayoutTier _tier = LayoutTier.Desktop;
 
@@ -515,87 +498,6 @@ public sealed class ReceivingView : HookComponent
             }
         }
 
-        NativeView CreateItemCell()
-        {
-            var nameLabel = new NativeLabel
-            {
-                FontSize = 13,
-                FontAttributes = FontAttributes.Bold,
-                LineBreakMode = LineBreakMode.TailTruncation
-            };
-            var metaLabel = new NativeLabel
-            {
-                FontSize = 11,
-                LineBreakMode = LineBreakMode.TailTruncation
-            };
-            var costLabel = new NativeLabel
-            {
-                FontSize = 12,
-                FontAttributes = FontAttributes.Bold,
-                HorizontalTextAlignment = TextAlignment.End
-            };
-            var addLabel = new NativeLabel
-            {
-                Text = "+ Receive",
-                FontSize = 11,
-                FontAttributes = FontAttributes.Bold,
-                HorizontalTextAlignment = TextAlignment.End
-            };
-
-            var left = new NativeVStack { Spacing = 2, VerticalOptions = NativeLayoutOptions.Center, Children = { nameLabel, metaLabel } };
-            var right = new NativeVStack { Spacing = 2, VerticalOptions = NativeLayoutOptions.Center, Children = { costLabel, addLabel } };
-
-            var grid = new NativeGrid
-            {
-                ColumnDefinitions =
-                {
-                    new NativeColDef(GridLength.Star),
-                    new NativeColDef(GridLength.Auto)
-                },
-                ColumnSpacing = 10,
-                Padding = new Thickness(12, 9)
-            };
-            NativeGrid.SetColumn(left, 0);
-            grid.Children.Add(left);
-            NativeGrid.SetColumn(right, 1);
-            grid.Children.Add(right);
-
-            var root = new NativeBorder
-            {
-                StrokeThickness = 1,
-                StrokeShape = new NativeRoundRectangle { CornerRadius = new CornerRadius(BrandTheme.TileRadius) },
-                Content = grid
-            };
-            root.Resources["refs"] = new ReceivableCellRefs
-            {
-                Root = root,
-                NameLabel = nameLabel,
-                MetaLabel = metaLabel,
-                CostLabel = costLabel,
-                AddLabel = addLabel
-            };
-            return root;
-        }
-
-        void BindItemCell(NativeView view, ItemRow item)
-        {
-            if (view is not NativeBorder border
-                || !border.Resources.TryGetValue("refs", out var obj)
-                || obj is not ReceivableCellRefs r)
-            {
-                return;
-            }
-            r.Root.BackgroundColor = BrandTheme.CardSurface;
-            r.Root.Stroke = BrandTheme.CardBorder;
-            r.NameLabel.Text = item.Name;
-            r.NameLabel.TextColor = BrandTheme.TextPrimary;
-            r.MetaLabel.Text = string.IsNullOrWhiteSpace(item.Barcode) ? item.Unit : $"{item.Barcode} · {item.Unit}";
-            r.MetaLabel.TextColor = BrandTheme.TextMuted;
-            r.CostLabel.Text = item.Cost.HasValue ? UiHelpers.Money(item.Cost.Value, currency) : "No cost";
-            r.CostLabel.TextColor = BrandTheme.PrimaryText;
-            r.AddLabel.TextColor = BrandTheme.Success;
-        }
-
         var selectedSupplier = options?.Suppliers.FirstOrDefault(s => s.Id == supplierId);
         var filteredSuppliers = UseMemo(() =>
             (options?.Suppliers ?? [])
@@ -624,7 +526,47 @@ public sealed class ReceivingView : HookComponent
                     .ItemSpacing(8)
                     .CellPadding(new Thickness(0))
                     .EmptyText(searching ? "Searching products…" : "No receivable products found")
-                    .ItemCell(CreateItemCell, BindItemCell)
+                    .RenderItem(item =>
+                    {
+                        var meta = string.IsNullOrWhiteSpace(item.Barcode) ? item.Unit : $"{item.Barcode} · {item.Unit}";
+                        return Border(
+                            Grid("Auto", "*,Auto",
+                                VStack(2,
+                                    Label(item.Name)
+                                        .TextColor(BrandTheme.TextPrimary)
+                                        .FontSize(13)
+                                        .FontAttributes(FontAttributes.Bold)
+                                        .LineBreakMode(LineBreakMode.TailTruncation),
+                                    Label(meta)
+                                        .TextColor(BrandTheme.TextMuted)
+                                        .FontSize(11)
+                                        .LineBreakMode(LineBreakMode.TailTruncation)
+                                )
+                                .VCenter()
+                                .GridColumn(0),
+                                VStack(2,
+                                    Label(item.Cost.HasValue ? UiHelpers.Money(item.Cost.Value, currency) : "No cost")
+                                        .TextColor(BrandTheme.PrimaryText)
+                                        .FontSize(12)
+                                        .FontAttributes(FontAttributes.Bold)
+                                        .HorizontalTextAlignment(TextAlignment.End),
+                                    Label("+ Receive")
+                                        .TextColor(BrandTheme.Success)
+                                        .FontSize(11)
+                                        .FontAttributes(FontAttributes.Bold)
+                                        .HorizontalTextAlignment(TextAlignment.End)
+                                )
+                                .VCenter()
+                                .GridColumn(1)
+                            )
+                            .ColumnSpacing(10)
+                            .Padding(12, 9)
+                        )
+                        .BackgroundColor(BrandTheme.CardSurface)
+                        .Stroke(BrandTheme.CardBorder)
+                        .StrokeThickness(1)
+                        .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.TileRadius));
+                    }, renderKey: currency)
                     .OnItemSelected(AddLine)
                     .GridRow(1)
             )

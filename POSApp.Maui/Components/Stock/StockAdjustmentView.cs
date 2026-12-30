@@ -25,28 +25,12 @@ using DataGridSortMode = Shiny.Maui.Controls.DataGrid.DataGridSortMode;
 using FontAttributes = Microsoft.Maui.Controls.FontAttributes;
 using LineBreakMode = Microsoft.Maui.LineBreakMode;
 using PillType = Shiny.Maui.Controls.PillType;
-using NativeBorder = Microsoft.Maui.Controls.Border;
-using NativeGrid = Microsoft.Maui.Controls.Grid;
-using NativeLabel = Microsoft.Maui.Controls.Label;
-using NativeRoundRectangle = Microsoft.Maui.Controls.Shapes.RoundRectangle;
-using NativeVStack = Microsoft.Maui.Controls.VerticalStackLayout;
-using NativeView = Microsoft.Maui.Controls.View;
-using NativeColDef = Microsoft.Maui.Controls.ColumnDefinition;
-using NativeLayoutOptions = Microsoft.Maui.Controls.LayoutOptions;
 
 namespace POSApp.Maui.Components;
 
 public sealed class StockAdjustmentView : HookComponent
 {
     private sealed record AdjLine(StockAdjustmentProduct Product, string QtyText);
-
-    private sealed class AdjProductCellRefs
-    {
-        public required NativeBorder Root;
-        public required NativeLabel NameLabel;
-        public required NativeLabel MetaLabel;
-        public required NativeLabel CostLabel;
-    }
 
     private static readonly StockAdjustmentReason[] NegativeReasons =
     [
@@ -316,62 +300,6 @@ public sealed class StockAdjustmentView : HookComponent
             }
         }
 
-        NativeView CreateProductCell()
-        {
-            var nameLabel = new NativeLabel { FontSize = 13, FontAttributes = FontAttributes.Bold, LineBreakMode = LineBreakMode.TailTruncation };
-            var metaLabel = new NativeLabel { FontSize = 11, LineBreakMode = LineBreakMode.TailTruncation };
-            var costLabel = new NativeLabel { FontSize = 12, FontAttributes = FontAttributes.Bold, HorizontalTextAlignment = TextAlignment.End, VerticalOptions = NativeLayoutOptions.Center };
-
-            var left = new NativeVStack { Spacing = 2, VerticalOptions = NativeLayoutOptions.Center, Children = { nameLabel, metaLabel } };
-            var grid = new NativeGrid
-            {
-                ColumnDefinitions =
-                {
-                    new NativeColDef(GridLength.Star),
-                    new NativeColDef(GridLength.Auto)
-                },
-                ColumnSpacing = 10,
-                Padding = new Thickness(12, 8)
-            };
-            NativeGrid.SetColumn(left, 0);
-            grid.Children.Add(left);
-            NativeGrid.SetColumn(costLabel, 1);
-            grid.Children.Add(costLabel);
-
-            var root = new NativeBorder
-            {
-                StrokeThickness = 1,
-                StrokeShape = new NativeRoundRectangle { CornerRadius = new CornerRadius(BrandTheme.TileRadius) },
-                Content = grid
-            };
-            root.Resources["refs"] = new AdjProductCellRefs
-            {
-                Root = root,
-                NameLabel = nameLabel,
-                MetaLabel = metaLabel,
-                CostLabel = costLabel
-            };
-            return root;
-        }
-
-        void BindProductCell(NativeView view, StockAdjustmentProduct p)
-        {
-            if (view is not NativeBorder border
-                || !border.Resources.TryGetValue("refs", out var obj)
-                || obj is not AdjProductCellRefs r)
-            {
-                return;
-            }
-            r.Root.BackgroundColor = BrandTheme.CardSurface;
-            r.Root.Stroke = BrandTheme.CardBorder;
-            r.NameLabel.Text = p.Name;
-            r.NameLabel.TextColor = BrandTheme.TextPrimary;
-            r.MetaLabel.Text = string.IsNullOrWhiteSpace(p.Barcode) ? p.Unit : $"{p.Barcode} · {p.Unit}";
-            r.MetaLabel.TextColor = BrandTheme.TextMuted;
-            r.CostLabel.Text = $"{UiHelpers.Money(p.Cost, currency)} · +Add";
-            r.CostLabel.TextColor = BrandTheme.PrimaryText;
-        }
-
         IReadOnlyList<DataGridColumn> BuildHistoryColumns() =>
         [
             new()
@@ -484,7 +412,40 @@ public sealed class StockAdjustmentView : HookComponent
                     .ItemSpacing(6)
                     .CellPadding(new Thickness(0))
                     .EmptyText(searching ? "Searching…" : "No matching products")
-                    .ItemCell(CreateProductCell, BindProductCell)
+                    .RenderItem(p =>
+                    {
+                        var meta = string.IsNullOrWhiteSpace(p.Barcode) ? p.Unit : $"{p.Barcode} · {p.Unit}";
+                        return Border(
+                            Grid("Auto", "*,Auto",
+                                VStack(2,
+                                    Label(p.Name)
+                                        .TextColor(BrandTheme.TextPrimary)
+                                        .FontSize(13)
+                                        .FontAttributes(FontAttributes.Bold)
+                                        .LineBreakMode(LineBreakMode.TailTruncation),
+                                    Label(meta)
+                                        .TextColor(BrandTheme.TextMuted)
+                                        .FontSize(11)
+                                        .LineBreakMode(LineBreakMode.TailTruncation)
+                                )
+                                .VCenter()
+                                .GridColumn(0),
+                                Label($"{UiHelpers.Money(p.Cost, currency)} · +Add")
+                                    .TextColor(BrandTheme.PrimaryText)
+                                    .FontSize(12)
+                                    .FontAttributes(FontAttributes.Bold)
+                                    .HorizontalTextAlignment(TextAlignment.End)
+                                    .VCenter()
+                                    .GridColumn(1)
+                            )
+                            .ColumnSpacing(10)
+                            .Padding(12, 8)
+                        )
+                        .BackgroundColor(BrandTheme.CardSurface)
+                        .Stroke(BrandTheme.CardBorder)
+                        .StrokeThickness(1)
+                        .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.TileRadius));
+                    }, renderKey: currency)
                     .OnItemSelected(AddLine)
                     .GridRow(3),
 

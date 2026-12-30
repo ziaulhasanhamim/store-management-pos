@@ -13,8 +13,98 @@ using NativeVirtualizedGrid = Shiny.Maui.Controls.VirtualizedGrid.VirtualizedGri
 namespace POSApp.Maui.Controls;
 
 /// <summary>
+/// Shared helper creating recycled MAUI cell hosts powered by MauiReactor's public
+/// <see cref="TemplateHost.Create(VisualNode)"/> API.
+/// </summary>
+file static class TemplateHostCells
+{
+    private static readonly ConditionalWeakTable<Microsoft.Maui.Controls.ContentView, Action> RefreshHolders = new();
+
+    public static Microsoft.Maui.Controls.ContentView CreateCell<T>(
+        Func<T, VisualNode?> renderItem,
+        Action<Microsoft.Maui.Controls.ContentView>? onCreated = null,
+        List<WeakReference<Action>>? liveRefresh = null) where T : class
+    {
+        var host = new Microsoft.Maui.Controls.ContentView
+        {
+            HorizontalOptions = LayoutOptions.Fill,
+            VerticalOptions = LayoutOptions.Fill
+        };
+        onCreated?.Invoke(host);
+
+        TemplateHost? currentHost = null;
+        object? lastBoundItem = null;
+
+        void Bind(bool force)
+        {
+            var ctx = host.BindingContext;
+            if (ctx is null)
+            {
+                lastBoundItem = null;
+                currentHost?.Stop();
+                currentHost = null;
+                host.Content = null;
+                return;
+            }
+
+            if (ctx is not T item)
+            {
+                return;
+            }
+
+            if (!force && ReferenceEquals(item, lastBoundItem))
+            {
+                return;
+            }
+
+            lastBoundItem = item;
+            currentHost?.Stop();
+            currentHost = null;
+
+            var node = renderItem(item);
+            if (node is null)
+            {
+                host.Content = null;
+                return;
+            }
+
+            var created = (TemplateHost)TemplateHost.Create(node);
+            currentHost = created;
+            host.Content = created.NativeElement as Microsoft.Maui.Controls.View;
+        }
+
+        host.BindingContextChanged += (_, _) => Bind(force: false);
+
+        if (liveRefresh is not null)
+        {
+            Action refresh = () => Bind(force: true);
+            RefreshHolders.AddOrUpdate(host, refresh);
+            liveRefresh.Add(new WeakReference<Action>(refresh));
+        }
+
+        Bind(force: false);
+        return host;
+    }
+
+    public static void RefreshLiveCells(List<WeakReference<Action>> liveRefresh)
+    {
+        for (var i = liveRefresh.Count - 1; i >= 0; i--)
+        {
+            if (liveRefresh[i].TryGetTarget(out var refresh))
+            {
+                refresh();
+            }
+            else
+            {
+                liveRefresh.RemoveAt(i);
+            }
+        }
+    }
+}
+
+/// <summary>
 /// MauiReactor wrapper over <see cref="NativeVirtualizedGrid"/> with migration-safe state bags
-/// and zero-reflection recycled cell binding.
+/// and declarative <see cref="TemplateHost"/> recycled cell rendering.
 /// Always place inside a bounded-height slot (e.g. a Grid '*' row), never inside an outer ScrollView.
 /// </summary>
 public sealed class ShinyVirtualizedGrid<T> : View<NativeVirtualizedGrid> where T : class
@@ -27,8 +117,10 @@ public sealed class ShinyVirtualizedGrid<T> : View<NativeVirtualizedGrid> where 
         public double AppliedSpacing = -1;
         public Thickness AppliedPadding = new(-1);
         public string? AppliedEmptyText;
-        public Func<View>? CreateCell;
-        public Action<View, T>? BindCell;
+        public bool AppliedHasCustomEmptyView;
+        public string? AppliedRenderKey;
+        public Func<T, VisualNode>? RenderItem;
+        public readonly List<WeakReference<Action>> LiveRefresh = [];
         public Action<T>? OnSelected;
     }
 
@@ -40,8 +132,9 @@ public sealed class ShinyVirtualizedGrid<T> : View<NativeVirtualizedGrid> where 
     private double _itemSpacing = 8;
     private Thickness _cellPadding = Thickness.Zero;
     private string? _emptyText;
-    private Func<View>? _createCell;
-    private Action<View, T>? _bindCell;
+    private Func<VisualNode>? _emptyView;
+    private Func<T, VisualNode>? _renderItem;
+    private string? _renderKey;
     private Action<T>? _onItemSelected;
 
     public ShinyVirtualizedGrid<T> ItemsSource(IReadOnlyList<T> items)
@@ -74,10 +167,16 @@ public sealed class ShinyVirtualizedGrid<T> : View<NativeVirtualizedGrid> where 
         return this;
     }
 
-    public ShinyVirtualizedGrid<T> ItemCell(Func<View> createCell, Action<View, T> bindCell)
+    public ShinyVirtualizedGrid<T> EmptyView(Func<VisualNode> renderEmpty)
     {
-        _createCell = createCell;
-        _bindCell = bindCell;
+        _emptyView = renderEmpty;
+        return this;
+    }
+
+    public ShinyVirtualizedGrid<T> RenderItem(Func<T, VisualNode> renderItem, string? renderKey = null)
+    {
+        _renderItem = renderItem;
+        _renderKey = renderKey;
         return this;
     }
 
@@ -106,7 +205,8 @@ public sealed class ShinyVirtualizedGrid<T> : View<NativeVirtualizedGrid> where 
             native.ItemSelected -= OnNativeItemSelected;
             bag.Initialized = false;
             bag.OnSelected = null;
-            bag.BindCell = null;
+            bag.RenderItem = null;
+            bag.LiveRefresh.Clear();
         }
         base.OnUnmount();
     }
@@ -118,22 +218,20 @@ public sealed class ShinyVirtualizedGrid<T> : View<NativeVirtualizedGrid> where 
 
         var bag = Bags.GetOrCreateValue(native);
         bag.OnSelected = _onItemSelected;
-        bag.BindCell = _bindCell;
+        bag.RenderItem = _renderItem;
 
         if (!bag.Initialized)
         {
             bag.Initialized = true;
-            bag.CreateCell = _createCell;
             native.ItemSelected += OnNativeItemSelected;
 
-            if (bag.CreateCell is { } factory)
-            {
-                native.ItemTemplate = new DataTemplate(() =>
+            native.ItemTemplate = new DataTemplate(() => TemplateHostCells.CreateCell<T>(
+                item => bag.RenderItem?.Invoke(item),
+                onCreated: container =>
                 {
-                    var view = factory();
                     void ApplyCursor()
                     {
-                        if (view.Handler?.PlatformView is Microsoft.Maui.Platform.Skia.SkiaView skiaView)
+                        if (container.Handler?.PlatformView is Microsoft.Maui.Platform.Skia.SkiaView skiaView)
                         {
                             skiaView.Cursor = bag.OnSelected is not null
                                 ? Microsoft.Maui.Platform.Skia.SkiaCursor.Hand
@@ -141,19 +239,10 @@ public sealed class ShinyVirtualizedGrid<T> : View<NativeVirtualizedGrid> where 
                         }
                     }
 
-                    view.HandlerChanged += (_, _) => ApplyCursor();
+                    container.HandlerChanged += (_, _) => ApplyCursor();
                     ApplyCursor();
-                    view.BindingContextChanged += (_, _) =>
-                    {
-                        ApplyCursor();
-                        if (view.BindingContext is T item && bag.BindCell is { } binder)
-                        {
-                            binder(view, item);
-                        }
-                    };
-                    return view;
-                });
-            }
+                },
+                liveRefresh: bag.LiveRefresh));
         }
 
         if (bag.AppliedColumnCount != _columnCount)
@@ -174,20 +263,38 @@ public sealed class ShinyVirtualizedGrid<T> : View<NativeVirtualizedGrid> where 
             native.CellPadding = _cellPadding;
         }
 
-        if (bag.AppliedEmptyText != _emptyText)
+        var hasCustomEmpty = _emptyView is not null;
+        if (hasCustomEmpty)
         {
+            if (!bag.AppliedHasCustomEmptyView)
+            {
+                bag.AppliedHasCustomEmptyView = true;
+                bag.AppliedEmptyText = null;
+                var factory = _emptyView!;
+                native.EmptyViewTemplate = new DataTemplate(() => TemplateHost.Create(factory()).NativeElement);
+            }
+        }
+        else if (bag.AppliedHasCustomEmptyView || bag.AppliedEmptyText != _emptyText)
+        {
+            bag.AppliedHasCustomEmptyView = false;
             bag.AppliedEmptyText = _emptyText;
-            native.EmptyViewTemplate = string.IsNullOrWhiteSpace(_emptyText)
+            var emptyText = _emptyText;
+            native.EmptyViewTemplate = string.IsNullOrWhiteSpace(emptyText)
                 ? null
-                : new DataTemplate(() => new Microsoft.Maui.Controls.Label
-                {
-                    Text = _emptyText,
-                    FontSize = 13,
-                    TextColor = EmptyTextColor,
-                    HorizontalTextAlignment = TextAlignment.Center,
-                    VerticalTextAlignment = TextAlignment.Center,
-                    Padding = new Thickness(24)
-                });
+                : new DataTemplate(() => TemplateHost.Create(
+                    new MauiReactor.Label(emptyText)
+                        .FontSize(13)
+                        .TextColor(EmptyTextColor)
+                        .HorizontalTextAlignment(TextAlignment.Center)
+                        .VerticalTextAlignment(TextAlignment.Center)
+                        .Padding(24)).NativeElement);
+        }
+
+        var effectiveRenderKey = $"{_renderKey}|{(int)(Microsoft.Maui.Controls.Application.Current?.RequestedTheme ?? AppTheme.Unspecified)}";
+        if (!string.Equals(bag.AppliedRenderKey, effectiveRenderKey, StringComparison.Ordinal))
+        {
+            bag.AppliedRenderKey = effectiveRenderKey;
+            TemplateHostCells.RefreshLiveCells(bag.LiveRefresh);
         }
 
         if (!ReferenceEquals(bag.AppliedItems, _items))
@@ -522,6 +629,19 @@ public sealed class ShinyDataGrid<T> : ContentView<NativeDataGrid> where T : cla
         bag.OnSelectionChanged(items);
     }
 
+    private static readonly Color DarkDefaultCellText = Color.FromArgb("#CBD5E1");
+    private static readonly Color LightDefaultCellText = Color.FromArgb("#475569");
+
+    private static Color ResolveDefaultCellTextColor()
+    {
+        var app = Microsoft.Maui.Controls.Application.Current;
+        if (app?.Resources.TryGetValue("Shiny.Color.OnSurfaceVariant", out var v) == true && v is Color c)
+        {
+            return c;
+        }
+        return app?.RequestedTheme == AppTheme.Light ? LightDefaultCellText : DarkDefaultCellText;
+    }
+
     private static void EnsureValueGetterCellTemplate(DataGridColumn col, NativeDataGrid native)
     {
         if (col.CellTemplate is not null || col.ValueGetter is null)
@@ -533,74 +653,30 @@ public sealed class ShinyDataGrid<T> : ContentView<NativeDataGrid> where T : cla
         var highlight = col.Highlight;
         col.CellStyle = null;
 
-        col.CellTemplate = new DataTemplate(() =>
+        col.CellTemplate = new DataTemplate(() => TemplateHostCells.CreateCell<T>(typed =>
         {
-            var label = new Microsoft.Maui.Controls.Label
-            {
-                HorizontalOptions = LayoutOptions.Fill,
-                VerticalOptions = LayoutOptions.Fill,
-                VerticalTextAlignment = TextAlignment.Center,
-                HorizontalTextAlignment = ResolveInitialAlignment(col.Alignment),
-                LineBreakMode = col.Wrap ? LineBreakMode.WordWrap : LineBreakMode.TailTruncation,
-                Padding = native.Dense ? new Thickness(10, 6) : new Thickness(16, 12),
-                MaxLines = col.MaxLines > 0 ? col.MaxLines : (col.Wrap ? -1 : 1)
-            };
-            label.SetDynamicResource(Microsoft.Maui.Controls.Label.TextColorProperty, "Shiny.Color.OnSurfaceVariant");
-            label.BindingContextChanged += (_, _) => UpdateCellLabel(label, col, cellStyle, highlight);
-            UpdateCellLabel(label, col, cellStyle, highlight);
-            return label;
-        });
-    }
+            var raw = col.ValueGetter!(typed);
+            var text = FormatCellValue(col, raw);
+            var alignment = col.Alignment == DataGridCellAlignment.Auto
+                ? (IsNumericValue(raw) ? TextAlignment.End : TextAlignment.Start)
+                : ResolveInitialAlignment(col.Alignment);
+            var style = cellStyle?.Invoke(typed) ?? highlight;
+            var textColor = style?.TextColor ?? ResolveDefaultCellTextColor();
+            var bgColor = style?.BackgroundColor
+                ?? (style?.Fill is { } fill ? fill.WithAlpha((float)(style.FillOpacity ?? 0.25)) : Colors.Transparent);
 
-    private static void UpdateCellLabel(
-        Microsoft.Maui.Controls.Label label,
-        DataGridColumn col,
-        Func<object, DataGridCellStyle?>? cellStyle,
-        DataGridCellStyle? highlight)
-    {
-        if (label.BindingContext is not T item)
-        {
-            if (label.BindingContext is null)
-            {
-                label.Text = string.Empty;
-                label.FontAttributes = FontAttributes.None;
-                label.BackgroundColor = Colors.Transparent;
-            }
-            return;
-        }
-
-        var raw = col.ValueGetter!(item);
-        if (col.Alignment == DataGridCellAlignment.Auto)
-        {
-            label.HorizontalTextAlignment = IsNumericValue(raw) ? TextAlignment.End : TextAlignment.Start;
-        }
-
-        label.Text = FormatCellValue(col, raw);
-
-        var style = cellStyle?.Invoke(item) ?? highlight;
-        if (style?.TextColor is { } textColor)
-        {
-            label.TextColor = textColor;
-        }
-        else
-        {
-            label.SetDynamicResource(Microsoft.Maui.Controls.Label.TextColorProperty, "Shiny.Color.OnSurfaceVariant");
-        }
-
-        label.FontAttributes = style?.FontAttributes ?? FontAttributes.None;
-
-        if (style?.BackgroundColor is { } bg)
-        {
-            label.BackgroundColor = bg;
-        }
-        else if (style?.Fill is { } fill)
-        {
-            label.BackgroundColor = fill.WithAlpha((float)(style.FillOpacity ?? 0.25));
-        }
-        else
-        {
-            label.BackgroundColor = Colors.Transparent;
-        }
+            return new MauiReactor.Label(text)
+                .HFill()
+                .VFill()
+                .VerticalTextAlignment(TextAlignment.Center)
+                .HorizontalTextAlignment(alignment)
+                .LineBreakMode(col.Wrap ? LineBreakMode.WordWrap : LineBreakMode.TailTruncation)
+                .Padding(native.Dense ? new Thickness(10, 6) : new Thickness(16, 12))
+                .MaxLines(col.MaxLines > 0 ? col.MaxLines : (col.Wrap ? -1 : 1))
+                .TextColor(textColor)
+                .FontAttributes(style?.FontAttributes ?? FontAttributes.None)
+                .BackgroundColor(bgColor);
+        }));
     }
 
     private static string FormatCellValue(DataGridColumn col, object? value)

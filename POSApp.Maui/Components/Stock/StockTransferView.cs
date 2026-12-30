@@ -23,30 +23,12 @@ using DataGridSortMode = Shiny.Maui.Controls.DataGrid.DataGridSortMode;
 using FontAttributes = Microsoft.Maui.Controls.FontAttributes;
 using LineBreakMode = Microsoft.Maui.LineBreakMode;
 using PillType = Shiny.Maui.Controls.PillType;
-using NativeBorder = Microsoft.Maui.Controls.Border;
-using NativeGrid = Microsoft.Maui.Controls.Grid;
-using NativeLabel = Microsoft.Maui.Controls.Label;
-using NativeRoundRectangle = Microsoft.Maui.Controls.Shapes.RoundRectangle;
-using NativeVStack = Microsoft.Maui.Controls.VerticalStackLayout;
-using NativeView = Microsoft.Maui.Controls.View;
-using NativeColDef = Microsoft.Maui.Controls.ColumnDefinition;
-using NativeLayoutOptions = Microsoft.Maui.Controls.LayoutOptions;
 
 namespace POSApp.Maui.Components;
 
 public sealed class StockTransferView : HookComponent
 {
     private sealed record TransferDraftLine(ItemRow Product, string QuantityText);
-
-    private sealed class SourceCellRefs
-    {
-        public required NativeBorder Root;
-        public required NativeLabel NameLabel;
-        public required NativeLabel MetaLabel;
-        public required NativeBorder StockPill;
-        public required NativeLabel StockLabel;
-        public required NativeLabel AddLabel;
-    }
 
     private LayoutTier _tier = LayoutTier.Desktop;
     private ReceivingOptions? _options;
@@ -324,108 +306,6 @@ public sealed class StockTransferView : HookComponent
             }
         }
 
-        NativeView CreateSourceCell()
-        {
-            var nameLabel = new NativeLabel
-            {
-                FontSize = 13,
-                FontAttributes = FontAttributes.Bold,
-                LineBreakMode = LineBreakMode.TailTruncation
-            };
-            var metaLabel = new NativeLabel
-            {
-                FontSize = 11,
-                LineBreakMode = LineBreakMode.TailTruncation
-            };
-            var stockLabel = new NativeLabel
-            {
-                FontSize = 10,
-                FontAttributes = FontAttributes.Bold
-            };
-            var stockPill = new NativeBorder
-            {
-                Padding = new Thickness(7, 2),
-                StrokeThickness = 1,
-                StrokeShape = new NativeRoundRectangle { CornerRadius = new CornerRadius(99) },
-                VerticalOptions = NativeLayoutOptions.Center,
-                Content = stockLabel
-            };
-            var addLabel = new NativeLabel
-            {
-                Text = "+ Add",
-                FontSize = 11,
-                FontAttributes = FontAttributes.Bold,
-                HorizontalTextAlignment = TextAlignment.End
-            };
-
-            var left = new NativeVStack { Spacing = 2, VerticalOptions = NativeLayoutOptions.Center, Children = { nameLabel, metaLabel } };
-            var right = new NativeVStack { Spacing = 3, VerticalOptions = NativeLayoutOptions.Center, HorizontalOptions = NativeLayoutOptions.End, Children = { stockPill, addLabel } };
-
-            var grid = new NativeGrid
-            {
-                ColumnDefinitions =
-                {
-                    new NativeColDef(GridLength.Star),
-                    new NativeColDef(GridLength.Auto)
-                },
-                ColumnSpacing = 10,
-                Padding = new Thickness(12, 9)
-            };
-            NativeGrid.SetColumn(left, 0);
-            grid.Children.Add(left);
-            NativeGrid.SetColumn(right, 1);
-            grid.Children.Add(right);
-
-            var root = new NativeBorder
-            {
-                StrokeThickness = 1,
-                StrokeShape = new NativeRoundRectangle { CornerRadius = new CornerRadius(BrandTheme.TileRadius) },
-                Content = grid
-            };
-
-            root.Resources["refs"] = new SourceCellRefs
-            {
-                Root = root,
-                NameLabel = nameLabel,
-                MetaLabel = metaLabel,
-                StockPill = stockPill,
-                StockLabel = stockLabel,
-                AddLabel = addLabel
-            };
-            return root;
-        }
-
-        void BindSourceCell(NativeView view, ItemRow item)
-        {
-            if (view is not NativeBorder border
-                || !border.Resources.TryGetValue("refs", out var obj)
-                || obj is not SourceCellRefs r)
-            {
-                return;
-            }
-
-            r.Root.BackgroundColor = BrandTheme.CardSurface;
-            r.Root.Stroke = BrandTheme.CardBorder;
-            r.NameLabel.Text = item.Name;
-            r.NameLabel.TextColor = BrandTheme.TextPrimary;
-            r.MetaLabel.Text = string.IsNullOrWhiteSpace(item.Barcode) ? item.Unit : $"{item.Barcode} · {item.Unit}";
-            r.MetaLabel.TextColor = BrandTheme.TextMuted;
-            r.StockLabel.Text = $"{item.Stock:0.##} avail";
-            if (item.Stock <= 0m)
-            {
-                r.StockPill.BackgroundColor = BrandTheme.DangerSoft;
-                r.StockPill.Stroke = BrandTheme.DangerSoftBorder;
-                r.StockLabel.TextColor = BrandTheme.DangerSoftFg;
-            }
-            else
-            {
-                r.StockPill.BackgroundColor = BrandTheme.SuccessSoft;
-                r.StockPill.Stroke = BrandTheme.SuccessSoftBorder;
-                r.StockLabel.TextColor = BrandTheme.SuccessSoftFg;
-            }
-            r.AddLabel.TextColor = BrandTheme.PrimaryText;
-        }
-
         VisualNode RenderSearchPane() =>
             Grid("Auto,Auto,Auto,*", "*",
                 VStack(6,
@@ -492,7 +372,56 @@ public sealed class StockTransferView : HookComponent
                     .ItemSpacing(8)
                     .CellPadding(new Thickness(0))
                     .EmptyText(searching ? "Loading source stock…" : "No matching stock items")
-                    .ItemCell(CreateSourceCell, BindSourceCell)
+                    .RenderItem(item =>
+                    {
+                        var meta = string.IsNullOrWhiteSpace(item.Barcode) ? item.Unit : $"{item.Barcode} · {item.Unit}";
+                        var oos = item.Stock <= 0m;
+                        return Border(
+                            Grid("Auto", "*,Auto",
+                                VStack(2,
+                                    Label(item.Name)
+                                        .TextColor(BrandTheme.TextPrimary)
+                                        .FontSize(13)
+                                        .FontAttributes(FontAttributes.Bold)
+                                        .LineBreakMode(LineBreakMode.TailTruncation),
+                                    Label(meta)
+                                        .TextColor(BrandTheme.TextMuted)
+                                        .FontSize(11)
+                                        .LineBreakMode(LineBreakMode.TailTruncation)
+                                )
+                                .VCenter()
+                                .GridColumn(0),
+                                VStack(3,
+                                    Border(
+                                        Label($"{item.Stock:0.##} avail")
+                                            .TextColor(oos ? BrandTheme.DangerSoftFg : BrandTheme.SuccessSoftFg)
+                                            .FontSize(10)
+                                            .FontAttributes(FontAttributes.Bold)
+                                    )
+                                    .Padding(7, 2)
+                                    .BackgroundColor(oos ? BrandTheme.DangerSoft : BrandTheme.SuccessSoft)
+                                    .Stroke(oos ? BrandTheme.DangerSoftBorder : BrandTheme.SuccessSoftBorder)
+                                    .StrokeThickness(1)
+                                    .StrokeShape(RoundRectangle().CornerRadius(99))
+                                    .VCenter(),
+                                    Label("+ Add")
+                                        .TextColor(BrandTheme.PrimaryText)
+                                        .FontSize(11)
+                                        .FontAttributes(FontAttributes.Bold)
+                                        .HorizontalTextAlignment(TextAlignment.End)
+                                )
+                                .VCenter()
+                                .HEnd()
+                                .GridColumn(1)
+                            )
+                            .ColumnSpacing(10)
+                            .Padding(12, 9)
+                        )
+                        .BackgroundColor(BrandTheme.CardSurface)
+                        .Stroke(BrandTheme.CardBorder)
+                        .StrokeThickness(1)
+                        .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.TileRadius));
+                    })
                     .OnItemSelected(AddLine)
                     .GridRow(3)
             )

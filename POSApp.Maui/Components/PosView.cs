@@ -20,32 +20,12 @@ using FontAttributes = Microsoft.Maui.Controls.FontAttributes;
 using IKeyboardShortcutService = Shiny.Maui.Controls.IKeyboardShortcutService;
 using LineBreakMode = Microsoft.Maui.LineBreakMode;
 using PillType = Shiny.Maui.Controls.PillType;
-using NativeBorder = Microsoft.Maui.Controls.Border;
-using NativeGrid = Microsoft.Maui.Controls.Grid;
-using NativeLabel = Microsoft.Maui.Controls.Label;
-using NativeRoundRectangle = Microsoft.Maui.Controls.Shapes.RoundRectangle;
-using NativeVStack = Microsoft.Maui.Controls.VerticalStackLayout;
-using NativeHStack = Microsoft.Maui.Controls.HorizontalStackLayout;
-using NativeView = Microsoft.Maui.Controls.View;
-using NativeColDef = Microsoft.Maui.Controls.ColumnDefinition;
-using NativeLayoutOptions = Microsoft.Maui.Controls.LayoutOptions;
 
 namespace POSApp.Maui.Components;
 
 public sealed class PosView : HookComponent
 {
     private sealed record CartItem(SalesProduct Product, decimal Quantity, decimal UnitPrice, string PriceText);
-
-    private sealed class ProductCellRefs
-    {
-        public required NativeBorder Root;
-        public required NativeLabel NameLabel;
-        public required NativeLabel MetaLabel;
-        public required NativeBorder StockPill;
-        public required NativeLabel StockLabel;
-        public required NativeLabel PriceLabel;
-        public required NativeLabel AddLabel;
-    }
 
     private LayoutTier _tier = LayoutTier.Desktop;
 
@@ -874,157 +854,6 @@ public sealed class PosView : HookComponent
             _ = DebouncedProductSearchAsync(locationId.Value, queryRef.Current);
         }, [locationId ?? 0]);
 
-        NativeView CreateProductCell()
-        {
-            var nameLabel = new NativeLabel
-            {
-                FontSize = 13,
-                FontAttributes = FontAttributes.Bold,
-                LineBreakMode = LineBreakMode.TailTruncation
-            };
-
-            var metaLabel = new NativeLabel
-            {
-                FontSize = 11,
-                LineBreakMode = LineBreakMode.TailTruncation,
-                VerticalOptions = NativeLayoutOptions.Center
-            };
-
-            var stockLabel = new NativeLabel
-            {
-                FontSize = 10,
-                FontAttributes = FontAttributes.Bold
-            };
-
-            var stockPill = new NativeBorder
-            {
-                Padding = new Thickness(7, 2),
-                StrokeThickness = 1,
-                StrokeShape = new NativeRoundRectangle { CornerRadius = new CornerRadius(99) },
-                VerticalOptions = NativeLayoutOptions.Center,
-                Content = stockLabel
-            };
-
-            var priceLabel = new NativeLabel
-            {
-                FontSize = 13,
-                FontAttributes = FontAttributes.Bold,
-                HorizontalTextAlignment = TextAlignment.End
-            };
-
-            var addLabel = new NativeLabel
-            {
-                Text = "+ Add",
-                FontSize = 11,
-                FontAttributes = FontAttributes.Bold,
-                HorizontalTextAlignment = TextAlignment.End
-            };
-
-            var metaRow = new NativeHStack
-            {
-                Spacing = 8,
-                Children = { metaLabel, stockPill }
-            };
-
-            var leftCol = new NativeVStack
-            {
-                Spacing = 3,
-                VerticalOptions = NativeLayoutOptions.Center,
-                Children = { nameLabel, metaRow }
-            };
-
-            var rightCol = new NativeVStack
-            {
-                Spacing = 2,
-                VerticalOptions = NativeLayoutOptions.Center,
-                Margin = new Thickness(10, 0, 0, 0),
-                Children = { priceLabel, addLabel }
-            };
-
-            var layout = new NativeGrid
-            {
-                ColumnDefinitions =
-                {
-                    new NativeColDef(GridLength.Star),
-                    new NativeColDef(GridLength.Auto)
-                },
-                Padding = new Thickness(12, 10)
-            };
-            NativeGrid.SetColumn(leftCol, 0);
-            layout.Children.Add(leftCol);
-            NativeGrid.SetColumn(rightCol, 1);
-            layout.Children.Add(rightCol);
-
-            var root = new NativeBorder
-            {
-                StrokeThickness = 1,
-                StrokeShape = new NativeRoundRectangle { CornerRadius = new CornerRadius(BrandTheme.TileRadius) },
-                Content = layout
-            };
-
-            root.AutomationId = nameof(ProductCellRefs);
-            root.StyleId = string.Empty;
-            root.Resources["refs"] = new ProductCellRefs
-            {
-                Root = root,
-                NameLabel = nameLabel,
-                MetaLabel = metaLabel,
-                StockPill = stockPill,
-                StockLabel = stockLabel,
-                PriceLabel = priceLabel,
-                AddLabel = addLabel
-            };
-
-            return root;
-        }
-
-        void BindProductCell(NativeView view, SalesProduct p)
-        {
-            if (view is not NativeBorder border
-                || !border.Resources.TryGetValue("refs", out var obj)
-                || obj is not ProductCellRefs r)
-            {
-                return;
-            }
-
-            r.Root.BackgroundColor = BrandTheme.CardSurface;
-            r.Root.Stroke = BrandTheme.CardBorder;
-            r.NameLabel.Text = p.Name;
-            r.NameLabel.TextColor = BrandTheme.TextPrimary;
-            r.MetaLabel.Text = string.IsNullOrWhiteSpace(p.Barcode) ? p.Unit : $"{p.Barcode} · {p.Unit}";
-            r.MetaLabel.TextColor = BrandTheme.TextMuted;
-
-            r.StockLabel.Text = UiHelpers.StockLabel(p.Available, p.Unit, p.IsNonStocked);
-            if (p.IsNonStocked)
-            {
-                r.StockPill.BackgroundColor = BrandTheme.SkySoft;
-                r.StockPill.Stroke = BrandTheme.SkySoftBorder;
-                r.StockLabel.TextColor = BrandTheme.SkySoftFg;
-            }
-            else if (p.Available <= 0)
-            {
-                r.StockPill.BackgroundColor = BrandTheme.DangerSoft;
-                r.StockPill.Stroke = BrandTheme.DangerSoftBorder;
-                r.StockLabel.TextColor = BrandTheme.DangerSoftFg;
-            }
-            else if (p.Available <= 5)
-            {
-                r.StockPill.BackgroundColor = BrandTheme.WarningSoft;
-                r.StockPill.Stroke = BrandTheme.WarningSoftBorder;
-                r.StockLabel.TextColor = BrandTheme.WarningSoftFg;
-            }
-            else
-            {
-                r.StockPill.BackgroundColor = BrandTheme.SuccessSoft;
-                r.StockPill.Stroke = BrandTheme.SuccessSoftBorder;
-                r.StockLabel.TextColor = BrandTheme.SuccessSoftFg;
-            }
-
-            r.PriceLabel.Text = UiHelpers.Money(p.Price, currency);
-            r.PriceLabel.TextColor = BrandTheme.PrimaryText;
-            r.AddLabel.TextColor = BrandTheme.Success;
-        }
-
         VisualNode RenderReceiptCard(SalesResult receipt) =>
             Border(
                 VStack(8,
@@ -1251,7 +1080,70 @@ public sealed class PosView : HookComponent
                     .ItemSpacing(8)
                     .CellPadding(new Thickness(0))
                     .EmptyText(searching ? "Searching catalog…" : "No matching items")
-                    .ItemCell(CreateProductCell, BindProductCell)
+                    .RenderItem(p =>
+                    {
+                        var meta = string.IsNullOrWhiteSpace(p.Barcode) ? p.Unit : $"{p.Barcode} · {p.Unit}";
+                        var (pillBg, pillBorder, pillFg) = p.IsNonStocked
+                            ? (BrandTheme.SkySoft, BrandTheme.SkySoftBorder, BrandTheme.SkySoftFg)
+                            : p.Available <= 0
+                                ? (BrandTheme.DangerSoft, BrandTheme.DangerSoftBorder, BrandTheme.DangerSoftFg)
+                                : p.Available <= 5
+                                    ? (BrandTheme.WarningSoft, BrandTheme.WarningSoftBorder, BrandTheme.WarningSoftFg)
+                                    : (BrandTheme.SuccessSoft, BrandTheme.SuccessSoftBorder, BrandTheme.SuccessSoftFg);
+
+                        return Border(
+                            Grid("Auto", "*,Auto",
+                                VStack(3,
+                                    Label(p.Name)
+                                        .TextColor(BrandTheme.TextPrimary)
+                                        .FontSize(13)
+                                        .FontAttributes(FontAttributes.Bold)
+                                        .LineBreakMode(LineBreakMode.TailTruncation),
+                                    HStack(8,
+                                        Label(meta)
+                                            .TextColor(BrandTheme.TextMuted)
+                                            .FontSize(11)
+                                            .LineBreakMode(LineBreakMode.TailTruncation)
+                                            .VCenter(),
+                                        Border(
+                                            Label(UiHelpers.StockLabel(p.Available, p.Unit, p.IsNonStocked))
+                                                .TextColor(pillFg)
+                                                .FontSize(10)
+                                                .FontAttributes(FontAttributes.Bold)
+                                        )
+                                        .Padding(7, 2)
+                                        .BackgroundColor(pillBg)
+                                        .Stroke(pillBorder)
+                                        .StrokeThickness(1)
+                                        .StrokeShape(RoundRectangle().CornerRadius(99))
+                                        .VCenter()
+                                    )
+                                )
+                                .VCenter()
+                                .GridColumn(0),
+                                VStack(2,
+                                    Label(UiHelpers.Money(p.Price, currency))
+                                        .TextColor(BrandTheme.PrimaryText)
+                                        .FontSize(13)
+                                        .FontAttributes(FontAttributes.Bold)
+                                        .HorizontalTextAlignment(TextAlignment.End),
+                                    Label("+ Add")
+                                        .TextColor(BrandTheme.Success)
+                                        .FontSize(11)
+                                        .FontAttributes(FontAttributes.Bold)
+                                        .HorizontalTextAlignment(TextAlignment.End)
+                                )
+                                .Margin(10, 0, 0, 0)
+                                .VCenter()
+                                .GridColumn(1)
+                            )
+                            .Padding(12, 10)
+                        )
+                        .BackgroundColor(BrandTheme.CardSurface)
+                        .Stroke(BrandTheme.CardBorder)
+                        .StrokeThickness(1)
+                        .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.TileRadius));
+                    }, renderKey: currency)
                     .OnItemSelected(product =>
                     {
                         essentials.HapticClick();
