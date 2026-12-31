@@ -460,7 +460,7 @@ public sealed partial class SuppliersView : HookComponent
                 .ItemsSource(suppliers?.Items ?? [])
                 .Columns($"suppliers:{showArchived}:{currency}:{BrandTheme.IsDark}", BuildColumns)
                 .SortMode(DataGridSortMode.Single)
-                .FilterMode(DataGridFilterMode.Toolbar)
+                .FilterMode(DataGridFilterMode.Menu)
                 .SelectionMode(DataGridSelectionMode.Single)
                 .Striped(true)
                 .Bordered(true)

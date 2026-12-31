@@ -455,7 +455,7 @@ public sealed partial class CustomersView : HookComponent
                 .ItemsSource(directory?.Listing.Items ?? [])
                 .Columns($"customers:{currency}:{BrandTheme.IsDark}", BuildColumns)
                 .SortMode(DataGridSortMode.Single)
-                .FilterMode(DataGridFilterMode.Toolbar)
+                .FilterMode(DataGridFilterMode.Menu)
                 .SelectionMode(DataGridSelectionMode.Single)
                 .Striped(true)
                 .Bordered(true)

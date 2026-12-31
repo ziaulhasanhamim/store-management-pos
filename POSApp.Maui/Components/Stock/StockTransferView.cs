@@ -606,7 +606,7 @@ public sealed partial class StockTransferView : HookComponent
                     .ItemsSource(historyPage?.Items ?? [])
                     .Columns($"transfer:history:{_tier}:{BrandTheme.IsDark}", BuildCols)
                     .SortMode(DataGridSortMode.Single)
-                    .FilterMode(DataGridFilterMode.Toolbar)
+                    .FilterMode(DataGridFilterMode.Menu)
                     .SelectionMode(DataGridSelectionMode.Single)
                     .Striped(true)
                     .Bordered(true)

@@ -572,7 +572,7 @@ public sealed partial class PartyPaymentsView : HookComponent
                     .Columns($"party:{mode}:{_tier}:{currency}:{BrandTheme.IsDark}", () => BuildPaymentColumns(currency, compact))
                     .SummaryRows(() => [BuildPaymentSummary()])
                     .SortMode(DataGridSortMode.Single)
-                    .FilterMode(DataGridFilterMode.Toolbar)
+                    .FilterMode(DataGridFilterMode.Menu)
                     .SelectionMode(DataGridSelectionMode.Single)
                     .Striped(true)
                     .Bordered(true)

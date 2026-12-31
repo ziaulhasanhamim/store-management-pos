@@ -422,7 +422,7 @@ public sealed partial class DebtsView : HookComponent
                 .ItemsSource(debtPage?.History ?? [])
                 .Columns($"debts:{currency}:{BrandTheme.IsDark}", BuildHistoryColumns)
                 .SortMode(DataGridSortMode.Single)
-                .FilterMode(DataGridFilterMode.Toolbar)
+                .FilterMode(DataGridFilterMode.Menu)
                 .SelectionMode(DataGridSelectionMode.Single)
                 .Striped(true)
                 .Bordered(true)

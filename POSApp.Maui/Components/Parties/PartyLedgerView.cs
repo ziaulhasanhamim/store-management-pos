@@ -374,7 +374,7 @@ public sealed partial class PartyLedgerView : HookComponent
                 .ItemsSource(report?.Entries ?? [])
                 .Columns($"ledger:{_isSupplier}:{_partyId}:{period}:{compact}:{currency}:{BrandTheme.IsDark}", BuildCols)
                 .SortMode(DataGridSortMode.Single)
-                .FilterMode(DataGridFilterMode.Toolbar)
+                .FilterMode(DataGridFilterMode.Menu)
                 .SelectionMode(DataGridSelectionMode.Single)
                 .Striped(true)
                 .Bordered(true)

@@ -161,7 +161,7 @@ public sealed partial class AuditLogView : HookComponent
                 .ItemsSource(result?.Items ?? [])
                 .Columns($"audit:{compact}:{BrandTheme.IsDark}", BuildColumns)
                 .SortMode(DataGridSortMode.Single)
-                .FilterMode(DataGridFilterMode.Toolbar)
+                .FilterMode(DataGridFilterMode.Menu)
                 .SelectionMode(DataGridSelectionMode.Single)
                 .Striped(true)
                 .Bordered(true)
