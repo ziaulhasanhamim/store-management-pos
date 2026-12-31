@@ -87,7 +87,6 @@ public sealed partial class PartyPaymentsView : HookComponent
         var (adjAmount, setAdjAmount) = UseState(string.Empty);
         var (adjReason, setAdjReason) = UseState(string.Empty);
 
-        var mountedRef = UseRef(true);
         var loadCtsRef = UseRef<CancellationTokenSource?>(null);
         var searchCtsRef = UseRef<CancellationTokenSource?>(null);
 
@@ -147,10 +146,8 @@ public sealed partial class PartyPaymentsView : HookComponent
 
         UseEffect(() =>
         {
-            mountedRef.Current = true;
             return () =>
             {
-                mountedRef.Current = false;
                 RequestCancellation.CancelSlot(loadCtsRef);
                 RequestCancellation.CancelSlot(searchCtsRef);
             };

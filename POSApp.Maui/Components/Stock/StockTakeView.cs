@@ -92,7 +92,6 @@ public sealed partial class StockTakeView : HookComponent
         var (padQtyText, setPadQtyText) = UseState(string.Empty);
         var (error, setError) = UseState<string?>(null);
 
-        var mountedRef = UseRef(true);
         var searchCtsRef = UseRef<CancellationTokenSource?>(null);
 
         async Task LoadHistoryAsync()
@@ -417,12 +416,10 @@ public sealed partial class StockTakeView : HookComponent
 
         UseEffect(() =>
         {
-            mountedRef.Current = true;
             _ = LoadHistoryAsync();
             _ = LoadLocationsAsync();
             return () =>
             {
-                mountedRef.Current = false;
                 RequestCancellation.CancelSlot(searchCtsRef);
             };
         }, []);

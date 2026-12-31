@@ -81,7 +81,6 @@ public sealed partial class CodDeliveryView : HookComponent
         var (codReference, setCodReference) = UseState(string.Empty);
         var (codNotes, setCodNotes) = UseState(string.Empty);
 
-        var mountedRef = UseRef(true);
         var loadCtsRef = UseRef<CancellationTokenSource?>(null);
         var codNetDirtyRef = UseRef(false);
 
@@ -133,10 +132,8 @@ public sealed partial class CodDeliveryView : HookComponent
 
         UseEffect(() =>
         {
-            mountedRef.Current = true;
             return () =>
             {
-                mountedRef.Current = false;
                 RequestCancellation.CancelSlot(loadCtsRef);
             };
         }, []);

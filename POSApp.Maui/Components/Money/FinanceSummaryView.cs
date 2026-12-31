@@ -52,7 +52,6 @@ public sealed partial class FinanceSummaryView : HookComponent
         var (exporting, setExporting) = UseState(false);
         var (error, setError) = UseState<string?>(null);
 
-        var mountedRef = UseRef(true);
         var loadCtsRef = UseRef<CancellationTokenSource?>(null);
 
         DateOnly ParseDate() =>
@@ -100,11 +99,9 @@ public sealed partial class FinanceSummaryView : HookComponent
 
         UseEffect(() =>
         {
-            mountedRef.Current = true;
             _ = LoadAsync();
             return () =>
             {
-                mountedRef.Current = false;
                 RequestCancellation.CancelSlot(loadCtsRef);
             };
         }, []);

@@ -33,14 +33,11 @@ public sealed partial class LoginView : HookComponent
         var (confirmPassword, setConfirmPassword) = UseState(string.Empty);
         var (busy, setBusy) = UseState(false);
         var (error, setError) = UseState<string?>(null);
-        var mountedRef = UseRef(true);
 
         UseEffect(() =>
         {
-            mountedRef.Current = true;
             return () =>
             {
-                mountedRef.Current = false;
             };
         }, []);
 

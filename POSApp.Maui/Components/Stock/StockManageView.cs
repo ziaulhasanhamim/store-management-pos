@@ -112,7 +112,6 @@ public sealed partial class StockManageView : HookComponent
         var (importLocationId, setImportLocationId) = UseState<int?>(null);
         var (importHistory, setImportHistory) = UseState<IReadOnlyList<ImportStatus>>([]);
 
-        var mountedRef = UseRef(true);
         var loadCtsRef = UseRef<CancellationTokenSource?>(null);
 
         async Task LoadActiveTabAsync()
@@ -212,10 +211,8 @@ public sealed partial class StockManageView : HookComponent
 
         UseEffect(() =>
         {
-            mountedRef.Current = true;
             return () =>
             {
-                mountedRef.Current = false;
                 RequestCancellation.CancelSlot(loadCtsRef);
             };
         }, []);

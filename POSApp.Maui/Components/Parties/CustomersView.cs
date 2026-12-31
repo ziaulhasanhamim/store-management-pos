@@ -67,7 +67,6 @@ public sealed partial class CustomersView : HookComponent
         var (editPhone, setEditPhone) = UseState(string.Empty);
 
         var searchRef = UseRef(string.Empty);
-        var mountedRef = UseRef(true);
         var loadCtsRef = UseRef<CancellationTokenSource?>(null);
         var detailCtsRef = UseRef<CancellationTokenSource?>(null);
 
@@ -119,10 +118,8 @@ public sealed partial class CustomersView : HookComponent
 
         UseEffect(() =>
         {
-            mountedRef.Current = true;
             return () =>
             {
-                mountedRef.Current = false;
                 RequestCancellation.CancelSlot(loadCtsRef);
                 RequestCancellation.CancelSlot(detailCtsRef);
             };

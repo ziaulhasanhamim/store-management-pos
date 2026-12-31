@@ -116,7 +116,6 @@ public sealed partial class ReceivingView : HookComponent
         var (selectedReceiptId, setSelectedReceiptId) = UseState<int?>(null);
 
         var queryRef = UseRef(string.Empty);
-        var mountedRef = UseRef(true);
         var searchCtsRef = UseRef<CancellationTokenSource?>(null);
         var receiptsCtsRef = UseRef<CancellationTokenSource?>(null);
 
@@ -262,7 +261,6 @@ public sealed partial class ReceivingView : HookComponent
 
         UseEffect(() =>
         {
-            mountedRef.Current = true;
             _ = LoadOptionsAsync();
             _ = DebouncedSearchAsync(string.Empty);
 
@@ -283,7 +281,6 @@ public sealed partial class ReceivingView : HookComponent
 
             return () =>
             {
-                mountedRef.Current = false;
                 RequestCancellation.CancelSlot(searchCtsRef);
                 RequestCancellation.CancelSlot(receiptsCtsRef);
             };

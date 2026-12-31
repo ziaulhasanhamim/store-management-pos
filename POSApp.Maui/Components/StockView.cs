@@ -213,7 +213,6 @@ public sealed partial class StockView : HookComponent
         var (bulkBusy, setBulkBusy) = UseState(false);
 
         var queryRef = UseRef(string.Empty);
-        var mountedRef = UseRef(true);
         var searchCtsRef = UseRef<CancellationTokenSource?>(null);
         var detailCtsRef = UseRef<CancellationTokenSource?>(null);
         var metaCtsRef = UseRef<CancellationTokenSource?>(null);
@@ -674,13 +673,11 @@ public sealed partial class StockView : HookComponent
 
         UseEffect(() =>
         {
-            mountedRef.Current = true;
             _ = LoadMetadataAsync();
             _ = LoadItemsNowAsync(queryRef.Current, 1, null, null, null, "all", null);
 
             return () =>
             {
-                mountedRef.Current = false;
                 RequestCancellation.CancelSlot(searchCtsRef);
                 RequestCancellation.CancelSlot(detailCtsRef);
                 RequestCancellation.CancelSlot(metaCtsRef);
@@ -1666,7 +1663,7 @@ public sealed partial class StockView : HookComponent
                     .ItemsSource(itemsPage?.Items ?? [])
                     .Columns($"stock:{_tier}:{canViewCost}:{currency}:{archiveFilter ?? "active"}:{stockFilter}:{batchMode}:{BrandTheme.IsDark}", BuildColumns)
                     .SortMode(DataGridSortMode.Single)
-                    .FilterMode(DataGridFilterMode.Toolbar)
+                    .FilterMode(DataGridFilterMode.Menu)
                     .SelectionMode(batchMode ? DataGridSelectionMode.Multiple : DataGridSelectionMode.Single)
                     .Striped(true)
                     .Bordered(true)

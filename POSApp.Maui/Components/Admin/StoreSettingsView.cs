@@ -58,7 +58,6 @@ public sealed partial class StoreSettingsView : HookComponent
         var (defaultDeliveryCharge, setDefaultDeliveryCharge) = UseState("0");
         var (showPaymentBreakdown, setShowPaymentBreakdown) = UseState(true);
 
-        var mountedRef = UseRef(true);
         var loadCtsRef = UseRef<CancellationTokenSource?>(null);
 
         void ApplySettings(AppCustomizationSettings s)
@@ -104,11 +103,9 @@ public sealed partial class StoreSettingsView : HookComponent
 
         UseEffect(() =>
         {
-            mountedRef.Current = true;
             _ = LoadAsync();
             return () =>
             {
-                mountedRef.Current = false;
                 RequestCancellation.CancelSlot(loadCtsRef);
             };
         }, []);

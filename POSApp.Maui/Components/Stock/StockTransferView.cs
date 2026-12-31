@@ -73,7 +73,6 @@ public sealed partial class StockTransferView : HookComponent
         var (loadingHistory, setLoadingHistory) = UseState(false);
 
         var queryRef = UseRef(string.Empty);
-        var mountedRef = UseRef(true);
         var searchCtsRef = UseRef<CancellationTokenSource?>(null);
         var historyCtsRef = UseRef<CancellationTokenSource?>(null);
 
@@ -181,11 +180,9 @@ public sealed partial class StockTransferView : HookComponent
 
         UseEffect(() =>
         {
-            mountedRef.Current = true;
             _ = LoadOptionsIfNeededAsync();
             return () =>
             {
-                mountedRef.Current = false;
                 RequestCancellation.CancelSlot(searchCtsRef);
                 RequestCancellation.CancelSlot(historyCtsRef);
             };

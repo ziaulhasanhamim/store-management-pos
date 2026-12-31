@@ -87,7 +87,6 @@ public sealed partial class StockWasteView : HookComponent
         var (error, setError) = UseState<string?>(null);
 
         var queryRef = UseRef(string.Empty);
-        var mountedRef = UseRef(true);
         var searchCtsRef = UseRef<CancellationTokenSource?>(null);
 
         async Task LoadOptionsAsync()
@@ -164,11 +163,9 @@ public sealed partial class StockWasteView : HookComponent
 
         UseEffect(() =>
         {
-            mountedRef.Current = true;
             _ = LoadOptionsAsync();
             return () =>
             {
-                mountedRef.Current = false;
                 RequestCancellation.CancelSlot(searchCtsRef);
             };
         }, []);

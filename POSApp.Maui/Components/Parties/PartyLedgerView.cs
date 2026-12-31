@@ -57,7 +57,6 @@ public sealed partial class PartyLedgerView : HookComponent
         var (loading, setLoading) = UseState(false);
         var (error, setError) = UseState<string?>(null);
 
-        var mountedRef = UseRef(true);
         var loadCtsRef = UseRef<CancellationTokenSource?>(null);
 
         async Task LoadAsync(string targetPeriod)
@@ -89,10 +88,8 @@ public sealed partial class PartyLedgerView : HookComponent
 
         UseEffect(() =>
         {
-            mountedRef.Current = true;
             return () =>
             {
-                mountedRef.Current = false;
                 RequestCancellation.CancelSlot(loadCtsRef);
             };
         }, []);

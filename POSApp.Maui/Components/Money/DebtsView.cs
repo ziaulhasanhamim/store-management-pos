@@ -66,7 +66,6 @@ public sealed partial class DebtsView : HookComponent
         var (cashLocationId, setCashLocationId) = UseState<int?>(null);
         var (notes, setNotes) = UseState(string.Empty);
 
-        var mountedRef = UseRef(true);
         var loadCtsRef = UseRef<CancellationTokenSource?>(null);
 
         async Task LoadAsync()
@@ -113,10 +112,8 @@ public sealed partial class DebtsView : HookComponent
 
         UseEffect(() =>
         {
-            mountedRef.Current = true;
             return () =>
             {
-                mountedRef.Current = false;
                 RequestCancellation.CancelSlot(loadCtsRef);
             };
         }, []);

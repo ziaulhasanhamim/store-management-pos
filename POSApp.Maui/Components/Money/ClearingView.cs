@@ -69,7 +69,6 @@ public sealed partial class ClearingView : HookComponent
         var (reference, setReference) = UseState(string.Empty);
         var (notes, setNotes) = UseState(string.Empty);
 
-        var mountedRef = UseRef(true);
         var loadCtsRef = UseRef<CancellationTokenSource?>(null);
         var netDirtyRef = UseRef(false);
 
@@ -111,10 +110,8 @@ public sealed partial class ClearingView : HookComponent
 
         UseEffect(() =>
         {
-            mountedRef.Current = true;
             return () =>
             {
-                mountedRef.Current = false;
                 RequestCancellation.CancelSlot(loadCtsRef);
             };
         }, []);

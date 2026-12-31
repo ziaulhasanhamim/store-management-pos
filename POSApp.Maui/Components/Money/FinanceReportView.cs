@@ -50,7 +50,6 @@ public sealed partial class FinanceReportView : HookComponent
         var (exporting, setExporting) = UseState(false);
         var (error, setError) = UseState<string?>(null);
 
-        var mountedRef = UseRef(true);
         var loadCtsRef = UseRef<CancellationTokenSource?>(null);
 
         async Task LoadAsync(string? overrideFrom = null, string? overrideTo = null)
@@ -91,11 +90,9 @@ public sealed partial class FinanceReportView : HookComponent
 
         UseEffect(() =>
         {
-            mountedRef.Current = true;
             _ = LoadAsync();
             return () =>
             {
-                mountedRef.Current = false;
                 RequestCancellation.CancelSlot(loadCtsRef);
             };
         }, []);

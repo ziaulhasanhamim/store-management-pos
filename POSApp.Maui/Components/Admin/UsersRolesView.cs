@@ -55,7 +55,6 @@ public sealed partial class UsersRolesView : HookComponent
         var (cashLocId, setCashLocId) = UseState<int?>(null);
         var (mustChangePwd, setMustChangePwd) = UseState(false);
 
-        var mountedRef = UseRef(true);
         var loadCtsRef = UseRef<CancellationTokenSource?>(null);
 
         async Task LoadUsersAsync()
@@ -108,10 +107,8 @@ public sealed partial class UsersRolesView : HookComponent
 
         UseEffect(() =>
         {
-            mountedRef.Current = true;
             return () =>
             {
-                mountedRef.Current = false;
                 RequestCancellation.CancelSlot(loadCtsRef);
             };
         }, []);

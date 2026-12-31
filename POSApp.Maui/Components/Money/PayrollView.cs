@@ -74,7 +74,6 @@ public sealed partial class PayrollView : HookComponent
         var (payAmount, setPayAmount) = UseState(string.Empty);
         var (payNotes, setPayNotes) = UseState(string.Empty);
 
-        var mountedRef = UseRef(true);
         var loadCtsRef = UseRef<CancellationTokenSource?>(null);
 
         DateOnly ParseMonth() =>
@@ -129,10 +128,8 @@ public sealed partial class PayrollView : HookComponent
 
         UseEffect(() =>
         {
-            mountedRef.Current = true;
             return () =>
             {
-                mountedRef.Current = false;
                 RequestCancellation.CancelSlot(loadCtsRef);
             };
         }, []);

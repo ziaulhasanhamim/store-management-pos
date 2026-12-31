@@ -40,7 +40,6 @@ public sealed partial class AuditLogView : HookComponent
         var (loading, setLoading) = UseState(false);
         var (error, setError) = UseState<string?>(null);
 
-        var mountedRef = UseRef(true);
         var loadCtsRef = UseRef<CancellationTokenSource?>(null);
 
         async Task LoadAsync(int? overridePage = null)
@@ -69,10 +68,8 @@ public sealed partial class AuditLogView : HookComponent
 
         UseEffect(() =>
         {
-            mountedRef.Current = true;
             return () =>
             {
-                mountedRef.Current = false;
                 RequestCancellation.CancelSlot(loadCtsRef);
             };
         }, []);

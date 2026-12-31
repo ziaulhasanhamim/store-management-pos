@@ -64,7 +64,6 @@ public sealed partial class PurchaseReceiptPanel : HookComponent
         var (loading, setLoading) = UseState(false);
         var (error, setError) = UseState<string?>(null);
 
-        var mountedRef = UseRef(true);
         var loadCtsRef = UseRef<CancellationTokenSource?>(null);
 
         async Task LoadDetailAsync(int id)
@@ -106,14 +105,12 @@ public sealed partial class PurchaseReceiptPanel : HookComponent
 
         UseEffect(() =>
         {
-            mountedRef.Current = true;
             if (_receiptId > 0)
             {
                 _ = LoadDetailAsync(_receiptId);
             }
             return () =>
             {
-                mountedRef.Current = false;
                 RequestCancellation.CancelSlot(loadCtsRef);
             };
         }, [_receiptId]);

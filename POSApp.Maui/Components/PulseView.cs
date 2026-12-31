@@ -48,7 +48,6 @@ public sealed partial class PulseView : HookComponent
         var (error, setError) = UseState<string?>(null);
         var (feedTab, setFeedTab) = UseState("sales");
 
-        var mountedRef = UseRef(true);
         var loadCtsRef = UseRef<CancellationTokenSource?>(null);
 
         async Task LoadAsync()
@@ -136,12 +135,10 @@ public sealed partial class PulseView : HookComponent
 
         UseEffect(() =>
         {
-            mountedRef.Current = true;
             _ = LoadAsync();
 
             return () =>
             {
-                mountedRef.Current = false;
                 RequestCancellation.CancelSlot(loadCtsRef);
             };
         }, []);
@@ -447,7 +444,7 @@ public sealed partial class PulseView : HookComponent
         var actions = new (string Key, string Title, string Hint, Color Accent)[]
         {
             ("pos", "Express POS", "Barcode & checkout", BrandTheme.Primary),
-            ("stock", "Stock & Barcodes", "Inventory inspector", BrandTheme.Success),
+            ("catalog", "Catalog & Items", "Inventory inspector", BrandTheme.Success),
             ("money", "Cash Drawer", "Count & expenses", BrandTheme.Warning),
             ("customers", "Customers", "Dues & ledgers", BrandTheme.Info),
             ("suppliers", "Suppliers", "Payables & accounts", BrandTheme.Primary),

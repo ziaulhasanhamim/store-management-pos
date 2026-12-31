@@ -81,7 +81,6 @@ public sealed partial class SaleBillPanel : HookComponent
         var (voiding, setVoiding) = UseState(false);
         var (error, setError) = UseState<string?>(null);
 
-        var mountedRef = UseRef(true);
         var loadCtsRef = UseRef<CancellationTokenSource?>(null);
 
         async Task LoadBillAsync(int id)
@@ -122,10 +121,8 @@ public sealed partial class SaleBillPanel : HookComponent
 
         UseEffect(() =>
         {
-            mountedRef.Current = true;
             return () =>
             {
-                mountedRef.Current = false;
                 RequestCancellation.CancelSlot(loadCtsRef);
             };
         }, []);

@@ -86,7 +86,6 @@ public sealed partial class MoneyView : HookComponent
         var (editCatId, setEditCatId) = UseState<int?>(null);
         var (catNameInput, setCatNameInput) = UseState(string.Empty);
 
-        var mountedRef = UseRef(true);
         var loadCtsRef = UseRef<CancellationTokenSource?>(null);
         var selectedLocationIdRef = UseRef<int?>(null);
         selectedLocationIdRef.Current = selectedLocationId;
@@ -171,10 +170,8 @@ public sealed partial class MoneyView : HookComponent
 
         UseEffect(() =>
         {
-            mountedRef.Current = true;
             return () =>
             {
-                mountedRef.Current = false;
                 RequestCancellation.CancelSlot(loadCtsRef);
             };
         }, []);

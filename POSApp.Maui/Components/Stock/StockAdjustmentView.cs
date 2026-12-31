@@ -106,7 +106,6 @@ public sealed partial class StockAdjustmentView : HookComponent
         var (loadingDetail, setLoadingDetail) = UseState(false);
 
         var queryRef = UseRef(string.Empty);
-        var mountedRef = UseRef(true);
         var searchCtsRef = UseRef<CancellationTokenSource?>(null);
         var detailCtsRef = UseRef<CancellationTokenSource?>(null);
 
@@ -234,12 +233,10 @@ public sealed partial class StockAdjustmentView : HookComponent
 
         UseEffect(() =>
         {
-            mountedRef.Current = true;
             _ = LoadLocationsAsync();
             _ = LoadHistoryAsync();
             return () =>
             {
-                mountedRef.Current = false;
                 RequestCancellation.CancelSlot(searchCtsRef);
                 RequestCancellation.CancelSlot(detailCtsRef);
             };

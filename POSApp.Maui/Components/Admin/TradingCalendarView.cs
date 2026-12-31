@@ -50,7 +50,6 @@ public sealed partial class TradingCalendarView : HookComponent
         var (locationId, setLocationId) = UseState<int?>(null);
         var (reason, setReason) = UseState(string.Empty);
 
-        var mountedRef = UseRef(true);
         var loadCtsRef = UseRef<CancellationTokenSource?>(null);
 
         async Task LoadAsync()
@@ -77,10 +76,8 @@ public sealed partial class TradingCalendarView : HookComponent
 
         UseEffect(() =>
         {
-            mountedRef.Current = true;
             return () =>
             {
-                mountedRef.Current = false;
                 RequestCancellation.CancelSlot(loadCtsRef);
             };
         }, []);
