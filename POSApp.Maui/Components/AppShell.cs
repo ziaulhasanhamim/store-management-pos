@@ -25,6 +25,7 @@ public sealed partial class AppShell : HookComponent
     [Inject] AppNavigationState _navState;
     [Inject] DeviceEssentials _essentials;
     [Inject] PrintCoordinator _printCoordinator;
+    [Inject] PosPreferences _posPrefs;
     [Inject] IDialogService? _dialogs;
     [Inject] IToaster? _toaster;
     [Inject] IKeyboardShortcutService? _shortcuts;
@@ -90,6 +91,8 @@ public sealed partial class AppShell : HookComponent
         var (connLabel, setConnLabel) = UseState(_essentials.ConnectionStatusLabel);
         var tierRef = UseRef(initialTier);
         var mountedRef = UseRef(true);
+        var pageRef = UseRef<Microsoft.Maui.Controls.ContentPage?>(null);
+        var (prefTick, setPrefTick) = UseState(0);
         var (themeMode, setThemeMode) = UseState(_connection.ThemeMode);
 
         void ToggleTheme()
@@ -266,6 +269,7 @@ public sealed partial class AppShell : HookComponent
 
         // Ensure we re-render whenever session ticks change
         _ = sessionTick;
+        _ = prefTick;
 
         var showLogin = !_session.IsAuthenticated || _session.MustChangePassword;
         var isDesktop = tier == LayoutTier.Desktop;
@@ -313,6 +317,52 @@ public sealed partial class AppShell : HookComponent
             return body.WithKey($"nav:{activeKey}");
         }
 
+        var menuKey = $"{!showLogin}:{canAdmin}:{themeMode}:{_posPrefs.PosMode}:{_posPrefs.DefaultBillFormat}:{_posPrefs.AutoOpenBillOnSale}";
+        void SyncMenuBar(Microsoft.Maui.Controls.ContentPage page) =>
+            DesktopMenus.SyncAppMenuBar(
+                page,
+                _brand.AppName,
+                !showLogin,
+                canAdmin,
+                themeMode,
+                _posPrefs.PosMode,
+                _posPrefs.DefaultBillFormat,
+                _posPrefs.AutoOpenBillOnSale,
+                navigate: Navigate,
+                printActive: () => _ = Task.Run(async () =>
+                {
+                    var handled = await _printCoordinator.InvokeAsync();
+                    if (!handled && _toaster is not null) await _toaster.InfoAsync("Nothing printable on this screen.");
+                }),
+                setTheme: SetTheme,
+                toggleTheme: ToggleTheme,
+                setPosMode: m => { _posPrefs.PosMode = m; setPrefTick(prefTick + 1); },
+                setBillFormat: f => { _posPrefs.DefaultBillFormat = f; setPrefTick(prefTick + 1); },
+                toggleAutoOpenBill: () => { _posPrefs.AutoOpenBillOnSale = !_posPrefs.AutoOpenBillOnSale; setPrefTick(prefTick + 1); },
+                copyServerUrl: () => _ = _essentials.CopyTextAsync(_connection.ServerUrl),
+                openWebApp: () => _ = _essentials.OpenUrlAsync(_connection.ServerUri),
+                signOut: () => _ = ConfirmSignOutAsync(),
+                showShortcuts: () =>
+                {
+                    if (_dialogs is not null)
+                    {
+                        _ = _dialogs.Alert(
+                            "Keyboard Shortcuts",
+                            "⌘P — Print active bill / receipt / labels / statement\n" +
+                            "⌘⇧P — Toggle Parked carts (POS)\n" +
+                            "⌘N — Express POS\n" +
+                            "⌘1–⌘6 — Jump between main workspaces\n" +
+                            "⌘T — Toggle Dark / Light theme\n" +
+                            "Right-click — Context actions on nav items & cards",
+                            "OK");
+                    }
+                });
+
+        UseEffect(() =>
+        {
+            if (pageRef.Current is { } page) SyncMenuBar(page);
+        }, [menuKey]);
+
         VisualNode shellContent = showLogin
             ? new LoginView().WithKey("shell:login")
             : (isDesktop
@@ -322,9 +372,16 @@ public sealed partial class AppShell : HookComponent
                     : RenderPhoneLayout(_brand, activeKey, setActiveKey, setMoreSection, Navigate, activeItem, ToggleTheme, isOnline, connLabel, RenderBody())).WithKey($"shell:{tier}");
 
         return Window(
-            ContentPage(_brand.AppName,
+            new ContentPage(p =>
+            {
+                var wasNull = pageRef.Current is null;
+                pageRef.Current = p;
+                if (wasNull && p is not null) SyncMenuBar(p);
+            })
+            {
                 shellContent
-            )
+            }
+            .Title(_brand.AppName)
             .BackgroundColor(BrandTheme.WindowBackground)
         )
         .Title(showLogin ? $"{_brand.AppName} · Sign In" : $"{_brand.AppName} · {_brand.StoreName}")
@@ -485,7 +542,13 @@ public sealed partial class AppShell : HookComponent
                                             .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ControlRadius))
                                             .StrokeThickness(0)
                                             .BackgroundColor(selected ? BrandTheme.SidebarActiveSurface : Colors.Transparent)
-                                            .OnTapped(() => navigate(item.Key));
+                                            .OnTapped(() => navigate(item.Key))
+                                            .WithContextMenu(
+                                                new ContextMenuAction($"Open {item.Label}", () => navigate(item.Key)),
+                                                new ContextMenuAction("Toggle Dark / Light Theme", toggleTheme, IsSeparatorBefore: true),
+                                                new ContextMenuAction("Go to Express POS", () => navigate("pos")),
+                                                new ContextMenuAction("Go to Account & Settings", () => navigate("account"))
+                                            );
                                         })
                                     ]
                                 ))

@@ -804,7 +804,15 @@ public sealed partial class ReceivingView : HookComponent
                             .BackgroundColor(BrandTheme.CardElevated)
                             .Stroke(BrandTheme.CardBorder)
                             .StrokeThickness(0.5)
-                            .OnTapped(() => AddLine(item));
+                            .OnTapped(() => AddLine(item))
+                            .WithContextMenu(
+                                new ContextMenuAction(isReturnMode ? "Add as Return Line" : "Add to Purchase", () => AddLine(item)),
+                                new ContextMenuAction(
+                                    string.IsNullOrWhiteSpace(item.Barcode) ? "Copy Name" : $"Copy Barcode ({item.Barcode})",
+                                    () => _ = _essentials.CopyTextAsync(string.IsNullOrWhiteSpace(item.Barcode) ? item.Name : item.Barcode),
+                                    IsSeparatorBefore: true),
+                                new ContextMenuAction("Copy Product Name", () => _ = _essentials.CopyTextAsync(item.Name))
+                            );
                         })
                     )
                 )

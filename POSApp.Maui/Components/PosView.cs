@@ -1198,6 +1198,15 @@ public sealed partial class PosView : HookComponent
                             .Padding(12, 10)
                         )
                         .BackgroundColor(BrandTheme.CardSurface)
+                        .WithContextMenu(
+                            new ContextMenuAction("Add to Cart", () => { _essentials.HapticClick(); AddToCart(p); }),
+                            new ContextMenuAction("Add 5 to Cart", () => { _essentials.HapticClick(); for (var k = 0; k < 5; k++) AddToCart(p); }),
+                            new ContextMenuAction(
+                                string.IsNullOrWhiteSpace(p.Barcode) ? "Copy SKU / Name" : $"Copy Barcode ({p.Barcode})",
+                                () => _ = _essentials.CopyTextAsync(string.IsNullOrWhiteSpace(p.Barcode) ? p.Name : p.Barcode),
+                                IsSeparatorBefore: true),
+                            new ContextMenuAction("Copy Product Name", () => _ = _essentials.CopyTextAsync(p.Name))
+                        )
                         .Stroke(BrandTheme.CardBorder)
                         .StrokeThickness(1)
                         .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.TileRadius));
