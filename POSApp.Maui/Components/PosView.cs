@@ -4,6 +4,7 @@ using static MauiReactor.Component;
 using MauiReactor.Shapes;
 using Microsoft.Maui;
 using Microsoft.Maui.Graphics;
+using Microsoft.Maui.Layouts;
 using POSApp.Maui.Controls;
 using POSApp.Maui.Resources.Styles;
 using POSApp.Maui.Services;
@@ -988,45 +989,34 @@ public sealed partial class PosView : HookComponent
 
             return Grid("Auto,Auto,Auto,Auto,*", "*",
                 // Row 0: Location selector chips + Return / Receipt + Last Bill
-                Grid("Auto", "*,Auto",
-                    options is { Locations.Length: > 0 }
-                        ? HScrollView(
-                            HStack(8,
-                            [
-                                ..options.Locations.Select(loc =>
-                                    (VisualNode)UiHelpers.Chip(loc.Name, locationId == loc.Id, () =>
-                                    {
-                                        if (locationId == loc.Id) return;
-                                        if (cart.Count > 0)
-                                        {
-                                            _ = _toaster?.WarningAsync("Clear or complete the current sale before switching locations.");
-                                            return;
-                                        }
-                                        setLocationId(loc.Id);
-                                    })),
-                                cart.Count > 0
-                                    ? new PillView().Text("Location locked").Type(PillType.Warning).FontSize(9).VCenter()
-                                    : null
-                            ])
-                        )
-                        .GridColumn(0)
+                new ShinyFlexLayout([
+                    ..(options?.Locations ?? []).Select(loc =>
+                        (VisualNode)UiHelpers.Chip(loc.Name, locationId == loc.Id, () =>
+                        {
+                            if (locationId == loc.Id) return;
+                            if (cart.Count > 0)
+                            {
+                                _ = _toaster?.WarningAsync("Clear or complete the current sale before switching locations.");
+                                return;
+                            }
+                            setLocationId(loc.Id);
+                        })),
+                    cart.Count > 0
+                        ? new PillView().Text("Location locked").Type(PillType.Warning).FontSize(9).VCenter()
                         : null,
-
-                    HStack(6,
-                        lastSaleId.HasValue
-                            ? new ShinyButton()
-                                .Text($"Last Bill #{lastSaleId.Value}")
-                                .Type(ButtonType.Primary)
-                                .Appearance(ButtonAppearance.Tonal)
-                                .HeightRequest(32)
-                                .OnClicked(() => setViewingBillId(lastSaleId.Value))
-                            : null,
-                        UiHelpers.Chip(showReturnLookup ? "Hide Return" : "Return / Receipt", showReturnLookup, () => setShowReturnLookup(!showReturnLookup))
-                    )
-                    .Margin(8, 0, 0, 0)
-                    .VCenter()
-                    .GridColumn(1)
-                )
+                    lastSaleId.HasValue
+                        ? new ShinyButton()
+                            .Text($"Last Bill #{lastSaleId.Value}")
+                            .Type(ButtonType.Primary)
+                            .Appearance(ButtonAppearance.Tonal)
+                            .HeightRequest(32)
+                            .OnClicked(() => setViewingBillId(lastSaleId.Value))
+                        : null,
+                    UiHelpers.Chip(showReturnLookup ? "Hide Return" : "Return / Receipt", showReturnLookup, () => setShowReturnLookup(!showReturnLookup))
+                ])
+                .Wrap(FlexWrap.Wrap)
+                .ColumnSpacing(6)
+                .RowSpacing(6)
                 .GridRow(0),
 
                 // Row 1: Working date, open drawers badge & admin backdating bar
@@ -1118,7 +1108,7 @@ public sealed partial class PosView : HookComponent
                 // Row 4: Virtualized product catalog (NO .Take cap, bounded '*' height)
                 new ShinyVirtualizedGrid<SalesProduct>()
                     .ItemsSource(products)
-                    .ColumnCount(splitLayout && _posPrefs.IsExpressMode ? 2 : 1)
+                    .ColumnCount(_tier == LayoutTier.Desktop && _posPrefs.IsExpressMode ? 2 : 1)
                     .ItemSpacing(8)
                     .CellPadding(new Thickness(0))
                     .EmptyText(searching ? "Searching catalog…" : "No matching items")
@@ -1135,65 +1125,71 @@ public sealed partial class PosView : HookComponent
                                     : (BrandTheme.SuccessSoft, BrandTheme.SuccessSoftBorder, BrandTheme.SuccessSoftFg);
 
                         return Border(
-                            Grid("Auto", "*,Auto",
-                                VStack(3,
+                            VStack(5,
+                                Grid("Auto", "*,Auto",
                                     Label(p.Name)
                                         .TextColor(BrandTheme.TextPrimary)
                                         .FontSize(13)
                                         .FontAttributes(FontAttributes.Bold)
-                                        .LineBreakMode(LineBreakMode.TailTruncation),
-                                    HStack(8,
-                                        Label(meta)
-                                            .TextColor(BrandTheme.TextMuted)
-                                            .FontSize(11)
-                                            .LineBreakMode(LineBreakMode.TailTruncation)
-                                            .VCenter(),
-                                        Border(
-                                            Label(UiHelpers.StockLabel(p.Available, p.Unit, p.IsNonStocked))
-                                                .TextColor(pillFg)
-                                                .FontSize(10)
-                                                .FontAttributes(FontAttributes.Bold)
-                                        )
-                                        .Padding(7, 2)
-                                        .BackgroundColor(pillBg)
-                                        .Stroke(pillBorder)
-                                        .StrokeThickness(1)
-                                        .StrokeShape(RoundRectangle().CornerRadius(99))
+                                        .LineBreakMode(LineBreakMode.TailTruncation)
+                                        .MaxLines(1)
                                         .VCenter()
-                                    ),
-                                    salesAttrs.Length > 0
-                                        ? HStack(4,
-                                            salesAttrs.Select(a =>
-                                                Border(
-                                                    Label($"{a.DisplayName}: {a.Value}")
-                                                        .TextColor(BrandTheme.TextSecondary)
-                                                        .FontSize(9)
-                                                        .Padding(5, 1)
-                                                )
-                                                .BackgroundColor(BrandTheme.SurfaceSubtle)
-                                                .Stroke(BrandTheme.CardBorder)
-                                                .StrokeThickness(1)
-                                                .StrokeShape(RoundRectangle().CornerRadius(4)))
-                                        )
-                                        : null
-                                )
-                                .VCenter()
-                                .GridColumn(0),
-                                VStack(2,
+                                        .GridColumn(0),
                                     Label(UiHelpers.Money(p.Price, currency))
                                         .TextColor(BrandTheme.PrimaryText)
                                         .FontSize(13)
                                         .FontAttributes(FontAttributes.Bold)
-                                        .HorizontalTextAlignment(TextAlignment.End),
+                                        .HorizontalTextAlignment(TextAlignment.End)
+                                        .VCenter()
+                                        .GridColumn(1)
+                                ).ColumnSpacing(8),
+                                Grid("Auto", "*,Auto,Auto",
+                                    Label(meta)
+                                        .TextColor(BrandTheme.TextMuted)
+                                        .FontSize(11)
+                                        .LineBreakMode(LineBreakMode.TailTruncation)
+                                        .MaxLines(1)
+                                        .VCenter()
+                                        .GridColumn(0),
+                                    Border(
+                                        Label(UiHelpers.StockLabel(p.Available, p.Unit, p.IsNonStocked))
+                                            .TextColor(pillFg)
+                                            .FontSize(10)
+                                            .FontAttributes(FontAttributes.Bold)
+                                    )
+                                    .Padding(7, 2)
+                                    .BackgroundColor(pillBg)
+                                    .Stroke(pillBorder)
+                                    .StrokeThickness(1)
+                                    .StrokeShape(RoundRectangle().CornerRadius(99))
+                                    .VCenter()
+                                    .GridColumn(1),
                                     Label("+ Add")
                                         .TextColor(BrandTheme.Success)
                                         .FontSize(11)
                                         .FontAttributes(FontAttributes.Bold)
                                         .HorizontalTextAlignment(TextAlignment.End)
-                                )
-                                .Margin(10, 0, 0, 0)
-                                .VCenter()
-                                .GridColumn(1)
+                                        .VCenter()
+                                        .GridColumn(2)
+                                ).ColumnSpacing(8),
+                                salesAttrs.Length > 0
+                                    ? new ShinyFlexLayout([
+                                        ..salesAttrs.Select(a =>
+                                            Border(
+                                                Label($"{a.DisplayName}: {a.Value}")
+                                                    .TextColor(BrandTheme.TextSecondary)
+                                                    .FontSize(9)
+                                                    .Padding(5, 1)
+                                            )
+                                            .BackgroundColor(BrandTheme.SurfaceSubtle)
+                                            .Stroke(BrandTheme.CardBorder)
+                                            .StrokeThickness(1)
+                                            .StrokeShape(RoundRectangle().CornerRadius(4)))
+                                    ])
+                                    .Wrap(FlexWrap.Wrap)
+                                    .ColumnSpacing(4)
+                                    .RowSpacing(3)
+                                    : null
                             )
                             .Padding(12, 10)
                         )
@@ -1210,7 +1206,7 @@ public sealed partial class PosView : HookComponent
                         .Stroke(BrandTheme.CardBorder)
                         .StrokeThickness(1)
                         .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.TileRadius));
-                    }, renderKey: currency)
+                    }, renderKey: $"{currency}:{_tier}:{_posPrefs.IsExpressMode}")
                     .OnItemSelected(product =>
                     {
                         _essentials.HapticClick();
@@ -1701,19 +1697,20 @@ public sealed partial class PosView : HookComponent
                         BoxView().HeightRequest(1).Color(BrandTheme.CardBorder),
 
                         !isSplitPayment
-                            ? HScrollView(
-                                HStack(6,
-                                    new (string Label, PaymentMethod Method)[]
-                                    {
-                                        ("Cash", PaymentMethod.Cash),
-                                        ("Card", PaymentMethod.Card),
-                                        ("Wallet", PaymentMethod.MobileWallet),
-                                        ("Bank", PaymentMethod.BankTransfer),
-                                        ("COD", PaymentMethod.CashOnDelivery)
-                                    }.Select(m =>
-                                        UiHelpers.Chip(m.Label, paymentMethod == m.Method, () => setPaymentMethod(m.Method)))
-                                )
-                            )
+                            ? new ShinyFlexLayout([
+                                ..new (string Label, PaymentMethod Method)[]
+                                {
+                                    ("Cash", PaymentMethod.Cash),
+                                    ("Card", PaymentMethod.Card),
+                                    ("Wallet", PaymentMethod.MobileWallet),
+                                    ("Bank", PaymentMethod.BankTransfer),
+                                    ("COD", PaymentMethod.CashOnDelivery)
+                                }.Select(m =>
+                                    UiHelpers.Chip(m.Label, paymentMethod == m.Method, () => setPaymentMethod(m.Method)))
+                            ])
+                            .Wrap(FlexWrap.Wrap)
+                            .ColumnSpacing(6)
+                            .RowSpacing(6)
                             : Border(
                                 Label($"Split · {splitRows.Count} tenders · Paid {UiHelpers.Money(splitRows.Sum(r => PosPaymentPanel.ParseAmount(r.AmountText)), currency)}")
                                     .TextColor(BrandTheme.PrimarySoftFg)
