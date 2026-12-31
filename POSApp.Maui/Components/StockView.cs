@@ -269,32 +269,31 @@ public sealed partial class StockView : HookComponent
             var preset = LabelPresets[Math.Clamp(labelPresetIdx, 0, LabelPresets.Length - 1)];
             setPrintingLabels(true);
             setError(null);
-            try
+            var fileName = $"Labels_{preset.WidthMm}x{preset.HeightMm}_{DateTime.Now:yyyyMMdd_HHmm}.pdf";
+            var res = await ErrorOrTaskExtensions.TryAsync(async () =>
             {
                 var pdf = InvoicePdfRenderer.RenderBarcodeLabelsPdf(items, preset.WidthMm, preset.HeightMm, _brand.StoreName, currency);
-                var fileName = $"Labels_{preset.WidthMm}x{preset.HeightMm}_{DateTime.Now:yyyyMMdd_HHmm}.pdf";
+                return saveOnly
+                    ? await _printer.SaveOrSharePdfAsync(pdf, fileName, jobTitle)
+                    : await _printer.PrintPdfAsync(pdf, fileName, jobTitle);
+            });
+            setPrintingLabels(false);
+            if (res.IsError)
+            {
+                if (!res.IsCanceled()) setError($"Unable to render label PDF. {res.UserMessage()}");
+                return;
+            }
+            if (_toaster is not null)
+            {
                 if (saveOnly)
                 {
-                    var shared = await _printer.SaveOrSharePdfAsync(pdf, fileName, jobTitle);
-                    if (_toaster is not null) await _toaster.InfoAsync(shared ? $"Saved/shared {fileName}" : $"Could not share {fileName}");
+                    await _toaster.InfoAsync(res.Value ? $"Saved/shared {fileName}" : $"Could not share {fileName}");
                 }
                 else
                 {
-                    var ok = await _printer.PrintPdfAsync(pdf, fileName, jobTitle);
-                    if (_toaster is not null)
-                    {
-                        if (ok) await _toaster.SuccessAsync($"Opened print dialog ({preset.Label})");
-                        else await _toaster.InfoAsync("Print cancelled or unavailable");
-                    }
+                    if (res.Value) await _toaster.SuccessAsync($"Opened print dialog ({preset.Label})");
+                    else await _toaster.InfoAsync("Print cancelled or unavailable");
                 }
-            }
-            catch (Exception ex)
-            {
-                setError($"Unable to render label PDF. {ex.Message}");
-            }
-            finally
-            {
-                setPrintingLabels(false);
             }
         }
 
@@ -313,42 +312,36 @@ public sealed partial class StockView : HookComponent
         async Task LoadMetadataAsync()
         {
             var cts = RequestCancellation.Replace(metaCtsRef, out var ct);
-            try
+            var catsTask = _catalogClient.GetCategoriesAsync(CancellationToken.None).ToResultAsync(ct);
+            var locsTask = _catalogClient.GetLocationsAsync(CancellationToken.None).ToResultAsync(ct);
+            var attrsTask = _attrClient.ReadAsync(CancellationToken.None).ToResultAsync(ct);
+            var optsTask = _receivingClient.OptionsAsync().ToResultAsync(ct);
+
+            await Task.WhenAll(catsTask, locsTask, attrsTask, optsTask);
+            RequestCancellation.ReleaseOwned(metaCtsRef, cts);
+            if (ct.IsCancellationRequested) return;
+
+            var catsRes = await catsTask;
+            var locsRes = await locsTask;
+            var defsRes = await attrsTask;
+            var optsRes = await optsTask;
+
+            if (!catsRes.IsError)
             {
-                var catsTask = _catalogClient.GetCategoriesAsync(CancellationToken.None);
-                var locsTask = _catalogClient.GetLocationsAsync(CancellationToken.None);
-                var attrsTask = _attrClient.ReadAsync(CancellationToken.None);
-                Task<ReceivingOptions?> optsTask = FetchOptionsAsync(_receivingClient);
-
-                static async Task<ReceivingOptions?> FetchOptionsAsync(IReceivingClient client)
-                {
-                    try { return await client.OptionsAsync(); }
-                    catch { return null; }
-                }
-
-                await Task.WhenAll(catsTask, locsTask, attrsTask, optsTask);
-                if (ct.IsCancellationRequested) return;
-
-                var cats = await catsTask;
-                var locs = await locsTask;
-                var defs = await attrsTask;
-                var opts = await optsTask;
-
-                _cache.Set("stock:categories", cats);
-                setCategories(cats);
-                setLocations(locs.Locations);
-                setAttrDefs(defs);
-                if (opts is not null)
-                {
-                    setSuppliers(opts.Suppliers);
-                }
+                _cache.Set("stock:categories", catsRes.Value);
+                setCategories(catsRes.Value);
             }
-            catch (OperationCanceledException) { }
-            catch (ObjectDisposedException) { }
-            catch { }
-            finally
+            if (!locsRes.IsError)
             {
-                RequestCancellation.ReleaseOwned(metaCtsRef, cts);
+                setLocations(locsRes.Value.Locations);
+            }
+            if (!defsRes.IsError)
+            {
+                setAttrDefs(defsRes.Value);
+            }
+            if (!optsRes.IsError && optsRes.Value is not null)
+            {
+                setSuppliers(optsRes.Value.Suppliers);
             }
         }
 
@@ -367,68 +360,53 @@ public sealed partial class StockView : HookComponent
         {
             setLoading(true);
             setError(null);
-            try
+            var trimmed = string.IsNullOrWhiteSpace(q) ? null : q.Trim();
+            var effSort = targetSort ?? sortKey;
+            var effMin = ParseOptionalStock(targetMinStock ?? minStockText);
+            var effMax = ParseOptionalStock(targetMaxStock ?? maxStockText);
+            var res = await _catalogClient.GetItemsAsync(
+                search: trimmed,
+                page: targetPage,
+                pageSize: pageSize,
+                locationId: targetLocationId,
+                categoryId: targetCatId,
+                stockedOnly: targetStockFilter == "in",
+                sort: string.IsNullOrWhiteSpace(effSort) || effSort == "id" ? null : effSort,
+                archive: targetArchive,
+                supplierId: targetSupplierId,
+                outOfStockOnly: targetStockFilter == "out",
+                minStock: effMin,
+                maxStock: effMax,
+                ct: CancellationToken.None).ToResultAsync(ct);
+            if (res.IsError)
             {
-                var trimmed = string.IsNullOrWhiteSpace(q) ? null : q.Trim();
-                var effSort = targetSort ?? sortKey;
-                var effMin = ParseOptionalStock(targetMinStock ?? minStockText);
-                var effMax = ParseOptionalStock(targetMaxStock ?? maxStockText);
-                var result = await _catalogClient.GetItemsAsync(
-                    search: trimmed,
-                    page: targetPage,
-                    pageSize: pageSize,
-                    locationId: targetLocationId,
-                    categoryId: targetCatId,
-                    stockedOnly: targetStockFilter == "in",
-                    sort: string.IsNullOrWhiteSpace(effSort) || effSort == "id" ? null : effSort,
-                    archive: targetArchive,
-                    supplierId: targetSupplierId,
-                    outOfStockOnly: targetStockFilter == "out",
-                    minStock: effMin,
-                    maxStock: effMax,
-                    ct: CancellationToken.None);
-                if (ct.IsCancellationRequested) return;
-                if (trimmed is null && targetPage == 1 && !targetCatId.HasValue && !targetSupplierId.HasValue
-                    && !targetLocationId.HasValue && targetStockFilter == "all" && targetArchive is null
-                    && effSort == "id" && !effMin.HasValue && !effMax.HasValue)
-                {
-                    _cache.Set("stock:page1", result);
-                }
-                setPage(targetPage);
-                setItemsPage(result);
-            }
-            catch (OperationCanceledException) { }
-            catch (ObjectDisposedException) { }
-            catch (Exception ex)
-            {
-                if (!ct.IsCancellationRequested)
-                {
-                    setError($"Unable to load catalog. {ex.Message}");
-                }
-            }
-            finally
-            {
-                if (!ct.IsCancellationRequested)
+                if (!res.IsCanceled() && !ct.IsCancellationRequested)
                 {
                     setLoading(false);
+                    setError($"Unable to load catalog. {res.UserMessage()}");
                 }
+                return;
             }
+            if (trimmed is null && targetPage == 1 && !targetCatId.HasValue && !targetSupplierId.HasValue
+                && !targetLocationId.HasValue && targetStockFilter == "all" && targetArchive is null
+                && effSort == "id" && !effMin.HasValue && !effMax.HasValue)
+            {
+                _cache.Set("stock:page1", res.Value);
+            }
+            setPage(targetPage);
+            setItemsPage(res.Value);
+            setLoading(false);
         }
 
         async Task DebouncedLoadItemsAsync(string q)
         {
             var cts = RequestCancellation.Replace(searchCtsRef, out var ct);
-            try
+            await ErrorOrTaskExtensions.TryAsync(async () =>
             {
                 if (!await RequestCancellation.DelayAsync(220, ct)) return;
                 await LoadItemsAsync(q, 1, categoryId, supplierFilterId, locationFilterId, stockFilter, archiveFilter, ct);
-            }
-            catch (OperationCanceledException) { }
-            catch (ObjectDisposedException) { }
-            finally
-            {
-                RequestCancellation.ReleaseOwned(searchCtsRef, cts);
-            }
+            }, ct);
+            RequestCancellation.ReleaseOwned(searchCtsRef, cts);
         }
 
         async Task LoadItemsNowAsync(
@@ -485,42 +463,30 @@ public sealed partial class StockView : HookComponent
             var cts = RequestCancellation.Replace(detailCtsRef, out var ct);
             setDetailLoading(true);
             setError(null);
-            try
+            var res = await _catalogClient.GetItemAsync(id, CancellationToken.None).ToResultAsync(ct);
+            RequestCancellation.ReleaseOwned(detailCtsRef, cts);
+            if (res.IsError)
             {
-                var detail = await _catalogClient.GetItemAsync(id, CancellationToken.None);
-                if (!ct.IsCancellationRequested)
-                {
-                    setSelectedDetail(detail);
-                    setEditingProductId(null);
-                    setLabelCopies(1);
-                }
-            }
-            catch (OperationCanceledException) { }
-            catch (ObjectDisposedException) { }
-            catch (Exception ex)
-            {
-                if (!ct.IsCancellationRequested)
-                {
-                    setError($"Unable to load item details. {ex.Message}");
-                }
-            }
-            finally
-            {
-                if (!ct.IsCancellationRequested)
+                if (!res.IsCanceled() && !ct.IsCancellationRequested)
                 {
                     setDetailLoading(false);
+                    setError($"Unable to load item details. {res.UserMessage()}");
                 }
-                RequestCancellation.ReleaseOwned(detailCtsRef, cts);
+                return;
             }
+            setDetailLoading(false);
+            setSelectedDetail(res.Value);
+            setEditingProductId(null);
+            setLabelCopies(1);
         }
 
         async Task ExportCatalogAsync(string format)
         {
             if (exporting) return;
             setExporting(true); setError(null);
-            try
+            var trimmed = string.IsNullOrWhiteSpace(queryRef.Current) ? null : queryRef.Current.Trim();
+            var res = await ErrorOrTaskExtensions.TryAsync(async () =>
             {
-                var trimmed = string.IsNullOrWhiteSpace(queryRef.Current) ? null : queryRef.Current.Trim();
                 var (bytes, fileName) = await _reportsClient.DownloadExportAsync(
                     kind: "products",
                     locationId: locationFilterId,
@@ -530,19 +496,18 @@ public sealed partial class StockView : HookComponent
                     format: format,
                     ct: CancellationToken.None);
                 var shared = await _essentials.SaveAndShareFileAsync(fileName, bytes, $"Export Products ({format.ToUpperInvariant()})");
-                _essentials.HapticClick();
-                if (_toaster is not null)
-                {
-                    await _toaster.SuccessAsync(shared ? $"Exported {fileName}" : $"Saved/copied {fileName}");
-                }
-            }
-            catch (Exception ex)
+                return (fileName, shared);
+            });
+            setExporting(false);
+            if (res.IsError)
             {
-                setError($"Export failed. {ex.Message}");
+                if (!res.IsCanceled()) setError($"Export failed. {res.UserMessage()}");
+                return;
             }
-            finally
+            _essentials.HapticClick();
+            if (_toaster is not null)
             {
-                setExporting(false);
+                await _toaster.SuccessAsync(res.Value.shared ? $"Exported {res.Value.fileName}" : $"Saved/copied {res.Value.fileName}");
             }
         }
 
@@ -575,48 +540,43 @@ public sealed partial class StockView : HookComponent
             var barcode = string.IsNullOrWhiteSpace(newBarcode) ? null : newBarcode.Trim();
 
             setSavingProduct(true); setError(null);
-            try
+            var res = await _receivingClient.SaveProductAsync(new ProductInput
             {
-                var created = await _receivingClient.SaveProductAsync(new ProductInput
-                {
-                    Name = name,
-                    Barcode = barcode,
-                    GenerateBarcodeWhenEmpty = newAutoBarcode && barcode is null,
-                    Unit = unit,
-                    SellingPrice = price,
-                    CostPrice = cost,
-                    ReorderLevel = reorder,
-                    IsNonStocked = newNonStocked,
-                    AllowFractionUnit = newFractional,
-                    Description = string.IsNullOrWhiteSpace(newDescription) ? null : newDescription.Trim(),
-                    CategoryId = catId,
-                    SupplierId = supId,
-                    Attributes = BuildAttributeInputs(attrDefs, newAttrs)
-                });
-                _essentials.HapticClick();
-                setShowNewProduct(false);
-                setNewName(string.Empty);
-                setNewBarcode(string.Empty);
-                setNewAutoBarcode(true);
-                setNewUnit("piece");
-                setNewPriceText(string.Empty);
-                setNewCostText(string.Empty);
-                setNewReorderText("0");
-                setNewNonStocked(false);
-                setNewFractional(false);
-                setNewDescription(string.Empty);
-                setNewAttrs([]);
-                ApplyFilter(1, categoryId, supplierFilterId, locationFilterId, stockFilter, archiveFilter);
-                if (_toaster is not null) await _toaster.SuccessAsync($"Created '{created.Name}'");
-            }
-            catch (Exception ex)
+                Name = name,
+                Barcode = barcode,
+                GenerateBarcodeWhenEmpty = newAutoBarcode && barcode is null,
+                Unit = unit,
+                SellingPrice = price,
+                CostPrice = cost,
+                ReorderLevel = reorder,
+                IsNonStocked = newNonStocked,
+                AllowFractionUnit = newFractional,
+                Description = string.IsNullOrWhiteSpace(newDescription) ? null : newDescription.Trim(),
+                CategoryId = catId,
+                SupplierId = supId,
+                Attributes = BuildAttributeInputs(attrDefs, newAttrs)
+            }).ToResultAsync();
+            setSavingProduct(false);
+            if (res.IsError)
             {
-                setError($"Unable to create product. {ex.Message}");
+                if (!res.IsCanceled()) setError($"Unable to create product. {res.UserMessage()}");
+                return;
             }
-            finally
-            {
-                setSavingProduct(false);
-            }
+            _essentials.HapticClick();
+            setShowNewProduct(false);
+            setNewName(string.Empty);
+            setNewBarcode(string.Empty);
+            setNewAutoBarcode(true);
+            setNewUnit("piece");
+            setNewPriceText(string.Empty);
+            setNewCostText(string.Empty);
+            setNewReorderText("0");
+            setNewNonStocked(false);
+            setNewFractional(false);
+            setNewDescription(string.Empty);
+            setNewAttrs([]);
+            ApplyFilter(1, categoryId, supplierFilterId, locationFilterId, stockFilter, archiveFilter);
+            if (_toaster is not null) await _toaster.SuccessAsync($"Created '{res.Value.Name}'");
         }
 
         void StartEditProduct(ItemDetail detail)
@@ -662,38 +622,34 @@ public sealed partial class StockView : HookComponent
             var barcode = string.IsNullOrWhiteSpace(editBarcode) ? null : editBarcode.Trim();
 
             setUpdatingProduct(true); setError(null);
-            try
+            var res = await _catalogClient.UpdateProductAsync(detail.Item.Id, new ProductInput
             {
-                var updated = await _catalogClient.UpdateProductAsync(detail.Item.Id, new ProductInput
-                {
-                    Name = name,
-                    Barcode = barcode,
-                    GenerateBarcodeWhenEmpty = editAutoBarcode && barcode is null,
-                    Unit = string.IsNullOrWhiteSpace(editUnit) ? "piece" : editUnit.Trim(),
-                    SellingPrice = price,
-                    CostPrice = cost,
-                    ReorderLevel = reorder,
-                    IsNonStocked = editNonStocked,
-                    AllowFractionUnit = editFractional,
-                    Description = string.IsNullOrWhiteSpace(editDescription) ? null : editDescription.Trim(),
-                    CategoryId = catId,
-                    SupplierId = supId,
-                    Attributes = BuildAttributeInputs(attrDefs, editAttrs)
-                });
-                _essentials.HapticClick();
-                if (_toaster is not null) await _toaster.SuccessAsync($"Updated '{updated.Name}'");
-                setEditingProductId(null);
-                await LoadDetailAsync(detail.Item.Id);
-                ApplyFilter(page, categoryId, supplierFilterId, locationFilterId, stockFilter, archiveFilter);
-            }
-            catch (Exception ex)
-            {
-                setError($"Unable to update product. {ex.Message}");
-            }
-            finally
+                Name = name,
+                Barcode = barcode,
+                GenerateBarcodeWhenEmpty = editAutoBarcode && barcode is null,
+                Unit = string.IsNullOrWhiteSpace(editUnit) ? "piece" : editUnit.Trim(),
+                SellingPrice = price,
+                CostPrice = cost,
+                ReorderLevel = reorder,
+                IsNonStocked = editNonStocked,
+                AllowFractionUnit = editFractional,
+                Description = string.IsNullOrWhiteSpace(editDescription) ? null : editDescription.Trim(),
+                CategoryId = catId,
+                SupplierId = supId,
+                Attributes = BuildAttributeInputs(attrDefs, editAttrs)
+            }).ToResultAsync();
+            if (res.IsError)
             {
                 setUpdatingProduct(false);
+                if (!res.IsCanceled()) setError($"Unable to update product. {res.UserMessage()}");
+                return;
             }
+            _essentials.HapticClick();
+            if (_toaster is not null) await _toaster.SuccessAsync($"Updated '{res.Value.Name}'");
+            setEditingProductId(null);
+            await LoadDetailAsync(detail.Item.Id);
+            setUpdatingProduct(false);
+            ApplyFilter(page, categoryId, supplierFilterId, locationFilterId, stockFilter, archiveFilter);
         }
 
         async Task SetProductArchiveActionAsync(ItemRow item, string action, string label)
@@ -704,18 +660,16 @@ public sealed partial class StockView : HookComponent
                 if (!ok) return;
             }
             setError(null);
-            try
+            var res = await _catalogClient.SetProductArchiveAsync(item.Id, action).ToResultAsync();
+            if (res.IsError)
             {
-                await _catalogClient.SetProductArchiveAsync(item.Id, action);
-                _essentials.HapticLongPress();
-                if (_toaster is not null) await _toaster.SuccessAsync($"{label}: {item.Name}");
-                await LoadDetailAsync(item.Id);
-                ApplyFilter(page, categoryId, supplierFilterId, locationFilterId, stockFilter, archiveFilter);
+                if (!res.IsCanceled()) setError($"Unable to {label.ToLowerInvariant()} product. {res.UserMessage()}");
+                return;
             }
-            catch (Exception ex)
-            {
-                setError($"Unable to {label.ToLowerInvariant()} product. {ex.Message}");
-            }
+            _essentials.HapticLongPress();
+            if (_toaster is not null) await _toaster.SuccessAsync($"{label}: {item.Name}");
+            await LoadDetailAsync(item.Id);
+            ApplyFilter(page, categoryId, supplierFilterId, locationFilterId, stockFilter, archiveFilter);
         }
 
         async Task BulkArchiveSelectedAsync()
@@ -731,22 +685,17 @@ public sealed partial class StockView : HookComponent
                 if (!ok) return;
             }
             setBulkBusy(true); setError(null);
-            try
+            var res = await _catalogClient.BulkArchiveProductsAsync(selectedForBatch.Select(i => i.Id).ToArray(), "archive").ToResultAsync();
+            setBulkBusy(false);
+            if (res.IsError)
             {
-                var count = await _catalogClient.BulkArchiveProductsAsync(selectedForBatch.Select(i => i.Id).ToArray(), "archive");
-                _essentials.HapticLongPress();
-                setSelectedForBatch([]);
-                if (_toaster is not null) await _toaster.SuccessAsync($"Archived {count} product(s)");
-                ApplyFilter(page, categoryId, supplierFilterId, locationFilterId, stockFilter, archiveFilter);
+                if (!res.IsCanceled()) setError($"Bulk archive failed. {res.UserMessage()}");
+                return;
             }
-            catch (Exception ex)
-            {
-                setError($"Bulk archive failed. {ex.Message}");
-            }
-            finally
-            {
-                setBulkBusy(false);
-            }
+            _essentials.HapticLongPress();
+            setSelectedForBatch([]);
+            if (_toaster is not null) await _toaster.SuccessAsync($"Archived {res.Value} product(s)");
+            ApplyFilter(page, categoryId, supplierFilterId, locationFilterId, stockFilter, archiveFilter);
         }
 
         async Task GenerateBatchLabelsAsync()
@@ -767,21 +716,16 @@ public sealed partial class StockView : HookComponent
                 return;
             }
             setLoadingLabels(true); setError(null);
-            try
+            var res = await _catalogClient.GetLabelsAsync(distinct).ToResultAsync();
+            setLoadingLabels(false);
+            if (res.IsError)
             {
-                var labels = await _catalogClient.GetLabelsAsync(distinct);
-                _essentials.HapticClick();
-                setGeneratedLabels(labels);
-                if (_toaster is not null) await _toaster.SuccessAsync($"Generated {labels.Count} label(s)");
+                if (!res.IsCanceled()) setError($"Unable to generate barcode labels. {res.UserMessage()}");
+                return;
             }
-            catch (Exception ex)
-            {
-                setError($"Unable to generate barcode labels. {ex.Message}");
-            }
-            finally
-            {
-                setLoadingLabels(false);
-            }
+            _essentials.HapticClick();
+            setGeneratedLabels(res.Value);
+            if (_toaster is not null) await _toaster.SuccessAsync($"Generated {res.Value.Count} label(s)");
         }
 
         UseEffect(() =>

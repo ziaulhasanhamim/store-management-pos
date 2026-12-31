@@ -96,22 +96,12 @@ public sealed partial class SaleBillPanel : HookComponent
         async Task LoadProfileAsync()
         {
             var cts = RequestCancellation.Replace(profileCtsRef, out var ct);
-            try
+            var res = await _salesClient.GetStoreProfileAsync(CancellationToken.None).ToResultAsync(ct);
+            RequestCancellation.ReleaseOwned(profileCtsRef, cts);
+            if (!res.IsError && !ct.IsCancellationRequested)
             {
-                var loaded = await _salesClient.GetStoreProfileAsync(CancellationToken.None);
-                if (ct.IsCancellationRequested) return;
-                _cache.Set(StoreProfileCacheKey, loaded);
-                setProfile(loaded);
-            }
-            catch (OperationCanceledException) { }
-            catch (ObjectDisposedException) { }
-            catch
-            {
-                // Fall back to brand defaults gracefully.
-            }
-            finally
-            {
-                RequestCancellation.ReleaseOwned(profileCtsRef, cts);
+                _cache.Set(StoreProfileCacheKey, res.Value);
+                setProfile(res.Value);
             }
         }
 
@@ -121,33 +111,25 @@ public sealed partial class SaleBillPanel : HookComponent
 
             setLoading(true);
             setError(null);
-            try
+            var res = await _salesClient.BillAsync(id, CancellationToken.None).ToResultAsync(ct);
+            RequestCancellation.ReleaseOwned(loadCtsRef, cts);
+            if (res.IsError)
             {
-                var loaded = await _salesClient.BillAsync(id, CancellationToken.None);
-                if (ct.IsCancellationRequested) return;
-                if (loaded is null)
+                if (!res.IsCanceled() && !ct.IsCancellationRequested)
                 {
-                    setError($"Sale bill #{id} was not found.");
+                    setLoading(false);
+                    setError(res.UserMessage());
                 }
-                else
-                {
-                    setBill(loaded);
-                }
+                return;
             }
-            catch (OperationCanceledException) { }
-            catch (ObjectDisposedException) { }
-            catch (InventoryRequestException ex)
+            setLoading(false);
+            if (res.Value is null)
             {
-                if (!ct.IsCancellationRequested) setError(ex.Message);
+                setError($"Sale bill #{id} was not found.");
             }
-            catch (Exception ex)
+            else
             {
-                if (!ct.IsCancellationRequested) setError($"Unable to load bill. {ex.Message}");
-            }
-            finally
-            {
-                if (!ct.IsCancellationRequested) setLoading(false);
-                RequestCancellation.ReleaseOwned(loadCtsRef, cts);
+                setBill(res.Value);
             }
         }
 
@@ -156,28 +138,26 @@ public sealed partial class SaleBillPanel : HookComponent
             if (bill is null || bill.IsVoided || printing) return;
             setPrinting(true);
             setError(null);
-            try
+            var isThermal = format == "thermal";
+            var fileName = isThermal ? $"Receipt_80mm_{bill.Id}.pdf" : $"Invoice_A4_{bill.Id}.pdf";
+            var title = isThermal ? $"Receipt #{bill.Id} (80mm)" : $"Invoice #{bill.Id} (A4)";
+            var res = await ErrorOrTaskExtensions.TryAsync(async () =>
             {
-                var isThermal = format == "thermal";
                 var pdf = isThermal
                     ? InvoicePdfRenderer.RenderSaleBillThermal80mm(bill, profile, _brand, currency)
                     : InvoicePdfRenderer.RenderSaleBillA4(bill, profile, _brand, currency);
-                var fileName = isThermal ? $"Receipt_80mm_{bill.Id}.pdf" : $"Invoice_A4_{bill.Id}.pdf";
-                var title = isThermal ? $"Receipt #{bill.Id} (80mm)" : $"Invoice #{bill.Id} (A4)";
-                var ok = await _printer.PrintPdfAsync(pdf, fileName, title);
-                if (_toaster is not null)
-                {
-                    if (ok) await _toaster.SuccessAsync($"Opened print dialog for {title}");
-                    else await _toaster.InfoAsync("Print cancelled or unavailable");
-                }
-            }
-            catch (Exception ex)
+                return await _printer.PrintPdfAsync(pdf, fileName, title);
+            });
+            setPrinting(false);
+            if (res.IsError)
             {
-                setError($"Unable to print invoice. {ex.Message}");
+                if (!res.IsCanceled()) setError($"Unable to print invoice. {res.UserMessage()}");
+                return;
             }
-            finally
+            if (_toaster is not null)
             {
-                setPrinting(false);
+                if (res.Value) await _toaster.SuccessAsync($"Opened print dialog for {title}");
+                else await _toaster.InfoAsync("Print cancelled or unavailable");
             }
         }
 
@@ -186,26 +166,24 @@ public sealed partial class SaleBillPanel : HookComponent
             if (bill is null || printing) return;
             setPrinting(true);
             setError(null);
-            try
+            var isThermal = viewMode == "thermal";
+            var fileName = isThermal ? $"Receipt_80mm_{bill.Id}.pdf" : $"Invoice_A4_{bill.Id}.pdf";
+            var res = await ErrorOrTaskExtensions.TryAsync(async () =>
             {
-                var isThermal = viewMode == "thermal";
                 var pdf = isThermal
                     ? InvoicePdfRenderer.RenderSaleBillThermal80mm(bill, profile, _brand, currency)
                     : InvoicePdfRenderer.RenderSaleBillA4(bill, profile, _brand, currency);
-                var fileName = isThermal ? $"Receipt_80mm_{bill.Id}.pdf" : $"Invoice_A4_{bill.Id}.pdf";
-                var shared = await _printer.SaveOrSharePdfAsync(pdf, fileName, $"Invoice #{bill.Id}");
-                if (_toaster is not null)
-                {
-                    await _toaster.InfoAsync(shared ? $"Saved/shared {fileName}" : $"Could not share {fileName}");
-                }
-            }
-            catch (Exception ex)
+                return await _printer.SaveOrSharePdfAsync(pdf, fileName, $"Invoice #{bill.Id}");
+            });
+            setPrinting(false);
+            if (res.IsError)
             {
-                setError($"Unable to save PDF. {ex.Message}");
+                if (!res.IsCanceled()) setError($"Unable to save PDF. {res.UserMessage()}");
+                return;
             }
-            finally
+            if (_toaster is not null)
             {
-                setPrinting(false);
+                await _toaster.InfoAsync(res.Value ? $"Saved/shared {fileName}" : $"Could not share {fileName}");
             }
         }
 
@@ -277,40 +255,32 @@ public sealed partial class SaleBillPanel : HookComponent
 
             setVoiding(true);
             setError(null);
-            try
+            var voidRes = await _salesClient.VoidSaleAsync(bill.Id, new RecordCorrectionInput
             {
-                await _salesClient.VoidSaleAsync(bill.Id, new RecordCorrectionInput
-                {
-                    Reason = reason,
-                    ExpectedRevision = bill.Revision
-                });
-                _essentials.HapticLongPress();
-                if (_toaster is not null) await _toaster.SuccessAsync($"Receipt #{bill.Number} voided");
-
-                var updated = await _salesClient.BillAsync(bill.Id);
-                if (updated is not null)
-                {
-                    setBill(updated);
-                    _onVoided?.Invoke(updated);
-                }
-                else
-                {
-                    var fallback = bill with { IsVoided = true, VoidedAt = DateTimeOffset.UtcNow, CanVoid = false };
-                    setBill(fallback);
-                    _onVoided?.Invoke(fallback);
-                }
-            }
-            catch (InventoryRequestException ex)
-            {
-                setError(ex.Message);
-            }
-            catch (Exception ex)
-            {
-                setError($"Unable to void sale. {ex.Message}");
-            }
-            finally
+                Reason = reason,
+                ExpectedRevision = bill.Revision
+            }).ToResultAsync();
+            if (voidRes.IsError)
             {
                 setVoiding(false);
+                if (!voidRes.IsCanceled()) setError(voidRes.UserMessage());
+                return;
+            }
+            _essentials.HapticLongPress();
+            if (_toaster is not null) await _toaster.SuccessAsync($"Receipt #{bill.Number} voided");
+
+            var updatedRes = await _salesClient.BillAsync(bill.Id).ToResultAsync();
+            setVoiding(false);
+            if (!updatedRes.IsError && updatedRes.Value is not null)
+            {
+                setBill(updatedRes.Value);
+                _onVoided?.Invoke(updatedRes.Value);
+            }
+            else
+            {
+                var fallback = bill with { IsVoided = true, VoidedAt = DateTimeOffset.UtcNow, CanVoid = false };
+                setBill(fallback);
+                _onVoided?.Invoke(fallback);
             }
         }
 

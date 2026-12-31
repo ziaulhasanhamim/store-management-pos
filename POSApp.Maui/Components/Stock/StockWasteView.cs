@@ -112,97 +112,71 @@ public sealed partial class StockWasteView : HookComponent
         async Task LoadHistoryAsync()
         {
             setLoadingHist(true);
-            try
+            var res = await _adjClient.HistoryAsync(1, 50).ToResultAsync();
+            setLoadingHist(false);
+            if (res.IsError)
             {
-                var hist = await _adjClient.HistoryAsync(1, 50);
-                var wasteRows = hist.Items
-                    .Where(h => h.Reason != StockAdjustmentReason.OpeningOrFound || h.Value < 0m)
-                    .ToList();
-                setHistory(wasteRows);
+                if (!res.IsCanceled()) setError($"Unable to load history. {res.UserMessage()}");
+                return;
             }
-            catch (OperationCanceledException) { }
-            catch (ObjectDisposedException) { }
-            catch (Exception ex)
-            {
-                setError($"Unable to load history. {ex.Message}");
-            }
-            finally
-            {
-                setLoadingHist(false);
-            }
+            var wasteRows = res.Value.Items
+                .Where(h => h.Reason != StockAdjustmentReason.OpeningOrFound || h.Value < 0m)
+                .ToList();
+            setHistory(wasteRows);
         }
 
         async Task LoadOptionsAsync()
         {
-            try
-            {
-                var locsTask = _catalogClient.GetLocationsAsync(CancellationToken.None);
-                Task<ReceivingOptions?> optsTask = FetchOptsAsync(_receivingClient);
+            var locsTask = _catalogClient.GetLocationsAsync(CancellationToken.None).ToResultAsync();
+            var optsTask = _receivingClient.OptionsAsync().ToResultAsync();
+            await Task.WhenAll(locsTask, optsTask, LoadHistoryAsync());
 
-                static async Task<ReceivingOptions?> FetchOptsAsync(IReceivingClient client)
-                {
-                    try { return await client.OptionsAsync(); }
-                    catch { return null; }
-                }
-
-                await Task.WhenAll(locsTask, optsTask, LoadHistoryAsync());
-                var locOpts = await locsTask;
-                var recvOpts = await optsTask;
-                setLocations(locOpts.Locations);
-                if (!locationId.HasValue)
-                {
-                    setLocationId(locOpts.SelectedLocationId ?? locOpts.Locations.FirstOrDefault()?.Id);
-                }
-                if (recvOpts?.WorkingDate is { } wd)
-                {
-                    setDateText(wd.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
-                }
-                setError(null);
-            }
-            catch (OperationCanceledException) { }
-            catch (Exception ex)
+            var locRes = await locsTask;
+            if (locRes.IsError)
             {
-                setError($"Unable to load locations. {ex.Message}");
+                if (!locRes.IsCanceled()) setError($"Unable to load locations. {locRes.UserMessage()}");
+                return;
             }
+
+            var recvRes = await optsTask;
+            setLocations(locRes.Value.Locations);
+            if (!locationId.HasValue)
+            {
+                setLocationId(locRes.Value.SelectedLocationId ?? locRes.Value.Locations.FirstOrDefault()?.Id);
+            }
+            if (!recvRes.IsError && recvRes.Value?.WorkingDate is { } wd)
+            {
+                setDateText(wd.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+            }
+            setError(null);
         }
 
         async Task SearchProductsAsync(int locId, string q, CancellationToken ct)
         {
             setSearching(true);
-            try
+            var res = await _adjClient.SearchAsync(locId, q.Trim(), CancellationToken.None).ToResultAsync(ct);
+            if (res.IsError)
             {
-                var found = await _adjClient.SearchAsync(locId, q.Trim(), CancellationToken.None);
-                if (!ct.IsCancellationRequested)
+                if (!res.IsCanceled() && !ct.IsCancellationRequested)
                 {
-                    setSearchResults(found);
+                    setSearching(false);
+                    setError(res.UserMessage());
                 }
+                return;
             }
-            catch (OperationCanceledException) { }
-            catch (ObjectDisposedException) { }
-            catch (Exception ex)
-            {
-                if (!ct.IsCancellationRequested) setError(ex.Message);
-            }
-            finally
-            {
-                if (!ct.IsCancellationRequested) setSearching(false);
-            }
+            setSearching(false);
+            setSearchResults(res.Value);
         }
 
         async Task DebouncedSearchAsync(int locId, string q)
         {
             var cts = RequestCancellation.Replace(searchCtsRef, out var ct);
-            try
+            await ErrorOrTaskExtensions.TryAsync(async () =>
             {
                 if (!await RequestCancellation.DelayAsync(220, ct)) return;
                 await SearchProductsAsync(locId, q, ct);
-            }
-            catch (OperationCanceledException) { }
-            catch (ObjectDisposedException) { }
-            finally
-            {
-                RequestCancellation.ReleaseOwned(searchCtsRef, cts);
-            }
+            }, ct);
+            RequestCancellation.ReleaseOwned(searchCtsRef, cts);
         }
 
         async Task LoadDetailAsync(int id)
@@ -210,25 +184,19 @@ public sealed partial class StockWasteView : HookComponent
             var cts = RequestCancellation.Replace(detailCtsRef, out var token);
             setLoadingDetail(true);
             setError(null);
-            try
+            var res = await _adjClient.ReadAsync(id, CancellationToken.None).ToResultAsync(token);
+            RequestCancellation.ReleaseOwned(detailCtsRef, cts);
+            if (res.IsError)
             {
-                var detail = await _adjClient.ReadAsync(id, CancellationToken.None);
-                if (!token.IsCancellationRequested)
+                if (!res.IsCanceled() && !token.IsCancellationRequested)
                 {
-                    setSelectedDetail(detail);
+                    setLoadingDetail(false);
+                    setError(res.UserMessage());
                 }
+                return;
             }
-            catch (OperationCanceledException) { }
-            catch (ObjectDisposedException) { }
-            catch (Exception ex)
-            {
-                if (!token.IsCancellationRequested) setError(ex.Message);
-            }
-            finally
-            {
-                if (!token.IsCancellationRequested) setLoadingDetail(false);
-                RequestCancellation.ReleaseOwned(detailCtsRef, cts);
-            }
+            setLoadingDetail(false);
+            setSelectedDetail(res.Value);
         }
 
         UseEffect(() =>
@@ -331,7 +299,7 @@ public sealed partial class StockWasteView : HookComponent
             }
 
             setSubmitting(true); setError(null);
-            try
+            var res = await ErrorOrTaskExtensions.TryAsync(async () =>
             {
                 var dominantReason = lines
                     .GroupBy(l => l.Reason)
@@ -355,23 +323,22 @@ public sealed partial class StockWasteView : HookComponent
                     Reason = dominantReason
                 };
 
-                var result = await _adjClient.CreateAsync(cmd);
-                _essentials.HapticLongPress();
-                setLines([]);
-                setNotes(string.Empty);
-                await LoadHistoryAsync();
-                if (_toaster is not null)
-                {
-                    await _toaster.SuccessAsync($"Waste recorded (#{result.Id}, {result.ItemCount} item(s))");
-                }
-            }
-            catch (Exception ex)
-            {
-                setError($"Unable to record waste. {ex.Message}");
-            }
-            finally
+                return await _adjClient.CreateAsync(cmd);
+            });
+            if (res.IsError)
             {
                 setSubmitting(false);
+                if (!res.IsCanceled()) setError($"Unable to record waste. {res.UserMessage()}");
+                return;
+            }
+            _essentials.HapticLongPress();
+            setLines([]);
+            setNotes(string.Empty);
+            await LoadHistoryAsync();
+            setSubmitting(false);
+            if (_toaster is not null)
+            {
+                await _toaster.SuccessAsync($"Waste recorded (#{res.Value.Id}, {res.Value.ItemCount} item(s))");
             }
         }
 

@@ -138,57 +138,43 @@ public sealed partial class StockTakeView : HookComponent
         {
             setLoadingHistory(true);
             setError(null);
-            try
+            var res = await _stockTakeClient.HistoryAsync(1, 50).ToResultAsync();
+            setLoadingHistory(false);
+            if (res.IsError)
             {
-                var paged = await _stockTakeClient.HistoryAsync(1, 50);
-                setHistory(paged.Items);
+                if (!res.IsCanceled()) setError($"Unable to load stock takes. {res.UserMessage()}");
+                return;
             }
-            catch (OperationCanceledException) { }
-            catch (Exception ex)
-            {
-                setError($"Unable to load stock takes. {ex.Message}");
-            }
-            finally
-            {
-                setLoadingHistory(false);
-            }
+            setHistory(res.Value.Items);
         }
 
         async Task LoadLocationsAsync()
         {
-            try
+            var res = await _receivingClient.OptionsAsync().ToResultAsync();
+            if (!res.IsError)
             {
-                var opts = await _receivingClient.OptionsAsync();
-                setLocations(opts.Locations);
-                if (!startLocId.HasValue && opts.Locations.Count > 0)
+                setLocations(res.Value.Locations);
+                if (!startLocId.HasValue && res.Value.Locations.Count > 0)
                 {
-                    setStartLocId(opts.Locations[0].Id);
+                    setStartLocId(res.Value.Locations[0].Id);
                 }
             }
-            catch { }
         }
 
         async Task BrowseAsync(int takeId, string? q, string status, int? catId, int targetPage, CancellationToken ct)
         {
-            try
+            var apiStatus = status == "all" ? "" : status;
+            var res = await _stockTakeClient.BrowseAsync(takeId, q, apiStatus, catId, "name", targetPage, browsePageSize, CancellationToken.None).ToResultAsync(ct);
+            if (res.IsError)
             {
-                var apiStatus = status == "all" ? "" : status;
-                var res = await _stockTakeClient.BrowseAsync(takeId, q, apiStatus, catId, "name", targetPage, browsePageSize, CancellationToken.None);
-                if (!ct.IsCancellationRequested)
+                if (!res.IsCanceled() && !ct.IsCancellationRequested)
                 {
-                    setBrowsePage(targetPage);
-                    setListData(res);
+                    setError(res.UserMessage());
                 }
+                return;
             }
-            catch (OperationCanceledException) { }
-            catch (ObjectDisposedException) { }
-            catch (Exception ex)
-            {
-                if (!ct.IsCancellationRequested)
-                {
-                    setError(ex.Message);
-                }
-            }
+            setBrowsePage(targetPage);
+            setListData(res.Value);
         }
 
         async Task OpenTakeAsync(int takeId)
@@ -205,22 +191,20 @@ public sealed partial class StockTakeView : HookComponent
             setStatusFilter("all");
             setSearchText(string.Empty);
             setError(null);
-            try
+            var res = await ErrorOrTaskExtensions.TryAsync(async () =>
             {
                 var pg = await _stockTakeClient.ReadAsync(takeId);
                 var list = await _stockTakeClient.BrowseAsync(takeId, string.Empty, "", null, "name", 1, browsePageSize);
-                setActivePage(pg);
-                setListData(list);
-            }
-            catch (OperationCanceledException) { }
-            catch (Exception ex)
+                return (Page: pg, List: list);
+            });
+            setLoadingActive(false);
+            if (res.IsError)
             {
-                setError($"Unable to open stock take #{takeId}. {ex.Message}");
+                if (!res.IsCanceled()) setError($"Unable to open stock take #{takeId}. {res.UserMessage()}");
+                return;
             }
-            finally
-            {
-                setLoadingActive(false);
-            }
+            setActivePage(res.Value.Page);
+            setListData(res.Value.List);
         }
 
         async Task StartNewTakeAsync()
@@ -228,37 +212,28 @@ public sealed partial class StockTakeView : HookComponent
             if (starting || startLocId is not { } locId || locId <= 0) return;
             setStarting(true);
             setError(null);
-            try
-            {
-                var newId = await _stockTakeClient.StartAsync(new StockTakeStartInput { RequestId = Guid.NewGuid(), LocationId = locId });
-                _essentials.HapticClick();
-                if (_toaster is not null) await _toaster.SuccessAsync($"Started stock take #{newId}");
-                await OpenTakeAsync(newId);
-            }
-            catch (Exception ex)
-            {
-                setError($"Unable to start stock take. {ex.Message}");
-            }
-            finally
+            var res = await _stockTakeClient.StartAsync(new StockTakeStartInput { RequestId = Guid.NewGuid(), LocationId = locId }).ToResultAsync();
+            if (res.IsError)
             {
                 setStarting(false);
+                if (!res.IsCanceled()) setError($"Unable to start stock take. {res.UserMessage()}");
+                return;
             }
+            _essentials.HapticClick();
+            if (_toaster is not null) await _toaster.SuccessAsync($"Started stock take #{res.Value}");
+            await OpenTakeAsync(res.Value);
+            setStarting(false);
         }
 
         async Task DebouncedBrowseAsync(int takeId, string q, string status, int? catId = null, int targetPage = 1)
         {
             var cts = RequestCancellation.Replace(searchCtsRef, out var ct);
-            try
+            await ErrorOrTaskExtensions.TryAsync(async () =>
             {
                 if (!await RequestCancellation.DelayAsync(200, ct)) return;
                 await BrowseAsync(takeId, q, status, catId ?? categoryFilterId, targetPage, ct);
-            }
-            catch (OperationCanceledException) { }
-            catch (ObjectDisposedException) { }
-            finally
-            {
-                RequestCancellation.ReleaseOwned(searchCtsRef, cts);
-            }
+            }, ct);
+            RequestCancellation.ReleaseOwned(searchCtsRef, cts);
         }
 
         async Task SaveBatchCountsAsync(IReadOnlyList<StockTakeCount> counts, string toastLabel)
@@ -266,38 +241,31 @@ public sealed partial class StockTakeView : HookComponent
             if (!activeTakeId.HasValue || activePage is null || !activePage.CanEdit || counts.Count == 0 || busyAction) return;
             setBusyAction(true);
             setError(null);
-            try
-            {
-                var updated = await _stockTakeClient.SaveAsync(
-                    activeTakeId.Value,
-                    new StockTakeSave(activePage.Revision, activePage.Reason, counts));
-
-                setActivePage(updated);
-                await BrowseAsync(activeTakeId.Value, searchText, statusFilter, categoryFilterId, browsePage, CancellationToken.None);
-
-                // Best-effort draft sync
-                var takeId = activeTakeId.Value;
-                _ = Task.Run(async () =>
-                {
-                    try
-                    {
-                        var payload = JsonSerializer.Serialize(new { Revision = updated.Revision, Count = counts.Count }, DraftJsonOptions);
-                        await _draftClient.SaveAsync($"stock-take:{takeId}", new EditorDraftInput(updated.Revision, payload, Guid.NewGuid()));
-                    }
-                    catch { }
-                });
-
-                _essentials.HapticClick();
-                if (_toaster is not null) await _toaster.SuccessAsync(toastLabel);
-            }
-            catch (Exception ex)
-            {
-                setError($"Save failed. {ex.Message}");
-            }
-            finally
+            var res = await _stockTakeClient.SaveAsync(
+                activeTakeId.Value,
+                new StockTakeSave(activePage.Revision, activePage.Reason, counts)).ToResultAsync();
+            if (res.IsError)
             {
                 setBusyAction(false);
+                if (!res.IsCanceled()) setError($"Save failed. {res.UserMessage()}");
+                return;
             }
+
+            var updated = res.Value;
+            setActivePage(updated);
+            await BrowseAsync(activeTakeId.Value, searchText, statusFilter, categoryFilterId, browsePage, CancellationToken.None);
+            setBusyAction(false);
+
+            // Best-effort draft sync
+            var takeId = activeTakeId.Value;
+            _ = Task.Run(() => ErrorOrTaskExtensions.TryAsync(async () =>
+            {
+                var payload = JsonSerializer.Serialize(new { Revision = updated.Revision, Count = counts.Count }, DraftJsonOptions);
+                await _draftClient.SaveAsync($"stock-take:{takeId}", new EditorDraftInput(updated.Revision, payload, Guid.NewGuid()));
+            }));
+
+            _essentials.HapticClick();
+            if (_toaster is not null) await _toaster.SuccessAsync(toastLabel);
         }
 
         async Task SaveCountAsync(int productId, decimal? qty, string toastLabel)
@@ -315,36 +283,34 @@ public sealed partial class StockTakeView : HookComponent
             var code = searchText.Trim();
             if (string.IsNullOrEmpty(code)) return;
 
-            try
+            var match = listData?.Rows.Select(r => r.Item).FirstOrDefault(i =>
+                string.Equals(i.Barcode, code, StringComparison.OrdinalIgnoreCase))
+                ?? activePage.Items.FirstOrDefault(i =>
+                    string.Equals(i.Barcode, code, StringComparison.OrdinalIgnoreCase));
+
+            if (match is null)
             {
-                var match = listData?.Rows.Select(r => r.Item).FirstOrDefault(i =>
-                    string.Equals(i.Barcode, code, StringComparison.OrdinalIgnoreCase))
-                    ?? activePage.Items.FirstOrDefault(i =>
-                        string.Equals(i.Barcode, code, StringComparison.OrdinalIgnoreCase));
-
-                if (match is null)
+                var searchRes = await _stockTakeClient.SearchAsync(activeTakeId.Value, code).ToResultAsync();
+                if (searchRes.IsError)
                 {
-                    var searched = await _stockTakeClient.SearchAsync(activeTakeId.Value, code);
-                    match = searched.FirstOrDefault(i =>
-                        string.Equals(i.Barcode, code, StringComparison.OrdinalIgnoreCase))
-                        ?? (searched.Count == 1 ? searched[0] : null);
-                }
-
-                if (match is null)
-                {
-                    setError($"No item matched barcode '{code}'.");
+                    if (!searchRes.IsCanceled()) setError(searchRes.UserMessage());
                     return;
                 }
+                match = searchRes.Value.FirstOrDefault(i =>
+                    string.Equals(i.Barcode, code, StringComparison.OrdinalIgnoreCase))
+                    ?? (searchRes.Value.Count == 1 ? searchRes.Value[0] : null);
+            }
 
-                var nextQty = (match.Counted ?? 0m) + 1m;
-                setSelectedProductId(match.ProductId);
-                setSearchText(string.Empty);
-                await SaveCountAsync(match.ProductId, nextQty, $"{match.Name}: {nextQty:0.###}");
-            }
-            catch (Exception ex)
+            if (match is null)
             {
-                setError(ex.Message);
+                setError($"No item matched barcode '{code}'.");
+                return;
             }
+
+            var nextQty = (match.Counted ?? 0m) + 1m;
+            setSelectedProductId(match.ProductId);
+            setSearchText(string.Empty);
+            await SaveCountAsync(match.ProductId, nextQty, $"{match.Name}: {nextQty:0.###}");
         }
 
         async Task RefreshTakeAsync()
@@ -353,21 +319,17 @@ public sealed partial class StockTakeView : HookComponent
             setMoreActionsOpen(false);
             setBusyAction(true);
             setError(null);
-            try
-            {
-                var updated = await _stockTakeClient.RefreshAsync(activeTakeId.Value, new StockTakeRefresh(activePage.Revision));
-                setActivePage(updated);
-                await BrowseAsync(activeTakeId.Value, searchText, statusFilter, categoryFilterId, browsePage, CancellationToken.None);
-                if (_toaster is not null) await _toaster.InfoAsync("Expected quantities refreshed");
-            }
-            catch (Exception ex)
-            {
-                setError($"Refresh failed. {ex.Message}");
-            }
-            finally
+            var res = await _stockTakeClient.RefreshAsync(activeTakeId.Value, new StockTakeRefresh(activePage.Revision)).ToResultAsync();
+            if (res.IsError)
             {
                 setBusyAction(false);
+                if (!res.IsCanceled()) setError($"Refresh failed. {res.UserMessage()}");
+                return;
             }
+            setActivePage(res.Value);
+            await BrowseAsync(activeTakeId.Value, searchText, statusFilter, categoryFilterId, browsePage, CancellationToken.None);
+            setBusyAction(false);
+            if (_toaster is not null) await _toaster.InfoAsync("Expected quantities refreshed");
         }
 
         async Task BulkFillUncountedAsync(bool asZero)
@@ -424,28 +386,24 @@ public sealed partial class StockTakeView : HookComponent
             setBusyAction(true);
             setMoreActionsOpen(false);
             setError(null);
-            try
-            {
-                await _stockTakeClient.DiscardDraftAsync(id);
-                if (returnToDirectory)
-                {
-                    setActiveTakeId(null);
-                    setActivePage(null);
-                    setListData(null);
-                    setSelectedProductId(null);
-                    setReviewMode(false);
-                }
-                await LoadHistoryAsync();
-                if (_toaster is not null) await _toaster.InfoAsync($"Stock take #{id} deleted");
-            }
-            catch (Exception ex)
-            {
-                setError($"Delete failed. {ex.Message}");
-            }
-            finally
+            var res = await _stockTakeClient.DiscardDraftAsync(id).ToResultAsync();
+            if (res.IsError)
             {
                 setBusyAction(false);
+                if (!res.IsCanceled()) setError($"Delete failed. {res.UserMessage()}");
+                return;
             }
+            if (returnToDirectory)
+            {
+                setActiveTakeId(null);
+                setActivePage(null);
+                setListData(null);
+                setSelectedProductId(null);
+                setReviewMode(false);
+            }
+            await LoadHistoryAsync();
+            setBusyAction(false);
+            if (_toaster is not null) await _toaster.InfoAsync($"Stock take #{id} deleted");
         }
 
         async Task ApplyTakeAsync()
@@ -466,25 +424,21 @@ public sealed partial class StockTakeView : HookComponent
 
             setBusyAction(true);
             setError(null);
-            try
-            {
-                var applied = await _stockTakeClient.ApplyAsync(
-                    activeTakeId.Value,
-                    new StockTakeApply(Guid.NewGuid(), activePage.Revision, Confirmed: true));
-                _essentials.HapticLongPress();
-                setActivePage(applied);
-                setReviewMode(false);
-                await BrowseAsync(activeTakeId.Value, searchText, statusFilter, categoryFilterId, browsePage, CancellationToken.None);
-                if (_toaster is not null) await _toaster.SuccessAsync($"Stock take #{applied.Id} applied");
-            }
-            catch (Exception ex)
-            {
-                setError($"Apply failed. {ex.Message}");
-            }
-            finally
+            var res = await _stockTakeClient.ApplyAsync(
+                activeTakeId.Value,
+                new StockTakeApply(Guid.NewGuid(), activePage.Revision, Confirmed: true)).ToResultAsync();
+            if (res.IsError)
             {
                 setBusyAction(false);
+                if (!res.IsCanceled()) setError($"Apply failed. {res.UserMessage()}");
+                return;
             }
+            _essentials.HapticLongPress();
+            setActivePage(res.Value);
+            setReviewMode(false);
+            await BrowseAsync(activeTakeId.Value, searchText, statusFilter, categoryFilterId, browsePage, CancellationToken.None);
+            setBusyAction(false);
+            if (_toaster is not null) await _toaster.SuccessAsync($"Stock take #{res.Value.Id} applied");
         }
 
         UseEffect(() =>

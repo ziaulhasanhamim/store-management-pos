@@ -132,111 +132,88 @@ public sealed partial class ReceivingView : HookComponent
             var cts = RequestCancellation.Replace(receiptsCtsRef, out var ct);
             setLoadingReceipts(true);
             setError(null);
-            try
+            var res = await _receivingClient.ReceiptsAsync(CancellationToken.None).ToResultAsync(ct);
+            RequestCancellation.ReleaseOwned(receiptsCtsRef, cts);
+            if (res.IsError)
             {
-                var list = await _receivingClient.ReceiptsAsync(CancellationToken.None);
-                if (!ct.IsCancellationRequested)
-                {
-                    setRecentReceipts(list);
-                }
-            }
-            catch (OperationCanceledException) { }
-            catch (ObjectDisposedException) { }
-            catch (Exception ex)
-            {
-                if (!ct.IsCancellationRequested)
-                {
-                    setError($"Unable to load recent receipts. {ex.Message}");
-                }
-            }
-            finally
-            {
-                if (!ct.IsCancellationRequested)
+                if (!res.IsCanceled() && !ct.IsCancellationRequested)
                 {
                     setLoadingReceipts(false);
+                    setError($"Unable to load recent receipts. {res.UserMessage()}");
                 }
-                RequestCancellation.ReleaseOwned(receiptsCtsRef, cts);
+                return;
             }
+            setLoadingReceipts(false);
+            setRecentReceipts(res.Value);
         }
 
         async Task LoadOptionsAsync()
         {
-            try
+            var optsTask = _receivingClient.OptionsAsync().ToResultAsync();
+            var catsTask = _catalogClient.GetCategoriesAsync(CancellationToken.None).ToResultAsync();
+            await Task.WhenAll(optsTask, catsTask);
+
+            var optsRes = await optsTask;
+            if (optsRes.IsError)
             {
-                var optsTask = _receivingClient.OptionsAsync();
-                var catsTask = _catalogClient.GetCategoriesAsync(CancellationToken.None);
-                await Task.WhenAll(optsTask, catsTask);
-                var opts = await optsTask;
-                var cats = await catsTask;
-                setOptions(opts);
-                setCategories(cats);
-                if (!locationId.HasValue && opts.Locations.Count > 0)
-                {
-                    setLocationId(opts.Locations[0].Id);
-                }
-                if (!supplierId.HasValue && opts.Suppliers.Count > 0)
-                {
-                    setSupplierId(opts.Suppliers[0].Id);
-                }
-                if (!newProdCategoryId.HasValue && cats.Count > 0)
-                {
-                    setNewProdCategoryId(cats[0].Id);
-                }
-                if (string.IsNullOrWhiteSpace(workingDateText) && opts.WorkingDate.HasValue)
-                {
-                    setWorkingDateText(opts.WorkingDate.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
-                }
+                if (!optsRes.IsCanceled()) setError($"Unable to load receiving options. {optsRes.UserMessage()}");
+                return;
             }
-            catch (OperationCanceledException) { }
-            catch (Exception ex)
+            var catsRes = await catsTask;
+            if (catsRes.IsError)
             {
-                setError($"Unable to load receiving options. {ex.Message}");
+                if (!catsRes.IsCanceled()) setError($"Unable to load receiving options. {catsRes.UserMessage()}");
+                return;
+            }
+
+            var opts = optsRes.Value;
+            var cats = catsRes.Value;
+            setOptions(opts);
+            setCategories(cats);
+            if (!locationId.HasValue && opts.Locations.Count > 0)
+            {
+                setLocationId(opts.Locations[0].Id);
+            }
+            if (!supplierId.HasValue && opts.Suppliers.Count > 0)
+            {
+                setSupplierId(opts.Suppliers[0].Id);
+            }
+            if (!newProdCategoryId.HasValue && cats.Count > 0)
+            {
+                setNewProdCategoryId(cats[0].Id);
+            }
+            if (string.IsNullOrWhiteSpace(workingDateText) && opts.WorkingDate.HasValue)
+            {
+                setWorkingDateText(opts.WorkingDate.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
             }
         }
 
         async Task SearchProductsAsync(string q, CancellationToken ct, bool receivableOnly)
         {
             setSearching(true);
-            try
+            var res = await _receivingClient.SearchAsync(q.Trim(), CancellationToken.None, locationId: null, receivableOnly: receivableOnly).ToResultAsync(ct);
+            if (res.IsError)
             {
-                var found = await _receivingClient.SearchAsync(q.Trim(), CancellationToken.None, locationId: null, receivableOnly: receivableOnly);
-                if (!ct.IsCancellationRequested)
-                {
-                    setSearchResults(found);
-                }
-            }
-            catch (OperationCanceledException) { }
-            catch (ObjectDisposedException) { }
-            catch (Exception ex)
-            {
-                if (!ct.IsCancellationRequested)
-                {
-                    setError(ex.Message);
-                }
-            }
-            finally
-            {
-                if (!ct.IsCancellationRequested)
+                if (!res.IsCanceled() && !ct.IsCancellationRequested)
                 {
                     setSearching(false);
+                    setError(res.UserMessage());
                 }
+                return;
             }
+            setSearching(false);
+            setSearchResults(res.Value);
         }
 
         async Task DebouncedSearchAsync(string q, bool immediate = false, bool? receivableOverride = null)
         {
             var cts = RequestCancellation.Replace(searchCtsRef, out var ct);
-            try
+            await ErrorOrTaskExtensions.TryAsync(async () =>
             {
                 if (!immediate && !await RequestCancellation.DelayAsync(220, ct)) return;
                 await SearchProductsAsync(q, ct, receivableOverride ?? !isReturnMode);
-            }
-            catch (OperationCanceledException) { }
-            catch (ObjectDisposedException) { }
-            finally
-            {
-                RequestCancellation.ReleaseOwned(searchCtsRef, cts);
-            }
+            }, ct);
+            RequestCancellation.ReleaseOwned(searchCtsRef, cts);
         }
 
         void ApplyEditorState(ReceivingEditorState state, string? bannerText, bool isRestoredDraft)
@@ -418,28 +395,24 @@ public sealed partial class ReceivingView : HookComponent
                 return;
             }
             setCreatingSupplier(true); setError(null);
-            try
-            {
-                var phone = string.IsNullOrWhiteSpace(newSupPhone) ? null : newSupPhone.Trim();
-                var opening = ParseDecimal(newSupDueText);
-                var id = await _receivingClient.AddSupplierAsync(new SupplierInput(name, phone, opening));
-                await LoadOptionsAsync();
-                _essentials.HapticClick();
-                setSupplierId(id);
-                setShowNewSupplier(false);
-                setNewSupName(string.Empty);
-                setNewSupPhone(string.Empty);
-                setNewSupDueText(string.Empty);
-                if (_toaster is not null) await _toaster.SuccessAsync($"Supplier '{name}' added");
-            }
-            catch (Exception ex)
-            {
-                setError($"Unable to add supplier. {ex.Message}");
-            }
-            finally
+            var phone = string.IsNullOrWhiteSpace(newSupPhone) ? null : newSupPhone.Trim();
+            var opening = ParseDecimal(newSupDueText);
+            var res = await _receivingClient.AddSupplierAsync(new SupplierInput(name, phone, opening)).ToResultAsync();
+            if (res.IsError)
             {
                 setCreatingSupplier(false);
+                if (!res.IsCanceled()) setError($"Unable to add supplier. {res.UserMessage()}");
+                return;
             }
+            await LoadOptionsAsync();
+            setCreatingSupplier(false);
+            _essentials.HapticClick();
+            setSupplierId(res.Value);
+            setShowNewSupplier(false);
+            setNewSupName(string.Empty);
+            setNewSupPhone(string.Empty);
+            setNewSupDueText(string.Empty);
+            if (_toaster is not null) await _toaster.SuccessAsync($"Supplier '{name}' added");
         }
 
         async Task CreateLocationInlineAsync()
@@ -451,24 +424,20 @@ public sealed partial class ReceivingView : HookComponent
                 return;
             }
             setCreatingLocation(true); setError(null);
-            try
-            {
-                var id = await _receivingClient.AddLocationAsync(new LocationInput(name));
-                await LoadOptionsAsync();
-                _essentials.HapticClick();
-                setLocationId(id);
-                setShowNewLocation(false);
-                setNewLocName(string.Empty);
-                if (_toaster is not null) await _toaster.SuccessAsync($"Location '{name}' added");
-            }
-            catch (Exception ex)
-            {
-                setError($"Unable to add location. {ex.Message}");
-            }
-            finally
+            var res = await _receivingClient.AddLocationAsync(new LocationInput(name)).ToResultAsync();
+            if (res.IsError)
             {
                 setCreatingLocation(false);
+                if (!res.IsCanceled()) setError($"Unable to add location. {res.UserMessage()}");
+                return;
             }
+            await LoadOptionsAsync();
+            setCreatingLocation(false);
+            _essentials.HapticClick();
+            setLocationId(res.Value);
+            setShowNewLocation(false);
+            setNewLocName(string.Empty);
+            if (_toaster is not null) await _toaster.SuccessAsync($"Location '{name}' added");
         }
 
         async Task CreateProductInlineAsync()
@@ -488,38 +457,33 @@ public sealed partial class ReceivingView : HookComponent
                 return;
             }
             setCreatingProduct(true); setError(null);
-            try
+            var barcode = string.IsNullOrWhiteSpace(newProdBarcode) ? null : newProdBarcode.Trim();
+            var res = await _receivingClient.SaveProductAsync(new ProductInput
             {
-                var barcode = string.IsNullOrWhiteSpace(newProdBarcode) ? null : newProdBarcode.Trim();
-                var created = await _receivingClient.SaveProductAsync(new ProductInput
-                {
-                    Name = name,
-                    Barcode = barcode,
-                    GenerateBarcodeWhenEmpty = barcode is null,
-                    Unit = string.IsNullOrWhiteSpace(newProdUnit) ? "piece" : newProdUnit.Trim(),
-                    SellingPrice = ParseDecimal(newProdPrice),
-                    CostPrice = ParseDecimal(newProdCost),
-                    CategoryId = catId,
-                    SupplierId = supId
-                });
-                _essentials.HapticClick();
-                setShowNewProduct(false);
-                setNewProdName(string.Empty);
-                setNewProdBarcode(string.Empty);
-                setNewProdUnit("piece");
-                setNewProdPrice(string.Empty);
-                setNewProdCost(string.Empty);
-                AddLine(created);
-                if (_toaster is not null) await _toaster.SuccessAsync($"Added '{created.Name}' to receipt");
-            }
-            catch (Exception ex)
+                Name = name,
+                Barcode = barcode,
+                GenerateBarcodeWhenEmpty = barcode is null,
+                Unit = string.IsNullOrWhiteSpace(newProdUnit) ? "piece" : newProdUnit.Trim(),
+                SellingPrice = ParseDecimal(newProdPrice),
+                CostPrice = ParseDecimal(newProdCost),
+                CategoryId = catId,
+                SupplierId = supId
+            }).ToResultAsync();
+            setCreatingProduct(false);
+            if (res.IsError)
             {
-                setError($"Unable to create product. {ex.Message}");
+                if (!res.IsCanceled()) setError($"Unable to create product. {res.UserMessage()}");
+                return;
             }
-            finally
-            {
-                setCreatingProduct(false);
-            }
+            _essentials.HapticClick();
+            setShowNewProduct(false);
+            setNewProdName(string.Empty);
+            setNewProdBarcode(string.Empty);
+            setNewProdUnit("piece");
+            setNewProdPrice(string.Empty);
+            setNewProdCost(string.Empty);
+            AddLine(res.Value);
+            if (_toaster is not null) await _toaster.SuccessAsync($"Added '{res.Value.Name}' to receipt");
         }
 
         var extraCost = ParseDecimal(extraCostText);
@@ -632,63 +596,59 @@ public sealed partial class ReceivingView : HookComponent
             }
 
             setSubmitting(true); setError(null);
-            try
+            var receiveLines = lines.Select(l =>
             {
-                var receiveLines = lines.Select(l =>
-                {
-                    var absQty = ParseDecimal(l.QuantityText);
-                    var signedQty = l.IsReturn ? -absQty : absQty;
-                    var unitCost = !l.IsReturn && allocMap.TryGetValue(l.Key, out var alloc)
-                        ? alloc.AdjustedUnitCost
-                        : ParseDecimal(l.CostText);
-                    return new ReceiveLine(l.Product.Id, signedQty, unitCost);
-                }).ToList();
+                var absQty = ParseDecimal(l.QuantityText);
+                var signedQty = l.IsReturn ? -absQty : absQty;
+                var unitCost = !l.IsReturn && allocMap.TryGetValue(l.Key, out var alloc)
+                    ? alloc.AdjustedUnitCost
+                    : ParseDecimal(l.CostText);
+                return new ReceiveLine(l.Product.Id, signedQty, unitCost);
+            }).ToList();
 
-                var paymentsPayload = grandTotal < 0m
-                    ? Array.Empty<PaymentInput>()
-                    : paymentRows
-                        .Select(r => new PaymentInput(r.Method, ParseDecimal(r.AmountText)))
-                        .Where(p => p.Amount > 0m)
-                        .ToArray();
-                var primaryMethod = paymentsPayload.FirstOrDefault()?.Method ?? PaymentMethod.Cash;
+            var paymentsPayload = grandTotal < 0m
+                ? Array.Empty<PaymentInput>()
+                : paymentRows
+                    .Select(r => new PaymentInput(r.Method, ParseDecimal(r.AmountText)))
+                    .Where(p => p.Amount > 0m)
+                    .ToArray();
+            var primaryMethod = paymentsPayload.FirstOrDefault()?.Method ?? PaymentMethod.Cash;
 
-                DateOnly? effectiveWorkingDate = options?.WorkingDate;
-                if (DateOnly.TryParseExact(workingDateText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedWd))
-                {
-                    effectiveWorkingDate = parsedWd;
-                }
-
-                var cmd = new ReceiveCommand(
-                    RequestId: requestId,
-                    SupplierId: supplierId.Value,
-                    LocationId: locationId.Value,
-                    Lines: receiveLines,
-                    Payment: paymentsPayload.Sum(p => p.Amount),
-                    Method: primaryMethod,
-                    Invoice: string.IsNullOrWhiteSpace(invoice) ? null : invoice.Trim(),
-                    Notes: string.IsNullOrWhiteSpace(notes) ? null : notes.Trim())
-                {
-                    WorkingDate = effectiveWorkingDate,
-                    AllowDuplicateInvoice = allowDuplicateInvoice,
-                    Payments = paymentsPayload
-                };
-
-                var result = await _receivingClient.ReceiveAsync(cmd);
-                _essentials.HapticLongPress();
-                ClearDraftAndReset();
-                await LoadOptionsAsync();
-                if (_toaster is not null)
-                {
-                    await _toaster.SuccessAsync($"Posted #{result.Number} · {UiHelpers.Money(result.Total, currency)}");
-                }
-            }
-            catch (Exception ex)
+            DateOnly? effectiveWorkingDate = options?.WorkingDate;
+            if (DateOnly.TryParseExact(workingDateText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedWd))
             {
-                setError($"Receiving failed. {ex.Message}");
+                effectiveWorkingDate = parsedWd;
             }
-            finally
+
+            var cmd = new ReceiveCommand(
+                RequestId: requestId,
+                SupplierId: supplierId.Value,
+                LocationId: locationId.Value,
+                Lines: receiveLines,
+                Payment: paymentsPayload.Sum(p => p.Amount),
+                Method: primaryMethod,
+                Invoice: string.IsNullOrWhiteSpace(invoice) ? null : invoice.Trim(),
+                Notes: string.IsNullOrWhiteSpace(notes) ? null : notes.Trim())
+            {
+                WorkingDate = effectiveWorkingDate,
+                AllowDuplicateInvoice = allowDuplicateInvoice,
+                Payments = paymentsPayload
+            };
+
+            var res = await _receivingClient.ReceiveAsync(cmd).ToResultAsync();
+            if (res.IsError)
             {
                 setSubmitting(false);
+                if (!res.IsCanceled()) setError($"Receiving failed. {res.UserMessage()}");
+                return;
+            }
+            _essentials.HapticLongPress();
+            ClearDraftAndReset();
+            await LoadOptionsAsync();
+            setSubmitting(false);
+            if (_toaster is not null)
+            {
+                await _toaster.SuccessAsync($"Posted #{res.Value.Number} · {UiHelpers.Money(res.Value.Total, currency)}");
             }
         }
 
