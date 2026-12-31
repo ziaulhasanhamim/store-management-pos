@@ -137,7 +137,7 @@ public sealed partial class MoneyHubView : HookComponent
                 .GridRow(1),
 
             Grid("*", "*",
-                RenderContent()
+                RenderContent().WithKey($"money:{effectiveTab}")
             )
             .GridRow(2)
         );

@@ -85,7 +85,7 @@ public sealed partial class AdminHubView : HookComponent
                 .GridRow(1),
 
             Grid("*", "*",
-                RenderContent()
+                RenderContent().WithKey($"admin:{activeSubTab}")
             )
             .GridRow(2)
         );

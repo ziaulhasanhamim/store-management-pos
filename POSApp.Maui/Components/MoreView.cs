@@ -180,7 +180,8 @@ public sealed partial class MoreView : HookComponent
                     .GridRow(1)
             )
             .RowSpacing(12)
-            .Padding(pad);
+            .Padding(pad)
+            .WithKey("more:reports");
         }
 
         if (_section == "customers")
@@ -192,7 +193,8 @@ public sealed partial class MoreView : HookComponent
                     .GridRow(1)
             )
             .RowSpacing(12)
-            .Padding(pad);
+            .Padding(pad)
+            .WithKey("more:customers");
         }
 
         if (_section == "suppliers")
@@ -204,7 +206,8 @@ public sealed partial class MoreView : HookComponent
                     .GridRow(1)
             )
             .RowSpacing(12)
-            .Padding(pad);
+            .Padding(pad)
+            .WithKey("more:suppliers");
         }
 
         return ScrollView(

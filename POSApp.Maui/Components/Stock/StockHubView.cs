@@ -125,7 +125,7 @@ public sealed partial class StockHubView : HookComponent
                 .GridRow(1),
 
             Grid("*", "*",
-                RenderContent()
+                RenderContent().WithKey($"stock:{effectiveTab}")
             )
             .GridRow(2)
         );

@@ -259,40 +259,44 @@ public sealed partial class AppShell : HookComponent
                 : visibleNavItems.FirstOrDefault(t => t.Key == moreSection) ?? visibleNavItems[0])
             : visibleNavItems.FirstOrDefault(t => t.Key == activeKey) ?? visibleNavItems[0];
 
-        VisualNode RenderBody() => activeKey switch
+        VisualNode RenderBody()
         {
-            "pulse" => new PulseView().Tier(tier).OnNavigate(Navigate),
-            "pos" => new PosView().Tier(tier),
-            "catalog" => new StockView().Tier(tier),
-            "receiving" => new ReceivingView().Tier(tier),
-            "stock" => new StockHubView().Tier(tier),
-            "money" => new MoneyHubView().Tier(tier),
-            "admin" => new AdminHubView().Tier(tier),
-            "customers" or "suppliers" or "reports" or "account" or "more" =>
-                new MoreView()
-                    .Tier(tier)
-                    .Section(activeKey == "more" ? moreSection : activeKey)
-                    .OnSectionChanged(s =>
-                    {
-                        setMoreSection(s);
-                        if (isDesktop || isTablet)
+            VisualNode body = activeKey switch
+            {
+                "pulse" => new PulseView().Tier(tier).OnNavigate(Navigate),
+                "pos" => new PosView().Tier(tier),
+                "catalog" => new StockView().Tier(tier),
+                "receiving" => new ReceivingView().Tier(tier),
+                "stock" => new StockHubView().Tier(tier),
+                "money" => new MoneyHubView().Tier(tier),
+                "admin" => new AdminHubView().Tier(tier),
+                "customers" or "suppliers" or "reports" or "account" or "more" =>
+                    new MoreView()
+                        .Tier(tier)
+                        .Section(activeKey == "more" ? moreSection : activeKey)
+                        .OnSectionChanged(s =>
                         {
-                            setActiveKey(s == "menu" ? "account" : s);
-                        }
-                    })
-                    .OnNavigate(Navigate)
-                    .ThemeMode(themeMode)
-                    .OnThemeChanged(SetTheme),
-            _ => new PulseView().Tier(tier).OnNavigate(Navigate)
-        };
+                            setMoreSection(s);
+                            if (isDesktop || isTablet)
+                            {
+                                setActiveKey(s == "menu" ? "account" : s);
+                            }
+                        })
+                        .OnNavigate(Navigate)
+                        .ThemeMode(themeMode)
+                        .OnThemeChanged(SetTheme),
+                _ => new PulseView().Tier(tier).OnNavigate(Navigate)
+            };
+            return body.WithKey($"nav:{activeKey}");
+        }
 
         VisualNode shellContent = showLogin
-            ? new LoginView()
-            : isDesktop
+            ? new LoginView().WithKey("shell:login")
+            : (isDesktop
                 ? RenderDesktopLayout(_brand, _session, visibleNavItems, activeKey, Navigate, activeItem, ToggleTheme, () => _ = ConfirmSignOutAsync(), isOnline, connLabel, RenderBody())
                 : isTablet
                     ? RenderTabletRailLayout(_brand, visibleNavItems, activeKey, Navigate, activeItem, ToggleTheme, () => _ = ConfirmSignOutAsync(), isOnline, connLabel, RenderBody())
-                    : RenderPhoneLayout(_brand, activeKey, setActiveKey, setMoreSection, Navigate, activeItem, ToggleTheme, isOnline, connLabel, RenderBody());
+                    : RenderPhoneLayout(_brand, activeKey, setActiveKey, setMoreSection, Navigate, activeItem, ToggleTheme, isOnline, connLabel, RenderBody())).WithKey($"shell:{tier}");
 
         return Window(
             ContentPage(_brand.AppName,

@@ -60,7 +60,7 @@ public sealed partial class ReportsHubView : HookComponent
         if (activeReport is not null)
         {
             Action goBack = () => setActiveReport(null);
-            return activeReport switch
+            VisualNode reportNode = activeReport switch
             {
                 "sales" => new SalesReportPage().Tier(_tier).OnBack(goBack),
                 "items" => new ItemSalesReportPage().Tier(_tier).OnBack(goBack),
@@ -86,6 +86,7 @@ public sealed partial class ReportsHubView : HookComponent
 
                 _ => new SalesReportPage().Tier(_tier).OnBack(goBack)
             };
+            return reportNode.WithKey($"report:{activeReport}");
         }
 
         ReportEntry[] tradingAndSales =
