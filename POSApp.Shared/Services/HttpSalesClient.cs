@@ -14,6 +14,11 @@ public sealed class HttpSalesClient(HttpReceivingClient http) : ISalesClient
         return http.ReadAsync<SalesOptions>("api/sales/options");
     }
 
+    public Task<AppCustomizationSettings> GetStoreProfileAsync(CancellationToken ct = default)
+    {
+        return http.ReadAsync<AppCustomizationSettings>("api/sales/store-profile", ct);
+    }
+
     public Task<SalesResult> SaveAsync(SalesCommand command, bool complete)
     {
         return http.WriteAsync<SalesCommand, SalesResult>(complete ? "api/sales/complete" : "api/sales/drafts", command, "api/sales/antiforgery");

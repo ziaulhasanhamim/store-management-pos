@@ -15,6 +15,8 @@ public interface ICatalogClient
         string? archive = null,
         int? supplierId = null,
         bool outOfStockOnly = false,
+        decimal? minStock = null,
+        decimal? maxStock = null,
         CancellationToken ct = default);
 
     Task<ItemDetail?> GetItemAsync(int id, CancellationToken ct = default);

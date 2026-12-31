@@ -45,4 +45,13 @@ public sealed class HttpCashDrawerClient(HttpReceivingClient http) : ICashDrawer
 
     public Task AssignAsync(AssignCashDrawerInput input, CancellationToken ct = default) =>
         http.WriteNoContentAsync("api/finance/cash-drawer/assign", input, HttpMethod.Post, "api/auth/antiforgery");
+
+    private sealed record HistoricalExpectedCashResponse(decimal ExpectedCash);
+
+    public async Task<decimal> GetExpectedAtAsync(int locationId, DateTimeOffset asOf, CancellationToken ct = default)
+    {
+        var iso = Uri.EscapeDataString(asOf.ToString("O", System.Globalization.CultureInfo.InvariantCulture));
+        var res = await http.ReadAsync<HistoricalExpectedCashResponse>($"api/finance/cash-drawer/expected-at?locationId={locationId}&asOf={iso}", ct);
+        return res.ExpectedCash;
+    }
 }

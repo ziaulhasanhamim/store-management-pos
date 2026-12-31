@@ -19,4 +19,5 @@ public interface ICashDrawerClient
     Task AcceptVarianceAsync(AcceptVarianceInput input, CancellationToken ct = default);
     Task DeleteCountAsync(int id, CancellationToken ct = default);
     Task AssignAsync(AssignCashDrawerInput input, CancellationToken ct = default);
+    Task<decimal> GetExpectedAtAsync(int locationId, DateTimeOffset asOf, CancellationToken ct = default);
 }

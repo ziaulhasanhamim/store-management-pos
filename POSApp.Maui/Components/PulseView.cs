@@ -187,9 +187,11 @@ public sealed partial class PulseView : HookComponent
                                         .CornerRadius(4)
                                         .Color(BrandTheme.Success)
                                         .VCenter(),
-                                    Label(data?.LocationName is { Length: > 0 } locName
-                                            ? $"{locName} · Cash Active"
-                                            : "Continuous cash drawer")
+                                    Label(data?.TotalDrawersCount > 0
+                                            ? $"{data.OpenDrawersCount}/{data.TotalDrawersCount} drawers open"
+                                            : data?.LocationName is { Length: > 0 } locName
+                                                ? $"{locName} · Cash Active"
+                                                : "Continuous cash drawer")
                                         .TextColor(BrandTheme.TextSecondary)
                                         .FontSize(11)
                                         .VCenter()
@@ -328,7 +330,7 @@ public sealed partial class PulseView : HookComponent
                         feedTab switch
                         {
                             "stock" => RenderStockAlertsFeed(data?.StockAlerts ?? []),
-                            "alerts" => RenderBusinessAlertsFeed(alerts),
+                            "alerts" => RenderBusinessAlertsFeed(alerts, _onNavigate),
                             _ => RenderRecentSalesFeed(data?.RecentSales ?? [], currency)
                         }
                     ])
@@ -430,7 +432,36 @@ public sealed partial class PulseView : HookComponent
                                 .GradientStartColor(BrandTheme.Primary)
                                 .GradientEndColor(BrandTheme.Success)
                                 .TrackColor(BrandTheme.SurfaceSubtle)
+                        ),
+
+                        Grid("Auto,Auto", "*,*",
+                            VStack(1,
+                                Label("Projected Gross Profit").TextColor(BrandTheme.TextMuted).FontSize(10),
+                                Label($"{UiHelpers.ShortMoney(mp.ProjectedGrossProfit, currency)} ({mp.ProjectedGrossMarginPercent:0.#}%)")
+                                    .TextColor(BrandTheme.Success).FontSize(12).FontAttributes(FontAttributes.Bold)
+                            ).GridRow(0).GridColumn(0),
+                            VStack(1,
+                                Label("Projected Expenses").TextColor(BrandTheme.TextMuted).FontSize(10),
+                                Label(UiHelpers.ShortMoney(mp.ProjectedTotalExpenses, currency))
+                                    .TextColor(BrandTheme.Warning).FontSize(12).FontAttributes(FontAttributes.Bold)
+                            ).GridRow(0).GridColumn(1),
+                            VStack(1,
+                                Label("Projected Net Profit").TextColor(BrandTheme.TextMuted).FontSize(10),
+                                Label(UiHelpers.ShortMoney(mp.ProjectedNetProfit, currency))
+                                    .TextColor(mp.ProjectedNetProfit >= 0m ? BrandTheme.Success : BrandTheme.Danger)
+                                    .FontSize(12).FontAttributes(FontAttributes.Bold)
+                            ).GridRow(1).GridColumn(0),
+                            mp.SalesVsLastMonthMtdPercent.HasValue
+                                ? VStack(1,
+                                    Label("vs Last Month MTD").TextColor(BrandTheme.TextMuted).FontSize(10),
+                                    Label($"{(mp.SalesVsLastMonthMtdPercent.Value >= 0 ? "+" : "")}{mp.SalesVsLastMonthMtdPercent.Value:0.#}%")
+                                        .TextColor(mp.SalesVsLastMonthMtdPercent.Value >= 0 ? BrandTheme.Success : BrandTheme.Danger)
+                                        .FontSize(12).FontAttributes(FontAttributes.Bold)
+                                ).GridRow(1).GridColumn(1)
+                                : BoxView().HeightRequest(0).GridRow(1).GridColumn(1)
                         )
+                        .RowSpacing(6)
+                        .ColumnSpacing(10)
                     )
                     : UiHelpers.EmptyState(
                         loading ? "Crunching month pace…" : "No pace snapshot yet",
@@ -582,7 +613,23 @@ public sealed partial class PulseView : HookComponent
         );
     }
 
-    private static VisualNode RenderBusinessAlertsFeed(IReadOnlyList<BusinessAlertItem> alerts)
+    private static string? MapAlertRoute(string? href)
+    {
+        if (string.IsNullOrWhiteSpace(href)) return null;
+        var h = href.Trim().ToLowerInvariant();
+        if (h.StartsWith("/sales") || h.StartsWith("/pos")) return "pos";
+        if (h.StartsWith("/inventory/receive") || h.StartsWith("/receiving")) return "receiving";
+        if (h.StartsWith("/inventory/items") || h.StartsWith("/catalog")) return "catalog";
+        if (h.StartsWith("/inventory")) return "stock";
+        if (h.StartsWith("/finance") || h.StartsWith("/money") || h.StartsWith("/cash")) return "money";
+        if (h.StartsWith("/customers")) return "customers";
+        if (h.StartsWith("/suppliers")) return "suppliers";
+        if (h.StartsWith("/reports")) return "reports";
+        if (h.StartsWith("/admin")) return "admin";
+        return null;
+    }
+
+    private static VisualNode RenderBusinessAlertsFeed(IReadOnlyList<BusinessAlertItem> alerts, Action<string>? onNavigate)
     {
         if (alerts.Count == 0)
         {
@@ -591,37 +638,52 @@ public sealed partial class PulseView : HookComponent
 
         return VStack(8,
             alerts.Take(25).Select(alert =>
-                Border(
-                    Grid("Auto", "*,Auto",
-                        VStack(2,
-                            Label(alert.Title)
-                                .TextColor(BrandTheme.TextPrimary)
-                                .FontSize(13)
-                                .FontAttributes(FontAttributes.Bold),
-                            Label(alert.Detail)
-                                .TextColor(BrandTheme.TextSecondary)
-                                .FontSize(12)
-                                .LineBreakMode(LineBreakMode.WordWrap)
-                        )
-                        .GridColumn(0),
+            {
+                var route = MapAlertRoute(alert.ActionHref);
+                var actionLabel = !string.IsNullOrWhiteSpace(alert.ActionLabel) ? alert.ActionLabel : "Open";
+                return Border(
+                    VStack(8,
+                        Grid("Auto", "*,Auto",
+                            VStack(2,
+                                Label(alert.Title)
+                                    .TextColor(BrandTheme.TextPrimary)
+                                    .FontSize(13)
+                                    .FontAttributes(FontAttributes.Bold),
+                                Label(alert.Detail)
+                                    .TextColor(BrandTheme.TextSecondary)
+                                    .FontSize(12)
+                                    .LineBreakMode(LineBreakMode.WordWrap)
+                            )
+                            .GridColumn(0),
 
-                        new PillView()
-                            .Text(alert.Severity.ToUpperInvariant())
-                            .Type(alert.Severity.Equals("danger", StringComparison.OrdinalIgnoreCase) || alert.Severity.Equals("error", StringComparison.OrdinalIgnoreCase)
-                                ? PillType.Critical
-                                : alert.Severity.Equals("warning", StringComparison.OrdinalIgnoreCase)
-                                    ? PillType.Warning
-                                    : PillType.Info)
-                            .FontSize(10)
-                            .VCenter()
-                            .GridColumn(1)
+                            new PillView()
+                                .Text(alert.Severity.ToUpperInvariant())
+                                .Type(alert.Severity.Equals("danger", StringComparison.OrdinalIgnoreCase) || alert.Severity.Equals("error", StringComparison.OrdinalIgnoreCase)
+                                    ? PillType.Critical
+                                    : alert.Severity.Equals("warning", StringComparison.OrdinalIgnoreCase)
+                                        ? PillType.Warning
+                                        : PillType.Info)
+                                .FontSize(10)
+                                .VCenter()
+                                .GridColumn(1)
+                        ),
+                        route is not null && onNavigate is not null
+                            ? new ShinyButton()
+                                .Text($"{actionLabel} →")
+                                .Type(ButtonType.Secondary)
+                                .Appearance(ButtonAppearance.Tonal)
+                                .HeightRequest(30)
+                                .HStart()
+                                .OnClicked(() => onNavigate(route))
+                            : null
                     )
                     .Padding(12, 10)
                 )
                 .BackgroundColor(BrandTheme.CardElevated)
                 .Stroke(BrandTheme.CardBorder)
                 .StrokeThickness(1)
-                .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ControlRadius)))
+                .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ControlRadius));
+            })
         );
     }
 }

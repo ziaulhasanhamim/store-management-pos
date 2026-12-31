@@ -6,6 +6,7 @@ using POSApp.Maui.Controls;
 using POSApp.Maui.Resources.Styles;
 using POSApp.Maui.Services;
 using Shiny.Maui.Controls.Dialogs;
+using Shiny.Maui.Controls.Toast;
 using Aspect = Microsoft.Maui.Aspect;
 using FontAttributes = Microsoft.Maui.Controls.FontAttributes;
 using IKeyboardShortcutService = Shiny.Maui.Controls.IKeyboardShortcutService;
@@ -23,7 +24,9 @@ public sealed partial class AppShell : HookComponent
     [Inject] SessionController _session;
     [Inject] AppNavigationState _navState;
     [Inject] DeviceEssentials _essentials;
+    [Inject] PrintCoordinator _printCoordinator;
     [Inject] IDialogService? _dialogs;
+    [Inject] IToaster? _toaster;
     [Inject] IKeyboardShortcutService? _shortcuts;
 
     private static readonly NavItem[] PrimaryTabs =
@@ -119,6 +122,25 @@ public sealed partial class AppShell : HookComponent
             else
             {
                 setActiveKey(key);
+            }
+        }
+
+        async Task TriggerGlobalPrintAsync()
+        {
+            try
+            {
+                var invoked = await _printCoordinator.InvokeAsync();
+                if (!invoked && _toaster is not null)
+                {
+                    await _toaster.InfoAsync("Nothing printable on this screen");
+                }
+            }
+            catch (Exception ex)
+            {
+                if (_toaster is not null)
+                {
+                    await _toaster.DangerAsync($"Print failed: {ex.Message}");
+                }
             }
         }
 
@@ -220,6 +242,7 @@ public sealed partial class AppShell : HookComponent
                         Reg("Primary+5", () => navigateRef.Current(tierRef.Current == LayoutTier.Phone ? "more" : "stock"));
                         Reg("Primary+6", () => navigateRef.Current("money"));
                         Reg("Primary+D", () => toggleThemeRef.Current());
+                        Reg("Primary+P", () => _ = TriggerGlobalPrintAsync());
                     }
                 }
                 catch

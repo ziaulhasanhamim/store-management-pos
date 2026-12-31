@@ -8,6 +8,7 @@ public static class SalesEndpoints
         group.AddEndpointFilter<StoreRequestFilter>();
         group.MapGet("/antiforgery", InventoryEndpoints.GetAntiforgeryToken);
         group.MapGet("/options", OptionsAsync);
+        group.MapGet("/store-profile", StoreProfileAsync);
         group.MapGet("/items", SearchAsync);
         group.MapPost("/drafts", SaveDraftAsync);
         group.MapGet("/drafts/{id:guid}", DraftAsync);
@@ -25,6 +26,11 @@ public static class SalesEndpoints
     public static Task<SalesOptions> OptionsAsync(HttpContext context, SalesService sales)
     {
         return sales.OptionsAsync(context.User, context.RequestAborted);
+    }
+
+    public static Task<AppCustomizationSettings> StoreProfileAsync(HttpContext context, AppSettingsService settings)
+    {
+        return settings.GetAsync(context.RequestAborted);
     }
 
     public static Task<IReadOnlyList<SalesProduct>> SearchAsync(int locationId, string? search, HttpContext context, SalesService sales)

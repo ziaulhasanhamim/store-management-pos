@@ -1,9 +1,11 @@
+using System.Globalization;
 using System.Text;
 using MauiReactor;
 using static MauiReactor.Component;
 using MauiReactor.Shapes;
 using Microsoft.Maui;
 using Microsoft.Maui.Graphics;
+using Microsoft.Maui.Layouts;
 using POSApp.Maui.Controls;
 using POSApp.Maui.Resources.Styles;
 using POSApp.Maui.Services;
@@ -14,10 +16,6 @@ using Shiny.Maui.Controls.Dialogs;
 using Shiny.Maui.Controls.Toast;
 using ButtonAppearance = Shiny.Maui.Controls.ButtonAppearance;
 using ButtonType = Shiny.Maui.Controls.ButtonType;
-using DataGridCellAlignment = Shiny.Maui.Controls.DataGrid.DataGridCellAlignment;
-using DataGridColumn = Shiny.Maui.Controls.DataGrid.DataGridColumn;
-using DataGridSelectionMode = Shiny.Maui.Controls.DataGrid.DataGridSelectionMode;
-using DataGridSortMode = Shiny.Maui.Controls.DataGrid.DataGridSortMode;
 using FontAttributes = Microsoft.Maui.Controls.FontAttributes;
 using LineBreakMode = Microsoft.Maui.LineBreakMode;
 using PillType = Shiny.Maui.Controls.PillType;
@@ -26,10 +24,15 @@ namespace POSApp.Maui.Components;
 
 public sealed partial class SaleBillPanel : HookComponent
 {
+    private const string StoreProfileCacheKey = "store:profile";
+
     [Inject] AppBrandConfig _brand;
     [Inject] SessionController _session;
     [Inject] ISalesClient _salesClient;
+    [Inject] AppDataCache _cache;
     [Inject] DeviceEssentials _essentials;
+    [Inject] NativePrintService _printer;
+    [Inject] PrintCoordinator _printCoordinator;
     [Inject] IDialogService? _dialogs;
     [Inject] IToaster? _toaster;
 
@@ -71,17 +74,45 @@ public sealed partial class SaleBillPanel : HookComponent
 
     public override VisualNode Render()
     {
-
         var currency = _session.CurrentSession?.CurrencyCode ?? _brand.Currency;
         var compact = _tier == LayoutTier.Phone;
         var targetId = _saleId ?? _initialBill?.Id;
 
+        var cachedProfile = _cache.Get<AppCustomizationSettings>(StoreProfileCacheKey);
+
         var (bill, setBill) = UseState<SaleBill?>(_initialBill);
+        var (profile, setProfile) = UseState<AppCustomizationSettings?>(cachedProfile);
+        var (viewMode, setViewMode) = UseState("a4"); // "a4" | "thermal"
         var (loading, setLoading) = UseState(false);
+        var (printing, setPrinting) = UseState(false);
         var (voiding, setVoiding) = UseState(false);
         var (error, setError) = UseState<string?>(null);
 
         var loadCtsRef = UseRef<CancellationTokenSource?>(null);
+        var profileCtsRef = UseRef<CancellationTokenSource?>(null);
+        var printActiveRef = UseRef<Func<Task>>(() => Task.CompletedTask);
+
+        async Task LoadProfileAsync()
+        {
+            var cts = RequestCancellation.Replace(profileCtsRef, out var ct);
+            try
+            {
+                var loaded = await _salesClient.GetStoreProfileAsync(CancellationToken.None);
+                if (ct.IsCancellationRequested) return;
+                _cache.Set(StoreProfileCacheKey, loaded);
+                setProfile(loaded);
+            }
+            catch (OperationCanceledException) { }
+            catch (ObjectDisposedException) { }
+            catch
+            {
+                // Fall back to brand defaults gracefully.
+            }
+            finally
+            {
+                RequestCancellation.ReleaseOwned(profileCtsRef, cts);
+            }
+        }
 
         async Task LoadBillAsync(int id)
         {
@@ -119,11 +150,77 @@ public sealed partial class SaleBillPanel : HookComponent
             }
         }
 
+        async Task PrintPdfAsync(string format)
+        {
+            if (bill is null || bill.IsVoided || printing) return;
+            setPrinting(true);
+            setError(null);
+            try
+            {
+                var isThermal = format == "thermal";
+                var pdf = isThermal
+                    ? InvoicePdfRenderer.RenderSaleBillThermal80mm(bill, profile, _brand, currency)
+                    : InvoicePdfRenderer.RenderSaleBillA4(bill, profile, _brand, currency);
+                var fileName = isThermal ? $"Receipt_80mm_{bill.Id}.pdf" : $"Invoice_A4_{bill.Id}.pdf";
+                var title = isThermal ? $"Receipt #{bill.Id} (80mm)" : $"Invoice #{bill.Id} (A4)";
+                var ok = await _printer.PrintPdfAsync(pdf, fileName, title);
+                if (_toaster is not null)
+                {
+                    if (ok) await _toaster.SuccessAsync($"Opened print dialog for {title}");
+                    else await _toaster.InfoAsync("Print cancelled or unavailable");
+                }
+            }
+            catch (Exception ex)
+            {
+                setError($"Unable to print invoice. {ex.Message}");
+            }
+            finally
+            {
+                setPrinting(false);
+            }
+        }
+
+        async Task SavePdfAsync()
+        {
+            if (bill is null || printing) return;
+            setPrinting(true);
+            setError(null);
+            try
+            {
+                var isThermal = viewMode == "thermal";
+                var pdf = isThermal
+                    ? InvoicePdfRenderer.RenderSaleBillThermal80mm(bill, profile, _brand, currency)
+                    : InvoicePdfRenderer.RenderSaleBillA4(bill, profile, _brand, currency);
+                var fileName = isThermal ? $"Receipt_80mm_{bill.Id}.pdf" : $"Invoice_A4_{bill.Id}.pdf";
+                var shared = await _printer.SaveOrSharePdfAsync(pdf, fileName, $"Invoice #{bill.Id}");
+                if (_toaster is not null)
+                {
+                    await _toaster.InfoAsync(shared ? $"Saved/shared {fileName}" : $"Could not share {fileName}");
+                }
+            }
+            catch (Exception ex)
+            {
+                setError($"Unable to save PDF. {ex.Message}");
+            }
+            finally
+            {
+                setPrinting(false);
+            }
+        }
+
+        printActiveRef.Current = () => bill is null || bill.IsVoided
+            ? (_toaster is not null ? _toaster.InfoAsync("Printing is disabled for voided invoices.") : Task.CompletedTask)
+            : PrintPdfAsync(viewMode);
+
         UseEffect(() =>
         {
+            _ = LoadProfileAsync();
+            var reg = _printCoordinator.Register(() => printActiveRef.Current(), "Sale Invoice");
             return () =>
             {
+                reg.Dispose();
                 RequestCancellation.CancelSlot(loadCtsRef);
+                RequestCancellation.CancelSlot(profileCtsRef);
             };
         }, []);
 
@@ -218,12 +315,15 @@ public sealed partial class SaleBillPanel : HookComponent
 
         string FormatReceipt80mm(SaleBill b)
         {
+            var storeName = !string.IsNullOrWhiteSpace(profile?.StoreName) ? profile.StoreName.Trim() : _brand.StoreName;
             var sb = new StringBuilder();
             const string line = "--------------------------------";
-            sb.AppendLine(_brand.StoreName.ToUpperInvariant());
+            sb.AppendLine(storeName.ToUpperInvariant());
+            if (!string.IsNullOrWhiteSpace(profile?.StoreAddress)) sb.AppendLine(profile.StoreAddress.Trim());
+            if (!string.IsNullOrWhiteSpace(profile?.StorePhone)) sb.AppendLine($"Phone: {profile.StorePhone.Trim()}");
             sb.AppendLine(b.Location);
             sb.AppendLine(line);
-            sb.AppendLine($"Receipt: #{b.Number}");
+            sb.AppendLine($"Invoice: #{b.Id} ({b.Number})");
             sb.AppendLine($"Date:    {b.At.ToLocalTime():yyyy-MM-dd HH:mm}");
             sb.AppendLine($"Cashier: {b.Cashier}");
             if (!string.IsNullOrWhiteSpace(b.Customer))
@@ -237,19 +337,20 @@ public sealed partial class SaleBillPanel : HookComponent
             foreach (var item in b.Lines)
             {
                 sb.AppendLine(item.Name);
-                sb.AppendLine($"  {item.Quantity:0.##} {item.Unit} x {item.UnitPrice:N2} = {item.Total:N2}");
+                sb.AppendLine($"  {item.Quantity:0.###} {item.Unit} x {item.UnitPrice:N2} = {item.Total:N2}");
+                if (!string.IsNullOrWhiteSpace(item.Warranty)) sb.AppendLine($"  Warranty: {item.Warranty}");
                 if (item.UnitDiscount > 0m) sb.AppendLine($"  (Unit disc: -{item.UnitDiscount:N2})");
             }
             sb.AppendLine(line);
             sb.AppendLine($"Subtotal: {UiHelpers.Money(b.Subtotal, currency)}");
             if (b.Discount > 0m) sb.AppendLine($"Discount: -{UiHelpers.Money(b.Discount, currency)}");
-            if (b.RequiresDelivery && b.DeliveryCharge > 0m) sb.AppendLine($"Delivery: {UiHelpers.Money(b.DeliveryCharge, currency)}");
+            if (b.DeliveryCharge > 0m) sb.AppendLine($"Delivery: {UiHelpers.Money(b.DeliveryCharge, currency)}");
             sb.AppendLine($"TOTAL:    {UiHelpers.Money(b.Total, currency)}");
+            if (b.PreviousDue != 0m) sb.AppendLine($"Prev Due: {UiHelpers.Money(b.PreviousDue, currency)}");
             sb.AppendLine($"Paid:     {UiHelpers.Money(b.Paid, currency)}");
-            var due = Math.Max(0m, b.Total - b.Paid);
+            var due = Math.Max(0m, b.Total + b.PreviousDue - b.Paid);
             if (due > 0m) sb.AppendLine($"Due:      {UiHelpers.Money(due, currency)}");
             if (b.Tendered > b.Paid) sb.AppendLine($"Change:   {UiHelpers.Money(b.Tendered - b.Paid, currency)}");
-            if (b.PreviousDue != 0m) sb.AppendLine($"Prev Due: {UiHelpers.Money(b.PreviousDue, currency)}");
             if (b.Payments.Length > 0)
             {
                 sb.AppendLine(line);
@@ -258,75 +359,21 @@ public sealed partial class SaleBillPanel : HookComponent
                     sb.AppendLine($"{PaymentMethods.DisplayName(p.Method)}: {UiHelpers.Money(p.Amount, currency)}");
                 }
             }
-            if (b.RequiresDelivery)
-            {
-                sb.AppendLine(line);
-                if (!string.IsNullOrWhiteSpace(b.DeliveryCourier)) sb.AppendLine($"Courier:  {b.DeliveryCourier}");
-                if (!string.IsNullOrWhiteSpace(b.TrackingNumber)) sb.AppendLine($"Tracking: {b.TrackingNumber}");
-                if (b.PendingCodAmount > 0m) sb.AppendLine($"COD Due:  {UiHelpers.Money(b.PendingCodAmount, currency)}");
-            }
             if (!string.IsNullOrWhiteSpace(b.Notes))
             {
                 sb.AppendLine(line);
                 sb.AppendLine($"Notes: {b.Notes}");
             }
             sb.AppendLine(line);
-            sb.AppendLine("Thank you for shopping with us!");
+            sb.AppendLine(!string.IsNullOrWhiteSpace(profile?.InvoiceFooter) ? profile.InvoiceFooter.Trim() : "Thank you for shopping with us!");
+            sb.AppendLine($"POS {b.Id}");
             return sb.ToString().TrimEnd();
-        }
-
-        IReadOnlyList<DataGridColumn> BuildLineColumns()
-        {
-            var cols = new List<DataGridColumn>
-            {
-                new()
-                {
-                    Title = "Item",
-                    PropertyName = nameof(BillLine.Name),
-                    Width = new GridLength(2.0, GridUnitType.Star),
-                    ValueGetter = x => ((BillLine)x).Name
-                },
-                new()
-                {
-                    Title = "Qty",
-                    PropertyName = nameof(BillLine.Quantity),
-                    Width = new GridLength(0.85, GridUnitType.Star),
-                    Alignment = DataGridCellAlignment.End,
-                    ValueGetter = x => ((BillLine)x).Quantity,
-                    TextFormatter = v => v is decimal d ? $"{d:0.##}" : "—"
-                }
-            };
-
-            if (!compact)
-            {
-                cols.Add(new()
-                {
-                    Title = "Unit Price",
-                    PropertyName = nameof(BillLine.UnitPrice),
-                    Width = new GridLength(1.0, GridUnitType.Star),
-                    Alignment = DataGridCellAlignment.End,
-                    ValueGetter = x => ((BillLine)x).UnitPrice,
-                    TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—"
-                });
-            }
-
-            cols.Add(new()
-            {
-                Title = "Total",
-                PropertyName = nameof(BillLine.Total),
-                Width = new GridLength(1.1, GridUnitType.Star),
-                Alignment = DataGridCellAlignment.End,
-                ValueGetter = x => ((BillLine)x).Total,
-                TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—"
-            });
-
-            return cols;
         }
 
         if (loading && bill is null)
         {
             return UiHelpers.Card(
-                UiHelpers.EmptyState("Loading receipt…", "Fetching invoice lines and payment breakdown."),
+                UiHelpers.EmptyState("Loading invoice…", "Fetching invoice lines, store profile, and payment breakdown."),
                 padding: 16);
         }
 
@@ -338,7 +385,7 @@ public sealed partial class SaleBillPanel : HookComponent
                     UiHelpers.EmptyState("No bill selected", "Select a sale to view its invoice details."),
                     _onClose is not null
                         ? new ShinyButton()
-                            .Text("Close")
+                            .Text("New Sale")
                             .Type(ButtonType.Secondary)
                             .Appearance(ButtonAppearance.Outlined)
                             .HeightRequest(36)
@@ -349,207 +396,649 @@ public sealed partial class SaleBillPanel : HookComponent
                 padding: 16);
         }
 
-        var billDue = Math.Max(0m, bill.Total - bill.Paid);
-        var change = Math.Max(0m, bill.Tendered - bill.Paid);
+        var storeName = !string.IsNullOrWhiteSpace(profile?.StoreName) ? profile.StoreName.Trim() : _brand.StoreName;
+        var showBreakdown = profile?.ShowPaymentBreakdownOnBill ?? true;
+        var footerText = !string.IsNullOrWhiteSpace(profile?.InvoiceFooter)
+            ? profile.InvoiceFooter.Trim()
+            : "Thank you for your business.";
 
-        return UiHelpers.Card(
-            Grid("Auto,Auto,Auto,*,Auto", "*",
-                // Row 0: Header
-                Grid("Auto", "*,Auto",
-                    VStack(3,
-                        HStack(8,
-                            Label($"Invoice #{bill.Number}")
-                                .TextColor(BrandTheme.TextPrimary)
-                                .FontSize(compact ? 16 : 18)
-                                .FontAttributes(FontAttributes.Bold)
-                                .VCenter(),
-                            bill.IsVoided
-                                ? new PillView().Text("VOIDED").Type(PillType.Critical).FontSize(10).VCenter()
-                                : bill.IsDeliveryReturned
-                                    ? new PillView().Text("Returned").Type(PillType.Warning).FontSize(10).VCenter()
-                                    : bill.IsPendingDelivery
-                                        ? new PillView().Text("Pending Delivery").Type(PillType.Info).FontSize(10).VCenter()
-                                        : new PillView().Text("Completed").Type(PillType.Success).FontSize(10).VCenter()
-                        ),
-                        Label($"{bill.At.ToLocalTime():MMM d, yyyy · HH:mm} · {bill.Location} · Cashier: {bill.Cashier}")
-                            .TextColor(BrandTheme.TextSecondary)
-                            .FontSize(12)
-                            .LineBreakMode(LineBreakMode.WordWrap)
-                    )
+        var collectedPayments = bill.Payments
+            .Where(p => p.Method != PaymentMethod.CashOnDelivery)
+            .GroupBy(p => p.Method)
+            .Select(g => (Method: g.Key, Amount: g.Sum(x => x.Amount)))
+            .Where(g => g.Amount != 0)
+            .ToArray();
+        var collectedPaid = collectedPayments.Sum(p => p.Amount);
+        var codAmount = bill.IsPendingDelivery
+            ? bill.PendingCodAmount
+            : bill.Payments.Where(p => p.Method == PaymentMethod.CashOnDelivery).Sum(p => p.Amount);
+        var presentDue = bill.IsPendingDelivery
+            ? Math.Max(0m, bill.Total + bill.PreviousDue - collectedPaid - codAmount)
+            : (bill.IsDeliveryReturned || bill.IsVoided)
+                ? bill.PreviousDue
+                : bill.Total + bill.PreviousDue - bill.Paid;
+        var totalQty = bill.Lines.Sum(l => l.Quantity);
+        var localTime = bill.At.ToLocalTime();
+
+        VisualNode PaperRow(string label, string val, Color? color = null, bool bold = false, double fontSize = 11) =>
+            Grid("Auto", "*,Auto",
+                Label(label)
+                    .TextColor(color ?? BrandTheme.PaperInkMuted)
+                    .FontSize(fontSize)
+                    .FontAttributes(bold ? FontAttributes.Bold : FontAttributes.None)
                     .GridColumn(0),
+                Label(val)
+                    .TextColor(color ?? BrandTheme.PaperInk)
+                    .FontSize(fontSize)
+                    .FontAttributes(FontAttributes.Bold)
+                    .HorizontalTextAlignment(TextAlignment.End)
+                    .GridColumn(1)
+            );
 
-                    _onClose is not null
-                        ? new ShinyButton()
-                            .Text("← Close")
-                            .Type(ButtonType.Secondary)
-                            .Appearance(ButtonAppearance.Outlined)
-                            .HeightRequest(34)
-                            .Margin(8, 0, 0, 0)
-                            .VCenter()
-                            .OnClicked(_onClose)
-                            .GridColumn(1)
-                        : null
-                )
-                .GridRow(0),
+        VisualNode RenderA4Sheet() =>
+            Border(
+                VStack(12,
+                    bill.IsVoided
+                        ? Border(
+                            Label("*** VOIDED TRANSACTION ***")
+                                .TextColor(BrandTheme.PaperDanger)
+                                .FontSize(12)
+                                .FontAttributes(FontAttributes.Bold)
+                                .HCenter()
+                                .Padding(8, 6)
+                        )
+                        .BackgroundColor(BrandTheme.PaperDangerBg)
+                        .Stroke(BrandTheme.PaperDanger)
+                        .StrokeThickness(1.5)
+                        .StrokeShape(RoundRectangle().CornerRadius(6))
+                        : null,
 
-                // Row 1: Error banner (if any)
-                (error is not null ? (VisualNode)UiHelpers.ErrorBanner(error) : BoxView().HeightRequest(0))
-                    .GridRow(1),
-
-                // Row 2: Customer & Previous Due summary strip
-                Border(
-                    Grid(compact ? "Auto,Auto" : "Auto", compact ? "*" : "*,Auto",
+                    // Store header
+                    Grid(compact ? "Auto,Auto" : "Auto", compact ? "*" : "*,*",
                         VStack(2,
-                            Label(string.IsNullOrWhiteSpace(bill.Customer) ? "Walk-in Customer" : bill.Customer)
-                                .TextColor(BrandTheme.TextPrimary)
-                                .FontSize(13)
-                                .FontAttributes(FontAttributes.Bold),
-                            !string.IsNullOrWhiteSpace(bill.CustomerPhone) || !string.IsNullOrWhiteSpace(bill.CustomerAddress)
-                                ? Label(string.Join(" · ", new[] { bill.CustomerPhone, bill.CustomerAddress }.Where(s => !string.IsNullOrWhiteSpace(s))))
-                                    .TextColor(BrandTheme.TextMuted)
-                                    .FontSize(11)
+                            Label(storeName.ToUpperInvariant())
+                                .TextColor(BrandTheme.PaperInk)
+                                .FontSize(compact ? 18 : 22)
+                                .FontAttributes(FontAttributes.Bold)
+                                .LineBreakMode(LineBreakMode.WordWrap),
+                            !string.IsNullOrWhiteSpace(profile?.StoreSubtitle)
+                                ? Label(profile.StoreSubtitle.Trim()).TextColor(BrandTheme.PaperInkMuted).FontSize(11)
                                 : null,
-                            bill.RequiresDelivery
-                                ? Label($"Delivery: {bill.DeliveryCourier ?? "Standard"}{(string.IsNullOrWhiteSpace(bill.TrackingNumber) ? "" : $" · #{bill.TrackingNumber}")}")
-                                    .TextColor(BrandTheme.SkySoftFg)
-                                    .FontSize(11)
+                            !string.IsNullOrWhiteSpace(profile?.StoreWebsite)
+                                ? Label(profile.StoreWebsite.Trim()).TextColor(BrandTheme.PaperAccent).FontSize(11).FontAttributes(FontAttributes.Bold)
                                 : null
                         )
                         .GridRow(0)
                         .GridColumn(0),
 
-                        HStack(8,
-                            bill.PreviousDue != 0m
-                                ? new PillView()
-                                    .Text($"Prev Due {UiHelpers.Money(bill.PreviousDue, currency)}")
-                                    .Type(bill.PreviousDue > 0m ? PillType.Warning : PillType.Info)
-                                    .FontSize(10)
-                                    .VCenter()
+                        VStack(1,
+                            Label(storeName)
+                                .TextColor(BrandTheme.PaperInk)
+                                .FontSize(12)
+                                .FontAttributes(FontAttributes.Bold)
+                                .HorizontalTextAlignment(compact ? TextAlignment.Start : TextAlignment.End),
+                            !string.IsNullOrWhiteSpace(profile?.StoreAddress)
+                                ? Label(profile.StoreAddress.Trim()).TextColor(BrandTheme.PaperInkMuted).FontSize(11).HorizontalTextAlignment(compact ? TextAlignment.Start : TextAlignment.End)
                                 : null,
-                            bill.PendingCodAmount > 0m
-                                ? new PillView()
-                                    .Text($"COD {UiHelpers.Money(bill.PendingCodAmount, currency)}")
-                                    .Type(PillType.Warning)
-                                    .FontSize(10)
-                                    .VCenter()
+                            !string.IsNullOrWhiteSpace(profile?.StoreCity)
+                                ? Label(profile.StoreCity.Trim()).TextColor(BrandTheme.PaperInkMuted).FontSize(11).HorizontalTextAlignment(compact ? TextAlignment.Start : TextAlignment.End)
+                                : null,
+                            !string.IsNullOrWhiteSpace(profile?.StorePhone)
+                                ? Label($"Phone: {profile.StorePhone.Trim()}").TextColor(BrandTheme.PaperInk).FontSize(11).FontAttributes(FontAttributes.Bold).HorizontalTextAlignment(compact ? TextAlignment.Start : TextAlignment.End)
+                                : null,
+                            !string.IsNullOrWhiteSpace(profile?.StoreEmail)
+                                ? Label(profile.StoreEmail.Trim()).TextColor(BrandTheme.PaperAccent).FontSize(11).HorizontalTextAlignment(compact ? TextAlignment.Start : TextAlignment.End)
                                 : null
                         )
-                        .VCenter()
                         .GridRow(compact ? 1 : 0)
                         .GridColumn(compact ? 0 : 1)
                     )
-                    .RowSpacing(6)
-                    .ColumnSpacing(10)
-                    .Padding(12, 10)
-                )
-                .BackgroundColor(BrandTheme.CardElevated)
-                .Stroke(BrandTheme.CardBorder)
-                .StrokeThickness(1)
-                .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ControlRadius))
-                .GridRow(2),
+                    .RowSpacing(8)
+                    .ColumnSpacing(12),
 
-                // Row 3: Line Items DataGrid in bounded '*' slot
-                new ShinyDataGrid<BillLine>()
-                    .ItemsSource(bill.Lines)
-                    .Columns($"salebill:lines:{_tier}:{currency}:{BrandTheme.IsDark}", BuildLineColumns)
-                    .SortMode(DataGridSortMode.None)
-                    .SelectionMode(DataGridSelectionMode.None)
-                    .Striped(true)
-                    .Bordered(true)
-                    .Dense(compact)
-                    .IsLoading(loading)
-                    .EmptyText("No line items")
-                    .GridRow(3),
+                    // Accent divider
+                    BoxView().HeightRequest(2).Color(BrandTheme.PaperAccentRule),
 
-                // Row 4: Totals + Payments + Actions
-                VStack(10,
-                    Border(
-                        Grid(compact ? "Auto,Auto" : "Auto", compact ? "*" : "1.2*,1*",
-                            VStack(4,
-                                UiHelpers.InfoRow("Subtotal", UiHelpers.Money(bill.Subtotal, currency)),
-                                bill.Discount > 0m ? UiHelpers.InfoRow("Discount", $"-{UiHelpers.Money(bill.Discount, currency)}", BrandTheme.WarningSoftFg) : null,
-                                bill.RequiresDelivery && bill.DeliveryCharge > 0m ? UiHelpers.InfoRow("Delivery", UiHelpers.Money(bill.DeliveryCharge, currency), BrandTheme.SkySoftFg) : null,
-                                UiHelpers.InfoRow("Total", UiHelpers.Money(bill.Total, currency), BrandTheme.PrimaryText),
-                                UiHelpers.InfoRow("Paid", UiHelpers.Money(bill.Paid, currency), BrandTheme.SuccessSoftFg),
-                                billDue > 0m ? UiHelpers.InfoRow("Due", UiHelpers.Money(billDue, currency), BrandTheme.DangerSoftFg) : null,
-                                change > 0m ? UiHelpers.InfoRow("Change", UiHelpers.Money(change, currency), BrandTheme.Info) : null
-                            )
-                            .GridRow(0)
-                            .GridColumn(0),
-
-                            VStack(4,
-                                Label("Payments")
-                                    .TextColor(BrandTheme.TextSecondary)
-                                    .FontSize(12)
+                    // Meta section: INVOICE TO + INVOICE : Id
+                    Grid(compact ? "Auto,Auto" : "Auto", compact ? "*" : "*,*",
+                        HStack(10,
+                            BoxView().WidthRequest(4).Color(BrandTheme.PaperAccent).VFill(),
+                            VStack(2,
+                                Label("INVOICE TO:")
+                                    .TextColor(BrandTheme.PaperInkLight)
+                                    .FontSize(10)
                                     .FontAttributes(FontAttributes.Bold),
-                                bill.Payments.Length == 0
-                                    ? Label("No payments recorded").TextColor(BrandTheme.TextMuted).FontSize(11)
-                                    : VStack(3,
-                                        bill.Payments.Select(p =>
-                                            UiHelpers.InfoRow(PaymentMethods.DisplayName(p.Method), UiHelpers.Money(p.Amount, currency)))
-                                    ),
-                                !string.IsNullOrWhiteSpace(bill.Notes)
-                                    ? Label($"Note: {bill.Notes}")
-                                        .TextColor(BrandTheme.TextMuted)
-                                        .FontSize(11)
-                                        .LineBreakMode(LineBreakMode.WordWrap)
+                                Label(string.IsNullOrWhiteSpace(bill.Customer) ? "Walk-in Customer" : bill.Customer)
+                                    .TextColor(BrandTheme.PaperInk)
+                                    .FontSize(16)
+                                    .FontAttributes(FontAttributes.Bold),
+                                !string.IsNullOrWhiteSpace(bill.CustomerAddress)
+                                    ? Label(bill.CustomerAddress).TextColor(BrandTheme.PaperInkMuted).FontSize(11).LineBreakMode(LineBreakMode.WordWrap)
+                                    : null,
+                                !string.IsNullOrWhiteSpace(bill.CustomerPhone)
+                                    ? Label(bill.CustomerPhone).TextColor(BrandTheme.PaperInk).FontSize(11).FontAttributes(FontAttributes.Bold)
                                     : null
                             )
-                            .GridRow(compact ? 1 : 0)
-                            .GridColumn(compact ? 0 : 1)
                         )
-                        .ColumnSpacing(16)
-                        .RowSpacing(8)
-                        .Padding(12)
-                    )
-                    .BackgroundColor(BrandTheme.SurfaceSubtle)
-                    .StrokeThickness(0)
-                    .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ControlRadius)),
+                        .GridRow(0)
+                        .GridColumn(0),
 
-                    HScrollView(
-                        HStack(8,
+                        VStack(2,
+                            Label($"INVOICE : {bill.Id}")
+                                .TextColor(BrandTheme.PaperAccent)
+                                .FontSize(compact ? 18 : 22)
+                                .FontAttributes(FontAttributes.Bold)
+                                .HorizontalTextAlignment(compact ? TextAlignment.Start : TextAlignment.End),
+                            Label($"Date of Invoice: {localTime:dd/MM/yyyy}")
+                                .TextColor(BrandTheme.PaperInk)
+                                .FontSize(11)
+                                .FontAttributes(FontAttributes.Bold)
+                                .HorizontalTextAlignment(compact ? TextAlignment.Start : TextAlignment.End),
+                            Label($"Time: {localTime:hh:mm:ss tt} · Sold by: {bill.Cashier}")
+                                .TextColor(BrandTheme.PaperInkMuted)
+                                .FontSize(11)
+                                .HorizontalTextAlignment(compact ? TextAlignment.Start : TextAlignment.End),
+                            !string.IsNullOrWhiteSpace(bill.DeliveryCourier) || !string.IsNullOrWhiteSpace(bill.TrackingNumber)
+                                ? Label(string.Join(" · ", new[]
+                                    {
+                                        string.IsNullOrWhiteSpace(bill.DeliveryCourier) ? null : $"Courier: {bill.DeliveryCourier}",
+                                        string.IsNullOrWhiteSpace(bill.TrackingNumber) ? null : $"Tracking: {bill.TrackingNumber}"
+                                    }.Where(x => x is not null)))
+                                    .TextColor(BrandTheme.PaperInk)
+                                    .FontSize(11)
+                                    .FontAttributes(FontAttributes.Bold)
+                                    .HorizontalTextAlignment(compact ? TextAlignment.Start : TextAlignment.End)
+                                : null
+                        )
+                        .GridRow(compact ? 1 : 0)
+                        .GridColumn(compact ? 0 : 1)
+                    )
+                    .RowSpacing(8)
+                    .ColumnSpacing(12),
+
+                    // Table Header
+                    VStack(0,
+                        BoxView().HeightRequest(1.5).Color(BrandTheme.PaperRuleDark),
+                        Grid("Auto", compact ? "24,*,44,72" : "30,*,64,86,90",
+                            Label("#").TextColor(BrandTheme.PaperInk).FontSize(10).FontAttributes(FontAttributes.Bold).GridColumn(0),
+                            Label("DESCRIPTION").TextColor(BrandTheme.PaperInk).FontSize(10).FontAttributes(FontAttributes.Bold).GridColumn(1),
+                            Label("QTY").TextColor(BrandTheme.PaperInk).FontSize(10).FontAttributes(FontAttributes.Bold).HorizontalTextAlignment(TextAlignment.Center).GridColumn(2),
+                            compact
+                                ? Label("TOTAL").TextColor(BrandTheme.PaperInk).FontSize(10).FontAttributes(FontAttributes.Bold).HorizontalTextAlignment(TextAlignment.End).GridColumn(3)
+                                : Label("UNIT PRICE").TextColor(BrandTheme.PaperInk).FontSize(10).FontAttributes(FontAttributes.Bold).HorizontalTextAlignment(TextAlignment.End).GridColumn(3),
+                            compact ? null : Label("TOTAL").TextColor(BrandTheme.PaperInk).FontSize(10).FontAttributes(FontAttributes.Bold).HorizontalTextAlignment(TextAlignment.End).GridColumn(4)
+                        )
+                        .Padding(4, 7),
+                        BoxView().HeightRequest(1.5).Color(BrandTheme.PaperRuleDark),
+
+                        VStack(0,
+                            bill.Lines.Select((line, idx) =>
+                                Border(
+                                    Grid("Auto", compact ? "24,*,44,72" : "30,*,64,86,90",
+                                        Label($"{idx + 1}")
+                                            .TextColor(BrandTheme.PaperInkMuted)
+                                            .FontSize(11)
+                                            .GridColumn(0),
+                                        VStack(3,
+                                            Label(line.Name)
+                                                .TextColor(BrandTheme.PaperInk)
+                                                .FontSize(11)
+                                                .FontAttributes(FontAttributes.Bold)
+                                                .LineBreakMode(LineBreakMode.WordWrap),
+                                            !string.IsNullOrWhiteSpace(line.Warranty)
+                                                ? Border(
+                                                    Label($"W: {line.Warranty}")
+                                                        .TextColor(BrandTheme.PaperAccent)
+                                                        .FontSize(9)
+                                                        .FontAttributes(FontAttributes.Bold)
+                                                        .Padding(5, 1)
+                                                )
+                                                .BackgroundColor(BrandTheme.PaperAccentBg)
+                                                .Stroke(BrandTheme.PaperAccentBorder)
+                                                .StrokeThickness(1)
+                                                .StrokeShape(RoundRectangle().CornerRadius(4))
+                                                .HStart()
+                                                : null
+                                        )
+                                        .GridColumn(1),
+                                        Label(line.Quantity.ToString("0.###", CultureInfo.InvariantCulture))
+                                            .TextColor(BrandTheme.PaperInk)
+                                            .FontSize(11)
+                                            .HorizontalTextAlignment(TextAlignment.Center)
+                                            .GridColumn(2),
+                                        compact
+                                            ? Label(line.Total < 0 ? $"-{Math.Abs(line.Total):N2}" : $"{line.Total:N2}")
+                                                .TextColor(BrandTheme.PaperInk)
+                                                .FontSize(11)
+                                                .FontAttributes(FontAttributes.Bold)
+                                                .HorizontalTextAlignment(TextAlignment.End)
+                                                .GridColumn(3)
+                                            : Label($"{line.UnitPrice:N2}")
+                                                .TextColor(BrandTheme.PaperInkMuted)
+                                                .FontSize(11)
+                                                .HorizontalTextAlignment(TextAlignment.End)
+                                                .GridColumn(3),
+                                        compact
+                                            ? null
+                                            : Label(line.Total < 0 ? $"-{Math.Abs(line.Total):N2}" : $"{line.Total:N2}")
+                                                .TextColor(BrandTheme.PaperInk)
+                                                .FontSize(11)
+                                                .FontAttributes(FontAttributes.Bold)
+                                                .HorizontalTextAlignment(TextAlignment.End)
+                                                .GridColumn(4)
+                                    )
+                                    .Padding(4, 7)
+                                )
+                                .BackgroundColor(idx % 2 == 1 ? BrandTheme.PaperZebra : BrandTheme.LabelPaperBg)
+                                .Stroke(BrandTheme.PaperRule)
+                                .StrokeThickness(0.5))
+                            .Cast<VisualNode>()
+                            .ToArray()
+                        ),
+
+                        // TOTAL QNTY row
+                        BoxView().HeightRequest(1.5).Color(BrandTheme.PaperRuleDark),
+                        Grid("Auto", compact ? "*,44,72" : "*,64,86,90",
+                            Label("TOTAL QNTY")
+                                .TextColor(BrandTheme.PaperInk)
+                                .FontSize(11)
+                                .FontAttributes(FontAttributes.Bold)
+                                .HorizontalTextAlignment(TextAlignment.End)
+                                .Margin(0, 0, 8, 0)
+                                .GridColumn(0),
+                            Label(totalQty.ToString("0.###", CultureInfo.InvariantCulture))
+                                .TextColor(BrandTheme.PaperInk)
+                                .FontSize(12)
+                                .FontAttributes(FontAttributes.Bold)
+                                .HorizontalTextAlignment(TextAlignment.Center)
+                                .GridColumn(1),
+                            compact
+                                ? Label($"{bill.Subtotal:N2}")
+                                    .TextColor(BrandTheme.PaperInk)
+                                    .FontSize(12)
+                                    .FontAttributes(FontAttributes.Bold)
+                                    .HorizontalTextAlignment(TextAlignment.End)
+                                    .GridColumn(2)
+                                : BoxView().HeightRequest(0).GridColumn(2),
+                            compact
+                                ? null
+                                : Label($"{bill.Subtotal:N2}")
+                                    .TextColor(BrandTheme.PaperInk)
+                                    .FontSize(12)
+                                    .FontAttributes(FontAttributes.Bold)
+                                    .HorizontalTextAlignment(TextAlignment.End)
+                                    .GridColumn(3)
+                        )
+                        .Padding(4, 7),
+                        BoxView().HeightRequest(1.5).Color(BrandTheme.PaperRuleDark)
+                    ),
+
+                    // Financial breakdown (right-aligned)
+                    VStack(4,
+                        PaperRow("SUB TOTAL", $"{bill.Subtotal:N2}", BrandTheme.PaperInkMuted),
+                        BoxView().HeightRequest(0.7).Color(BrandTheme.PaperRule),
+                        PaperRow("DISCOUNT", bill.Discount > 0 ? $"-{bill.Discount:N2}" : "0.00", bill.Discount > 0 ? BrandTheme.PaperDanger : BrandTheme.PaperInkLight),
+                        BoxView().HeightRequest(0.7).Color(BrandTheme.PaperRule),
+                        bill.DeliveryCharge > 0 ? PaperRow("DELIVERY CHARGE", $"{bill.DeliveryCharge:N2}", BrandTheme.PaperInkMuted) : null,
+                        bill.DeliveryCharge > 0 ? BoxView().HeightRequest(0.7).Color(BrandTheme.PaperRule) : null,
+                        PaperRow("INVOICE TOTAL", $"{bill.Total:N2}", BrandTheme.PaperInk),
+                        BoxView().HeightRequest(0.7).Color(BrandTheme.PaperRule),
+                        PaperRow("PREVIOUS DUES", $"{bill.PreviousDue:N2}", BrandTheme.PaperInkMuted),
+                        BoxView().HeightRequest(0.7).Color(BrandTheme.PaperRule),
+                        PaperRow("GRAND TOTAL", $"{(bill.Total + bill.PreviousDue):N2}", BrandTheme.PaperInk, bold: true),
+                        BoxView().HeightRequest(0.7).Color(BrandTheme.PaperRule),
+                        PaperRow("PAYMENT", $"{collectedPaid:N2}", BrandTheme.PaperInkMuted),
+                        showBreakdown && collectedPayments.Length > 0
+                            ? VStack(2,
+                                collectedPayments.Select(p =>
+                                    PaperRow($"   ↳ {PaymentMethods.DisplayName(p.Method)}", $"{p.Amount:N2}", BrandTheme.PaperInkLight, fontSize: 10))
+                                .ToArray())
+                            : null,
+                        BoxView().HeightRequest(1.5).Color(BrandTheme.PaperRuleDark).Margin(0, 4, 0, 2),
+                        codAmount > 0
+                            ? PaperRow("CASH ON DELIVERY, COLLECT", $"{codAmount:N2} {currency}", BrandTheme.PaperWarn, bold: true, fontSize: 13)
+                            : presentDue > 0
+                                ? PaperRow("PRESENT DUES", $"{presentDue:N2} {currency}", BrandTheme.PaperSuccess, bold: true, fontSize: 13)
+                                : bill.Tendered > bill.Paid
+                                    ? PaperRow("CHANGE DUE", $"{(bill.Tendered - bill.Paid):N2} {currency}", BrandTheme.PaperSuccess, bold: true, fontSize: 13)
+                                    : PaperRow("PAID IN FULL", $"0.00 {currency}", BrandTheme.PaperSuccess, bold: true, fontSize: 13),
+                        codAmount > 0 && presentDue > 0
+                            ? PaperRow("PRESENT DUES", $"{presentDue:N2} {currency}", BrandTheme.PaperSuccess, bold: true, fontSize: 11)
+                            : null
+                    )
+                    .WidthRequest(compact ? double.NaN : 310)
+                    .HEnd()
+                    .Margin(0, 6, 0, 0),
+
+                    // Closing / Thank you / Signatures
+                    BoxView().HeightRequest(1).Color(BrandTheme.PaperRule).Margin(0, 12, 0, 4),
+                    Grid(compact ? "Auto,Auto" : "Auto", compact ? "*" : "*,Auto",
+                        VStack(4,
+                            Label("Thank you!")
+                                .TextColor(BrandTheme.PaperInk)
+                                .FontSize(22),
+                            !string.IsNullOrWhiteSpace(bill.Notes)
+                                ? Label(bill.Notes).TextColor(BrandTheme.PaperInkMuted).FontSize(11).LineBreakMode(LineBreakMode.WordWrap)
+                                : null,
+                            Label(footerText)
+                                .TextColor(BrandTheme.PaperInkLight)
+                                .FontSize(10)
+                                .LineBreakMode(LineBreakMode.WordWrap)
+                        )
+                        .GridRow(0)
+                        .GridColumn(0),
+
+                        HStack(20,
+                            VStack(4,
+                                BoxView().HeightRequest(1).WidthRequest(120).Color(BrandTheme.PaperBorder),
+                                Label("Customer Signature").TextColor(BrandTheme.PaperInkLight).FontSize(9).FontAttributes(FontAttributes.Bold).HCenter()
+                            ),
+                            VStack(4,
+                                BoxView().HeightRequest(1).WidthRequest(135).Color(BrandTheme.PaperBorder),
+                                Label("Authorized Seal & Signature").TextColor(BrandTheme.PaperInkLight).FontSize(9).FontAttributes(FontAttributes.Bold).HCenter()
+                            )
+                        )
+                        .Margin(0, compact ? 24 : 32, 0, 0)
+                        .GridRow(compact ? 1 : 0)
+                        .GridColumn(compact ? 0 : 1)
+                    )
+                    .RowSpacing(10)
+                    .ColumnSpacing(16)
+                )
+                .Padding(compact ? 14 : 28)
+            )
+            .BackgroundColor(BrandTheme.LabelPaperBg)
+            .Stroke(BrandTheme.PaperBorder)
+            .StrokeThickness(1)
+            .StrokeShape(RoundRectangle().CornerRadius(8))
+            .MaximumWidthRequest(800)
+            .HCenter();
+
+        VisualNode RenderThermalSheet() =>
+            Border(
+                VStack(8,
+                    bill.IsVoided
+                        ? Border(
+                            Label("*** VOIDED TRANSACTION ***")
+                                .TextColor(BrandTheme.PaperDanger)
+                                .FontSize(11)
+                                .FontAttributes(FontAttributes.Bold)
+                                .HCenter()
+                                .Padding(6, 4)
+                        )
+                        .BackgroundColor(BrandTheme.PaperDangerBg)
+                        .Stroke(BrandTheme.PaperDanger)
+                        .StrokeThickness(1)
+                        : null,
+
+                    VStack(2,
+                        Label(storeName.ToUpperInvariant())
+                            .TextColor(BrandTheme.PaperInk)
+                            .FontSize(16)
+                            .FontAttributes(FontAttributes.Bold)
+                            .HCenter(),
+                        !string.IsNullOrWhiteSpace(profile?.StoreAddress)
+                            ? Label(profile.StoreAddress.Trim()).TextColor(BrandTheme.PaperInkMuted).FontSize(10).HCenter()
+                            : null,
+                        !string.IsNullOrWhiteSpace(profile?.StorePhone)
+                            ? Label($"Phone: {profile.StorePhone.Trim()}").TextColor(BrandTheme.PaperInk).FontSize(10).HCenter()
+                            : null,
+                        !string.IsNullOrWhiteSpace(profile?.StoreEmail)
+                            ? Label(profile.StoreEmail.Trim()).TextColor(BrandTheme.PaperInkLight).FontSize(10).HCenter()
+                            : null,
+                        Label("MINI INVOICE")
+                            .TextColor(BrandTheme.PaperInk)
+                            .FontSize(11)
+                            .FontAttributes(FontAttributes.Bold)
+                            .Margin(0, 6, 0, 2)
+                            .HCenter(),
+                        BoxView().HeightRequest(1).Color(BrandTheme.PaperBorder),
+                        Label($"Sold by: {bill.Cashier}").TextColor(BrandTheme.PaperInkMuted).FontSize(10).HCenter(),
+                        Label(localTime.ToString("dd.MM.yyyy hh:mm:ss tt", CultureInfo.InvariantCulture)).TextColor(BrandTheme.PaperInkMuted).FontSize(10).HCenter(),
+                        !string.IsNullOrWhiteSpace(bill.DeliveryCourier)
+                            ? Label($"Courier: {bill.DeliveryCourier}").TextColor(BrandTheme.PaperInk).FontSize(10).HCenter()
+                            : null,
+                        !string.IsNullOrWhiteSpace(bill.TrackingNumber)
+                            ? Label($"Tracking: {bill.TrackingNumber}").TextColor(BrandTheme.PaperInk).FontSize(10).HCenter()
+                            : null
+                    ),
+
+                    BoxView().HeightRequest(1).Color(BrandTheme.PaperRuleDark),
+                    Grid("Auto", "*,44,72",
+                        Label("Item").TextColor(BrandTheme.PaperInk).FontSize(10).FontAttributes(FontAttributes.Bold).GridColumn(0),
+                        Label("Qty").TextColor(BrandTheme.PaperInk).FontSize(10).FontAttributes(FontAttributes.Bold).HorizontalTextAlignment(TextAlignment.Center).GridColumn(1),
+                        Label("Total").TextColor(BrandTheme.PaperInk).FontSize(10).FontAttributes(FontAttributes.Bold).HorizontalTextAlignment(TextAlignment.End).GridColumn(2)
+                    ),
+                    BoxView().HeightRequest(1).Color(BrandTheme.PaperRuleDark),
+
+                    VStack(6,
+                        bill.Lines.Select(line =>
+                            Grid("Auto", "*,44,72",
+                                VStack(1,
+                                    Label(line.Name).TextColor(BrandTheme.PaperInk).FontSize(10).FontAttributes(FontAttributes.Bold).LineBreakMode(LineBreakMode.WordWrap),
+                                    !string.IsNullOrWhiteSpace(line.Warranty)
+                                        ? Label($"W: {line.Warranty}").TextColor(BrandTheme.PaperAccent).FontSize(9)
+                                        : null
+                                ).GridColumn(0),
+                                Label(line.Quantity.ToString("0.###", CultureInfo.InvariantCulture)).TextColor(BrandTheme.PaperInk).FontSize(10).HorizontalTextAlignment(TextAlignment.Center).GridColumn(1),
+                                Label(line.Total < 0 ? $"-{Math.Abs(line.Total):N2}" : $"{line.Total:N2}").TextColor(BrandTheme.PaperInk).FontSize(10).FontAttributes(FontAttributes.Bold).HorizontalTextAlignment(TextAlignment.End).GridColumn(2)
+                            ))
+                        .Cast<VisualNode>()
+                        .ToArray()
+                    ),
+
+                    BoxView().HeightRequest(1).Color(BrandTheme.PaperRuleDark),
+                    PaperRow("Sub Total", $"{bill.Subtotal:N2}", BrandTheme.PaperInkMuted, fontSize: 10),
+                    PaperRow("Discount", bill.Discount > 0 ? $"-{bill.Discount:N2}" : "0.00", bill.Discount > 0 ? BrandTheme.PaperDanger : BrandTheme.PaperInkLight, fontSize: 10),
+                    bill.DeliveryCharge > 0 ? PaperRow("Delivery Charge", $"{bill.DeliveryCharge:N2}", BrandTheme.PaperInkMuted, fontSize: 10) : null,
+                    PaperRow("Invoice Total", $"{bill.Total:N2}", BrandTheme.PaperInk, bold: true, fontSize: 12),
+                    bill.PreviousDue > 0 ? PaperRow("Previous Dues", $"{bill.PreviousDue:N2}", BrandTheme.PaperInkMuted, fontSize: 10) : null,
+                    collectedPaid != 0 ? PaperRow("Paid", $"{collectedPaid:N2}", BrandTheme.PaperInkMuted, fontSize: 10) : null,
+                    showBreakdown && collectedPayments.Length > 0
+                        ? VStack(2,
+                            collectedPayments.Select(p => PaperRow($"  ↳ {PaymentMethods.DisplayName(p.Method)}", $"{p.Amount:N2}", BrandTheme.PaperInkLight, fontSize: 9))
+                            .ToArray())
+                        : null,
+                    codAmount > 0 ? PaperRow("COD, Collect", $"{codAmount:N2}", BrandTheme.PaperWarn, bold: true, fontSize: 11) : null,
+                    presentDue > 0
+                        ? PaperRow("Present Dues", $"{presentDue:N2} {currency}", BrandTheme.PaperSuccess, bold: true, fontSize: 11)
+                        : bill.Tendered > bill.Paid
+                            ? PaperRow("Change Due", $"{(bill.Tendered - bill.Paid):N2} {currency}", BrandTheme.PaperInk, bold: true, fontSize: 10)
+                            : null,
+
+                    !string.IsNullOrWhiteSpace(footerText)
+                        ? Label(footerText)
+                            .TextColor(BrandTheme.PaperInkLight)
+                            .FontSize(9)
+                            .HorizontalTextAlignment(TextAlignment.Center)
+                            .LineBreakMode(LineBreakMode.WordWrap)
+                            .Margin(0, 6, 0, 0)
+                        : null,
+
+                    new BarcodeView()
+                        .Value($"POS {bill.Id}")
+                        .PixelWidth(320)
+                        .PixelHeight(84)
+                        .WidthRequest(220)
+                        .HeightRequest(56)
+                        .HCenter()
+                        .Margin(0, 6, 0, 0),
+                    Label($"POS {bill.Id}")
+                        .TextColor(BrandTheme.PaperInk)
+                        .FontSize(11)
+                        .FontAttributes(FontAttributes.Bold)
+                        .HCenter()
+                )
+                .Padding(18)
+            )
+            .BackgroundColor(BrandTheme.LabelPaperBg)
+            .Stroke(BrandTheme.PaperBorder)
+            .StrokeThickness(1)
+            .StrokeShape(RoundRectangle().CornerRadius(8))
+            .WidthRequest(compact ? double.NaN : 332)
+            .MaximumWidthRequest(340)
+            .HCenter();
+
+        return Grid("Auto,Auto,*", "*",
+            // Row 0: Wrapping Action Toolbar
+            UiHelpers.Card(
+                VStack(8,
+                    new ShinyFlexLayout(
+                        new VisualNode?[]
+                        {
+                            UiHelpers.SegmentedTabs(
+                                [("a4", "Full A4 Invoice"), ("thermal", "Thermal Receipt (80mm)")],
+                                viewMode,
+                                setViewMode),
+
+                            _onClose is not null
+                                ? new ShinyButton()
+                                    .Text("New Sale")
+                                    .Type(ButtonType.Secondary)
+                                    .Appearance(ButtonAppearance.Outlined)
+                                    .HeightRequest(36)
+                                    .OnClicked(_onClose)
+                                : null,
+
+                            !bill.IsVoided
+                                ? (VisualNode)new ShinyButton()
+                                    .Text(printing ? "Preparing…" : "Print A4 (⌘P)")
+                                    .Type(ButtonType.Primary)
+                                    .Appearance(ButtonAppearance.Filled)
+                                    .IsBusy(printing)
+                                    .HeightRequest(36)
+                                    .OnClicked(() => _ = PrintPdfAsync("a4"))
+                                : new PillView()
+                                    .Text("Printing Disabled (Voided)")
+                                    .Type(PillType.Critical)
+                                    .FontSize(10)
+                                    .VCenter(),
+
+                            !bill.IsVoided
+                                ? new ShinyButton()
+                                    .Text("Print 80mm")
+                                    .Type(ButtonType.Primary)
+                                    .Appearance(ButtonAppearance.Tonal)
+                                    .IsEnabled(!printing)
+                                    .HeightRequest(36)
+                                    .OnClicked(() => _ = PrintPdfAsync("thermal"))
+                                : null,
+
+                            new ShinyButton()
+                                .Text("Save PDF")
+                                .Type(ButtonType.Secondary)
+                                .Appearance(ButtonAppearance.Tonal)
+                                .IsEnabled(!printing)
+                                .HeightRequest(36)
+                                .OnClicked(SavePdfAsync),
+
+                            new ShinyButton()
+                                .Text("Share Text")
+                                .Type(ButtonType.Secondary)
+                                .Appearance(ButtonAppearance.Outlined)
+                                .HeightRequest(36)
+                                .OnClicked(async () =>
+                                {
+                                    var shared = await _essentials.ShareTextAsync($"Receipt #{bill.Id}", FormatReceipt80mm(bill));
+                                    if (_toaster is not null)
+                                    {
+                                        await _toaster.InfoAsync(shared ? "Receipt text shared" : "Receipt text copied to clipboard");
+                                    }
+                                }),
+
                             new ShinyButton()
                                 .Text("Copy #")
                                 .Type(ButtonType.Secondary)
                                 .Appearance(ButtonAppearance.Outlined)
-                                .HeightRequest(38)
+                                .HeightRequest(36)
                                 .OnClicked(async () =>
                                 {
                                     await _essentials.CopyTextAsync(bill.Number);
                                     if (_toaster is not null) await _toaster.InfoAsync($"Copied {bill.Number}");
                                 }),
 
-                            new ShinyButton()
-                                .Text("Share 80mm Receipt")
-                                .Type(ButtonType.Primary)
-                                .Appearance(ButtonAppearance.Tonal)
-                                .HeightRequest(38)
-                                .OnClicked(async () =>
-                                {
-                                    var text = FormatReceipt80mm(bill);
-                                    var shared = await _essentials.ShareTextAsync($"Receipt #{bill.Number}", text);
-                                    if (_toaster is not null)
-                                    {
-                                        await _toaster.InfoAsync(shared ? "80mm receipt shared" : "80mm receipt copied to clipboard");
-                                    }
-                                }),
-
                             bill.CanVoid && !bill.IsVoided
                                 ? new ShinyButton()
                                     .Text(voiding ? "Voiding…" : "Void Sale")
                                     .Type(ButtonType.Critical)
-                                    .Appearance(ButtonAppearance.Filled)
+                                    .Appearance(ButtonAppearance.Outlined)
                                     .IsBusy(voiding)
                                     .IsEnabled(!voiding)
-                                    .HeightRequest(38)
+                                    .HeightRequest(36)
                                     .OnClicked(VoidSaleAsync)
                                 : null
-                        )
-                    )
-                )
-                .GridRow(4)
+                        }.OfType<VisualNode>().ToArray())
+                    .Wrap(FlexWrap.Wrap)
+                    .JustifyContent(FlexJustify.Start)
+                    .AlignItems(FlexAlignItems.Center)
+                ),
+                padding: 12
             )
-            .RowSpacing(10),
-            padding: compact ? 12 : 16);
+            .GridRow(0),
+
+            // Row 1: Status Banners (Error / Voided / Pending Delivery / Delivery Returned)
+            (error is not null || bill.IsVoided || bill.IsPendingDelivery || bill.IsDeliveryReturned)
+                ? VStack(6,
+                    error is not null ? UiHelpers.ErrorBanner(error) : null,
+                    bill.IsVoided
+                        ? Border(
+                            HStack(10,
+                                new PillView().Text("VOIDED").Type(PillType.Critical).FontSize(10).VCenter(),
+                                Label($"Transaction voided / reversed{(bill.VoidedAt is not null ? $" on {bill.VoidedAt.Value.ToLocalTime():dd MMM yyyy, HH:mm}" : "")}. All inventory and payment postings were reversed.")
+                                    .TextColor(BrandTheme.DangerSoftFg)
+                                    .FontSize(12)
+                                    .LineBreakMode(LineBreakMode.WordWrap)
+                                    .VCenter()
+                            ).Padding(12, 10)
+                        )
+                        .BackgroundColor(BrandTheme.DangerSoft)
+                        .Stroke(BrandTheme.DangerSoftBorder)
+                        .StrokeThickness(1)
+                        .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ControlRadius))
+                        : bill.IsPendingDelivery
+                            ? Border(
+                                HStack(10,
+                                    new PillView().Text("IN TRANSIT").Type(PillType.Warning).FontSize(10).VCenter(),
+                                    Label("Pending Delivery — inventory is reserved for courier delivery. Revenue and customer ledger post once marked delivered.")
+                                        .TextColor(BrandTheme.WarningSoftFg)
+                                        .FontSize(12)
+                                        .LineBreakMode(LineBreakMode.WordWrap)
+                                        .VCenter()
+                                ).Padding(12, 10)
+                            )
+                            .BackgroundColor(BrandTheme.WarningSoft)
+                            .Stroke(BrandTheme.WarningSoftBorder)
+                            .StrokeThickness(1)
+                            .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ControlRadius))
+                            : bill.IsDeliveryReturned
+                                ? Border(
+                                    HStack(10,
+                                        new PillView().Text("RETURNED (RTO)").Type(PillType.Critical).FontSize(10).VCenter(),
+                                        Label($"Delivery returned{(bill.DeliveryReturnedAt is not null ? $" on {bill.DeliveryReturnedAt.Value.ToLocalTime():dd MMM yyyy, HH:mm}" : "")}. Refund: {bill.DeliveryReturnRefund:N2} · Courier: {bill.DeliveryReturnCourierCost:N2} · Fine: {bill.DeliveryReturnFine:N2}")
+                                            .TextColor(BrandTheme.DangerSoftFg)
+                                            .FontSize(12)
+                                            .LineBreakMode(LineBreakMode.WordWrap)
+                                            .VCenter()
+                                    ).Padding(12, 10)
+                                )
+                                .BackgroundColor(BrandTheme.DangerSoft)
+                                .Stroke(BrandTheme.DangerSoftBorder)
+                                .StrokeThickness(1)
+                                .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ControlRadius))
+                                : null
+                )
+                .GridRow(1)
+                : BoxView().HeightRequest(0).GridRow(1),
+
+            // Row 2: Scrollable White-Paper Preview
+            ScrollView(
+                VStack(12,
+                    (viewMode == "thermal" ? RenderThermalSheet() : RenderA4Sheet()).WithKey($"bill-sheet:{viewMode}:{bill.Id}")
+                )
+                .Padding(4, 4, 4, 24)
+            )
+            .GridRow(2)
+        )
+        .RowSpacing(10);
     }
 }

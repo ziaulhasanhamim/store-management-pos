@@ -29,7 +29,11 @@ public sealed partial class PurchaseReceiptPanel : HookComponent
     [Inject] AppBrandConfig _brand;
     [Inject] SessionController _session;
     [Inject] IReceivingClient _receivingClient;
+    [Inject] ISalesClient _salesClient;
+    [Inject] AppDataCache _cache;
     [Inject] DeviceEssentials _essentials;
+    [Inject] NativePrintService _printer;
+    [Inject] PrintCoordinator _printCoordinator;
     [Inject] IToaster? _toaster;
 
     private int _receiptId;
@@ -61,10 +65,13 @@ public sealed partial class PurchaseReceiptPanel : HookComponent
         var compact = _tier == LayoutTier.Phone;
 
         var (detail, setDetail) = UseState<PurchaseDetail?>(null);
+        var (profile, setProfile) = UseState<AppCustomizationSettings?>(_cache.Get<AppCustomizationSettings>("store:profile"));
         var (loading, setLoading) = UseState(false);
+        var (printing, setPrinting) = UseState(false);
         var (error, setError) = UseState<string?>(null);
 
         var loadCtsRef = UseRef<CancellationTokenSource?>(null);
+        var printActiveRef = UseRef<Func<Task>>(() => Task.CompletedTask);
 
         async Task LoadDetailAsync(int id)
         {
@@ -101,6 +108,81 @@ public sealed partial class PurchaseReceiptPanel : HookComponent
                 }
                 RequestCancellation.ReleaseOwned(loadCtsRef, cts);
             }
+        }
+
+        async Task PrintA4Async()
+        {
+            if (detail is null || printing) return;
+            setPrinting(true);
+            setError(null);
+            try
+            {
+                var pdf = InvoicePdfRenderer.RenderPurchaseReceiptA4(detail, profile, _brand, currency);
+                var fileName = $"PurchaseReceipt_{detail.Receipt.Number}.pdf";
+                var ok = await _printer.PrintPdfAsync(pdf, fileName, $"Purchase Receipt {detail.Receipt.Number}");
+                if (_toaster is not null)
+                {
+                    if (ok) await _toaster.SuccessAsync($"Opened print dialog for {detail.Receipt.Number}");
+                    else await _toaster.InfoAsync("Print cancelled or unavailable");
+                }
+            }
+            catch (Exception ex)
+            {
+                setError($"Unable to print receipt. {ex.Message}");
+            }
+            finally
+            {
+                setPrinting(false);
+            }
+        }
+
+        async Task SavePdfAsync()
+        {
+            if (detail is null || printing) return;
+            setPrinting(true);
+            setError(null);
+            try
+            {
+                var pdf = InvoicePdfRenderer.RenderPurchaseReceiptA4(detail, profile, _brand, currency);
+                var fileName = $"PurchaseReceipt_{detail.Receipt.Number}.pdf";
+                var shared = await _printer.SaveOrSharePdfAsync(pdf, fileName, $"Purchase Receipt {detail.Receipt.Number}");
+                if (_toaster is not null)
+                {
+                    await _toaster.InfoAsync(shared ? $"Saved/shared {fileName}" : $"Could not share {fileName}");
+                }
+            }
+            catch (Exception ex)
+            {
+                setError($"Unable to save PDF. {ex.Message}");
+            }
+            finally
+            {
+                setPrinting(false);
+            }
+        }
+
+        printActiveRef.Current = PrintA4Async;
+
+        UseEffect(() =>
+        {
+            _ = LoadProfileAsync();
+            var reg = _printCoordinator.Register(() => printActiveRef.Current(), "Purchase Receipt");
+            return () =>
+            {
+                reg.Dispose();
+                RequestCancellation.CancelSlot(loadCtsRef);
+            };
+        }, []);
+
+        async Task LoadProfileAsync()
+        {
+            try
+            {
+                var loaded = await _salesClient.GetStoreProfileAsync(CancellationToken.None);
+                _cache.Set("store:profile", loaded);
+                setProfile(loaded);
+            }
+            catch { }
         }
 
         UseEffect(() =>
@@ -237,22 +319,41 @@ public sealed partial class PurchaseReceiptPanel : HookComponent
                             .VCenter()
                             .GridColumn(1)
                     ),
-                    HStack(8,
-                        _onClose is not null
-                            ? new ShinyButton()
-                                .Text("← Back")
+                    new ShinyFlexLayout(
+                        new VisualNode?[]
+                        {
+                            _onClose is not null
+                                ? new ShinyButton()
+                                    .Text("← Back")
+                                    .Type(ButtonType.Secondary)
+                                    .Appearance(ButtonAppearance.Outlined)
+                                    .HeightRequest(34)
+                                    .OnClicked(_onClose)
+                                : null,
+                            new ShinyButton()
+                                .Text(printing ? "Preparing…" : "Print A4 (⌘P)")
+                                .Type(ButtonType.Primary)
+                                .Appearance(ButtonAppearance.Filled)
+                                .IsBusy(printing)
+                                .HeightRequest(34)
+                                .OnClicked(PrintA4Async),
+                            new ShinyButton()
+                                .Text("Save PDF")
+                                .Type(ButtonType.Secondary)
+                                .Appearance(ButtonAppearance.Tonal)
+                                .IsEnabled(!printing)
+                                .HeightRequest(34)
+                                .OnClicked(SavePdfAsync),
+                            new ShinyButton()
+                                .Text("Share Summary")
                                 .Type(ButtonType.Secondary)
                                 .Appearance(ButtonAppearance.Outlined)
                                 .HeightRequest(34)
-                                .OnClicked(_onClose)
-                            : null,
-                        new ShinyButton()
-                            .Text("Share Summary")
-                            .Type(ButtonType.Primary)
-                            .Appearance(ButtonAppearance.Tonal)
-                            .HeightRequest(34)
-                            .OnClicked(() => _ = ShareSummaryAsync(detail))
-                    ),
+                                .OnClicked(() => _ = ShareSummaryAsync(detail))
+                        }.OfType<VisualNode>().ToArray())
+                    .Wrap(Microsoft.Maui.Layouts.FlexWrap.Wrap)
+                    .ColumnSpacing(8)
+                    .RowSpacing(6),
                     VStack(4,
                         UiHelpers.InfoRow("Date", receipt.At.ToLocalTime().ToString("MMM d, yyyy · HH:mm")),
                         !string.IsNullOrWhiteSpace(detail.Invoice) ? UiHelpers.InfoRow("Invoice #", detail.Invoice!) : null,

@@ -107,7 +107,10 @@ public sealed partial class PosView : HookComponent
         var (showCustomerPicker, setShowCustomerPicker) = UseState(false);
         var (error, setError) = UseState<string?>(null);
         var (lastReceipt, setLastReceipt) = UseState<SalesResult?>(null);
+        var (lastSaleId, setLastSaleId) = UseState<int?>(null);
         var (viewingBillId, setViewingBillId) = UseState<int?>(null);
+        var (backdateEnabled, setBackdateEnabled) = UseState(false);
+        var (backdateText, setBackdateText) = UseState(string.Empty);
 
         var queryRef = UseRef(string.Empty);
         var customerQueryRef = UseRef(string.Empty);
@@ -495,6 +498,13 @@ public sealed partial class PosView : HookComponent
                 cmdMethod = paymentMethod;
             }
 
+            DateOnly? effectiveWorkingDate = options?.WorkingDate;
+            if (options?.CanBackdate == true && backdateEnabled
+                && DateOnly.TryParseExact(backdateText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedDate))
+            {
+                effectiveWorkingDate = parsedDate;
+            }
+
             return new SalesCommand(
                 RequestId: activeDraftRequestId ?? Guid.NewGuid(),
                 LocationId: locId,
@@ -505,7 +515,7 @@ public sealed partial class PosView : HookComponent
                 Method: cmdMethod,
                 Notes: null)
             {
-                WorkingDate = options?.WorkingDate,
+                WorkingDate = effectiveWorkingDate,
                 Revision = draftRevision,
                 Payments = splitInputs is { Length: > 0 } ? splitInputs : null,
                 OriginalSaleId = originalSaleId,
@@ -684,7 +694,9 @@ public sealed partial class PosView : HookComponent
                 var result = await _salesClient.SaveAsync(cmd, complete: true);
                 _essentials.HapticLongPress();
                 setLastReceipt(result);
+                setLastSaleId(result.Id);
                 ResetEditor();
+                setViewingBillId(result.Id);
                 if (!splitLayout) setPhonePane("catalog");
                 _ = LoadOptionsAsync();
                 if (_toaster is not null)
@@ -774,7 +786,7 @@ public sealed partial class PosView : HookComponent
                         Reg("Primary+Enter", () => checkoutRef.Current());
                         Reg("Escape", () => dismissRef.Current());
                         Reg("Primary+S", () => parkRef.Current());
-                        Reg("Primary+P", () => toggleParkedRef.Current());
+                        Reg("Primary+Shift+P", () => toggleParkedRef.Current());
                         Reg("Primary+F2", () => toggleSplitRef.Current());
                     }
                 }
@@ -970,8 +982,8 @@ public sealed partial class PosView : HookComponent
                 .Padding(padding);
             }
 
-            return Grid("Auto,Auto,Auto,*", "*",
-                // Row 0: Location selector chips + Return / Receipt toggle
+            return Grid("Auto,Auto,Auto,Auto,*", "*",
+                // Row 0: Location selector chips + Return / Receipt + Last Bill
                 Grid("Auto", "*,Auto",
                     options is { Locations.Length: > 0 }
                         ? HScrollView(
@@ -983,14 +995,69 @@ public sealed partial class PosView : HookComponent
                         .GridColumn(0)
                         : null,
 
-                    UiHelpers.Chip(showReturnLookup ? "Hide Return" : "Return / Receipt", showReturnLookup, () => setShowReturnLookup(!showReturnLookup))
-                        .Margin(8, 0, 0, 0)
-                        .VCenter()
-                        .GridColumn(1)
+                    HStack(6,
+                        lastSaleId.HasValue
+                            ? new ShinyButton()
+                                .Text($"Last Bill #{lastSaleId.Value}")
+                                .Type(ButtonType.Primary)
+                                .Appearance(ButtonAppearance.Tonal)
+                                .HeightRequest(32)
+                                .OnClicked(() => setViewingBillId(lastSaleId.Value))
+                            : null,
+                        UiHelpers.Chip(showReturnLookup ? "Hide Return" : "Return / Receipt", showReturnLookup, () => setShowReturnLookup(!showReturnLookup))
+                    )
+                    .Margin(8, 0, 0, 0)
+                    .VCenter()
+                    .GridColumn(1)
                 )
                 .GridRow(0),
 
-                // Row 1: Search & Barcode Quick-Add row
+                // Row 1: Working date, open drawers badge & admin backdating bar
+                options is not null
+                    ? Border(
+                        HStack(8,
+                            options.WorkingDate.HasValue
+                                ? new PillView()
+                                    .Text($"Working Date: {options.WorkingDate.Value:yyyy-MM-dd}")
+                                    .Type(backdateEnabled ? PillType.Warning : PillType.Info)
+                                    .FontSize(10)
+                                    .VCenter()
+                                : null,
+                            new PillView()
+                                .Text($"{options.OpenLocationIds.Length} drawer(s) open")
+                                .Type(options.OpenLocationIds.Length > 0 ? PillType.Success : PillType.Warning)
+                                .FontSize(10)
+                                .VCenter(),
+                            options.CanBackdate
+                                ? UiHelpers.Chip(backdateEnabled ? "Backdating ON" : "Backdate", backdateEnabled, () =>
+                                {
+                                    var next = !backdateEnabled;
+                                    setBackdateEnabled(next);
+                                    if (next && string.IsNullOrWhiteSpace(backdateText) && options.WorkingDate.HasValue)
+                                    {
+                                        setBackdateText(options.WorkingDate.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+                                    }
+                                })
+                                : null,
+                            options.CanBackdate && backdateEnabled
+                                ? new ShinyTextEntry()
+                                    .Placeholder("YYYY-MM-DD")
+                                    .Text(backdateText)
+                                    .OnTextChanged((_, e) => setBackdateText(e.NewTextValue ?? string.Empty))
+                                    .WidthRequest(128)
+                                    .HeightRequest(32)
+                                : null
+                        )
+                        .Padding(8, 6)
+                    )
+                    .BackgroundColor(BrandTheme.CardElevated)
+                    .Stroke(BrandTheme.CardBorder)
+                    .StrokeThickness(1)
+                    .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ChipRadius))
+                    .GridRow(1)
+                    : BoxView().HeightRequest(0).GridRow(1),
+
+                // Row 2: Search & Barcode Quick-Add row
                 Grid("Auto", "*,Auto",
                     new ShinyTextEntry()
                         .Placeholder("Search product or scan barcode…")
@@ -1014,19 +1081,19 @@ public sealed partial class PosView : HookComponent
                         .OnClicked(QuickBarcodeAddAsync)
                         .GridColumn(1)
                 )
-                .GridRow(1),
+                .GridRow(2),
 
-                // Row 2: Banners (return lookup / receipt / error)
+                // Row 3: Banners (return lookup / receipt / error)
                 showReturnLookup || lastReceipt is not null || error is not null
                     ? VStack(8,
                         showReturnLookup ? RenderReturnLookupCard() : null,
                         lastReceipt is not null ? RenderReceiptCard(lastReceipt) : null,
                         error is not null ? UiHelpers.ErrorBanner(error) : null
                     )
-                    .GridRow(2)
+                    .GridRow(3)
                     : null,
 
-                // Row 3: Virtualized product catalog (NO .Take cap, bounded '*' height)
+                // Row 4: Virtualized product catalog (NO .Take cap, bounded '*' height)
                 new ShinyVirtualizedGrid<SalesProduct>()
                     .ItemsSource(products)
                     .ColumnCount(splitLayout ? 2 : 1)
@@ -1036,6 +1103,7 @@ public sealed partial class PosView : HookComponent
                     .RenderItem(p =>
                     {
                         var meta = string.IsNullOrWhiteSpace(p.Barcode) ? p.Unit : $"{p.Barcode} · {p.Unit}";
+                        var salesAttrs = p.Attributes.Where(a => a.ShowInSales && !string.IsNullOrWhiteSpace(a.Value)).Take(3).ToArray();
                         var (pillBg, pillBorder, pillFg) = p.IsNonStocked
                             ? (BrandTheme.SkySoft, BrandTheme.SkySoftBorder, BrandTheme.SkySoftFg)
                             : p.Available <= 0
@@ -1070,7 +1138,22 @@ public sealed partial class PosView : HookComponent
                                         .StrokeThickness(1)
                                         .StrokeShape(RoundRectangle().CornerRadius(99))
                                         .VCenter()
-                                    )
+                                    ),
+                                    salesAttrs.Length > 0
+                                        ? HStack(4,
+                                            salesAttrs.Select(a =>
+                                                Border(
+                                                    Label($"{a.DisplayName}: {a.Value}")
+                                                        .TextColor(BrandTheme.TextSecondary)
+                                                        .FontSize(9)
+                                                        .Padding(5, 1)
+                                                )
+                                                .BackgroundColor(BrandTheme.SurfaceSubtle)
+                                                .Stroke(BrandTheme.CardBorder)
+                                                .StrokeThickness(1)
+                                                .StrokeShape(RoundRectangle().CornerRadius(4)))
+                                        )
+                                        : null
                                 )
                                 .VCenter()
                                 .GridColumn(0),
@@ -1102,9 +1185,9 @@ public sealed partial class PosView : HookComponent
                         _essentials.HapticClick();
                         AddToCart(product);
                     })
-                    .GridRow(3)
+                    .GridRow(4)
             )
-            .RowSpacing(10)
+            .RowSpacing(8)
             .Padding(padding);
         }
 
@@ -1358,7 +1441,19 @@ public sealed partial class PosView : HookComponent
                                         SummaryRow("Subtotal", UiHelpers.Money(subtotal, currency), BrandTheme.TextSecondary),
                                         discount > 0 ? SummaryRow("Discount", $"-{UiHelpers.Money(discount, currency)}", BrandTheme.WarningSoftFg) : null,
                                         requiresDelivery && deliveryCharge > 0 ? SummaryRow("Delivery", UiHelpers.Money(deliveryCharge, currency), BrandTheme.SkySoftFg) : null,
-                                        SummaryRow(grandTotal < 0m ? "Refund Total" : "Total", UiHelpers.Money(grandTotal, currency), BrandTheme.TextPrimary, bold: true, size: 16)
+                                        SummaryRow(grandTotal < 0m ? "Refund Total" : "Invoice Total", UiHelpers.Money(grandTotal, currency), BrandTheme.TextPrimary, bold: true, size: 15),
+                                        selectedCustomer is not null && selectedCustomer.Balance != 0m
+                                            ? SummaryRow(
+                                                selectedCustomer.Balance > 0m ? "Previous Due" : "Previous Credit",
+                                                UiHelpers.Money(selectedCustomer.Balance, currency),
+                                                selectedCustomer.Balance > 0m ? BrandTheme.WarningSoftFg : BrandTheme.Info)
+                                            : null,
+                                        selectedCustomer is not null && selectedCustomer.Balance != 0m
+                                            ? SummaryRow(
+                                                "Grand Total",
+                                                UiHelpers.Money(grandTotal + selectedCustomer.Balance, currency),
+                                                BrandTheme.PrimaryText, bold: true, size: 16)
+                                            : null
                                     )
                                     .Padding(12)
                                 )
@@ -1484,6 +1579,7 @@ public sealed partial class PosView : HookComponent
                                 cart.Select((item, idx) =>
                                 {
                                     var isReturnLine = item.Quantity < 0m;
+                                    var overStock = !isReturnLine && !item.Product.IsNonStocked && item.Quantity > item.Product.Available;
                                     return Border(
                                         VStack(6,
                                             Grid("Auto", "*,Auto",
@@ -1505,7 +1601,14 @@ public sealed partial class PosView : HookComponent
                                                         .FontSize(13)
                                                         .FontAttributes(FontAttributes.Bold)
                                                         .LineBreakMode(LineBreakMode.TailTruncation)
-                                                        .VCenter()
+                                                        .VCenter(),
+                                                    overStock
+                                                        ? new PillView()
+                                                            .Text($"Stock {item.Product.Available:0.##}!")
+                                                            .Type(PillType.Critical)
+                                                            .FontSize(9)
+                                                            .VCenter()
+                                                        : null
                                                 )
                                                 .GridColumn(0),
                                                 Label(UiHelpers.Money(item.Quantity * item.UnitPrice, currency))
@@ -1599,7 +1702,9 @@ public sealed partial class PosView : HookComponent
                                     .TextColor(BrandTheme.TextPrimary)
                                     .FontSize(18)
                                     .FontAttributes(FontAttributes.Bold),
-                                Label(subSummary)
+                                Label(selectedCustomer is not null && selectedCustomer.Balance != 0m
+                                    ? $"{subSummary} · Bal {UiHelpers.Money(grandTotal + selectedCustomer.Balance, currency)}"
+                                    : subSummary)
                                     .TextColor(BrandTheme.TextMuted)
                                     .FontSize(11)
                                     .LineBreakMode(LineBreakMode.TailTruncation)

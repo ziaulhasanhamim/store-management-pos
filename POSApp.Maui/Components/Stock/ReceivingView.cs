@@ -112,8 +112,18 @@ public sealed partial class ReceivingView : HookComponent
         var (error, setError) = UseState<string?>(null);
 
         var (recentReceipts, setRecentReceipts) = UseState<IReadOnlyList<ReceiptRow>>([]);
+        var (receiptSearch, setReceiptSearch) = UseState(string.Empty);
         var (loadingReceipts, setLoadingReceipts) = UseState(false);
         var (selectedReceiptId, setSelectedReceiptId) = UseState<int?>(null);
+
+        // Admin backdating & working date
+        var (backdateEnabled, setBackdateEnabled) = UseState(false);
+        var (workingDateText, setWorkingDateText) = UseState(string.Empty);
+
+        // Inline + New Location
+        var (showNewLocation, setShowNewLocation) = UseState(false);
+        var (newLocName, setNewLocName) = UseState(string.Empty);
+        var (creatingLocation, setCreatingLocation) = UseState(false);
 
         var queryRef = UseRef(string.Empty);
         var searchCtsRef = UseRef<CancellationTokenSource?>(null);
@@ -173,6 +183,10 @@ public sealed partial class ReceivingView : HookComponent
                 if (!newProdCategoryId.HasValue && cats.Count > 0)
                 {
                     setNewProdCategoryId(cats[0].Id);
+                }
+                if (string.IsNullOrWhiteSpace(workingDateText) && opts.WorkingDate.HasValue)
+                {
+                    setWorkingDateText(opts.WorkingDate.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
                 }
             }
             catch (OperationCanceledException) { }
@@ -443,6 +457,35 @@ public sealed partial class ReceivingView : HookComponent
             }
         }
 
+        async Task CreateLocationInlineAsync()
+        {
+            var name = newLocName.Trim();
+            if (string.IsNullOrWhiteSpace(name) || creatingLocation)
+            {
+                setError("Enter a location name.");
+                return;
+            }
+            setCreatingLocation(true); setError(null);
+            try
+            {
+                var id = await _receivingClient.AddLocationAsync(new LocationInput(name));
+                await LoadOptionsAsync();
+                _essentials.HapticClick();
+                setLocationId(id);
+                setShowNewLocation(false);
+                setNewLocName(string.Empty);
+                if (_toaster is not null) await _toaster.SuccessAsync($"Location '{name}' added");
+            }
+            catch (Exception ex)
+            {
+                setError($"Unable to add location. {ex.Message}");
+            }
+            finally
+            {
+                setCreatingLocation(false);
+            }
+        }
+
         async Task CreateProductInlineAsync()
         {
             if (creatingProduct) return;
@@ -603,6 +646,13 @@ public sealed partial class ReceivingView : HookComponent
                     paymentsPayload = paidNow > 0m ? [new PaymentInput(paymentMethod, paidNow)] : [];
                 }
 
+                DateOnly? effectiveWorkingDate = options?.WorkingDate;
+                if (options?.CanBackdate == true && backdateEnabled
+                    && DateOnly.TryParseExact(workingDateText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedWd))
+                {
+                    effectiveWorkingDate = parsedWd;
+                }
+
                 var cmd = new ReceiveCommand(
                     RequestId: requestId,
                     SupplierId: supplierId.Value,
@@ -613,7 +663,7 @@ public sealed partial class ReceivingView : HookComponent
                     Invoice: string.IsNullOrWhiteSpace(invoice) ? null : invoice.Trim(),
                     Notes: string.IsNullOrWhiteSpace(notes) ? null : notes.Trim())
                 {
-                    WorkingDate = options?.WorkingDate,
+                    WorkingDate = effectiveWorkingDate,
                     AllowDuplicateInvoice = allowDuplicateInvoice,
                     Payments = paymentsPayload
                 };
@@ -713,6 +763,7 @@ public sealed partial class ReceivingView : HookComponent
                     .RenderItem(item =>
                     {
                         var meta = string.IsNullOrWhiteSpace(item.Barcode) ? item.Unit : $"{item.Barcode} · {item.Unit}";
+                        var recAttrs = item.Attributes.Where(a => a.ShowInReceiving && !string.IsNullOrWhiteSpace(a.Value)).Take(3).ToArray();
                         return Border(
                             Grid("Auto", "*,Auto",
                                 VStack(2,
@@ -724,7 +775,22 @@ public sealed partial class ReceivingView : HookComponent
                                     Label(meta)
                                         .TextColor(BrandTheme.TextMuted)
                                         .FontSize(11)
-                                        .LineBreakMode(LineBreakMode.TailTruncation)
+                                        .LineBreakMode(LineBreakMode.TailTruncation),
+                                    recAttrs.Length > 0
+                                        ? HStack(4,
+                                            recAttrs.Select(a =>
+                                                Border(
+                                                    Label($"{a.DisplayName}: {a.Value}")
+                                                        .TextColor(BrandTheme.TextSecondary)
+                                                        .FontSize(9)
+                                                        .Padding(5, 1)
+                                                )
+                                                .BackgroundColor(BrandTheme.SurfaceSubtle)
+                                                .Stroke(BrandTheme.CardBorder)
+                                                .StrokeThickness(1)
+                                                .StrokeShape(RoundRectangle().CornerRadius(4)))
+                                        )
+                                        : null
                                 )
                                 .VCenter()
                                 .GridColumn(0),
@@ -876,12 +942,42 @@ public sealed partial class ReceivingView : HookComponent
                                     : null
                             ),
 
-                            // Location chips
-                            VStack(5,
-                                Label("Receiving Location")
-                                    .TextColor(BrandTheme.TextSecondary)
-                                    .FontSize(11)
-                                    .FontAttributes(FontAttributes.Bold),
+                            // Location chips + inline + New Location + Admin Backdating
+                            VStack(6,
+                                Grid("Auto", "*,Auto",
+                                    Label("Receiving Location")
+                                        .TextColor(BrandTheme.TextSecondary)
+                                        .FontSize(11)
+                                        .FontAttributes(FontAttributes.Bold)
+                                        .VCenter()
+                                        .GridColumn(0),
+                                    new ShinyButton()
+                                        .Text(showNewLocation ? "Cancel" : "+ New Location")
+                                        .Type(ButtonType.Secondary)
+                                        .Appearance(ButtonAppearance.Text)
+                                        .HeightRequest(28)
+                                        .OnClicked(() => setShowNewLocation(!showNewLocation))
+                                        .GridColumn(1)
+                                ),
+                                showNewLocation
+                                    ? Grid("Auto", "*,Auto",
+                                        new ShinyTextEntry()
+                                            .Placeholder("Location name…")
+                                            .Text(newLocName)
+                                            .OnTextChanged((_, e) => setNewLocName(e.NewTextValue ?? string.Empty))
+                                            .HeightRequest(38)
+                                            .GridColumn(0),
+                                        new ShinyButton()
+                                            .Text(creatingLocation ? "Adding…" : "Add")
+                                            .Type(ButtonType.Primary)
+                                            .Appearance(ButtonAppearance.Filled)
+                                            .IsBusy(creatingLocation)
+                                            .HeightRequest(38)
+                                            .Margin(6, 0, 0, 0)
+                                            .OnClicked(CreateLocationInlineAsync)
+                                            .GridColumn(1)
+                                    )
+                                    : null,
                                 new ShinyFlexLayout([
                                     ..(options?.Locations ?? []).Select(loc =>
                                         UiHelpers.Chip(loc.Name, locationId == loc.Id, () =>
@@ -892,7 +988,25 @@ public sealed partial class ReceivingView : HookComponent
                                 ])
                                 .Wrap(FlexWrap.Wrap)
                                 .ColumnSpacing(6)
-                                .RowSpacing(6)
+                                .RowSpacing(6),
+                                options?.CanBackdate == true
+                                    ? new ShinyFlexLayout(
+                                        new VisualNode?[]
+                                        {
+                                            UiHelpers.Chip(backdateEnabled ? "Backdating ON" : "Admin Backdate", backdateEnabled, () => setBackdateEnabled(!backdateEnabled)),
+                                            backdateEnabled
+                                                ? new ShinyTextEntry()
+                                                    .Placeholder("YYYY-MM-DD")
+                                                    .Text(workingDateText)
+                                                    .OnTextChanged((_, e) => setWorkingDateText(e.NewTextValue ?? string.Empty))
+                                                    .WidthRequest(140)
+                                                    .HeightRequest(34)
+                                                : null
+                                        }.OfType<VisualNode>().ToArray())
+                                    .Wrap(FlexWrap.Wrap)
+                                    .ColumnSpacing(8)
+                                    .RowSpacing(6)
+                                    : null
                             ),
 
                             // Invoice, Allow Duplicate, Notes
@@ -1312,29 +1426,51 @@ public sealed partial class ReceivingView : HookComponent
                     .OnClose(() => setSelectedReceiptId(null));
             }
 
-            var gridNode = Grid("Auto,Auto,*", "*",
-                Grid("Auto", "*,Auto",
-                    Label($"Recent Receipts ({recentReceipts.Count})")
-                        .TextColor(BrandTheme.TextPrimary)
-                        .FontSize(15)
-                        .FontAttributes(FontAttributes.Bold)
-                        .VCenter()
-                        .GridColumn(0),
-                    new ShinyButton()
-                        .Text(loadingReceipts ? "Refreshing…" : "Refresh")
-                        .Type(ButtonType.Secondary)
-                        .Appearance(ButtonAppearance.Outlined)
-                        .IsBusy(loadingReceipts)
-                        .HeightRequest(34)
-                        .OnClicked(LoadRecentReceiptsAsync)
-                        .GridColumn(1)
+            var filteredReceipts = string.IsNullOrWhiteSpace(receiptSearch)
+                ? recentReceipts
+                : recentReceipts.Where(r =>
+                    r.Number.Contains(receiptSearch.Trim(), StringComparison.OrdinalIgnoreCase)
+                    || r.Supplier.Contains(receiptSearch.Trim(), StringComparison.OrdinalIgnoreCase)).ToList();
+            var recTotalSum = filteredReceipts.Sum(r => r.Total);
+            var recPaidSum = filteredReceipts.Sum(r => r.Paid);
+            var recDueSum = recTotalSum - recPaidSum;
+
+            var gridNode = Grid("Auto,Auto,Auto,*", "*",
+                VStack(8,
+                    Grid("Auto", "*,Auto",
+                        Label($"Recent Receipts ({filteredReceipts.Count})")
+                            .TextColor(BrandTheme.TextPrimary)
+                            .FontSize(15)
+                            .FontAttributes(FontAttributes.Bold)
+                            .VCenter()
+                            .GridColumn(0),
+                        new ShinyButton()
+                            .Text(loadingReceipts ? "Refreshing…" : "Refresh")
+                            .Type(ButtonType.Secondary)
+                            .Appearance(ButtonAppearance.Outlined)
+                            .IsBusy(loadingReceipts)
+                            .HeightRequest(34)
+                            .OnClicked(LoadRecentReceiptsAsync)
+                            .GridColumn(1)
+                    ),
+                    new ShinyTextEntry()
+                        .Placeholder("Search receipt # or supplier…")
+                        .Text(receiptSearch)
+                        .OnTextChanged((_, e) => setReceiptSearch(e.NewTextValue ?? string.Empty))
+                        .HeightRequest(40)
                 ).GridRow(0),
 
+                Grid("Auto", "*,*,*",
+                    UiHelpers.KpiTile("Total", UiHelpers.ShortMoney(recTotalSum, currency), $"{filteredReceipts.Count} receipts", BrandTheme.Primary, compact).GridColumn(0),
+                    UiHelpers.KpiTile("Paid", UiHelpers.ShortMoney(recPaidSum, currency), "Settled", BrandTheme.Success, compact).GridColumn(1),
+                    UiHelpers.KpiTile("Due", UiHelpers.ShortMoney(recDueSum, currency), "Outstanding", recDueSum > 0 ? BrandTheme.Warning : BrandTheme.Success, compact).GridColumn(2)
+                ).ColumnSpacing(8).GridRow(1),
+
                 (error is not null ? (VisualNode)UiHelpers.ErrorBanner(error) : BoxView().HeightRequest(0))
-                    .GridRow(1),
+                    .GridRow(2),
 
                 new ShinyDataGrid<ReceiptRow>()
-                    .ItemsSource(recentReceipts)
+                    .ItemsSource(filteredReceipts)
                     .Columns($"receiving:receipts:{_tier}:{currency}:{BrandTheme.IsDark}", BuildReceiptCols)
                     .SortMode(DataGridSortMode.Single)
                     .FilterMode(DataGridFilterMode.Toolbar)
@@ -1343,12 +1479,12 @@ public sealed partial class ReceivingView : HookComponent
                     .Bordered(true)
                     .Dense(compact)
                     .IsLoading(loadingReceipts)
-                    .EmptyText("No purchase receipts yet")
+                    .EmptyText("No purchase receipts match")
                     .OnItemSelected(row =>
                     {
                         if (row is not null) setSelectedReceiptId(row.Id);
                     })
-                    .GridRow(2)
+                    .GridRow(3)
             ).RowSpacing(10);
 
             if (splitDesktop)

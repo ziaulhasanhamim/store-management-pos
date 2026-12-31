@@ -15,6 +15,8 @@ public sealed class HttpCatalogClient(HttpReceivingClient http) : ICatalogClient
         string? archive = null,
         int? supplierId = null,
         bool outOfStockOnly = false,
+        decimal? minStock = null,
+        decimal? maxStock = null,
         CancellationToken ct = default)
     {
         var query = new List<string>
@@ -28,6 +30,8 @@ public sealed class HttpCatalogClient(HttpReceivingClient http) : ICatalogClient
         if (supplierId.HasValue) query.Add($"supplierId={supplierId.Value}");
         if (stockedOnly) query.Add("stockedOnly=true");
         if (outOfStockOnly) query.Add("outOfStockOnly=true");
+        if (minStock.HasValue) query.Add($"minStock={minStock.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)}");
+        if (maxStock.HasValue) query.Add($"maxStock={maxStock.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)}");
         if (!string.IsNullOrWhiteSpace(sort)) query.Add($"sort={Uri.EscapeDataString(sort)}");
         if (!string.IsNullOrWhiteSpace(archive)) query.Add($"archive={Uri.EscapeDataString(archive)}");
 

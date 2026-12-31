@@ -149,12 +149,28 @@ public static class BrandTheme
     public static Color SidebarDangerBg { get; } = Color.FromArgb("#450A0A");
     public static Color SidebarDangerFg { get; } = Color.FromArgb("#FCA5A5");
 
-    // Dark checkout bar (light mode) & pure-white scanner label preview tokens
+    // Dark checkout bar (light mode) & pure-white scanner label / invoice paper preview tokens
     public static Color CheckoutStripBg { get; } = Color.FromArgb("#0F172A");
     public static Color CheckoutStripBorder { get; } = Color.FromArgb("#1E293B");
     public static Color LabelPaperBg { get; } = Color.FromArgb("#FFFFFF");
     public static Color LabelInkPrimary { get; } = Color.FromArgb("#0F172A");
     public static Color LabelInkAccent { get; } = Color.FromArgb("#1D4ED8");
+    public static Color PaperBorder { get; } = Color.FromArgb("#CBD5E1");
+    public static Color PaperRule { get; } = Color.FromArgb("#E2E8F0");
+    public static Color PaperRuleDark { get; } = Color.FromArgb("#0F172A");
+    public static Color PaperInk { get; } = Color.FromArgb("#0F172A");
+    public static Color PaperInkMuted { get; } = Color.FromArgb("#475569");
+    public static Color PaperInkLight { get; } = Color.FromArgb("#64748B");
+    public static Color PaperAccent { get; } = Color.FromArgb("#0284C7");
+    public static Color PaperAccentRule { get; } = Color.FromArgb("#38BDF8");
+    public static Color PaperAccentBg { get; } = Color.FromArgb("#F0F9FF");
+    public static Color PaperAccentBorder { get; } = Color.FromArgb("#BAE6FD");
+    public static Color PaperSuccess { get; } = Color.FromArgb("#047857");
+    public static Color PaperWarn { get; } = Color.FromArgb("#B45309");
+    public static Color PaperDanger { get; } = Color.FromArgb("#B91C1C");
+    public static Color PaperDangerBg { get; } = Color.FromArgb("#FEF2F2");
+    public static Color PaperDangerBorder { get; } = Color.FromArgb("#FCA5A5");
+    public static Color PaperZebra { get; } = Color.FromArgb("#F8FAFC");
 
     // Core Surfaces
     public static Color WindowBackground => Active.WindowBackground;

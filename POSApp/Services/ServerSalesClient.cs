@@ -8,14 +8,16 @@ public sealed class ServerSalesClient : ISalesClient, IDisposable
     private readonly SalesService sales;
     private readonly CustomerService customers;
     private readonly RecordAdministration records;
+    private readonly AppSettingsService appSettings;
     private readonly AuthenticationStateProvider authentication;
     private Task<AuthenticationState>? currentState;
 
-    public ServerSalesClient(SalesService sales, CustomerService customers, RecordAdministration records, AuthenticationStateProvider authentication)
+    public ServerSalesClient(SalesService sales, CustomerService customers, RecordAdministration records, AppSettingsService appSettings, AuthenticationStateProvider authentication)
     {
         this.sales = sales;
         this.customers = customers;
         this.records = records;
+        this.appSettings = appSettings;
         this.authentication = authentication;
         authentication.AuthenticationStateChanged += StateChanged;
     }
@@ -43,6 +45,11 @@ public sealed class ServerSalesClient : ISalesClient, IDisposable
     public async Task<SalesOptions> OptionsAsync()
     {
         return await sales.OptionsAsync(await ActorAsync());
+    }
+
+    public Task<AppCustomizationSettings> GetStoreProfileAsync(CancellationToken ct = default)
+    {
+        return appSettings.GetAsync(ct);
     }
 
     public async Task<SalesResult> SaveAsync(SalesCommand command, bool complete)

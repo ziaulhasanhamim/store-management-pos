@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json;
 using MauiReactor;
 using static MauiReactor.Component;
 using Microsoft.Maui;
@@ -27,7 +28,11 @@ public sealed partial class PartyLedgerView : HookComponent
     [Inject] SessionController _session;
     [Inject] ICustomerDirectoryClient _customerClient;
     [Inject] ISupplierDirectoryClient _supplierClient;
+    [Inject] ISalesClient _salesClient;
+    [Inject] AppDataCache _cache;
     [Inject] DeviceEssentials _essentials;
+    [Inject] NativePrintService _printer;
+    [Inject] PrintCoordinator _printCoordinator;
     [Inject] IToaster? _toaster;
 
     private LayoutTier _tier = LayoutTier.Desktop;
@@ -53,21 +58,25 @@ public sealed partial class PartyLedgerView : HookComponent
         var compact = _tier == LayoutTier.Phone;
 
         var (period, setPeriod) = UseState("month");
+        var (includeVoided, setIncludeVoided) = UseState(false);
         var (report, setReport) = UseState<PartyLedgerReport?>(null);
+        var (profile, setProfile) = UseState<AppCustomizationSettings?>(_cache.Get<AppCustomizationSettings>("store:profile"));
         var (loading, setLoading) = UseState(false);
+        var (printing, setPrinting) = UseState(false);
         var (error, setError) = UseState<string?>(null);
 
         var loadCtsRef = UseRef<CancellationTokenSource?>(null);
+        var printActiveRef = UseRef<Func<Task>>(() => Task.CompletedTask);
 
-        async Task LoadAsync(string targetPeriod)
+        async Task LoadAsync(string targetPeriod, bool withVoided)
         {
             var cts = RequestCancellation.Replace(loadCtsRef, out var ct);
             setLoading(true); setError(null);
             try
             {
                 var res = _isSupplier
-                    ? await _supplierClient.GetLedgerAsync(_partyId, period: targetPeriod, ct: CancellationToken.None)
-                    : await _customerClient.GetLedgerAsync(_partyId, period: targetPeriod, ct: CancellationToken.None);
+                    ? await _supplierClient.GetLedgerAsync(_partyId, period: targetPeriod, includeVoided: withVoided, ct: CancellationToken.None)
+                    : await _customerClient.GetLedgerAsync(_partyId, period: targetPeriod, includeVoided: withVoided, ct: CancellationToken.None);
                 if (!ct.IsCancellationRequested)
                 {
                     setReport(res);
@@ -86,18 +95,97 @@ public sealed partial class PartyLedgerView : HookComponent
             }
         }
 
+        async Task PrintStatementAsync()
+        {
+            if (report is null || printing) return;
+            setPrinting(true); setError(null);
+            try
+            {
+                var pdf = InvoicePdfRenderer.RenderPartyLedgerA4(report, profile, _brand, currency);
+                var fileName = $"Ledger_{(_isSupplier ? "Supplier" : "Customer")}_{_partyId}_{report.Start:yyyyMMdd}_{report.End:yyyyMMdd}.pdf";
+                var ok = await _printer.PrintPdfAsync(pdf, fileName, $"{report.PartyName} Ledger Statement");
+                if (_toaster is not null)
+                {
+                    if (ok) await _toaster.SuccessAsync("Opened print dialog for statement");
+                    else await _toaster.InfoAsync("Print cancelled or unavailable");
+                }
+            }
+            catch (Exception ex) { setError($"Unable to print statement. {ex.Message}"); }
+            finally { setPrinting(false); }
+        }
+
+        async Task SavePdfAsync()
+        {
+            if (report is null || printing) return;
+            setPrinting(true); setError(null);
+            try
+            {
+                var pdf = InvoicePdfRenderer.RenderPartyLedgerA4(report, profile, _brand, currency);
+                var fileName = $"Ledger_{(_isSupplier ? "Supplier" : "Customer")}_{_partyId}_{report.Start:yyyyMMdd}_{report.End:yyyyMMdd}.pdf";
+                var shared = await _printer.SaveOrSharePdfAsync(pdf, fileName, $"{report.PartyName} Statement");
+                if (_toaster is not null)
+                {
+                    await _toaster.InfoAsync(shared ? $"Saved/shared {fileName}" : $"Could not share {fileName}");
+                }
+            }
+            catch (Exception ex) { setError($"Unable to save PDF. {ex.Message}"); }
+            finally { setPrinting(false); }
+        }
+
+        async Task ExportCsvAsync()
+        {
+            if (report is null) return;
+            static string Csv(string? v) => $"\"{(v ?? "").Replace("\"", "\"\"")}\"";
+            var sb = new StringBuilder();
+            sb.AppendLine("Date,Subject,Reference,Debit,Credit,Balance,Remarks,IsVoided");
+            foreach (var r in report.Entries)
+            {
+                sb.AppendLine($"{Csv(r.Date.ToLocalTime().ToString("yyyy-MM-dd HH:mm"))},{Csv(r.Subject)},{Csv(r.Reference)},{r.Debit?.ToString("0.00") ?? ""},{r.Credit?.ToString("0.00") ?? ""},{r.Balance:0.00},{Csv(r.Remarks)},{(r.IsVoided ? "true" : "false")}");
+            }
+            var fileName = $"Ledger_{(_isSupplier ? "Supplier" : "Customer")}_{_partyId}_{report.Start:yyyyMMdd}.csv";
+            var bytes = Encoding.UTF8.GetBytes(sb.ToString());
+            var shared = await _essentials.SaveAndShareFileAsync(fileName, bytes, fileName);
+            if (_toaster is not null) await _toaster.InfoAsync(shared ? $"Exported {fileName}" : "CSV copied to clipboard");
+        }
+
+        async Task ExportJsonAsync()
+        {
+            if (report is null) return;
+            var json = JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true });
+            var fileName = $"Ledger_{(_isSupplier ? "Supplier" : "Customer")}_{_partyId}_{report.Start:yyyyMMdd}.json";
+            var bytes = Encoding.UTF8.GetBytes(json);
+            var shared = await _essentials.SaveAndShareFileAsync(fileName, bytes, fileName);
+            if (_toaster is not null) await _toaster.InfoAsync(shared ? $"Exported {fileName}" : "JSON copied to clipboard");
+        }
+
+        printActiveRef.Current = PrintStatementAsync;
+
         UseEffect(() =>
         {
+            _ = LoadProfileAsync();
+            var reg = _printCoordinator.Register(() => printActiveRef.Current(), "Party Ledger Statement");
             return () =>
             {
+                reg.Dispose();
                 RequestCancellation.CancelSlot(loadCtsRef);
             };
         }, []);
 
+        async Task LoadProfileAsync()
+        {
+            try
+            {
+                var loaded = await _salesClient.GetStoreProfileAsync(CancellationToken.None);
+                _cache.Set("store:profile", loaded);
+                setProfile(loaded);
+            }
+            catch { }
+        }
+
         UseEffect(() =>
         {
-            _ = LoadAsync(period);
-        }, [_partyId, _isSupplier, period]);
+            _ = LoadAsync(period, includeVoided);
+        }, [_partyId, _isSupplier, period, includeVoided]);
 
         async Task ShareLedgerAsync()
         {
@@ -192,34 +280,65 @@ public sealed partial class PartyLedgerView : HookComponent
         }
 
         return Grid("Auto,Auto,Auto,*", "*",
-            Grid("Auto", "*,Auto,Auto",
-                VStack(2,
-                    Label($"{(_isSupplier ? "Supplier" : "Customer")} Ledger · {_partyName}")
-                        .TextColor(BrandTheme.TextPrimary)
-                        .FontSize(compact ? 15 : 17)
-                        .FontAttributes(FontAttributes.Bold),
-                    report is not null
-                        ? Label($"{report.Start:MMM d, yyyy} – {report.End:MMM d, yyyy} · {report.Entries.Count} entries")
-                            .TextColor(BrandTheme.TextSecondary)
-                            .FontSize(11)
-                        : null
-                ).GridColumn(0),
-                new ShinyButton()
-                    .Text("Share Ledger")
-                    .Type(ButtonType.Primary)
-                    .Appearance(ButtonAppearance.Tonal)
-                    .IsEnabled(report is not null)
-                    .HeightRequest(34)
-                    .Margin(0, 0, 8, 0)
-                    .OnClicked(ShareLedgerAsync)
-                    .GridColumn(1),
-                new ShinyButton()
-                    .Text("← Back")
-                    .Type(ButtonType.Secondary)
-                    .Appearance(ButtonAppearance.Outlined)
-                    .HeightRequest(34)
-                    .OnClicked(() => _onClose?.Invoke())
-                    .GridColumn(2)
+            VStack(8,
+                Grid("Auto", "*,Auto",
+                    VStack(2,
+                        Label($"{(_isSupplier ? "Supplier" : "Customer")} Ledger · {_partyName}")
+                            .TextColor(BrandTheme.TextPrimary)
+                            .FontSize(compact ? 15 : 17)
+                            .FontAttributes(FontAttributes.Bold),
+                        report is not null
+                            ? Label($"{report.Start:MMM d, yyyy} – {report.End:MMM d, yyyy} · {report.Entries.Count} entries{(report.VoidedCount > 0 ? $" · {report.VoidedCount} voided" : "")}")
+                                .TextColor(BrandTheme.TextSecondary)
+                                .FontSize(11)
+                            : null
+                    ).GridColumn(0),
+                    new ShinyButton()
+                        .Text("← Back")
+                        .Type(ButtonType.Secondary)
+                        .Appearance(ButtonAppearance.Outlined)
+                        .HeightRequest(34)
+                        .OnClicked(() => _onClose?.Invoke())
+                        .GridColumn(1)
+                ),
+                new ShinyFlexLayout([
+                    new ShinyButton()
+                        .Text(printing ? "Preparing…" : "Print Statement (⌘P)")
+                        .Type(ButtonType.Primary)
+                        .Appearance(ButtonAppearance.Filled)
+                        .IsBusy(printing)
+                        .IsEnabled(report is not null)
+                        .HeightRequest(34)
+                        .OnClicked(PrintStatementAsync),
+                    new ShinyButton()
+                        .Text("Save PDF")
+                        .Type(ButtonType.Secondary)
+                        .Appearance(ButtonAppearance.Tonal)
+                        .IsEnabled(report is not null && !printing)
+                        .HeightRequest(34)
+                        .OnClicked(SavePdfAsync),
+                    new ShinyButton()
+                        .Text("Export CSV")
+                        .Type(ButtonType.Secondary)
+                        .Appearance(ButtonAppearance.Outlined)
+                        .IsEnabled(report is not null)
+                        .HeightRequest(34)
+                        .OnClicked(ExportCsvAsync),
+                    new ShinyButton()
+                        .Text("Export JSON")
+                        .Type(ButtonType.Secondary)
+                        .Appearance(ButtonAppearance.Outlined)
+                        .IsEnabled(report is not null)
+                        .HeightRequest(34)
+                        .OnClicked(ExportJsonAsync),
+                    new ShinyButton()
+                        .Text("Share Text")
+                        .Type(ButtonType.Secondary)
+                        .Appearance(ButtonAppearance.Outlined)
+                        .IsEnabled(report is not null)
+                        .HeightRequest(34)
+                        .OnClicked(ShareLedgerAsync)
+                ]).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(6)
             ).GridRow(0),
 
             VStack(8,
@@ -228,7 +347,8 @@ public sealed partial class PartyLedgerView : HookComponent
                     UiHelpers.Chip("This Month", period == "month", () => setPeriod("month")),
                     UiHelpers.Chip("Last 30 Days", period == "30days", () => setPeriod("30days")),
                     UiHelpers.Chip("Last Month", period == "lastmonth", () => setPeriod("lastmonth")),
-                    UiHelpers.Chip("All Time", period == "all", () => setPeriod("all"))
+                    UiHelpers.Chip("All Time", period == "all", () => setPeriod("all")),
+                    UiHelpers.Chip(includeVoided ? "Voided: Shown" : "Include Voided", includeVoided, () => setIncludeVoided(!includeVoided))
                 ]).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(6)
             ).GridRow(1),
 

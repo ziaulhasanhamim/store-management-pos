@@ -37,8 +37,43 @@ public sealed partial class StockView : HookComponent
     [Inject] IReportsClient _reportsClient;
     [Inject] AppDataCache _cache;
     [Inject] DeviceEssentials _essentials;
+    [Inject] NativePrintService _printer;
+    [Inject] PrintCoordinator _printCoordinator;
     [Inject] IDialogService? _dialogs;
     [Inject] IToaster? _toaster;
+
+    private sealed record SortOption(string Key, string Label);
+
+    private static readonly (int WidthMm, int HeightMm, string Label)[] LabelPresets =
+    [
+        (57, 25, "57×25 mm"),
+        (50, 30, "50×30 mm"),
+        (50, 25, "50×25 mm"),
+        (40, 30, "40×30 mm"),
+        (60, 40, "60×40 mm")
+    ];
+
+    private static readonly SortOption[] BaseSortOptions =
+    [
+        new("id", "ID ↑"),
+        new("id-desc", "ID ↓"),
+        new("name", "Name A–Z"),
+        new("name-desc", "Name Z–A"),
+        new("price", "Price ↑"),
+        new("price-desc", "Price ↓"),
+        new("quantity", "Stock ↑"),
+        new("quantity-desc", "Stock ↓"),
+        new("supplier", "Supplier A–Z"),
+        new("supplier-desc", "Supplier Z–A")
+    ];
+
+    private static readonly SortOption[] CostSortOptions =
+    [
+        new("cost", "Cost ↑"),
+        new("cost-desc", "Cost ↓"),
+        new("value", "Value ↑"),
+        new("value-desc", "Value ↓")
+    ];
 
     private sealed class AttrDraft
     {
@@ -149,6 +184,11 @@ public sealed partial class StockView : HookComponent
         var (categoryId, setCategoryId) = UseState<int?>(null);
         var (supplierFilterId, setSupplierFilterId) = UseState<int?>(null);
         var (locationFilterId, setLocationFilterId) = UseState<int?>(null);
+        var (sortKey, setSortKey) = UseState("id");
+        var (minStockText, setMinStockText) = UseState(string.Empty);
+        var (maxStockText, setMaxStockText) = UseState(string.Empty);
+        var (labelPresetIdx, setLabelPresetIdx) = UseState(0);
+        var (printingLabels, setPrintingLabels) = UseState(false);
         var (page, setPage) = UseState(1);
 
         // Lookup data
@@ -216,6 +256,57 @@ public sealed partial class StockView : HookComponent
         var searchCtsRef = UseRef<CancellationTokenSource?>(null);
         var detailCtsRef = UseRef<CancellationTokenSource?>(null);
         var metaCtsRef = UseRef<CancellationTokenSource?>(null);
+        var printActiveRef = UseRef<Func<Task>?>(null);
+
+        static decimal? ParseOptionalStock(string? raw) =>
+            !string.IsNullOrWhiteSpace(raw) && decimal.TryParse(raw.Trim(), NumberStyles.Any, CultureInfo.InvariantCulture, out var val)
+                ? val
+                : null;
+
+        async Task PrintLabelsRollAsync(IReadOnlyList<(BarcodeLabel Label, decimal? Price, int Copies)> items, string jobTitle, bool saveOnly = false)
+        {
+            if (items.Count == 0 || printingLabels) return;
+            var preset = LabelPresets[Math.Clamp(labelPresetIdx, 0, LabelPresets.Length - 1)];
+            setPrintingLabels(true);
+            setError(null);
+            try
+            {
+                var pdf = InvoicePdfRenderer.RenderBarcodeLabelsPdf(items, preset.WidthMm, preset.HeightMm, _brand.StoreName, currency);
+                var fileName = $"Labels_{preset.WidthMm}x{preset.HeightMm}_{DateTime.Now:yyyyMMdd_HHmm}.pdf";
+                if (saveOnly)
+                {
+                    var shared = await _printer.SaveOrSharePdfAsync(pdf, fileName, jobTitle);
+                    if (_toaster is not null) await _toaster.InfoAsync(shared ? $"Saved/shared {fileName}" : $"Could not share {fileName}");
+                }
+                else
+                {
+                    var ok = await _printer.PrintPdfAsync(pdf, fileName, jobTitle);
+                    if (_toaster is not null)
+                    {
+                        if (ok) await _toaster.SuccessAsync($"Opened print dialog ({preset.Label})");
+                        else await _toaster.InfoAsync("Print cancelled or unavailable");
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                setError($"Unable to render label PDF. {ex.Message}");
+            }
+            finally
+            {
+                setPrintingLabels(false);
+            }
+        }
+
+        UseEffect(() =>
+        {
+            var reg = _printCoordinator.Register(
+                () => printActiveRef.Current is not null
+                    ? printActiveRef.Current()
+                    : (_toaster is not null ? _toaster.InfoAsync("Open Barcodes tab or Batch Labels to print labels.") : Task.CompletedTask),
+                "Barcode Labels");
+            return () => reg.Dispose();
+        }, []);
 
         const int pageSize = 25;
 
@@ -269,13 +360,19 @@ public sealed partial class StockView : HookComponent
             int? targetLocationId,
             string targetStockFilter,
             string? targetArchive,
-            CancellationToken ct)
+            CancellationToken ct,
+            string? targetSort = null,
+            string? targetMinStock = null,
+            string? targetMaxStock = null)
         {
             setLoading(true);
             setError(null);
             try
             {
                 var trimmed = string.IsNullOrWhiteSpace(q) ? null : q.Trim();
+                var effSort = targetSort ?? sortKey;
+                var effMin = ParseOptionalStock(targetMinStock ?? minStockText);
+                var effMax = ParseOptionalStock(targetMaxStock ?? maxStockText);
                 var result = await _catalogClient.GetItemsAsync(
                     search: trimmed,
                     page: targetPage,
@@ -283,13 +380,17 @@ public sealed partial class StockView : HookComponent
                     locationId: targetLocationId,
                     categoryId: targetCatId,
                     stockedOnly: targetStockFilter == "in",
+                    sort: string.IsNullOrWhiteSpace(effSort) || effSort == "id" ? null : effSort,
                     archive: targetArchive,
                     supplierId: targetSupplierId,
                     outOfStockOnly: targetStockFilter == "out",
+                    minStock: effMin,
+                    maxStock: effMax,
                     ct: CancellationToken.None);
                 if (ct.IsCancellationRequested) return;
                 if (trimmed is null && targetPage == 1 && !targetCatId.HasValue && !targetSupplierId.HasValue
-                    && !targetLocationId.HasValue && targetStockFilter == "all" && targetArchive is null)
+                    && !targetLocationId.HasValue && targetStockFilter == "all" && targetArchive is null
+                    && effSort == "id" && !effMin.HasValue && !effMax.HasValue)
                 {
                     _cache.Set("stock:page1", result);
                 }
@@ -337,12 +438,15 @@ public sealed partial class StockView : HookComponent
             int? targetSupplierId,
             int? targetLocationId,
             string targetStockFilter,
-            string? targetArchive)
+            string? targetArchive,
+            string? targetSort = null,
+            string? targetMinStock = null,
+            string? targetMaxStock = null)
         {
             var cts = RequestCancellation.Replace(searchCtsRef, out var ct);
             try
             {
-                await LoadItemsAsync(q, targetPage, targetCatId, targetSupplierId, targetLocationId, targetStockFilter, targetArchive, ct);
+                await LoadItemsAsync(q, targetPage, targetCatId, targetSupplierId, targetLocationId, targetStockFilter, targetArchive, ct, targetSort, targetMinStock, targetMaxStock);
             }
             finally
             {
@@ -356,15 +460,24 @@ public sealed partial class StockView : HookComponent
             int? targetSupplierId,
             int? targetLocationId,
             string targetStockFilter,
-            string? targetArchive)
+            string? targetArchive,
+            string? targetSort = null,
+            string? targetMinStock = null,
+            string? targetMaxStock = null)
         {
+            var effSort = targetSort ?? sortKey;
+            var effMin = targetMinStock ?? minStockText;
+            var effMax = targetMaxStock ?? maxStockText;
             setCategoryId(targetCatId);
             setSupplierFilterId(targetSupplierId);
             setLocationFilterId(targetLocationId);
             setStockFilter(targetStockFilter);
             setArchiveFilter(targetArchive);
+            setSortKey(effSort);
+            setMinStockText(effMin);
+            setMaxStockText(effMax);
             setPage(targetPage);
-            _ = LoadItemsNowAsync(queryRef.Current, targetPage, targetCatId, targetSupplierId, targetLocationId, targetStockFilter, targetArchive);
+            _ = LoadItemsNowAsync(queryRef.Current, targetPage, targetCatId, targetSupplierId, targetLocationId, targetStockFilter, targetArchive, effSort, effMin, effMax);
         }
 
         async Task LoadDetailAsync(int id)
@@ -959,6 +1072,29 @@ public sealed partial class StockView : HookComponent
                                 }
                             })
                             .GridColumn(1)
+                    ).ColumnSpacing(8),
+
+                    new ShinyFlexLayout(
+                        LabelPresets.Select((preset, pIdx) => (VisualNode)UiHelpers.Chip(preset.Label, labelPresetIdx == pIdx, () => setLabelPresetIdx(pIdx))).ToArray()
+                    ).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(6),
+
+                    Grid("Auto", "*,*",
+                        new ShinyButton()
+                            .Text(printingLabels ? "Preparing…" : "Print Labels (⌘P)")
+                            .Type(ButtonType.Primary)
+                            .Appearance(ButtonAppearance.Filled)
+                            .IsBusy(printingLabels)
+                            .HeightRequest(40)
+                            .OnClicked(() => _ = PrintLabelsRollAsync([(new BarcodeLabel(item.Id, item.Name, codeValue), item.Price, labelCopies)], $"Barcode Labels · {item.Name}"))
+                            .GridColumn(0),
+                        new ShinyButton()
+                            .Text("Save Labels PDF")
+                            .Type(ButtonType.Secondary)
+                            .Appearance(ButtonAppearance.Tonal)
+                            .IsEnabled(!printingLabels)
+                            .HeightRequest(40)
+                            .OnClicked(() => _ = PrintLabelsRollAsync([(new BarcodeLabel(item.Id, item.Name, codeValue), item.Price, labelCopies)], $"Barcode Labels · {item.Name}", saveOnly: true))
+                            .GridColumn(1)
                     ).ColumnSpacing(8)
                 ),
 
@@ -1407,27 +1543,54 @@ public sealed partial class StockView : HookComponent
                                 .GridColumn(1)
                         ),
                         generatedLabels.Count > 0
-                            ? HStack(8,
-                                new ShinyButton()
-                                    .Text("Copy All")
-                                    .Type(ButtonType.Secondary)
-                                    .Appearance(ButtonAppearance.Tonal)
-                                    .HeightRequest(34)
-                                    .OnClicked(async () =>
-                                    {
-                                        await _essentials.CopyTextAsync(FormatLabelsText());
-                                        if (_toaster is not null) await _toaster.SuccessAsync($"Copied {generatedLabels.Count} labels");
-                                    }),
-                                new ShinyButton()
-                                    .Text("Share")
-                                    .Type(ButtonType.Primary)
-                                    .Appearance(ButtonAppearance.Outlined)
-                                    .HeightRequest(34)
-                                    .OnClicked(async () =>
-                                    {
-                                        var shared = await _essentials.ShareTextAsync("Barcode Labels", FormatLabelsText());
-                                        if (_toaster is not null) await _toaster.InfoAsync(shared ? "Labels shared" : "Labels copied to clipboard");
-                                    })
+                            ? VStack(6,
+                                new ShinyFlexLayout(
+                                    LabelPresets.Select((preset, pIdx) => (VisualNode)UiHelpers.Chip(preset.Label, labelPresetIdx == pIdx, () => setLabelPresetIdx(pIdx))).ToArray()
+                                ).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(6),
+                                new ShinyFlexLayout([
+                                    new ShinyButton()
+                                        .Text(printingLabels ? "Preparing…" : "Print Labels (⌘P)")
+                                        .Type(ButtonType.Primary)
+                                        .Appearance(ButtonAppearance.Filled)
+                                        .IsBusy(printingLabels)
+                                        .HeightRequest(34)
+                                        .OnClicked(() =>
+                                        {
+                                            var roll = generatedLabels.Select(l => (l, itemPriceById.TryGetValue(l.Id, out var p) ? (decimal?)p : null, labelCopies)).ToArray();
+                                            _ = PrintLabelsRollAsync(roll, "Batch Barcode Labels");
+                                        }),
+                                    new ShinyButton()
+                                        .Text("Save Labels PDF")
+                                        .Type(ButtonType.Secondary)
+                                        .Appearance(ButtonAppearance.Tonal)
+                                        .IsEnabled(!printingLabels)
+                                        .HeightRequest(34)
+                                        .OnClicked(() =>
+                                        {
+                                            var roll = generatedLabels.Select(l => (l, itemPriceById.TryGetValue(l.Id, out var p) ? (decimal?)p : null, labelCopies)).ToArray();
+                                            _ = PrintLabelsRollAsync(roll, "Batch Barcode Labels", saveOnly: true);
+                                        }),
+                                    new ShinyButton()
+                                        .Text("Copy All")
+                                        .Type(ButtonType.Secondary)
+                                        .Appearance(ButtonAppearance.Outlined)
+                                        .HeightRequest(34)
+                                        .OnClicked(async () =>
+                                        {
+                                            await _essentials.CopyTextAsync(FormatLabelsText());
+                                            if (_toaster is not null) await _toaster.SuccessAsync($"Copied {generatedLabels.Count} labels");
+                                        }),
+                                    new ShinyButton()
+                                        .Text("Share")
+                                        .Type(ButtonType.Secondary)
+                                        .Appearance(ButtonAppearance.Outlined)
+                                        .HeightRequest(34)
+                                        .OnClicked(async () =>
+                                        {
+                                            var shared = await _essentials.ShareTextAsync("Barcode Labels", FormatLabelsText());
+                                            if (_toaster is not null) await _toaster.InfoAsync(shared ? "Labels shared" : "Labels copied to clipboard");
+                                        })
+                                ]).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(6)
                             )
                             : null
                     ),
@@ -1497,9 +1660,47 @@ public sealed partial class StockView : HookComponent
             .Padding(padding);
         }
 
+        var sortOptions = canViewCost ? BaseSortOptions.Concat(CostSortOptions).ToArray() : BaseSortOptions;
+        var currentPageItems = itemsPage?.Items ?? [];
+        var pageUnits = currentPageItems.Where(i => !i.IsNonStocked).Sum(i => i.Stock);
+        var pageOutCount = currentPageItems.Count(i => !i.IsNonStocked && i.Stock <= 0m);
+        var pageValue = canViewCost ? currentPageItems.Where(i => !i.IsNonStocked && i.Cost.HasValue).Sum(i => i.Stock * i.Cost!.Value) : 0m;
+
+        // Wire active Cmd+P print action dynamically
+        if (showBatchLabelsPane && generatedLabels.Count > 0)
+        {
+            printActiveRef.Current = () =>
+            {
+                var roll = generatedLabels.Select(l => (l, itemPriceById.TryGetValue(l.Id, out var p) ? (decimal?)p : null, labelCopies)).ToArray();
+                return PrintLabelsRollAsync(roll, "Batch Barcode Labels");
+            };
+        }
+        else if (selectedDetail is not null && inspectorTab == "barcodes")
+        {
+            var sel = selectedDetail.Item;
+            var code = SanitizeBarcode(sel.Barcode, sel.Id);
+            printActiveRef.Current = () => PrintLabelsRollAsync([(new BarcodeLabel(sel.Id, sel.Name, code), sel.Price, labelCopies)], $"Barcode Labels · {sel.Name}");
+        }
+        else
+        {
+            printActiveRef.Current = null;
+        }
+
         VisualNode RenderBoundedListPane(Thickness padding) =>
-            Grid("Auto,Auto,Auto,*,Auto", "*",
-                // Row 0: Search + Export + Batch + New Product
+            Grid("Auto,Auto,Auto,Auto,*,Auto", "*",
+                // Row 0: Summary KPI Strip
+                Grid("Auto", canViewCost ? "*,*,*,*" : "*,*,*",
+                    UiHelpers.KpiTile("Total Items", (itemsPage?.TotalCount ?? 0).ToString("N0"), "Catalog SKUs", BrandTheme.Primary, _tier == LayoutTier.Phone).GridColumn(0),
+                    UiHelpers.KpiTile("Page Units", $"{pageUnits:0.##}", $"{currentPageItems.Count} on page", BrandTheme.Success, _tier == LayoutTier.Phone).GridColumn(1),
+                    UiHelpers.KpiTile("Out of Stock", pageOutCount.ToString("N0"), "On this page", pageOutCount > 0 ? BrandTheme.Danger : BrandTheme.Success, _tier == LayoutTier.Phone).GridColumn(2),
+                    canViewCost
+                        ? UiHelpers.KpiTile("Page Value", UiHelpers.ShortMoney(pageValue, currency), "Cost valuation", BrandTheme.Info, _tier == LayoutTier.Phone).GridColumn(3)
+                        : null
+                )
+                .ColumnSpacing(8)
+                .GridRow(0),
+
+                // Row 1: Search + Export + Batch + New Product
                 VStack(8,
                     new ShinyTextEntry()
                         .Placeholder("Search name, barcode, or supplier…")
@@ -1559,9 +1760,9 @@ public sealed partial class StockView : HookComponent
                     .ColumnSpacing(6)
                     .RowSpacing(6)
                 )
-                .GridRow(0),
+                .GridRow(1),
 
-                // Row 1: Filter Chips + Searchable Pickers (Category, Supplier, Location)
+                // Row 2: Filter Chips + Searchable Pickers (Category, Supplier, Location) + Sort & Min/Max Stock
                 VStack(8,
                     new ShinyFlexLayout([
                         UiHelpers.Chip("Active", archiveFilter is null, () => ApplyFilter(1, categoryId, supplierFilterId, locationFilterId, stockFilter, null)),
@@ -1611,11 +1812,41 @@ public sealed partial class StockView : HookComponent
                             .GridColumn(_tier == LayoutTier.Phone ? 0 : 2)
                     )
                     .ColumnSpacing(8)
+                    .RowSpacing(6),
+
+                    Grid(_tier == LayoutTier.Phone ? "Auto,Auto" : "Auto", _tier == LayoutTier.Phone ? "*" : "1.2*,0.7*,0.7*,Auto",
+                        new ShinyFlexLayout([
+                            ..sortOptions.Select(opt => (VisualNode)UiHelpers.Chip(opt.Label, sortKey == opt.Key, () => ApplyFilter(1, categoryId, supplierFilterId, locationFilterId, stockFilter, archiveFilter, targetSort: opt.Key)))
+                        ]).Wrap(FlexWrap.Wrap).ColumnSpacing(4).RowSpacing(4).GridColumn(0),
+                        new ShinyTextEntry()
+                            .Placeholder("Min stock")
+                            .Text(minStockText)
+                            .OnTextChanged((_, e) => setMinStockText(e.NewTextValue ?? string.Empty))
+                            .HeightRequest(36)
+                            .GridRow(_tier == LayoutTier.Phone ? 1 : 0)
+                            .GridColumn(_tier == LayoutTier.Phone ? 0 : 1),
+                        new ShinyTextEntry()
+                            .Placeholder("Max stock")
+                            .Text(maxStockText)
+                            .OnTextChanged((_, e) => setMaxStockText(e.NewTextValue ?? string.Empty))
+                            .HeightRequest(36)
+                            .GridRow(_tier == LayoutTier.Phone ? 1 : 0)
+                            .GridColumn(_tier == LayoutTier.Phone ? 0 : 2),
+                        new ShinyButton()
+                            .Text("Apply")
+                            .Type(ButtonType.Secondary)
+                            .Appearance(ButtonAppearance.Tonal)
+                            .HeightRequest(36)
+                            .OnClicked(() => ApplyFilter(1, categoryId, supplierFilterId, locationFilterId, stockFilter, archiveFilter, sortKey, minStockText, maxStockText))
+                            .GridRow(_tier == LayoutTier.Phone ? 1 : 0)
+                            .GridColumn(_tier == LayoutTier.Phone ? 0 : 3)
+                    )
+                    .ColumnSpacing(6)
                     .RowSpacing(6)
                 )
-                .GridRow(1),
+                .GridRow(2),
 
-                // Row 2: Batch toolbar / Quick-Create / Error banner
+                // Row 3: Batch toolbar / Quick-Create / Error banner
                 (batchMode || showNewProduct || error is not null)
                     ? VStack(8,
                         batchMode
@@ -1655,10 +1886,10 @@ public sealed partial class StockView : HookComponent
                         showNewProduct ? RenderCreateProductCard() : null,
                         error is not null ? UiHelpers.ErrorBanner(error) : null
                     )
-                    .GridRow(2)
+                    .GridRow(3)
                     : null,
 
-                // Row 3: DataGrid
+                // Row 4: DataGrid
                 new ShinyDataGrid<ItemRow>()
                     .ItemsSource(itemsPage?.Items ?? [])
                     .Columns($"stock:{_tier}:{canViewCost}:{currency}:{archiveFilter ?? "active"}:{stockFilter}:{batchMode}:{BrandTheme.IsDark}", BuildColumns)
@@ -1681,9 +1912,9 @@ public sealed partial class StockView : HookComponent
                     {
                         if (batchMode) setSelectedForBatch(items);
                     })
-                    .GridRow(3),
+                    .GridRow(4),
 
-                // Row 4: Pagination footer
+                // Row 5: Pagination footer
                 itemsPage is not null
                     ? Grid("Auto", "Auto,*,Auto",
                         new ShinyButton()
@@ -1709,7 +1940,7 @@ public sealed partial class StockView : HookComponent
                             .OnClicked(() => ApplyFilter(Math.Min(totalPages, page + 1), categoryId, supplierFilterId, locationFilterId, stockFilter, archiveFilter))
                             .GridColumn(2)
                     )
-                    .GridRow(4)
+                    .GridRow(5)
                     : null
             )
             .RowSpacing(10)

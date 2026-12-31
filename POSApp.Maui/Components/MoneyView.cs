@@ -62,9 +62,12 @@ public sealed partial class MoneyView : HookComponent
         var (countAmount, setCountAmount) = UseState(string.Empty);
         var (countNotes, setCountNotes) = UseState(string.Empty);
 
-        // Drawer extra ops state (open / transfer / adjust)
+        // Drawer extra ops state (open / transfer / adjust / expected-at)
         var (drawerOp, setDrawerOp) = UseState("count");
         var (openAmount, setOpenAmount) = UseState(string.Empty);
+        var (expectedAsOfText, setExpectedAsOfText) = UseState(DateTime.Now.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture));
+        var (expectedLookupValue, setExpectedLookupValue) = UseState<decimal?>(null);
+        var (expectedLookupBusy, setExpectedLookupBusy) = UseState(false);
         var (xferSourceId, setXferSourceId) = UseState<int?>(cachedDrawer?.Locations.FirstOrDefault()?.Id);
         var (xferDestId, setXferDestId) = UseState<int?>(cachedDrawer?.Locations.Skip(1).FirstOrDefault()?.Id);
         var (xferAmount, setXferAmount) = UseState(string.Empty);
@@ -187,6 +190,31 @@ public sealed partial class MoneyView : HookComponent
         var bookCash = selectedLoc is not null && selectedLoc.Id != drawer?.SelectedLocationId
             ? selectedLoc.Balance
             : drawer?.CurrentCash ?? selectedLoc?.Balance ?? 0m;
+
+        async Task LookupExpectedAtAsync()
+        {
+            if (expectedLookupBusy || drawer is null) return;
+            var locId = selectedLoc?.Id ?? drawer.SelectedLocationId ?? drawer.Locations.FirstOrDefault()?.Id ?? 0;
+            if (locId <= 0)
+            {
+                setError("Select a location first.");
+                return;
+            }
+            if (!DateTime.TryParseExact(expectedAsOfText.Trim(), ["yyyy-MM-dd HH:mm", "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd"], CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out var localDt))
+            {
+                setError("Enter a valid timestamp in YYYY-MM-DD HH:mm format.");
+                return;
+            }
+            setExpectedLookupBusy(true); setError(null);
+            try
+            {
+                var asOf = new DateTimeOffset(localDt, TimeZoneInfo.Local.GetUtcOffset(localDt));
+                var val = await _drawerClient.GetExpectedAtAsync(locId, asOf, CancellationToken.None);
+                setExpectedLookupValue(val);
+            }
+            catch (Exception ex) { setError($"Unable to look up expected cash. {ex.Message}"); }
+            finally { setExpectedLookupBusy(false); }
+        }
 
         async Task OpenDrawerAsync()
         {
@@ -589,7 +617,12 @@ public sealed partial class MoneyView : HookComponent
                         TransferCashAsync,
                         AdjustCashAsync,
                         AcceptVarianceAsync,
-                        DeleteCountAsync)
+                        DeleteCountAsync,
+                        expectedAsOfText,
+                        setExpectedAsOfText,
+                        expectedLookupValue,
+                        expectedLookupBusy,
+                        LookupExpectedAtAsync)
             )
             .Padding(compact ? 14 : 20)
         );
@@ -639,7 +672,12 @@ public sealed partial class MoneyView : HookComponent
         Func<Task> onTransfer,
         Func<Task> onAdjust,
         Func<CashCountRow, Task> onAcceptVariance,
-        Func<CashCountRow, Task> onDeleteCount)
+        Func<CashCountRow, Task> onDeleteCount,
+        string expectedAsOfText,
+        Action<string> setExpectedAsOfText,
+        decimal? expectedLookupValue,
+        bool expectedLookupBusy,
+        Func<Task> onLookupExpectedAt)
     {
         if (drawer is null)
         {
@@ -754,7 +792,8 @@ public sealed partial class MoneyView : HookComponent
                             UiHelpers.Chip("Physical Count", drawerOp == "count", () => setDrawerOp("count")),
                             UiHelpers.Chip("Open Drawer", drawerOp == "open", () => setDrawerOp("open")),
                             UiHelpers.Chip("Manual Adjust", drawerOp == "adjust", () => setDrawerOp("adjust")),
-                            canTransfer ? UiHelpers.Chip("Transfer Cash", drawerOp == "transfer", () => setDrawerOp("transfer")) : null
+                            canTransfer ? UiHelpers.Chip("Transfer Cash", drawerOp == "transfer", () => setDrawerOp("transfer")) : null,
+                            UiHelpers.Chip("Expected At Time", drawerOp == "expected", () => setDrawerOp("expected"))
                         ]).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(6),
 
                         drawerOp switch
@@ -834,6 +873,45 @@ public sealed partial class MoneyView : HookComponent
                                     .IsBusy(saving)
                                     .HeightRequest(42)
                                     .OnClicked(onAdjust)),
+
+                            "expected" => VStack(8,
+                                Label($"Historical Expected Cash · {selectedLoc?.Name ?? "Drawer"}")
+                                    .TextColor(BrandTheme.TextPrimary).FontSize(14).FontAttributes(FontAttributes.Bold),
+                                Label("Check the book cash balance at any past date and time (YYYY-MM-DD HH:mm).")
+                                    .TextColor(BrandTheme.TextMuted).FontSize(12),
+                                Grid("Auto", "*,Auto",
+                                    new ShinyTextEntry()
+                                        .Placeholder("YYYY-MM-DD HH:mm")
+                                        .Text(expectedAsOfText)
+                                        .OnTextChanged((_, e) => setExpectedAsOfText(e.NewTextValue ?? string.Empty))
+                                        .HeightRequest(42)
+                                        .GridColumn(0),
+                                    new ShinyButton()
+                                        .Text(expectedLookupBusy ? "Checking…" : "Lookup")
+                                        .Type(ButtonType.Primary)
+                                        .Appearance(ButtonAppearance.Filled)
+                                        .IsBusy(expectedLookupBusy)
+                                        .HeightRequest(42)
+                                        .Margin(8, 0, 0, 0)
+                                        .OnClicked(onLookupExpectedAt)
+                                        .GridColumn(1)
+                                ),
+                                expectedLookupValue.HasValue
+                                    ? Border(
+                                        HStack(10,
+                                            new PillView().Text("EXPECTED").Type(PillType.Info).FontSize(10).VCenter(),
+                                            Label($"{UiHelpers.Money(expectedLookupValue.Value, currency)} as of {expectedAsOfText}")
+                                                .TextColor(BrandTheme.TextPrimary)
+                                                .FontSize(14)
+                                                .FontAttributes(FontAttributes.Bold)
+                                                .VCenter()
+                                        ).Padding(12, 10)
+                                    )
+                                    .BackgroundColor(BrandTheme.PrimarySoft)
+                                    .Stroke(BrandTheme.PrimarySoftBorder)
+                                    .StrokeThickness(1)
+                                    .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ControlRadius))
+                                    : null),
 
                             _ => VStack(8,
                                 VStack(2,
