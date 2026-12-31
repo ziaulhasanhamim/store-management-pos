@@ -33,6 +33,7 @@ public sealed partial class SaleBillPanel : HookComponent
     [Inject] DeviceEssentials _essentials;
     [Inject] NativePrintService _printer;
     [Inject] PrintCoordinator _printCoordinator;
+    [Inject] PosPreferences _posPrefs;
     [Inject] IDialogService? _dialogs;
     [Inject] IToaster? _toaster;
 
@@ -82,7 +83,7 @@ public sealed partial class SaleBillPanel : HookComponent
 
         var (bill, setBill) = UseState<SaleBill?>(_initialBill);
         var (profile, setProfile) = UseState<AppCustomizationSettings?>(cachedProfile);
-        var (viewMode, setViewMode) = UseState("a4"); // "a4" | "thermal"
+        var (viewMode, setViewMode) = UseState(_posPrefs.DefaultBillFormat); // "a4" | "thermal"
         var (loading, setLoading) = UseState(false);
         var (printing, setPrinting) = UseState(false);
         var (voiding, setVoiding) = UseState(false);

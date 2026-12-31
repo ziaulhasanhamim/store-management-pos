@@ -32,6 +32,7 @@ public sealed partial class PosView : HookComponent
     [Inject] DeviceEssentials _essentials;
     [Inject] IDialogService? _dialogs;
     [Inject] IKeyboardShortcutService? _shortcuts;
+    [Inject] PosPreferences _posPrefs;
     [Inject] IToaster? _toaster;
 
     private sealed record CartItem(SalesProduct Product, decimal Quantity, decimal UnitPrice, string PriceText);
@@ -696,7 +697,10 @@ public sealed partial class PosView : HookComponent
                 setLastReceipt(result);
                 setLastSaleId(result.Id);
                 ResetEditor();
-                setViewingBillId(result.Id);
+                if (_posPrefs.AutoOpenBillOnSale)
+                {
+                    setViewingBillId(result.Id);
+                }
                 if (!splitLayout) setPhonePane("catalog");
                 _ = LoadOptionsAsync();
                 if (_toaster is not null)
@@ -988,9 +992,22 @@ public sealed partial class PosView : HookComponent
                     options is { Locations.Length: > 0 }
                         ? HScrollView(
                             HStack(8,
-                                options.Locations.Select(loc =>
-                                    UiHelpers.Chip(loc.Name, locationId == loc.Id, () => setLocationId(loc.Id)))
-                            )
+                            [
+                                ..options.Locations.Select(loc =>
+                                    (VisualNode)UiHelpers.Chip(loc.Name, locationId == loc.Id, () =>
+                                    {
+                                        if (locationId == loc.Id) return;
+                                        if (cart.Count > 0)
+                                        {
+                                            _ = _toaster?.WarningAsync("Clear or complete the current sale before switching locations.");
+                                            return;
+                                        }
+                                        setLocationId(loc.Id);
+                                    })),
+                                cart.Count > 0
+                                    ? new PillView().Text("Location locked").Type(PillType.Warning).FontSize(9).VCenter()
+                                    : null
+                            ])
                         )
                         .GridColumn(0)
                         : null,
@@ -1016,6 +1033,11 @@ public sealed partial class PosView : HookComponent
                 options is not null
                     ? Border(
                         HStack(8,
+                            new PillView()
+                                .Text(_posPrefs.IsExpressMode ? "Mode: Express" : "Mode: Web Standard")
+                                .Type(PillType.Info)
+                                .FontSize(10)
+                                .VCenter(),
                             options.WorkingDate.HasValue
                                 ? new PillView()
                                     .Text($"Working Date: {options.WorkingDate.Value:yyyy-MM-dd}")
@@ -1096,7 +1118,7 @@ public sealed partial class PosView : HookComponent
                 // Row 4: Virtualized product catalog (NO .Take cap, bounded '*' height)
                 new ShinyVirtualizedGrid<SalesProduct>()
                     .ItemsSource(products)
-                    .ColumnCount(splitLayout ? 2 : 1)
+                    .ColumnCount(splitLayout && _posPrefs.IsExpressMode ? 2 : 1)
                     .ItemSpacing(8)
                     .CellPadding(new Thickness(0))
                     .EmptyText(searching ? "Searching catalog…" : "No matching items")

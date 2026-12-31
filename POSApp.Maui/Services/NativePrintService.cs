@@ -40,27 +40,37 @@ public sealed class NativePrintService(DeviceEssentials essentials)
                     }
 
                     using var printInfo = (AppKit.NSPrintInfo)AppKit.NSPrintInfo.SharedPrintInfo.Copy();
-                    printInfo.HorizontalPagination = AppKit.NSPrintingPaginationMode.Fit;
-                    printInfo.VerticalPagination = AppKit.NSPrintingPaginationMode.Auto;
-                    printInfo.VerticallyCentered = false;
+                    var firstPage = pdfDoc.GetPage(0);
+                    var pageBounds = firstPage is not null
+                        ? firstPage.GetBoundsForBox(PdfKit.PdfDisplayBox.Media)
+                        : CoreGraphics.CGRect.Empty;
+                    var isNarrowThermal = pageBounds.Width > 0 && pageBounds.Width <= 300;
+
+                    if (pageBounds.Width > 0 && pageBounds.Height > 0)
+                    {
+                        printInfo.PaperSize = pageBounds.Size;
+                        printInfo.Orientation = pageBounds.Width > pageBounds.Height
+                            ? AppKit.NSPrintingOrientation.Landscape
+                            : AppKit.NSPrintingOrientation.Portrait;
+                    }
+
                     printInfo.TopMargin = 0;
                     printInfo.BottomMargin = 0;
                     printInfo.LeftMargin = 0;
                     printInfo.RightMargin = 0;
+                    printInfo.VerticallyCentered = false;
+                    printInfo.HorizontallyCentered = !isNarrowThermal;
+                    printInfo.HorizontalPagination = isNarrowThermal
+                        ? AppKit.NSPrintingPaginationMode.Clip
+                        : AppKit.NSPrintingPaginationMode.Fit;
+                    printInfo.VerticalPagination = isNarrowThermal
+                        ? AppKit.NSPrintingPaginationMode.Clip
+                        : AppKit.NSPrintingPaginationMode.Auto;
 
-                    var firstPage = pdfDoc.GetPage(0);
-                    if (firstPage is not null)
-                    {
-                        var bounds = firstPage.GetBoundsForBox(PdfKit.PdfDisplayBox.Media);
-                        // For narrow 80mm thermal receipts, preserve paper width instead of scaling up to A4.
-                        if (bounds.Width > 0 && bounds.Width <= 250)
-                        {
-                            printInfo.PaperSize = bounds.Size;
-                            printInfo.Orientation = AppKit.NSPrintingOrientation.Portrait;
-                        }
-                    }
-
-                    using var printOp = pdfDoc.GetPrintOperation(printInfo, PdfKit.PdfPrintScalingMode.ToFit, true);
+                    var scalingMode = isNarrowThermal
+                        ? PdfKit.PdfPrintScalingMode.None
+                        : PdfKit.PdfPrintScalingMode.ToFit;
+                    using var printOp = pdfDoc.GetPrintOperation(printInfo, scalingMode, !isNarrowThermal);
                     if (printOp is null)
                     {
                         tcs.TrySetResult(false);

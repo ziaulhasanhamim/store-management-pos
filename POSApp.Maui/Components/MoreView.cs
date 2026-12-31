@@ -27,6 +27,7 @@ public sealed partial class MoreView : HookComponent
     [Inject] ConnectionStore _connection;
     [Inject] SessionController _session;
     [Inject] IAuthClient _authClient;
+    [Inject] PosPreferences _posPrefs;
     [Inject] DeviceEssentials _essentials;
     [Inject] IDialogService? _dialogs;
     [Inject] IToaster? _toaster;
@@ -85,6 +86,7 @@ public sealed partial class MoreView : HookComponent
         var (confirmPwd, setConfirmPwd) = UseState(string.Empty);
         var (savingPwd, setSavingPwd) = UseState(false);
         var (error, setError) = UseState<string?>(null);
+        var (prefTick, setPrefTick) = UseState(0);
 
         var mountedRef = UseRef(true);
 
@@ -214,7 +216,7 @@ public sealed partial class MoreView : HookComponent
             VStack(16,
                 tabBar,
                 error is not null ? UiHelpers.ErrorBanner(error) : null,
-                RenderAccount(_brand, _connection, _session, _themeMode, _onThemeChanged, HandleSignOutAsync,
+                RenderAccount(_brand, _connection, _session, _posPrefs, () => setPrefTick(prefTick + 1), _themeMode, _onThemeChanged, HandleSignOutAsync,
                     currentPwd, setCurrentPwd, newPwd, setNewPwd, confirmPwd, setConfirmPwd, savingPwd, HandleChangePasswordAsync,
                     _essentials, _toaster)
             )
@@ -306,6 +308,8 @@ public sealed partial class MoreView : HookComponent
         AppBrandConfig brand,
         ConnectionStore connection,
         SessionController session,
+        PosPreferences posPrefs,
+        Action onPrefsChanged,
         string themeMode,
         Action<string>? onThemeChanged,
         Func<Task> onSignOut,
@@ -391,6 +395,54 @@ public sealed partial class MoreView : HookComponent
                         };
                         onThemeChanged?.Invoke(next);
                     })
+                ),
+                padding: 18),
+
+            UiHelpers.Card(
+                VStack(12,
+                    Label("POS Terminal Preferences")
+                        .TextColor(BrandTheme.TextPrimary)
+                        .FontSize(15)
+                        .FontAttributes(FontAttributes.Bold),
+                    Label("Choose between super-shop speed or a web-familiar checkout flow")
+                        .TextColor(BrandTheme.TextMuted)
+                        .FontSize(11),
+                    new ButtonGroup(
+                    [
+                        new ShinyButton().Text("Super-Shop Express").HeightRequest(38).FontSize(12),
+                        new ShinyButton().Text("Web-Style Standard").HeightRequest(38).FontSize(12)
+                    ])
+                    .SelectionMode(ButtonGroupSelectionMode.Single)
+                    .SelectedIndex(posPrefs.PosMode == PosPreferences.ModeStandard ? 1 : 0)
+                    .OnSelectionChanged((_, e) =>
+                    {
+                        var next = e.SelectedIndex == 1 ? PosPreferences.ModeStandard : PosPreferences.ModeExpress;
+                        posPrefs.PosMode = next;
+                        onPrefsChanged();
+                        _ = toaster?.InfoAsync(next == PosPreferences.ModeStandard
+                            ? "POS set to Web-Style Standard mode"
+                            : "POS set to Super-Shop Express mode");
+                    }),
+                    new ButtonGroup(
+                    [
+                        new ShinyButton().Text("Full A4 Invoice").HeightRequest(36).FontSize(12),
+                        new ShinyButton().Text("Thermal Receipt (80mm)").HeightRequest(36).FontSize(12)
+                    ])
+                    .SelectionMode(ButtonGroupSelectionMode.Single)
+                    .SelectedIndex(posPrefs.DefaultBillFormat == PosPreferences.FormatThermal ? 1 : 0)
+                    .OnSelectionChanged((_, e) =>
+                    {
+                        posPrefs.DefaultBillFormat = e.SelectedIndex == 1 ? PosPreferences.FormatThermal : PosPreferences.FormatA4;
+                        onPrefsChanged();
+                    }),
+                    UiHelpers.Chip(
+                        posPrefs.AutoOpenBillOnSale ? "☑ Auto-open bill preview after sale" : "☐ Auto-open bill preview after sale",
+                        posPrefs.AutoOpenBillOnSale,
+                        () =>
+                        {
+                            posPrefs.AutoOpenBillOnSale = !posPrefs.AutoOpenBillOnSale;
+                            onPrefsChanged();
+                        })
                 ),
                 padding: 18),
 

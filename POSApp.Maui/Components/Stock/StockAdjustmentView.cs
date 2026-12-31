@@ -14,7 +14,6 @@ using POSApp.Shared.Services;
 using Shiny.Maui.Controls.Dialogs;
 using Shiny.Maui.Controls.Toast;
 using ButtonAppearance = Shiny.Maui.Controls.ButtonAppearance;
-using ButtonGroupSelectionMode = Shiny.Maui.Controls.ButtonGroupSelectionMode;
 using ButtonType = Shiny.Maui.Controls.ButtonType;
 using DataGridCellAlignment = Shiny.Maui.Controls.DataGrid.DataGridCellAlignment;
 using DataGridCellStyle = Shiny.Maui.Controls.DataGrid.DataGridCellStyle;
@@ -24,7 +23,6 @@ using DataGridSelectionMode = Shiny.Maui.Controls.DataGrid.DataGridSelectionMode
 using DataGridSortMode = Shiny.Maui.Controls.DataGrid.DataGridSortMode;
 using FontAttributes = Microsoft.Maui.Controls.FontAttributes;
 using LineBreakMode = Microsoft.Maui.LineBreakMode;
-using PillType = Shiny.Maui.Controls.PillType;
 
 namespace POSApp.Maui.Components;
 
@@ -41,18 +39,14 @@ public sealed partial class StockAdjustmentView : HookComponent
 
     private sealed record AdjLine(StockAdjustmentProduct Product, string QtyText, string CostText);
 
-    private static readonly StockAdjustmentReason[] NegativeReasons =
+    private static readonly StockAdjustmentReason[] AllReasons =
     [
+        StockAdjustmentReason.OpeningOrFound,
         StockAdjustmentReason.Damaged,
         StockAdjustmentReason.Expired,
         StockAdjustmentReason.PromotionalGift,
         StockAdjustmentReason.StoreUse,
         StockAdjustmentReason.LossShrinkage
-    ];
-
-    private static readonly StockAdjustmentReason[] PositiveReasons =
-    [
-        StockAdjustmentReason.OpeningOrFound
     ];
 
     private LayoutTier _tier = LayoutTier.Desktop;
@@ -63,8 +57,21 @@ public sealed partial class StockAdjustmentView : HookComponent
         return this;
     }
 
-    private static decimal ParseAbsDecimal(string? text) =>
-        decimal.TryParse(text, NumberStyles.Any, CultureInfo.InvariantCulture, out var val) && val > 0m ? val : 0m;
+    private static bool TryParseSigned(string? text, out decimal value)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            value = 0m;
+            return false;
+        }
+        return decimal.TryParse(text.Trim(), NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out value);
+    }
+
+    private static decimal ParseSignedOrZero(string? text) =>
+        TryParseSigned(text, out var v) ? v : 0m;
+
+    private static decimal ParseNonNegCost(string? text) =>
+        decimal.TryParse(text?.Trim(), NumberStyles.Any, CultureInfo.InvariantCulture, out var val) && val >= 0m ? val : 0m;
 
     private static string ReasonLabel(StockAdjustmentReason reason) => reason switch
     {
@@ -72,26 +79,41 @@ public sealed partial class StockAdjustmentView : HookComponent
         StockAdjustmentReason.Expired => "Expired",
         StockAdjustmentReason.PromotionalGift => "Promo / Gift",
         StockAdjustmentReason.StoreUse => "Store Use",
-        StockAdjustmentReason.LossShrinkage => "Shrinkage",
-        StockAdjustmentReason.OpeningOrFound => "Found / Opening",
+        StockAdjustmentReason.LossShrinkage => "Loss / Shrinkage",
+        StockAdjustmentReason.OpeningOrFound => "Opening / Found",
         _ => reason.ToString()
     };
 
+    private static Border Badge(string text, Color fg, Color bg, double fontSize = 11, Color? border = null) =>
+        Border(
+            Label(text)
+                .TextColor(fg)
+                .FontSize(fontSize)
+                .FontAttributes(FontAttributes.Bold)
+                .LineBreakMode(LineBreakMode.NoWrap)
+                .Padding(9, 4)
+        )
+        .BackgroundColor(bg)
+        .Stroke(border ?? Colors.Transparent)
+        .StrokeThickness(border is not null ? 1 : 0)
+        .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ChipRadius))
+        .VCenter();
+
     public override VisualNode Render()
     {
-
         var currency = _session.CurrentSession?.CurrencyCode ?? _brand.Currency;
         var canViewCost = _session.CurrentSession?.HasPermission("ViewCostPrice") == true;
-        var pad = _tier == LayoutTier.Phone ? 14 : 20;
-        var splitDesktop = _tier == LayoutTier.Desktop;
+        var pad = _tier == LayoutTier.Phone ? 12 : 18;
+        var isPhone = _tier == LayoutTier.Phone;
+        var today = DateOnly.FromDateTime(DateTime.Today);
 
-        var (pane, setPane) = UseState("new"); // used on Tablet/Phone
+        var (activeTab, setActiveTab) = UseState("new"); // new | history
         var (locations, setLocations) = UseState<IReadOnlyList<Lookup>>([]);
         var (locationId, setLocationId) = UseState<int?>(null);
-        var (workingDate, setWorkingDate) = UseState(DateOnly.FromDateTime(DateTime.Today));
+        var (workingDate, setWorkingDate) = UseState(today);
 
-        var (isNegative, setIsNegative) = UseState(true);
-        var (reason, setReason) = UseState(StockAdjustmentReason.Damaged);
+        var (reason, setReason) = UseState(StockAdjustmentReason.OpeningOrFound);
+        var (searchText, setSearchText) = UseState(string.Empty);
         var (searchResults, setSearchResults) = UseState<IReadOnlyList<StockAdjustmentProduct>>([]);
         var (searching, setSearching) = UseState(false);
 
@@ -105,9 +127,9 @@ public sealed partial class StockAdjustmentView : HookComponent
         var (selectedDetail, setSelectedDetail) = UseState<StockAdjustmentDetail?>(null);
         var (loadingDetail, setLoadingDetail) = UseState(false);
 
-        var queryRef = UseRef(string.Empty);
         var searchCtsRef = UseRef<CancellationTokenSource?>(null);
         var detailCtsRef = UseRef<CancellationTokenSource?>(null);
+        var locationLocked = lines.Count > 0;
 
         async Task LoadLocationsAsync()
         {
@@ -142,6 +164,21 @@ public sealed partial class StockAdjustmentView : HookComponent
             }
         }
 
+        async Task LoadHistoryAsync()
+        {
+            setLoadingHistory(true);
+            try
+            {
+                var paged = await _adjClient.HistoryAsync(1, 50);
+                setHistory(paged.Items);
+            }
+            catch { }
+            finally
+            {
+                setLoadingHistory(false);
+            }
+        }
+
         async Task InspectAdjustmentAsync(int id)
         {
             var cts = RequestCancellation.Replace(detailCtsRef, out var ct);
@@ -171,26 +208,14 @@ public sealed partial class StockAdjustmentView : HookComponent
             }
         }
 
-        async Task LoadHistoryAsync()
+        async Task SearchProductsAsync(int locId, string q, bool immediate = false)
         {
-            setLoadingHistory(true);
+            var cts = RequestCancellation.Replace(searchCtsRef, out var ct);
             try
             {
-                var paged = await _adjClient.HistoryAsync(1, 50);
-                setHistory(paged.Items);
-            }
-            catch { }
-            finally
-            {
-                setLoadingHistory(false);
-            }
-        }
-
-        async Task SearchProductsAsync(int locId, string q, CancellationToken ct)
-        {
-            setSearching(true);
-            try
-            {
+                if (!immediate && !await RequestCancellation.DelayAsync(220, ct)) return;
+                if (ct.IsCancellationRequested) return;
+                setSearching(true);
                 var found = await _adjClient.SearchAsync(locId, q.Trim(), CancellationToken.None);
                 if (!ct.IsCancellationRequested)
                 {
@@ -208,25 +233,7 @@ public sealed partial class StockAdjustmentView : HookComponent
             }
             finally
             {
-                if (!ct.IsCancellationRequested)
-                {
-                    setSearching(false);
-                }
-            }
-        }
-
-        async Task DebouncedSearchAsync(int locId, string q)
-        {
-            var cts = RequestCancellation.Replace(searchCtsRef, out var ct);
-            try
-            {
-                if (!await RequestCancellation.DelayAsync(220, ct)) return;
-                await SearchProductsAsync(locId, q, ct);
-            }
-            catch (OperationCanceledException) { }
-            catch (ObjectDisposedException) { }
-            finally
-            {
+                if (!ct.IsCancellationRequested) setSearching(false);
                 RequestCancellation.ReleaseOwned(searchCtsRef, cts);
             }
         }
@@ -244,50 +251,101 @@ public sealed partial class StockAdjustmentView : HookComponent
 
         UseEffect(() =>
         {
-            if (!locationId.HasValue) return;
-            _ = DebouncedSearchAsync(locationId.Value, queryRef.Current);
+            if (locationId is { } locId && locId > 0)
+            {
+                _ = SearchProductsAsync(locId, searchText, immediate: true);
+            }
         }, [locationId ?? 0]);
+
+        decimal LineValue(AdjLine l) =>
+            decimal.Round(ParseSignedOrZero(l.QtyText) * ParseNonNegCost(l.CostText), 2, MidpointRounding.AwayFromZero);
+
+        var additionsValue = lines.Where(l => ParseSignedOrZero(l.QtyText) > 0m).Sum(LineValue);
+        var reductionsValue = lines.Where(l => ParseSignedOrZero(l.QtyText) < 0m).Sum(LineValue);
+        var totalImpact = lines.Sum(LineValue);
+        var totalUnits = lines.Sum(l => ParseSignedOrZero(l.QtyText));
+        var selectedLocationName = locationId.HasValue
+            ? locations.FirstOrDefault(l => l.Id == locationId.Value)?.Name ?? "Select location"
+            : "Select location";
 
         void AddLine(StockAdjustmentProduct product)
         {
             setError(null);
+            var step = reason == StockAdjustmentReason.OpeningOrFound ? 1m : -1m;
             var next = new List<AdjLine>(lines);
             var idx = next.FindIndex(l => l.Product.Id == product.Id);
             if (idx >= 0)
             {
-                var nextQty = ParseAbsDecimal(next[idx].QtyText) + 1m;
-                next[idx] = next[idx] with { QtyText = nextQty.ToString("0.##", CultureInfo.InvariantCulture) };
+                var nextQty = ParseSignedOrZero(next[idx].QtyText) + step;
+                next[idx] = next[idx] with { QtyText = nextQty.ToString("0.###", CultureInfo.InvariantCulture) };
             }
             else
             {
-                next.Add(new AdjLine(product, "1", product.Cost.ToString("0.##", CultureInfo.InvariantCulture)));
+                next.Add(new AdjLine(product, step.ToString("0.###", CultureInfo.InvariantCulture), product.Cost.ToString("0.##", CultureInfo.InvariantCulture)));
             }
             setLines(next);
+            if (!string.IsNullOrEmpty(searchText) && locationId.HasValue)
+            {
+                setSearchText(string.Empty);
+                _ = SearchProductsAsync(locationId.Value, string.Empty, immediate: true);
+            }
             _essentials.HapticClick();
         }
 
-        static decimal ParseNonNegCost(string? text) =>
-            decimal.TryParse(text, NumberStyles.Any, CultureInfo.InvariantCulture, out var val) && val >= 0m ? val : 0m;
+        void TrySelectLocation(int locId)
+        {
+            if (locationId == locId) return;
+            if (locationLocked)
+            {
+                _ = _toaster?.WarningAsync("Clear or remove all adjustment lines before changing the stock location.");
+                return;
+            }
+            setLocationId(locId);
+        }
 
-        var sign = isNegative ? -1m : 1m;
-        var totalImpact = lines.Sum(l => sign * ParseAbsDecimal(l.QtyText) * ParseNonNegCost(l.CostText));
-        var availableReasons = isNegative ? NegativeReasons : PositiveReasons;
+        void UpdateLineQty(int productId, string qtyText) =>
+            setLines(lines.Select(l => l.Product.Id == productId ? l with { QtyText = qtyText } : l).ToList());
+
+        void StepLineQty(AdjLine line, decimal delta)
+        {
+            var next = ParseSignedOrZero(line.QtyText) + delta;
+            UpdateLineQty(line.Product.Id, next.ToString("0.###", CultureInfo.InvariantCulture));
+            _essentials.HapticClick();
+        }
 
         async Task PostAdjustmentAsync()
         {
             if (submitting || !locationId.HasValue) return;
-            if (lines.Count == 0 || lines.Any(l => ParseAbsDecimal(l.QtyText) <= 0m))
+            if (lines.Count == 0)
             {
-                setError("Add at least one item with a positive quantity.");
+                setError("Add at least one item to post a stock adjustment.");
                 return;
             }
+            foreach (var line in lines)
+            {
+                if (!TryParseSigned(line.QtyText, out var q) || q == 0m)
+                {
+                    if (_toaster is not null)
+                    {
+                        await _toaster.WarningAsync($"Enter a non-zero quantity (+/-) for {line.Product.Name}.");
+                    }
+                    return;
+                }
+                if (!line.Product.AllowFractionUnit && decimal.Truncate(q) != q)
+                {
+                    if (_toaster is not null)
+                    {
+                        await _toaster.WarningAsync($"{line.Product.Name} only allows whole quantities.");
+                    }
+                    return;
+                }
+            }
 
-            var locName = locations.FirstOrDefault(l => l.Id == locationId.Value)?.Name ?? "Location";
             if (_dialogs is not null)
             {
                 var ok = await _dialogs.Confirm(
-                    "Post Stock Adjustment",
-                    $"Post {ReasonLabel(reason)} adjustment ({lines.Count} line(s)) at {locName}?\nFinancial Impact: {UiHelpers.Money(totalImpact, currency)}",
+                    "Post Stock Adjustment?",
+                    $"Location: {selectedLocationName}\nReason: {ReasonLabel(reason)}\nLines: {lines.Count}\nNet Impact: {UiHelpers.Money(totalImpact, currency)}",
                     "Post Adjustment",
                     "Cancel");
                 if (!ok) return;
@@ -299,7 +357,7 @@ public sealed partial class StockAdjustmentView : HookComponent
             {
                 var entries = lines.Select(l => new StockAdjustmentEntry(
                     l.Product.Id,
-                    sign * ParseAbsDecimal(l.QtyText),
+                    ParseSignedOrZero(l.QtyText),
                     ParseNonNegCost(l.CostText))
                 {
                     Reason = reason
@@ -319,15 +377,17 @@ public sealed partial class StockAdjustmentView : HookComponent
                 _essentials.HapticLongPress();
                 setLines([]);
                 setNotes(string.Empty);
+                setSearchText(string.Empty);
                 _ = LoadHistoryAsync();
                 if (_toaster is not null)
                 {
-                    await _toaster.SuccessAsync($"Adjustment #{result.Id} posted ({result.ItemCount} items)");
+                    await _toaster.SuccessAsync($"Stock adjustment #{result.Id} posted ({result.ItemCount} items)");
                 }
             }
             catch (Exception ex)
             {
                 setError($"Adjustment failed. {ex.Message}");
+                if (_toaster is not null) await _toaster.DangerAsync(ex.Message);
             }
             finally
             {
@@ -335,404 +395,825 @@ public sealed partial class StockAdjustmentView : HookComponent
             }
         }
 
-        IReadOnlyList<DataGridColumn> BuildHistoryColumns() =>
-        [
-            new()
+        Border RenderTopTabBar()
+        {
+            VisualNode TabItem(string key, string label)
             {
-                Title = "#",
-                PropertyName = nameof(StockAdjustmentHistory.Id),
-                Width = new GridLength(0.6, GridUnitType.Star),
-                ValueGetter = x => $"#{((StockAdjustmentHistory)x).Id}"
-            },
-            new()
-            {
-                Title = "Location",
-                PropertyName = nameof(StockAdjustmentHistory.Location),
-                Width = new GridLength(1.2, GridUnitType.Star),
-                ValueGetter = x => ((StockAdjustmentHistory)x).Location
-            },
-            new()
-            {
-                Title = "Reason",
-                PropertyName = nameof(StockAdjustmentHistory.Reason),
-                Width = new GridLength(1.2, GridUnitType.Star),
-                ValueGetter = x => ReasonLabel(((StockAdjustmentHistory)x).Reason)
-            },
-            new()
-            {
-                Title = "Date",
-                PropertyName = nameof(StockAdjustmentHistory.Date),
-                Width = new GridLength(1.0, GridUnitType.Star),
-                ValueGetter = x => ((StockAdjustmentHistory)x).Date.ToString("yyyy-MM-dd")
-            },
-            new()
-            {
-                Title = "Value",
-                PropertyName = nameof(StockAdjustmentHistory.Value),
-                Width = new GridLength(1.1, GridUnitType.Star),
-                Alignment = DataGridCellAlignment.End,
-                ValueGetter = x => ((StockAdjustmentHistory)x).Value,
-                TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—",
-                CellStyle = x => x is StockAdjustmentHistory h
-                    ? new DataGridCellStyle
+                var active = activeTab == key;
+                return Border(
+                    VStack(0,
+                        Label(label)
+                            .TextColor(active ? BrandTheme.PrimarySoftFg : BrandTheme.TextSecondary)
+                            .FontSize(13)
+                            .FontAttributes(active ? FontAttributes.Bold : FontAttributes.None)
+                            .HCenter()
+                            .VCenter()
+                            .Padding(16, 11),
+                        BoxView()
+                            .HeightRequest(2.5)
+                            .Color(active ? BrandTheme.Primary : Colors.Transparent)
+                            .HFill()
+                    )
+                )
+                .BackgroundColor(active ? BrandTheme.PrimarySoft : Colors.Transparent)
+                .StrokeThickness(0)
+                .OnTapped(() =>
+                {
+                    if (activeTab == key) return;
+                    setActiveTab(key);
+                    if (key == "history")
                     {
-                        TextColor = h.Value < 0m ? BrandTheme.Danger : BrandTheme.Success,
-                        FontAttributes = FontAttributes.Bold
+                        setSelectedDetail(null);
+                        _ = LoadHistoryAsync();
                     }
-                    : null
+                });
             }
-        ];
 
-        VisualNode RenderBuilder() =>
-            Grid("Auto,Auto,Auto,*,Auto,Auto", "*",
-                // Row 0: Direction + Reason chips
-                VStack(8,
-                    new ButtonGroup(
-                    [
-                        new ShinyButton().Text("Damage / Write-off (−)").HeightRequest(34),
-                        new ShinyButton().Text("Found / Opening (+)").HeightRequest(34)
-                    ])
-                    .SelectionMode(ButtonGroupSelectionMode.Single)
-                    .SelectedIndex(isNegative ? 0 : 1)
-                    .OnSelectionChanged((_, e) =>
-                    {
-                        var neg = e.SelectedIndex != 1;
-                        if (neg != isNegative)
-                        {
-                            setIsNegative(neg);
-                            setReason(neg ? StockAdjustmentReason.Damaged : StockAdjustmentReason.OpeningOrFound);
-                        }
-                    }),
-
-                    new ShinyFlexLayout([
-                        ..availableReasons.Select(r =>
-                            UiHelpers.Chip(ReasonLabel(r), reason == r, () => setReason(r)))
-                    ])
-                    .Wrap(FlexWrap.Wrap)
-                    .ColumnSpacing(6)
-                    .RowSpacing(6)
+            return Border(
+                Grid("Auto", "*,*",
+                    TabItem("new", lines.Count > 0 ? $"New Adjustment ({lines.Count})" : "New Adjustment").GridColumn(0),
+                    TabItem("history", history.Count > 0 ? $"Adjustment History ({history.Count})" : "Adjustment History").GridColumn(1)
                 )
-                .GridRow(0),
+            )
+            .BackgroundColor(BrandTheme.CardSurface)
+            .Stroke(BrandTheme.CardBorder)
+            .StrokeThickness(1)
+            .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ControlRadius));
+        }
 
-                // Row 1: Location chips + working date pill
-                new ShinyFlexLayout([
-                    new PillView().Text(workingDate.ToString("yyyy-MM-dd")).Type(PillType.Info).FontSize(10),
-                    ..locations.Select(loc =>
-                        UiHelpers.Chip(loc.Name, locationId == loc.Id, () => setLocationId(loc.Id)))
-                ])
-                .Wrap(FlexWrap.Wrap)
-                .ColumnSpacing(6)
-                .RowSpacing(6)
-                .GridRow(1),
+        VisualNode RenderItemsPane()
+        {
+            var hasQuery = !string.IsNullOrWhiteSpace(searchText);
+            var showMatches = hasQuery || (lines.Count == 0 && searchResults.Count > 0);
+            var matchHeight = hasQuery
+                ? Math.Min(230d, Math.Max(64d, searchResults.Count * 54d + 8d))
+                : Math.Min(200d, Math.Max(64d, searchResults.Count * 54d + 8d));
 
-                // Row 2: Product search + error banner
-                VStack(6,
-                    new ShinyTextEntry()
-                        .Placeholder("Search product to adjust…")
-                        .Text(queryRef.Current)
-                        .OnTextChanged((_, e) =>
-                        {
-                            queryRef.Current = e.NewTextValue ?? string.Empty;
-                            if (locationId.HasValue)
-                            {
-                                _ = DebouncedSearchAsync(locationId.Value, queryRef.Current);
-                            }
-                        })
-                        .HeightRequest(42),
-                    error is not null ? UiHelpers.ErrorBanner(error) : null
-                )
-                .GridRow(2),
-
-                // Row 3: Bounded '*' virtualized product search results
-                new ShinyVirtualizedGrid<StockAdjustmentProduct>()
-                    .ItemsSource(searchResults)
-                    .ColumnCount(1)
-                    .ItemSpacing(6)
-                    .CellPadding(new Thickness(0))
-                    .EmptyText(searching ? "Searching…" : "No matching products")
-                    .RenderItem(p =>
-                    {
-                        var meta = string.IsNullOrWhiteSpace(p.Barcode) ? p.Unit : $"{p.Barcode} · {p.Unit}";
-                        return Border(
-                            Grid("Auto", "*,Auto",
-                                VStack(2,
-                                    Label(p.Name)
-                                        .TextColor(BrandTheme.TextPrimary)
-                                        .FontSize(13)
-                                        .FontAttributes(FontAttributes.Bold)
-                                        .LineBreakMode(LineBreakMode.TailTruncation),
-                                    Label(meta)
-                                        .TextColor(BrandTheme.TextMuted)
-                                        .FontSize(11)
-                                        .LineBreakMode(LineBreakMode.TailTruncation)
-                                )
+            return UiHelpers.Card(
+                Grid("Auto,Auto,Auto,*,Auto", "*",
+                    Grid("Auto", "*,Auto",
+                        HStack(8,
+                            Label("Items")
+                                .TextColor(BrandTheme.TextPrimary)
+                                .FontSize(15)
+                                .FontAttributes(FontAttributes.Bold)
+                                .VCenter(),
+                            Badge($"{lines.Count}", BrandTheme.TextSecondary, BrandTheme.SurfaceSubtle, 11)
+                        ).VCenter().GridColumn(0),
+                        lines.Count > 0
+                            ? new ShinyButton()
+                                .Text("Clear all")
+                                .Type(ButtonType.Secondary)
+                                .Appearance(ButtonAppearance.Text)
+                                .HeightRequest(30)
+                                .FontSize(11)
+                                .OnClicked(() => setLines([]))
+                                .GridColumn(1)
+                            : Label("Positive (+) adds stock · Negative (−) reduces stock")
+                                .TextColor(BrandTheme.TextMuted)
+                                .FontSize(11)
                                 .VCenter()
-                                .GridColumn(0),
-                                Label($"{UiHelpers.Money(p.Cost, currency)} · +Add")
-                                    .TextColor(BrandTheme.PrimaryText)
+                                .GridColumn(1)
+                    )
+                    .Margin(0, 0, 0, 10)
+                    .GridRow(0),
+
+                    Grid("Auto", "*,Auto",
+                        new ShinyTextEntry()
+                            .Placeholder(locationId.HasValue ? "Search name, barcode or ID" : "Select a location first")
+                            .Text(searchText)
+                            .OnTextChanged((_, e) =>
+                            {
+                                if (!locationId.HasValue) return;
+                                var q = e.NewTextValue ?? string.Empty;
+                                setSearchText(q);
+                                _ = SearchProductsAsync(locationId.Value, q, immediate: false);
+                            })
+                            .HeightRequest(40)
+                            .GridColumn(0),
+                        hasQuery
+                            ? Button("×", () =>
+                            {
+                                setSearchText(string.Empty);
+                                if (locationId.HasValue)
+                                {
+                                    _ = SearchProductsAsync(locationId.Value, string.Empty, immediate: true);
+                                }
+                            })
+                            .BackgroundColor(BrandTheme.SurfaceSubtle)
+                            .TextColor(BrandTheme.TextSecondary)
+                            .WidthRequest(38)
+                            .HeightRequest(40)
+                            .CornerRadius(8)
+                            .Padding(0)
+                            .Margin(6, 0, 0, 0)
+                            .GridColumn(1)
+                            : BoxView().WidthRequest(0).HeightRequest(0).GridColumn(1)
+                    )
+                    .Margin(0, 0, 0, 8)
+                    .GridRow(1),
+
+                    (showMatches
+                        ? (VisualNode)Border(
+                            searching && searchResults.Count == 0
+                                ? Label("Searching…")
+                                    .TextColor(BrandTheme.TextMuted)
                                     .FontSize(12)
-                                    .FontAttributes(FontAttributes.Bold)
-                                    .HorizontalTextAlignment(TextAlignment.End)
-                                    .VCenter()
-                                    .GridColumn(1)
-                            )
-                            .ColumnSpacing(10)
-                            .Padding(12, 8)
+                                    .Padding(12)
+                                : searchResults.Count == 0
+                                    ? Label("No matching products.")
+                                        .TextColor(BrandTheme.TextMuted)
+                                        .FontSize(12)
+                                        .Padding(12)
+                                    : ScrollView(
+                                        VStack(0,
+                                            searchResults.Select(prod =>
+                                            {
+                                                var meta = $"#{prod.Id} · {(string.IsNullOrWhiteSpace(prod.Barcode) ? "No barcode" : prod.Barcode)} · {prod.Unit}";
+                                                return Border(
+                                                    Grid("Auto", "*,Auto,Auto",
+                                                        VStack(1,
+                                                            Label(prod.Name)
+                                                                .TextColor(BrandTheme.TextPrimary)
+                                                                .FontSize(12)
+                                                                .FontAttributes(FontAttributes.Bold)
+                                                                .LineBreakMode(LineBreakMode.TailTruncation),
+                                                            Label(meta)
+                                                                .TextColor(BrandTheme.TextMuted)
+                                                                .FontSize(10)
+                                                                .LineBreakMode(LineBreakMode.TailTruncation)
+                                                        )
+                                                        .VCenter()
+                                                        .GridColumn(0),
+                                                        canViewCost
+                                                            ? Label(UiHelpers.Money(prod.Cost, currency))
+                                                                .TextColor(BrandTheme.TextSecondary)
+                                                                .FontSize(11)
+                                                                .VCenter()
+                                                                .Margin(8, 0)
+                                                                .GridColumn(1)
+                                                            : BoxView().WidthRequest(0).HeightRequest(0).GridColumn(1),
+                                                        Label("+ Add")
+                                                            .TextColor(BrandTheme.PrimarySoftFg)
+                                                            .FontSize(11)
+                                                            .FontAttributes(FontAttributes.Bold)
+                                                            .VCenter()
+                                                            .GridColumn(2)
+                                                    )
+                                                    .Padding(12, 8)
+                                                )
+                                                .BackgroundColor(BrandTheme.CardSurface)
+                                                .Stroke(BrandTheme.CardBorder)
+                                                .StrokeThickness(0.5)
+                                                .OnTapped(() => AddLine(prod));
+                                            })
+                                        )
+                                    )
                         )
-                        .BackgroundColor(BrandTheme.CardSurface)
+                        .HeightRequest(matchHeight)
+                        .BackgroundColor(BrandTheme.CardElevated)
                         .Stroke(BrandTheme.CardBorder)
                         .StrokeThickness(1)
-                        .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.TileRadius));
-                    }, renderKey: currency)
-                    .OnItemSelected(AddLine)
-                    .GridRow(3),
+                        .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ControlRadius))
+                        .Margin(0, 0, 0, 10)
+                        : BoxView().WidthRequest(0).HeightRequest(0))
+                        .GridRow(2),
 
-                // Row 4: Selected lines preview + Notes (compact bounded scroll)
-                lines.Count > 0
-                    ? ScrollView(
-                        VStack(6,
-                            lines.Select(line =>
-                            {
-                                var absQty = ParseAbsDecimal(line.QtyText);
-                                var signedQty = sign * absQty;
-                                var lineCost = ParseNonNegCost(line.CostText);
-                                var impact = signedQty * lineCost;
-                                return Border(
-                                    VStack(6,
-                                        Grid("Auto", "*,Auto,Auto",
-                                            VStack(1,
-                                                Label(line.Product.Name)
-                                                    .TextColor(BrandTheme.TextPrimary)
-                                                    .FontSize(12)
-                                                    .FontAttributes(FontAttributes.Bold)
-                                                    .LineBreakMode(LineBreakMode.TailTruncation),
-                                                canViewCost
-                                                    ? Label($"Impact: {UiHelpers.Money(impact, currency)}")
-                                                        .TextColor(isNegative ? BrandTheme.DangerSoftFg : BrandTheme.SuccessSoftFg)
-                                                        .FontSize(10)
-                                                    : null
-                                            )
-                                            .GridColumn(0),
-                                            new PillView()
-                                                .Text($"{signedQty:+0.##;-0.##;0}")
-                                                .Type(isNegative ? PillType.Critical : PillType.Success)
-                                                .FontSize(10)
-                                                .VCenter()
-                                                .GridColumn(1),
-                                            Label("×")
-                                                .TextColor(BrandTheme.Danger)
-                                                .FontSize(15)
-                                                .FontAttributes(FontAttributes.Bold)
-                                                .VCenter()
-                                                .Padding(6, 0)
-                                                .OnTapped(() => setLines(lines.Where(l => l.Product.Id != line.Product.Id).ToList()))
-                                                .GridColumn(2)
-                                        ).ColumnSpacing(6),
-                                        Grid("Auto", canViewCost ? "*,*" : "*",
-                                            new ShinyTextEntry()
-                                                .Placeholder("Qty")
-                                                .Text(line.QtyText)
-                                                .OnTextChanged((_, e) =>
-                                                {
-                                                    var v = e.NewTextValue ?? string.Empty;
-                                                    setLines(lines.Select(l => l.Product.Id == line.Product.Id ? l with { QtyText = v } : l).ToList());
-                                                })
-                                                .HeightRequest(40)
+                    (lines.Count == 0
+                        ? (VisualNode)UiHelpers.EmptyState("No adjustment lines", "Search for an item above to adjust stock.")
+                        : Grid("Auto,*", "*",
+                            !isPhone
+                                ? Grid("Auto", canViewCost ? "2.1*,1.3*,1.0*,1.0*,36" : "2.4*,1.4*,36",
+                                    Label("ITEM / BARCODE").TextColor(BrandTheme.TextMuted).FontSize(10).FontAttributes(FontAttributes.Bold).GridColumn(0),
+                                    Label("QTY (+/-)").TextColor(BrandTheme.TextMuted).FontSize(10).FontAttributes(FontAttributes.Bold).HorizontalTextAlignment(TextAlignment.Center).GridColumn(1),
+                                    canViewCost
+                                        ? Label($"UNIT COST ({currency})").TextColor(BrandTheme.TextMuted).FontSize(10).FontAttributes(FontAttributes.Bold).HorizontalTextAlignment(TextAlignment.End).GridColumn(2)
+                                        : BoxView().WidthRequest(0).HeightRequest(0).GridColumn(0),
+                                    canViewCost
+                                        ? Label($"TOTAL ({currency})").TextColor(BrandTheme.TextMuted).FontSize(10).FontAttributes(FontAttributes.Bold).HorizontalTextAlignment(TextAlignment.End).GridColumn(3)
+                                        : BoxView().WidthRequest(0).HeightRequest(0).GridColumn(0),
+                                    BoxView().WidthRequest(0).HeightRequest(0).GridColumn(canViewCost ? 4 : 2)
+                                )
+                                .ColumnSpacing(8)
+                                .Padding(8, 0, 8, 6)
+                                : BoxView().WidthRequest(0).HeightRequest(0),
+
+                            ScrollView(
+                                VStack(6,
+                                    lines.Select(line =>
+                                    {
+                                        var qty = ParseSignedOrZero(line.QtyText);
+                                        var valid = TryParseSigned(line.QtyText, out var parsed) && parsed != 0m
+                                            && (line.Product.AllowFractionUnit || decimal.Truncate(parsed) == parsed);
+                                        var total = LineValue(line);
+                                        var qtyColor = qty < 0m ? BrandTheme.DangerSoftFg : qty > 0m ? BrandTheme.SuccessSoftFg : BrandTheme.TextMuted;
+                                        var meta = $"#{line.Product.Id} · {(string.IsNullOrWhiteSpace(line.Product.Barcode) ? "No barcode" : line.Product.Barcode)} · {line.Product.Unit}";
+
+                                        var qtyControl = Grid("Auto", "30,*,30",
+                                            Button("−", () => StepLineQty(line, -1m))
+                                                .BackgroundColor(BrandTheme.SurfaceSubtle)
+                                                .TextColor(BrandTheme.TextPrimary)
+                                                .CornerRadius(6)
+                                                .WidthRequest(30)
+                                                .HeightRequest(34)
+                                                .Padding(0)
                                                 .GridColumn(0),
-                                            canViewCost
-                                                ? new ShinyTextEntry()
-                                                    .Placeholder("Unit Cost")
-                                                    .Text(line.CostText)
-                                                    .OnTextChanged((_, e) =>
-                                                    {
-                                                        var v = e.NewTextValue ?? string.Empty;
-                                                        setLines(lines.Select(l => l.Product.Id == line.Product.Id ? l with { CostText = v } : l).ToList());
-                                                    })
-                                                    .HeightRequest(40)
-                                                    .GridColumn(1)
-                                                : null
-                                        ).ColumnSpacing(6)
-                                    ).Padding(8, 6)
+                                            new ShinyTextEntry()
+                                                .Placeholder("+/-")
+                                                .Text(line.QtyText)
+                                                .OnTextChanged((_, e) => UpdateLineQty(line.Product.Id, e.NewTextValue ?? string.Empty))
+                                                .HeightRequest(34)
+                                                .Margin(4, 0)
+                                                .GridColumn(1),
+                                            Button("+", () => StepLineQty(line, 1m))
+                                                .BackgroundColor(BrandTheme.SurfaceSubtle)
+                                                .TextColor(BrandTheme.TextPrimary)
+                                                .CornerRadius(6)
+                                                .WidthRequest(30)
+                                                .HeightRequest(34)
+                                                .Padding(0)
+                                                .GridColumn(2)
+                                        );
+
+                                        var removeBtn = Button("×", () => setLines(lines.Where(l => l.Product.Id != line.Product.Id).ToList()))
+                                            .BackgroundColor(BrandTheme.DangerSoft)
+                                            .TextColor(BrandTheme.DangerSoftFg)
+                                            .WidthRequest(32)
+                                            .HeightRequest(34)
+                                            .CornerRadius(7)
+                                            .Padding(0);
+
+                                        if (isPhone)
+                                        {
+                                            return Border(
+                                                VStack(6,
+                                                    Grid("Auto", "*,Auto",
+                                                        VStack(1,
+                                                            Label(line.Product.Name)
+                                                                .TextColor(BrandTheme.TextPrimary)
+                                                                .FontSize(12)
+                                                                .FontAttributes(FontAttributes.Bold)
+                                                                .LineBreakMode(LineBreakMode.TailTruncation),
+                                                            Label(meta)
+                                                                .TextColor(BrandTheme.TextMuted)
+                                                                .FontSize(10)
+                                                        ).GridColumn(0),
+                                                        removeBtn.GridColumn(1)
+                                                    ),
+                                                    Grid("Auto", canViewCost ? "1.4*,1*" : "*",
+                                                        qtyControl.GridColumn(0),
+                                                        canViewCost
+                                                            ? new ShinyTextEntry()
+                                                                .Placeholder("Unit cost")
+                                                                .Text(line.CostText)
+                                                                .OnTextChanged((_, e) => setLines(lines.Select(l => l.Product.Id == line.Product.Id ? l with { CostText = e.NewTextValue ?? string.Empty } : l).ToList()))
+                                                                .HeightRequest(34)
+                                                                .Margin(6, 0, 0, 0)
+                                                                .GridColumn(1)
+                                                            : BoxView().WidthRequest(0).HeightRequest(0).GridColumn(0)
+                                                    ),
+                                                    Grid("Auto", "*,Auto",
+                                                        !valid
+                                                            ? Label(line.Product.AllowFractionUnit ? "Enter non-zero qty" : "Whole non-zero qty")
+                                                                .TextColor(BrandTheme.DangerSoftFg)
+                                                                .FontSize(10)
+                                                                .GridColumn(0)
+                                                            : Label(qty > 0 ? "Addition (+)" : "Reduction (−)")
+                                                                .TextColor(qtyColor)
+                                                                .FontSize(10)
+                                                                .GridColumn(0),
+                                                        canViewCost
+                                                            ? Label(UiHelpers.Money(total, currency))
+                                                                .TextColor(qtyColor)
+                                                                .FontSize(12)
+                                                                .FontAttributes(FontAttributes.Bold)
+                                                                .GridColumn(1)
+                                                            : BoxView().WidthRequest(0).HeightRequest(0).GridColumn(1)
+                                                    )
+                                                ).Padding(10)
+                                            )
+                                            .BackgroundColor(BrandTheme.CardElevated)
+                                            .Stroke(BrandTheme.CardBorder)
+                                            .StrokeThickness(1)
+                                            .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.TileRadius));
+                                        }
+
+                                        return Border(
+                                            Grid("Auto", canViewCost ? "2.1*,1.3*,1.0*,1.0*,36" : "2.4*,1.4*,36",
+                                                VStack(1,
+                                                    Label(line.Product.Name)
+                                                        .TextColor(BrandTheme.TextPrimary)
+                                                        .FontSize(12)
+                                                        .FontAttributes(FontAttributes.Bold)
+                                                        .LineBreakMode(LineBreakMode.TailTruncation),
+                                                    Label(!valid ? $"{meta} · {(line.Product.AllowFractionUnit ? "Non-zero qty required" : "Whole non-zero qty")}" : meta)
+                                                        .TextColor(!valid ? BrandTheme.DangerSoftFg : BrandTheme.TextMuted)
+                                                        .FontSize(10)
+                                                        .LineBreakMode(LineBreakMode.TailTruncation)
+                                                ).VCenter().GridColumn(0),
+                                                qtyControl.VCenter().GridColumn(1),
+                                                canViewCost
+                                                    ? new ShinyTextEntry()
+                                                        .Placeholder("Cost")
+                                                        .Text(line.CostText)
+                                                        .OnTextChanged((_, e) => setLines(lines.Select(l => l.Product.Id == line.Product.Id ? l with { CostText = e.NewTextValue ?? string.Empty } : l).ToList()))
+                                                        .HeightRequest(34)
+                                                        .VCenter()
+                                                        .GridColumn(2)
+                                                    : BoxView().WidthRequest(0).HeightRequest(0).GridColumn(0),
+                                                canViewCost
+                                                    ? Label(UiHelpers.Money(total, currency))
+                                                        .TextColor(qtyColor)
+                                                        .FontSize(12)
+                                                        .FontAttributes(FontAttributes.Bold)
+                                                        .HorizontalTextAlignment(TextAlignment.End)
+                                                        .VCenter()
+                                                        .GridColumn(3)
+                                                    : BoxView().WidthRequest(0).HeightRequest(0).GridColumn(0),
+                                                removeBtn.VCenter().GridColumn(canViewCost ? 4 : 2)
+                                            ).ColumnSpacing(8).Padding(8)
+                                        )
+                                        .BackgroundColor(BrandTheme.CardElevated)
+                                        .Stroke(BrandTheme.CardBorder)
+                                        .StrokeThickness(1)
+                                        .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.TileRadius));
+                                    })
+                                )
+                            ).GridRow(1)
+                        ).GridRow(3))
+                        .GridRow(3),
+
+                    (lines.Count > 0
+                        ? (VisualNode)Border(
+                            Grid("Auto", "*,Auto",
+                                Label($"Total · {lines.Count} {(lines.Count == 1 ? "item" : "items")} ({totalUnits:+0.###;-0.###;0} units)")
+                                    .TextColor(BrandTheme.TextSecondary)
+                                    .FontSize(12)
+                                    .FontAttributes(FontAttributes.Bold)
+                                    .VCenter()
+                                    .GridColumn(0),
+                                canViewCost
+                                    ? Label($"{(totalImpact > 0 ? "+" : "")}{UiHelpers.Money(totalImpact, currency)}")
+                                        .TextColor(totalImpact < 0m ? BrandTheme.DangerSoftFg : totalImpact > 0m ? BrandTheme.SuccessSoftFg : BrandTheme.TextPrimary)
+                                        .FontSize(13)
+                                        .FontAttributes(FontAttributes.Bold)
+                                        .VCenter()
+                                        .GridColumn(1)
+                                    : BoxView().WidthRequest(0).HeightRequest(0).GridColumn(1)
+                            )
+                        )
+                        .Padding(10, 10, 10, 0)
+                        .Margin(0, 8, 0, 0)
+                        : BoxView().WidthRequest(0).HeightRequest(0))
+                        .GridRow(4)
+                ),
+                padding: 16);
+        }
+
+        VisualNode RenderSidebar() =>
+            UiHelpers.Card(
+                ScrollView(
+                    VStack(14,
+                        Grid("Auto", "*,Auto",
+                            Label("Stock Adjustment")
+                                .TextColor(BrandTheme.TextPrimary)
+                                .FontSize(15)
+                                .FontAttributes(FontAttributes.Bold)
+                                .VCenter()
+                                .GridColumn(0),
+                            locationLocked
+                                ? Badge("Location locked", BrandTheme.WarningSoftFg, BrandTheme.WarningSoft, 10, BrandTheme.WarningSoftBorder).GridColumn(1)
+                                : BoxView().WidthRequest(0).HeightRequest(0).GridColumn(1)
+                        ),
+
+                        VStack(6,
+                            Label("Stock location")
+                                .TextColor(BrandTheme.TextSecondary)
+                                .FontSize(12)
+                                .FontAttributes(FontAttributes.Bold),
+                            locationLocked
+                                ? Border(
+                                    Grid("Auto", "*,Auto",
+                                        VStack(1,
+                                            Label(selectedLocationName)
+                                                .TextColor(BrandTheme.TextPrimary)
+                                                .FontSize(13)
+                                                .FontAttributes(FontAttributes.Bold),
+                                            Label("Clear items to change location")
+                                                .TextColor(BrandTheme.WarningSoftFg)
+                                                .FontSize(10)
+                                        ).GridColumn(0),
+                                        Badge("Locked", BrandTheme.WarningSoftFg, BrandTheme.WarningSoft, 10, BrandTheme.WarningSoftBorder).GridColumn(1)
+                                    )
+                                )
+                                .Padding(12, 9)
+                                .BackgroundColor(BrandTheme.WarningSoft)
+                                .Stroke(BrandTheme.WarningSoftBorder)
+                                .StrokeThickness(1)
+                                .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ControlRadius))
+                                .OnTapped(() =>
+                                {
+                                    if (_toaster is not null)
+                                    {
+                                        _ = _toaster.WarningAsync("Clear or remove all adjustment lines before changing the stock location.");
+                                    }
+                                })
+                                : new ShinyFlexLayout([
+                                    ..locations.Select(loc =>
+                                        UiHelpers.Chip(loc.Name, locationId == loc.Id, () => TrySelectLocation(loc.Id)))
+                                ])
+                                .Wrap(FlexWrap.Wrap)
+                                .ColumnSpacing(6)
+                                .RowSpacing(6)
+                        ),
+
+                        VStack(6,
+                            Label("Working date")
+                                .TextColor(BrandTheme.TextSecondary)
+                                .FontSize(12)
+                                .FontAttributes(FontAttributes.Bold),
+                            Grid("Auto", "34,*,34,Auto",
+                                Button("−", () => setWorkingDate(workingDate.AddDays(-1)))
+                                    .BackgroundColor(BrandTheme.SurfaceSubtle)
+                                    .TextColor(BrandTheme.TextPrimary)
+                                    .CornerRadius(7)
+                                    .WidthRequest(34)
+                                    .HeightRequest(36)
+                                    .Padding(0)
+                                    .GridColumn(0),
+                                Border(
+                                    Label(workingDate.ToString("dd MMM yyyy", CultureInfo.InvariantCulture))
+                                        .TextColor(BrandTheme.TextPrimary)
+                                        .FontSize(12)
+                                        .FontAttributes(FontAttributes.Bold)
+                                        .HCenter()
+                                        .VCenter()
                                 )
                                 .BackgroundColor(BrandTheme.CardElevated)
                                 .Stroke(BrandTheme.CardBorder)
                                 .StrokeThickness(1)
-                                .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ChipRadius));
-                            })
-                        )
-                    )
-                    .HeightRequest(Math.Min(220, lines.Count * 92 + 8))
-                    .GridRow(4)
-                    : null,
+                                .StrokeShape(RoundRectangle().CornerRadius(7))
+                                .HeightRequest(36)
+                                .Margin(6, 0)
+                                .GridColumn(1),
+                                Button("+", () =>
+                                {
+                                    var next = workingDate.AddDays(1);
+                                    if (next <= today) setWorkingDate(next);
+                                })
+                                .BackgroundColor(BrandTheme.SurfaceSubtle)
+                                .TextColor(workingDate < today ? BrandTheme.TextPrimary : BrandTheme.TextMuted)
+                                .IsEnabled(workingDate < today)
+                                .CornerRadius(7)
+                                .WidthRequest(34)
+                                .HeightRequest(36)
+                                .Padding(0)
+                                .GridColumn(2),
+                                workingDate != today
+                                    ? Button("Today", () => setWorkingDate(today))
+                                        .BackgroundColor(BrandTheme.PrimarySoft)
+                                        .TextColor(BrandTheme.PrimarySoftFg)
+                                        .CornerRadius(7)
+                                        .FontSize(11)
+                                        .HeightRequest(36)
+                                        .Padding(10, 0)
+                                        .Margin(6, 0, 0, 0)
+                                        .GridColumn(3)
+                                    : BoxView().WidthRequest(0).HeightRequest(0).GridColumn(3)
+                            )
+                        ),
 
-                // Row 5: Notes + Post Adjustment footer
-                VStack(8,
-                    new ShinyTextEntry()
-                        .Placeholder("Adjustment notes (optional)…")
-                        .Text(notes)
-                        .OnTextChanged((_, e) => setNotes(e.NewTextValue ?? string.Empty))
-                        .HeightRequest(40),
-                    Grid("Auto", "*,Auto",
-                        VStack(0,
-                            Label($"{lines.Count} line(s)")
-                                .TextColor(BrandTheme.TextMuted)
-                                .FontSize(10),
-                            Label(UiHelpers.Money(totalImpact, currency))
-                                .TextColor(totalImpact < 0m ? BrandTheme.DangerSoftFg : totalImpact > 0m ? BrandTheme.SuccessSoftFg : BrandTheme.TextPrimary)
-                                .FontSize(14)
-                                .FontAttributes(FontAttributes.Bold)
+                        VStack(6,
+                            Label("Reason")
+                                .TextColor(BrandTheme.TextSecondary)
+                                .FontSize(12)
+                                .FontAttributes(FontAttributes.Bold),
+                            new ShinyFlexLayout([
+                                ..AllReasons.Select(r =>
+                                    UiHelpers.Chip(ReasonLabel(r), reason == r, () => setReason(r)))
+                            ])
+                            .Wrap(FlexWrap.Wrap)
+                            .ColumnSpacing(6)
+                            .RowSpacing(6)
+                        ),
+
+                        VStack(6,
+                            Label("Notes")
+                                .TextColor(BrandTheme.TextSecondary)
+                                .FontSize(12)
+                                .FontAttributes(FontAttributes.Bold),
+                            new ShinyTextEntry()
+                                .Placeholder("e.g. Existing stock from previous software")
+                                .Text(notes)
+                                .OnTextChanged((_, e) => setNotes(e.NewTextValue ?? string.Empty))
+                                .HeightRequest(40)
+                        ),
+
+                        Border(
+                            VStack(6,
+                                Label("FINANCIAL IMPACT")
+                                    .TextColor(BrandTheme.TextMuted)
+                                    .FontSize(10)
+                                    .FontAttributes(FontAttributes.Bold),
+                                UiHelpers.InfoRow("Items", $"{lines.Count}"),
+                                canViewCost && additionsValue > 0m
+                                    ? UiHelpers.InfoRow("Additions (+)", $"+{UiHelpers.Money(additionsValue, currency)}", BrandTheme.SuccessSoftFg)
+                                    : BoxView().WidthRequest(0).HeightRequest(0),
+                                canViewCost && reductionsValue < 0m
+                                    ? UiHelpers.InfoRow("Reductions (−)", UiHelpers.Money(reductionsValue, currency), BrandTheme.DangerSoftFg)
+                                    : BoxView().WidthRequest(0).HeightRequest(0),
+                                BoxView().HeightRequest(1).Color(BrandTheme.CardBorder),
+                                canViewCost
+                                    ? UiHelpers.InfoRow(
+                                        "Net change",
+                                        $"{(totalImpact > 0m ? "+" : "")}{UiHelpers.Money(totalImpact, currency)}",
+                                        totalImpact < 0m ? BrandTheme.DangerSoftFg : totalImpact > 0m ? BrandTheme.SuccessSoftFg : BrandTheme.TextPrimary)
+                                    : UiHelpers.InfoRow("Net units", $"{totalUnits:+0.###;-0.###;0}")
+                            )
                         )
-                        .VCenter()
-                        .GridColumn(0),
+                        .Padding(12)
+                        .BackgroundColor(BrandTheme.CardElevated)
+                        .Stroke(BrandTheme.CardBorder)
+                        .StrokeThickness(1)
+                        .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.TileRadius)),
+
                         new ShinyButton()
                             .Text(submitting ? "Posting…" : "Post Adjustment")
-                            .Type(isNegative ? ButtonType.Critical : ButtonType.Primary)
+                            .Type(ButtonType.Primary)
                             .Appearance(ButtonAppearance.Filled)
                             .IsBusy(submitting)
-                            .HeightRequest(42)
-                            .OnClicked(PostAdjustmentAsync)
-                            .GridColumn(1)
-                    )
-                )
-                .GridRow(5)
-            )
-            .RowSpacing(10);
+                            .IsEnabled(lines.Count > 0 && locationId.HasValue && !submitting)
+                            .HeightRequest(44)
+                            .HFill()
+                            .OnClicked(PostAdjustmentAsync),
 
-        VisualNode RenderHistory()
+                        Label("No supplier invoice or payment. Use positive quantities to add stock or negative quantities to reduce it. Average cost updates when adding stock.")
+                            .TextColor(BrandTheme.TextMuted)
+                            .FontSize(11)
+                            .LineBreakMode(LineBreakMode.WordWrap)
+                    )
+                ),
+                padding: 16);
+
+        VisualNode RenderHistoryDetailView(StockAdjustmentDetail d)
         {
+            var netVal = d.Items.Sum(i => i.Quantity * i.UnitCost);
+            return Grid("Auto,Auto,*,Auto", "*",
+                UiHelpers.Card(
+                    Grid("Auto", "Auto,*,Auto",
+                        new ShinyButton()
+                            .Text("← Back to History")
+                            .Type(ButtonType.Secondary)
+                            .Appearance(ButtonAppearance.Outlined)
+                            .HeightRequest(36)
+                            .OnClicked(() => setSelectedDetail(null))
+                            .VCenter()
+                            .GridColumn(0),
+                        VStack(2,
+                            Label($"Stock Adjustment #{d.Id}")
+                                .TextColor(BrandTheme.TextPrimary)
+                                .FontSize(16)
+                                .FontAttributes(FontAttributes.Bold),
+                            Label($"{d.Location} · {d.Date:dd MMM yyyy} · {ReasonLabel(d.Reason)} · by {d.CreatedBy}")
+                                .TextColor(BrandTheme.TextMuted)
+                                .FontSize(12)
+                                .LineBreakMode(LineBreakMode.TailTruncation)
+                        )
+                        .Margin(12, 0)
+                        .VCenter()
+                        .GridColumn(1),
+                        canViewCost
+                            ? Badge(
+                                $"{(netVal > 0m ? "+" : "")}{UiHelpers.Money(netVal, currency)}",
+                                netVal < 0m ? BrandTheme.DangerSoftFg : netVal > 0m ? BrandTheme.SuccessSoftFg : BrandTheme.TextSecondary,
+                                netVal < 0m ? BrandTheme.DangerSoft : netVal > 0m ? BrandTheme.SuccessSoft : BrandTheme.SurfaceSubtle,
+                                12,
+                                netVal < 0m ? BrandTheme.DangerSoftBorder : netVal > 0m ? BrandTheme.SuccessSoftBorder : BrandTheme.CardBorder)
+                                .GridColumn(2)
+                            : Badge($"{d.Items.Count} items", BrandTheme.TextSecondary, BrandTheme.SurfaceSubtle, 11).GridColumn(2)
+                    ),
+                    padding: 14)
+                    .Margin(0, 0, 0, 10)
+                    .GridRow(0),
+
+                !string.IsNullOrWhiteSpace(d.Notes)
+                    ? Border(
+                        Label($"Notes: {d.Notes}")
+                            .TextColor(BrandTheme.TextSecondary)
+                            .FontSize(12)
+                            .LineBreakMode(LineBreakMode.WordWrap)
+                            .Padding(12)
+                    )
+                    .BackgroundColor(BrandTheme.CardElevated)
+                    .Stroke(BrandTheme.CardBorder)
+                    .StrokeThickness(1)
+                    .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.TileRadius))
+                    .Margin(0, 0, 0, 10)
+                    .GridRow(1)
+                    : BoxView().WidthRequest(0).HeightRequest(0).GridRow(1),
+
+                new ShinyDataGrid<StockAdjustmentLine>()
+                    .ItemsSource(d.Items)
+                    .Columns($"adj:detail:{d.Id}:{canViewCost}:{BrandTheme.IsDark}:{currency}", () =>
+                    {
+                        var cols = new List<DataGridColumn>
+                        {
+                            new() { Title = "Product", Width = new GridLength(2.2, GridUnitType.Star), ValueGetter = x => ((StockAdjustmentLine)x).Product.Name },
+                            new() { Title = "Barcode", Width = new GridLength(1.1, GridUnitType.Star), NullText = "—", ValueGetter = x => ((StockAdjustmentLine)x).Product.Barcode },
+                            new() { Title = "Reason", Width = new GridLength(1.1, GridUnitType.Star), ValueGetter = x => ReasonLabel(((StockAdjustmentLine)x).Reason) },
+                            new()
+                            {
+                                Title = "Qty",
+                                Width = new GridLength(0.9, GridUnitType.Star),
+                                Alignment = DataGridCellAlignment.End,
+                                ValueGetter = x => ((StockAdjustmentLine)x).Quantity,
+                                TextFormatter = v => v is decimal q ? $"{q:+0.###;-0.###;0}" : "—",
+                                CellStyle = x =>
+                                {
+                                    var q = ((StockAdjustmentLine)x).Quantity;
+                                    return q < 0m
+                                        ? new DataGridCellStyle { TextColor = BrandTheme.DangerSoftFg, FontAttributes = FontAttributes.Bold }
+                                        : new DataGridCellStyle { TextColor = BrandTheme.SuccessSoftFg, FontAttributes = FontAttributes.Bold };
+                                }
+                            }
+                        };
+                        if (canViewCost)
+                        {
+                            cols.Add(new()
+                            {
+                                Title = "Unit Cost",
+                                Width = new GridLength(1.0, GridUnitType.Star),
+                                Alignment = DataGridCellAlignment.End,
+                                ValueGetter = x => ((StockAdjustmentLine)x).UnitCost,
+                                TextFormatter = v => v is decimal c ? UiHelpers.Money(c, currency) : "—"
+                            });
+                            cols.Add(new()
+                            {
+                                Title = "Total",
+                                Width = new GridLength(1.1, GridUnitType.Star),
+                                Alignment = DataGridCellAlignment.End,
+                                ValueGetter = x => ((StockAdjustmentLine)x).Quantity * ((StockAdjustmentLine)x).UnitCost,
+                                TextFormatter = v => v is decimal t ? $"{(t > 0m ? "+" : "")}{UiHelpers.Money(t, currency)}" : "—",
+                                CellStyle = x =>
+                                {
+                                    var t = ((StockAdjustmentLine)x).Quantity * ((StockAdjustmentLine)x).UnitCost;
+                                    return t < 0m
+                                        ? new DataGridCellStyle { TextColor = BrandTheme.DangerSoftFg, FontAttributes = FontAttributes.Bold }
+                                        : new DataGridCellStyle { TextColor = BrandTheme.SuccessSoftFg, FontAttributes = FontAttributes.Bold };
+                                }
+                            });
+                        }
+                        return cols;
+                    })
+                    .SortMode(DataGridSortMode.Single)
+                    .FilterMode(DataGridFilterMode.Menu)
+                    .SelectionMode(DataGridSelectionMode.None)
+                    .Striped(true)
+                    .Bordered(true)
+                    .Dense(isPhone)
+                    .EmptyText("No line items")
+                    .GridRow(2),
+
+                Border(
+                    Grid("Auto", "*,Auto",
+                        Label($"{d.Items.Count} adjusted {(d.Items.Count == 1 ? "line" : "lines")} · Recorded {d.CreatedAt.LocalDateTime:dd MMM yyyy, HH:mm}")
+                            .TextColor(BrandTheme.TextMuted)
+                            .FontSize(11)
+                            .VCenter()
+                            .GridColumn(0),
+                        canViewCost
+                            ? Label($"Net Impact: {(netVal > 0m ? "+" : "")}{UiHelpers.Money(netVal, currency)}")
+                                .TextColor(netVal < 0m ? BrandTheme.DangerSoftFg : netVal > 0m ? BrandTheme.SuccessSoftFg : BrandTheme.TextPrimary)
+                                .FontSize(13)
+                                .FontAttributes(FontAttributes.Bold)
+                                .VCenter()
+                                .GridColumn(1)
+                            : BoxView().WidthRequest(0).HeightRequest(0).GridColumn(1)
+                    ).Padding(12)
+                )
+                .BackgroundColor(BrandTheme.CardElevated)
+                .Stroke(BrandTheme.CardBorder)
+                .StrokeThickness(1)
+                .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.TileRadius))
+                .Margin(0, 10, 0, 0)
+                .GridRow(3)
+            );
+        }
+
+        VisualNode RenderHistoryTab()
+        {
+            if (loadingDetail)
+            {
+                return UiHelpers.Card(
+                    new SkeletonView(UiHelpers.EmptyState("Loading adjustment…", "Fetching line items."))
+                        .IsBusy(true)
+                        .ItemCount(4)
+                        .BaseColor(BrandTheme.SurfaceSubtle),
+                    padding: 16)
+                    .WithKey("adj:detail:loading");
+            }
+
             if (selectedDetail is not null)
             {
-                var d = selectedDetail;
-                var totalVal = d.Items.Sum(i => i.Quantity * i.UnitCost);
-                return UiHelpers.Card(
-                    Grid("Auto,*,Auto", "*",
-                        VStack(6,
-                            Grid("Auto", "*,Auto",
-                                VStack(1,
-                                    Label($"Adjustment #{d.Id} · {d.Location}")
-                                        .TextColor(BrandTheme.TextPrimary)
-                                        .FontSize(15)
-                                        .FontAttributes(FontAttributes.Bold),
-                                    Label($"{d.Date:yyyy-MM-dd} · {ReasonLabel(d.Reason)} · By {d.CreatedBy}")
-                                        .TextColor(BrandTheme.TextSecondary)
-                                        .FontSize(11)
-                                ).GridColumn(0),
-                                new ShinyButton()
-                                    .Text("← History")
-                                    .Type(ButtonType.Secondary)
-                                    .Appearance(ButtonAppearance.Outlined)
-                                    .HeightRequest(34)
-                                    .OnClicked(() => setSelectedDetail(null))
-                                    .GridColumn(1)
-                            ),
-                            !string.IsNullOrWhiteSpace(d.Notes)
-                                ? Label(d.Notes).TextColor(BrandTheme.TextSecondary).FontSize(12)
-                                : null
-                        ).GridRow(0),
-
-                        ScrollView(
-                            VStack(6,
-                                d.Items.Select(item =>
-                                    Border(
-                                        Grid("Auto", "*,Auto",
-                                            VStack(1,
-                                                Label(item.Product.Name)
-                                                    .TextColor(BrandTheme.TextPrimary)
-                                                    .FontSize(12)
-                                                    .FontAttributes(FontAttributes.Bold),
-                                                Label($"{ReasonLabel(item.Reason)} · {item.Product.Unit}")
-                                                    .TextColor(BrandTheme.TextMuted)
-                                                    .FontSize(10)
-                                            ).GridColumn(0),
-                                            VStack(1,
-                                                Label($"{item.Quantity:+0.##;-0.##;0}")
-                                                    .TextColor(item.Quantity < 0 ? BrandTheme.Danger : BrandTheme.Success)
-                                                    .FontSize(12)
-                                                    .FontAttributes(FontAttributes.Bold)
-                                                    .HorizontalTextAlignment(TextAlignment.End),
-                                                canViewCost
-                                                    ? Label($"@{item.UnitCost:N2} = {item.Quantity * item.UnitCost:N2}")
-                                                        .TextColor(BrandTheme.TextMuted)
-                                                        .FontSize(10)
-                                                        .HorizontalTextAlignment(TextAlignment.End)
-                                                    : null
-                                            ).VCenter().GridColumn(1)
-                                        ).Padding(10, 7)
-                                    )
-                                    .BackgroundColor(BrandTheme.CardElevated)
-                                    .Stroke(BrandTheme.CardBorder)
-                                    .StrokeThickness(1)
-                                    .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ChipRadius)))
-                            )
-                        ).GridRow(1),
-
-                        UiHelpers.InfoRow(
-                            "Net Value Impact",
-                            canViewCost ? UiHelpers.Money(totalVal, currency) : $"{d.Items.Count} item(s)",
-                            totalVal < 0 ? BrandTheme.DangerSoftFg : BrandTheme.SuccessSoftFg)
-                            .GridRow(2)
-                    ).RowSpacing(10),
-                    padding: 14);
+                return RenderHistoryDetailView(selectedDetail).WithKey($"adj:detail:{selectedDetail.Id}");
             }
 
             return Grid("Auto,*", "*",
                 Grid("Auto", "*,Auto",
-                    Label("Recent Adjustments (tap row for details)")
-                        .TextColor(BrandTheme.TextPrimary)
-                        .FontSize(14)
-                        .FontAttributes(FontAttributes.Bold)
+                    VStack(1,
+                        Label("Adjustment History")
+                            .TextColor(BrandTheme.TextPrimary)
+                            .FontSize(15)
+                            .FontAttributes(FontAttributes.Bold),
+                        Label("Click any row to open the full-width adjustment detail view.")
+                            .TextColor(BrandTheme.TextMuted)
+                            .FontSize(12)
+                    ).VCenter().GridColumn(0),
+                    new ShinyButton()
+                        .Text("Refresh")
+                        .Type(ButtonType.Secondary)
+                        .Appearance(ButtonAppearance.Outlined)
+                        .HeightRequest(34)
+                        .OnClicked(() => _ = LoadHistoryAsync())
                         .VCenter()
-                        .GridColumn(0),
-                    loadingDetail
-                        ? new PillView().Text("Loading…").Type(PillType.Info).FontSize(10).VCenter().GridColumn(1)
-                        : null
-                ).GridRow(0),
+                        .GridColumn(1)
+                )
+                .Margin(0, 0, 0, 10)
+                .GridRow(0),
+
                 new ShinyDataGrid<StockAdjustmentHistory>()
                     .ItemsSource(history)
-                    .Columns($"stock-adj:{_tier}:{currency}:{BrandTheme.IsDark}", BuildHistoryColumns)
+                    .Columns($"adj:hist:{_tier}:{canViewCost}:{BrandTheme.IsDark}:{currency}", () =>
+                    {
+                        var cols = new List<DataGridColumn>
+                        {
+                            new() { Title = "#", Width = new GridLength(0.65, GridUnitType.Star), ValueGetter = x => $"#{((StockAdjustmentHistory)x).Id}" },
+                            new() { Title = "Date", Width = new GridLength(0.95, GridUnitType.Star), ValueGetter = x => ((StockAdjustmentHistory)x).Date.ToString("dd MMM yyyy") },
+                            new() { Title = "Location", Width = new GridLength(1.2, GridUnitType.Star), ValueGetter = x => ((StockAdjustmentHistory)x).Location },
+                            new() { Title = "Reason", Width = new GridLength(1.2, GridUnitType.Star), ValueGetter = x => ReasonLabel(((StockAdjustmentHistory)x).Reason) },
+                            new() { Title = "Items", Width = new GridLength(0.65, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((StockAdjustmentHistory)x).ItemCount }
+                        };
+                        if (canViewCost)
+                        {
+                            cols.Add(new()
+                            {
+                                Title = "Net Value",
+                                Width = new GridLength(1.1, GridUnitType.Star),
+                                Alignment = DataGridCellAlignment.End,
+                                ValueGetter = x => ((StockAdjustmentHistory)x).Value,
+                                TextFormatter = v => v is decimal d ? $"{(d > 0m ? "+" : "")}{UiHelpers.Money(d, currency)}" : "—",
+                                CellStyle = x =>
+                                {
+                                    var val = ((StockAdjustmentHistory)x).Value;
+                                    return val < 0m
+                                        ? new DataGridCellStyle { TextColor = BrandTheme.DangerSoftFg, FontAttributes = FontAttributes.Bold }
+                                        : val > 0m
+                                            ? new DataGridCellStyle { TextColor = BrandTheme.SuccessSoftFg, FontAttributes = FontAttributes.Bold }
+                                            : new DataGridCellStyle { TextColor = BrandTheme.TextSecondary };
+                                }
+                            });
+                        }
+                        return cols;
+                    })
                     .SortMode(DataGridSortMode.Single)
-                    .FilterMode(DataGridFilterMode.Toolbar)
+                    .FilterMode(DataGridFilterMode.Menu)
                     .SelectionMode(DataGridSelectionMode.Single)
                     .Striped(true)
                     .Bordered(true)
-                    .Dense(_tier == LayoutTier.Phone)
+                    .Dense(isPhone)
                     .IsLoading(loadingHistory)
-                    .EmptyText("No adjustments posted yet")
+                    .EmptyText("No stock adjustments posted yet")
                     .OnItemSelected(row =>
                     {
                         if (row is not null) _ = InspectAdjustmentAsync(row.Id);
                     })
                     .GridRow(1)
-            )
-            .RowSpacing(10);
+            ).WithKey("adj:history");
         }
 
-        if (splitDesktop)
-        {
-            return Grid("*", "1.15*,1*",
-                RenderBuilder().GridColumn(0),
-                RenderHistory().GridColumn(1)
-            )
-            .ColumnSpacing(16)
-            .Padding(pad);
-        }
+        VisualNode RenderNewTab() =>
+            (isPhone
+                ? (VisualNode)ScrollView(
+                    VStack(12,
+                        RenderItemsPane(),
+                        RenderSidebar()
+                    )
+                )
+                : Grid("*", "*,340",
+                    RenderItemsPane().GridColumn(0),
+                    RenderSidebar().GridColumn(1)
+                ).ColumnSpacing(16))
+            .WithKey("adj:new");
 
-        return Grid("Auto,*", "*",
-            new ButtonGroup(
-            [
-                new ShinyButton().Text("New Adjustment").HeightRequest(34),
-                new ShinyButton().Text($"History ({history.Count})").HeightRequest(34)
-            ])
-            .SelectionMode(ButtonGroupSelectionMode.Single)
-            .SelectedIndex(pane == "history" ? 1 : 0)
-            .OnSelectionChanged((_, e) => setPane(e.SelectedIndex == 1 ? "history" : "new"))
-            .HStart()
-            .GridRow(0),
+        return Grid("Auto,Auto,*", "*",
+            RenderTopTabBar().Margin(0, 0, 0, 12).GridRow(0),
 
-            (pane == "history" ? RenderHistory() : RenderBuilder())
-                .GridRow(1)
+            error is not null
+                ? UiHelpers.ErrorBanner(error).Margin(0, 0, 0, 10).GridRow(1)
+                : BoxView().WidthRequest(0).HeightRequest(0).GridRow(1),
+
+            (activeTab == "history" ? RenderHistoryTab() : RenderNewTab()).GridRow(2)
         )
-        .RowSpacing(12)
         .Padding(pad);
     }
 }

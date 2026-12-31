@@ -5,6 +5,7 @@ using static MauiReactor.Component;
 using MauiReactor.Shapes;
 using Microsoft.Maui;
 using Microsoft.Maui.Graphics;
+using Microsoft.Maui.Layouts;
 using POSApp.Maui.Controls;
 using POSApp.Maui.Resources.Styles;
 using POSApp.Maui.Services;
@@ -44,6 +45,22 @@ public sealed partial class StockTakeView : HookComponent
 
     private static readonly JsonSerializerOptions DraftJsonOptions = new(JsonSerializerDefaults.Web);
 
+    private static readonly (string Key, string Label)[] BlindStatusTabs =
+    [
+        ("all", "All"),
+        ("uncounted", "Uncounted"),
+        ("counted", "Counted")
+    ];
+
+    private static readonly (string Key, string Label)[] FullStatusTabs =
+    [
+        ("all", "All"),
+        ("uncounted", "Uncounted"),
+        ("counted", "Counted"),
+        ("differences", "Discrepancies"),
+        ("matched", "Matched")
+    ];
+
     private LayoutTier _tier = LayoutTier.Desktop;
 
     public StockTakeView Tier(LayoutTier tier)
@@ -58,17 +75,41 @@ public sealed partial class StockTakeView : HookComponent
         return decimal.TryParse(text, NumberStyles.Any, CultureInfo.InvariantCulture, out var val) && val >= 0m ? val : null;
     }
 
+    private static Border Badge(string text, Color fg, Color bg, double fontSize = 11, Color? border = null) =>
+        Border(
+            Label(text)
+                .TextColor(fg)
+                .FontSize(fontSize)
+                .FontAttributes(FontAttributes.Bold)
+                .LineBreakMode(LineBreakMode.NoWrap)
+                .Padding(9, 4)
+        )
+        .BackgroundColor(bg)
+        .Stroke(border ?? Colors.Transparent)
+        .StrokeThickness(border is not null ? 1 : 0)
+        .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ChipRadius))
+        .VCenter();
+
+    private static Border Tile(VisualNode child, double padding = 10) =>
+        Border(child)
+            .Padding(padding)
+            .BackgroundColor(BrandTheme.CardElevated)
+            .Stroke(BrandTheme.CardBorder)
+            .StrokeThickness(1)
+            .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.TileRadius));
+
     public override VisualNode Render()
     {
-
         var currency = _session.CurrentSession?.CurrencyCode ?? _brand.Currency;
-        var pad = _tier == LayoutTier.Phone ? 14 : 20;
+        var pad = _tier == LayoutTier.Phone ? 12 : 18;
+        var isPhone = _tier == LayoutTier.Phone;
+        const int browsePageSize = 50;
 
         // Directory state
         var (history, setHistory) = UseState<IReadOnlyList<StockTakeRow>>([]);
         var (loadingHistory, setLoadingHistory) = UseState(false);
-        var (showStartPicker, setShowStartPicker) = UseState(false);
         var (locations, setLocations) = UseState<IReadOnlyList<Lookup>>([]);
+        var (startLocId, setStartLocId) = UseState<int?>(null);
         var (starting, setStarting) = UseState(false);
 
         // Active count state
@@ -79,14 +120,13 @@ public sealed partial class StockTakeView : HookComponent
         var (busyAction, setBusyAction) = UseState(false);
 
         var (blindMode, setBlindMode) = UseState(false);
-        var (inputMode, setInputMode) = UseState("scan"); // "scan" | "type"
+        var (moreActionsOpen, setMoreActionsOpen) = UseState(false);
+        var (inputMode, setInputMode) = UseState("type"); // "scan" | "type"
         var (statusFilter, setStatusFilter) = UseState("all"); // "all" | "uncounted" | "counted" | "differences" | "matched"
         var (categoryFilterId, setCategoryFilterId) = UseState<int?>(null);
         var (browsePage, setBrowsePage) = UseState(1);
         var (reviewMode, setReviewMode) = UseState(false);
         var (searchText, setSearchText) = UseState(string.Empty);
-
-        const int browsePageSize = 50;
 
         var (selectedProductId, setSelectedProductId) = UseState<int?>(null);
         var (padQtyText, setPadQtyText) = UseState(string.Empty);
@@ -120,6 +160,10 @@ public sealed partial class StockTakeView : HookComponent
             {
                 var opts = await _receivingClient.OptionsAsync();
                 setLocations(opts.Locations);
+                if (!startLocId.HasValue && opts.Locations.Count > 0)
+                {
+                    setStartLocId(opts.Locations[0].Id);
+                }
             }
             catch { }
         }
@@ -128,7 +172,8 @@ public sealed partial class StockTakeView : HookComponent
         {
             try
             {
-                var res = await _stockTakeClient.BrowseAsync(takeId, q, status == "all" ? "" : status, catId, "name", targetPage, browsePageSize, CancellationToken.None);
+                var apiStatus = status == "all" ? "" : status;
+                var res = await _stockTakeClient.BrowseAsync(takeId, q, apiStatus, catId, "name", targetPage, browsePageSize, CancellationToken.None);
                 if (!ct.IsCancellationRequested)
                 {
                     setBrowsePage(targetPage);
@@ -155,11 +200,15 @@ public sealed partial class StockTakeView : HookComponent
             setCategoryFilterId(null);
             setBrowsePage(1);
             setReviewMode(false);
+            setBlindMode(false);
+            setMoreActionsOpen(false);
+            setStatusFilter("all");
+            setSearchText(string.Empty);
             setError(null);
             try
             {
                 var pg = await _stockTakeClient.ReadAsync(takeId);
-                var list = await _stockTakeClient.BrowseAsync(takeId, searchText, statusFilter == "all" ? "" : statusFilter, null, "name", 1, browsePageSize);
+                var list = await _stockTakeClient.BrowseAsync(takeId, string.Empty, "", null, "name", 1, browsePageSize);
                 setActivePage(pg);
                 setListData(list);
             }
@@ -174,15 +223,14 @@ public sealed partial class StockTakeView : HookComponent
             }
         }
 
-        async Task StartNewTakeAsync(int locationId)
+        async Task StartNewTakeAsync()
         {
-            if (starting) return;
+            if (starting || startLocId is not { } locId || locId <= 0) return;
             setStarting(true);
             setError(null);
             try
             {
-                var newId = await _stockTakeClient.StartAsync(new StockTakeStartInput { LocationId = locationId });
-                setShowStartPicker(false);
+                var newId = await _stockTakeClient.StartAsync(new StockTakeStartInput { RequestId = Guid.NewGuid(), LocationId = locId });
                 _essentials.HapticClick();
                 if (_toaster is not null) await _toaster.SuccessAsync($"Started stock take #{newId}");
                 await OpenTakeAsync(newId);
@@ -213,31 +261,28 @@ public sealed partial class StockTakeView : HookComponent
             }
         }
 
-        async Task SaveCountAsync(int productId, decimal? qty, string toastLabel)
+        async Task SaveBatchCountsAsync(IReadOnlyList<StockTakeCount> counts, string toastLabel)
         {
-            if (!activeTakeId.HasValue || activePage is null || !activePage.CanEdit || busyAction) return;
+            if (!activeTakeId.HasValue || activePage is null || !activePage.CanEdit || counts.Count == 0 || busyAction) return;
             setBusyAction(true);
             setError(null);
             try
             {
-                var snapshotItem = listData?.Rows.FirstOrDefault(r => r.Item.ProductId == productId)?.Item
-                    ?? activePage.Items.FirstOrDefault(i => i.ProductId == productId);
-                var count = new StockTakeCount(productId, qty) { Snapshot = snapshotItem };
                 var updated = await _stockTakeClient.SaveAsync(
                     activeTakeId.Value,
-                    new StockTakeSave(activePage.Revision, activePage.Reason, [count]));
+                    new StockTakeSave(activePage.Revision, activePage.Reason, counts));
 
                 setActivePage(updated);
-                setPadQtyText(qty.HasValue ? qty.Value.ToString("0.##", CultureInfo.InvariantCulture) : string.Empty);
                 await BrowseAsync(activeTakeId.Value, searchText, statusFilter, categoryFilterId, browsePage, CancellationToken.None);
 
                 // Best-effort draft sync
+                var takeId = activeTakeId.Value;
                 _ = Task.Run(async () =>
                 {
                     try
                     {
-                        var payload = JsonSerializer.Serialize(new { Revision = updated.Revision, ProductId = productId, Quantity = qty }, DraftJsonOptions);
-                        await _draftClient.SaveAsync($"stock-take:{activeTakeId.Value}", new EditorDraftInput(updated.Revision, payload, Guid.NewGuid()));
+                        var payload = JsonSerializer.Serialize(new { Revision = updated.Revision, Count = counts.Count }, DraftJsonOptions);
+                        await _draftClient.SaveAsync($"stock-take:{takeId}", new EditorDraftInput(updated.Revision, payload, Guid.NewGuid()));
                     }
                     catch { }
                 });
@@ -253,6 +298,15 @@ public sealed partial class StockTakeView : HookComponent
             {
                 setBusyAction(false);
             }
+        }
+
+        async Task SaveCountAsync(int productId, decimal? qty, string toastLabel)
+        {
+            if (activePage is null) return;
+            var snapshotItem = listData?.Rows.FirstOrDefault(r => r.Item.ProductId == productId)?.Item
+                ?? activePage.Items.FirstOrDefault(i => i.ProductId == productId);
+            setPadQtyText(qty.HasValue ? qty.Value.ToString("0.###", CultureInfo.InvariantCulture) : string.Empty);
+            await SaveBatchCountsAsync([new StockTakeCount(productId, qty) { Snapshot = snapshotItem }], toastLabel);
         }
 
         async Task HandleScanPlusOneAsync()
@@ -272,7 +326,8 @@ public sealed partial class StockTakeView : HookComponent
                 {
                     var searched = await _stockTakeClient.SearchAsync(activeTakeId.Value, code);
                     match = searched.FirstOrDefault(i =>
-                        string.Equals(i.Barcode, code, StringComparison.OrdinalIgnoreCase));
+                        string.Equals(i.Barcode, code, StringComparison.OrdinalIgnoreCase))
+                        ?? (searched.Count == 1 ? searched[0] : null);
                 }
 
                 if (match is null)
@@ -284,7 +339,7 @@ public sealed partial class StockTakeView : HookComponent
                 var nextQty = (match.Counted ?? 0m) + 1m;
                 setSelectedProductId(match.ProductId);
                 setSearchText(string.Empty);
-                await SaveCountAsync(match.ProductId, nextQty, $"{match.Name}: {nextQty:0.##}");
+                await SaveCountAsync(match.ProductId, nextQty, $"{match.Name}: {nextQty:0.###}");
             }
             catch (Exception ex)
             {
@@ -295,6 +350,7 @@ public sealed partial class StockTakeView : HookComponent
         async Task RefreshTakeAsync()
         {
             if (!activeTakeId.HasValue || activePage is null || busyAction) return;
+            setMoreActionsOpen(false);
             setBusyAction(true);
             setError(null);
             try
@@ -314,56 +370,73 @@ public sealed partial class StockTakeView : HookComponent
             }
         }
 
-        async Task SaveAllAsync()
+        async Task BulkFillUncountedAsync(bool asZero)
         {
-            if (!activeTakeId.HasValue || activePage is null || !activePage.CanEdit || busyAction) return;
-            setBusyAction(true);
-            setError(null);
-            try
+            if (activePage is null || !activePage.CanEdit || busyAction) return;
+            setMoreActionsOpen(false);
+            var targets = activePage.Items.Where(i => !i.Counted.HasValue).ToList();
+            if (targets.Count == 0)
             {
-                var updated = await _stockTakeClient.SaveAsync(
-                    activeTakeId.Value,
-                    new StockTakeSave(activePage.Revision, activePage.Reason, []));
-                setActivePage(updated);
-
-                try
-                {
-                    var payload = JsonSerializer.Serialize(new { updated.Revision, updated.Id }, DraftJsonOptions);
-                    await _draftClient.SaveAsync($"stock-take:{activeTakeId.Value}", new EditorDraftInput(updated.Revision, payload, Guid.NewGuid()));
-                }
-                catch { }
-
-                if (_toaster is not null) await _toaster.SuccessAsync("Stock take draft saved");
+                if (_toaster is not null) await _toaster.InfoAsync("All items are already counted.");
+                return;
             }
-            catch (Exception ex)
-            {
-                setError($"Save failed. {ex.Message}");
-            }
-            finally
-            {
-                setBusyAction(false);
-            }
-        }
 
-        async Task DeleteDraftAsync()
-        {
-            if (!activeTakeId.HasValue || busyAction) return;
             if (_dialogs is not null)
             {
-                var ok = await _dialogs.Confirm("Delete unapplied stock take?", $"Delete draft stock take #{activeTakeId.Value}? All unapplied counts will be lost.", "Delete", "Keep");
+                if (asZero)
+                {
+                    var loss = targets.Sum(i => decimal.Round(i.Expected * i.UnitCost, 2, MidpointRounding.AwayFromZero));
+                    var ok = await _dialogs.Confirm(
+                        "Set remaining uncounted to 0?",
+                        $"This will set {targets.Count} uncounted items to 0, creating an estimated shortage impact of {UiHelpers.Money(-loss, currency)}.",
+                        $"Set {targets.Count} to 0",
+                        "Cancel");
+                    if (!ok) return;
+                }
+                else
+                {
+                    var ok = await _dialogs.Confirm(
+                        "Fill remaining uncounted as Expected?",
+                        $"This will set {targets.Count} uncounted items to their current expected quantity (0 variance).",
+                        $"Fill {targets.Count} items",
+                        "Cancel");
+                    if (!ok) return;
+                }
+            }
+
+            var batch = targets.Select(i =>
+                new StockTakeCount(i.ProductId, asZero ? 0m : i.Expected) { Snapshot = i }).ToList();
+            await SaveBatchCountsAsync(batch, asZero ? $"Set {targets.Count} items to 0" : $"Filled {targets.Count} items as Expected");
+        }
+
+        async Task DeleteDraftByIdAsync(int id, bool returnToDirectory)
+        {
+            if (busyAction) return;
+            if (_dialogs is not null)
+            {
+                var ok = await _dialogs.Confirm(
+                    $"Delete Stock take #{id}?",
+                    "Unapplied counts will be permanently removed and inventory will not be changed.",
+                    "Delete",
+                    "Keep");
                 if (!ok) return;
             }
             setBusyAction(true);
+            setMoreActionsOpen(false);
             setError(null);
             try
             {
-                await _stockTakeClient.DiscardDraftAsync(activeTakeId.Value);
-                setActiveTakeId(null);
-                setActivePage(null);
-                setListData(null);
-                setSelectedProductId(null);
+                await _stockTakeClient.DiscardDraftAsync(id);
+                if (returnToDirectory)
+                {
+                    setActiveTakeId(null);
+                    setActivePage(null);
+                    setListData(null);
+                    setSelectedProductId(null);
+                    setReviewMode(false);
+                }
                 await LoadHistoryAsync();
-                if (_toaster is not null) await _toaster.InfoAsync("Draft stock take deleted");
+                if (_toaster is not null) await _toaster.InfoAsync($"Stock take #{id} deleted");
             }
             catch (Exception ex)
             {
@@ -379,14 +452,14 @@ public sealed partial class StockTakeView : HookComponent
         {
             if (!activeTakeId.HasValue || activePage is null || !activePage.CanEdit || busyAction) return;
             var counted = listData?.Counted ?? activePage.Items.Count(i => i.Counted.HasValue);
-            var uncounted = listData?.Uncounted ?? activePage.Items.Count(i => !i.Counted.HasValue);
-            var shortages = listData?.Shortages ?? activePage.Items.Count(i => (i.Difference ?? 0m) < 0m);
-            var extras = listData?.Extras ?? activePage.Items.Count(i => (i.Difference ?? 0m) > 0m);
+            var totalScoped = listData?.TotalScoped ?? activePage.Items.Count;
+            var shortages = listData?.Shortages ?? activePage.Items.Count(i => i.Counted.HasValue && (i.Difference ?? 0m) < 0m);
+            var extras = listData?.Extras ?? activePage.Items.Count(i => i.Counted.HasValue && (i.Difference ?? 0m) > 0m);
             var netVariance = activePage.Items.Sum(i => i.Value ?? 0m);
 
             if (_dialogs is not null)
             {
-                var msg = $"Counted: {counted} · Uncounted: {uncounted}\nShortages: {shortages} · Extras: {extras}\nNet Value Impact: {UiHelpers.Money(netVariance, currency)}\n\nApply adjustments to inventory?";
+                var msg = $"Counted: {counted} / {totalScoped}\nShortages: {shortages} · Extras: {extras}\nNet Value Impact: {UiHelpers.Money(netVariance, currency)}\n\nApply adjustments to inventory?";
                 var ok = await _dialogs.Confirm("Review & Apply Stock Take", msg, "Apply Stock Take", "Cancel");
                 if (!ok) return;
             }
@@ -424,159 +497,317 @@ public sealed partial class StockTakeView : HookComponent
             };
         }, []);
 
-        // DIRECTORY MODE
+        // ────────────────────────────────────────────────────────────────
+        // DIRECTORY VIEW (matching web Takes.razor)
+        // ────────────────────────────────────────────────────────────────
         if (!activeTakeId.HasValue)
         {
-            IReadOnlyList<DataGridColumn> BuildDirectoryColumns() =>
-            [
-                new()
+            var activeDrafts = history.Where(r => !r.CompletedAt.HasValue).ToList();
+            var completedRows = history.Where(r => r.CompletedAt.HasValue).ToList();
+
+            VisualNode RenderDraftCard(StockTakeRow draft)
+            {
+                var pct = draft.Items > 0 ? Math.Min(100, (int)Math.Round(draft.Counted * 100.0 / draft.Items)) : 0;
+                var varColor = draft.VarianceValue < 0m
+                    ? BrandTheme.DangerSoftFg
+                    : draft.VarianceValue > 0m
+                        ? BrandTheme.SuccessSoftFg
+                        : BrandTheme.TextMuted;
+                var varText = draft.VarianceValue == 0m
+                    ? "No variance"
+                    : $"{(draft.VarianceValue > 0m ? "+" : "")}{UiHelpers.Money(draft.VarianceValue, currency)}";
+
+                return UiHelpers.Card(
+                    VStack(12,
+                        Grid("Auto", "*,Auto",
+                            VStack(3,
+                                HStack(8,
+                                    Label($"Stock take #{draft.Id}")
+                                        .TextColor(BrandTheme.TextPrimary)
+                                        .FontSize(14)
+                                        .FontAttributes(FontAttributes.Bold)
+                                        .VCenter(),
+                                    Badge("In progress", BrandTheme.WarningSoftFg, BrandTheme.WarningSoft, 10, BrandTheme.WarningSoftBorder)
+                                ),
+                                Label($"{draft.Location} · {draft.Date:dd MMM yyyy}")
+                                    .TextColor(BrandTheme.TextMuted)
+                                    .FontSize(11)
+                            ).GridColumn(0),
+                            Label(varText)
+                                .TextColor(varColor)
+                                .FontSize(12)
+                                .FontAttributes(FontAttributes.Bold)
+                                .HorizontalTextAlignment(TextAlignment.End)
+                                .VCenter()
+                                .GridColumn(1)
+                        ),
+
+                        VStack(5,
+                            Grid("Auto", "*,Auto",
+                                Label($"{draft.Counted} of {draft.Items} items counted")
+                                    .TextColor(BrandTheme.TextSecondary)
+                                    .FontSize(11)
+                                    .FontAttributes(FontAttributes.Bold)
+                                    .GridColumn(0),
+                                draft.Items > 0
+                                    ? Label($"{pct}%")
+                                        .TextColor(BrandTheme.TextMuted)
+                                        .FontSize(11)
+                                        .FontAttributes(FontAttributes.Bold)
+                                        .GridColumn(1)
+                                    : BoxView().WidthRequest(0).HeightRequest(0).GridColumn(1)
+                            ),
+                            new ShinyProgressBar()
+                                .Value(pct)
+                                .Minimum(0)
+                                .Maximum(100)
+                                .TrackHeight(7)
+                                .CornerRadius(4)
+                                .BarColor(BrandTheme.Primary)
+                                .TrackColor(BrandTheme.SurfaceSubtle)
+                        ),
+
+                        Grid("Auto", "Auto,*,Auto",
+                            new ShinyButton()
+                                .Text("Delete")
+                                .Type(ButtonType.Critical)
+                                .Appearance(ButtonAppearance.Outlined)
+                                .HeightRequest(34)
+                                .FontSize(12)
+                                .IsEnabled(!busyAction)
+                                .OnClicked(() => _ = DeleteDraftByIdAsync(draft.Id, returnToDirectory: false))
+                                .GridColumn(0),
+                            BoxView().WidthRequest(0).HeightRequest(0).GridColumn(1),
+                            new ShinyButton()
+                                .Text("Resume counting →")
+                                .Type(ButtonType.Primary)
+                                .Appearance(ButtonAppearance.Filled)
+                                .HeightRequest(34)
+                                .FontSize(12)
+                                .OnClicked(() => _ = OpenTakeAsync(draft.Id))
+                                .GridColumn(2)
+                        )
+                    ),
+                    padding: 16,
+                    radius: BrandTheme.TileRadius,
+                    border: BrandTheme.WarningSoftBorder);
+            }
+
+            VisualNode RenderDraftsGrid()
+            {
+                var cols = _tier == LayoutTier.Phone ? 1 : _tier == LayoutTier.Tablet ? 2 : 3;
+                var rowCount = (activeDrafts.Count + cols - 1) / cols;
+                var colDefs = string.Join(",", Enumerable.Repeat("*", cols));
+                var rowDefs = string.Join(",", Enumerable.Repeat("Auto", rowCount));
+                var nodes = new List<VisualNode>();
+                for (var i = 0; i < activeDrafts.Count; i++)
                 {
-                    Title = "Take #",
-                    PropertyName = nameof(StockTakeRow.Id),
-                    Width = new GridLength(0.8, GridUnitType.Star),
-                    ValueGetter = x => $"#{((StockTakeRow)x).Id}"
-                },
-                new()
-                {
-                    Title = "Location",
-                    PropertyName = nameof(StockTakeRow.Location),
-                    Width = new GridLength(1.5, GridUnitType.Star),
-                    ValueGetter = x => ((StockTakeRow)x).Location
-                },
-                new()
-                {
-                    Title = "Date",
-                    PropertyName = nameof(StockTakeRow.Date),
-                    Width = new GridLength(1.0, GridUnitType.Star),
-                    ValueGetter = x => ((StockTakeRow)x).Date.ToString("yyyy-MM-dd")
-                },
-                new()
-                {
-                    Title = "Progress",
-                    PropertyName = "Progress",
-                    Width = new GridLength(1.0, GridUnitType.Star),
-                    Alignment = DataGridCellAlignment.End,
-                    ValueGetter = x =>
-                    {
-                        var r = (StockTakeRow)x;
-                        return $"{r.Counted}/{r.Items}";
-                    }
-                },
-                new()
-                {
-                    Title = "Variance",
-                    PropertyName = nameof(StockTakeRow.VarianceValue),
-                    Width = new GridLength(1.1, GridUnitType.Star),
-                    Alignment = DataGridCellAlignment.End,
-                    ValueGetter = x => ((StockTakeRow)x).VarianceValue,
-                    TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—",
-                    CellStyle = x => x is StockTakeRow r
-                        ? new DataGridCellStyle
-                        {
-                            TextColor = r.VarianceValue < 0m ? BrandTheme.Danger : r.VarianceValue > 0m ? BrandTheme.Success : BrandTheme.TextSecondary,
-                            FontAttributes = r.VarianceValue != 0m ? FontAttributes.Bold : FontAttributes.None
-                        }
-                        : null
-                },
-                new()
-                {
-                    Title = "Status",
-                    PropertyName = nameof(StockTakeRow.CompletedAt),
-                    Width = new GridLength(0.9, GridUnitType.Star),
-                    ValueGetter = x => ((StockTakeRow)x).CompletedAt.HasValue ? "APPLIED" : "DRAFT",
-                    CellStyle = x => x is StockTakeRow r
-                        ? new DataGridCellStyle
-                        {
-                            TextColor = r.CompletedAt.HasValue ? BrandTheme.SuccessSoftFg : BrandTheme.WarningSoftFg,
-                            FontAttributes = FontAttributes.Bold
-                        }
-                        : null
+                    nodes.Add(RenderDraftCard(activeDrafts[i]).GridRow(i / cols).GridColumn(i % cols));
                 }
-            ];
+                return Grid(rowDefs, colDefs, nodes.ToArray())
+                    .ColumnSpacing(12)
+                    .RowSpacing(12);
+            }
 
-            return Grid("Auto,Auto,Auto,*", "*",
-                Grid("Auto", "*,Auto",
-                    VStack(1,
-                        Label("Stock Takes")
-                            .TextColor(BrandTheme.TextPrimary)
-                            .FontSize(17)
-                            .FontAttributes(FontAttributes.Bold),
-                        Label("Select a count session or start a new physical count.")
-                            .TextColor(BrandTheme.TextSecondary)
-                            .FontSize(12)
-                    )
-                    .VCenter()
-                    .GridColumn(0),
-
-                    new ShinyButton()
-                        .Text(showStartPicker ? "Cancel" : "+ Start New Stock Take")
-                        .Type(ButtonType.Primary)
-                        .Appearance(ButtonAppearance.Filled)
-                        .HeightRequest(38)
-                        .OnClicked(() => setShowStartPicker(!showStartPicker))
-                        .GridColumn(1)
-                )
-                .GridRow(0),
-
-                showStartPicker
-                    ? UiHelpers.Card(
-                        VStack(8,
-                            Label("Choose Location for New Stock Take")
+            return ScrollView(
+                VStack(16,
+                    Grid("Auto", "*,Auto",
+                        VStack(2,
+                            Label("Stock Takes")
                                 .TextColor(BrandTheme.TextPrimary)
-                                .FontSize(13)
+                                .FontSize(18)
                                 .FontAttributes(FontAttributes.Bold),
-                            locations.Count == 0
-                                ? Label("Loading locations…").TextColor(BrandTheme.TextMuted).FontSize(12)
-                                : HScrollView(
-                                    HStack(8,
-                                        locations.Select(loc =>
-                                            new ShinyButton()
-                                                .Text(loc.Name)
-                                                .Type(ButtonType.Secondary)
-                                                .Appearance(ButtonAppearance.Tonal)
-                                                .IsBusy(starting)
-                                                .HeightRequest(38)
-                                                .OnClicked(() => _ = StartNewTakeAsync(loc.Id)))
-                                    )
+                            Label("Physical count sessions and inventory variance reconciliation.")
+                                .TextColor(BrandTheme.TextMuted)
+                                .FontSize(12)
+                        ).VCenter().GridColumn(0),
+                        new ShinyButton()
+                            .Text("Refresh")
+                            .Type(ButtonType.Secondary)
+                            .Appearance(ButtonAppearance.Outlined)
+                            .HeightRequest(34)
+                            .OnClicked(() => _ = LoadHistoryAsync())
+                            .VCenter()
+                            .GridColumn(1)
+                    ),
+
+                    error is not null ? UiHelpers.ErrorBanner(error) : BoxView().WidthRequest(0).HeightRequest(0),
+
+                    activeDrafts.Count > 0
+                        ? VStack(10,
+                            Grid("Auto", "Auto,*,Auto",
+                                Label("Active drafts")
+                                    .TextColor(BrandTheme.TextPrimary)
+                                    .FontSize(14)
+                                    .FontAttributes(FontAttributes.Bold)
+                                    .VCenter()
+                                    .GridColumn(0),
+                                Badge($"{activeDrafts.Count}", BrandTheme.WarningSoftFg, BrandTheme.WarningSoft, 10, BrandTheme.WarningSoftBorder)
+                                    .Margin(8, 0, 0, 0)
+                                    .HStart()
+                                    .GridColumn(1),
+                                !isPhone
+                                    ? Label("Inventory changes only after you review & apply")
+                                        .TextColor(BrandTheme.TextMuted)
+                                        .FontSize(11)
+                                        .VCenter()
+                                        .GridColumn(2)
+                                    : BoxView().WidthRequest(0).HeightRequest(0).GridColumn(2)
+                            ),
+                            RenderDraftsGrid()
+                        )
+                        : BoxView().WidthRequest(0).HeightRequest(0),
+
+                    // Compact Start a physical count card
+                    UiHelpers.Card(
+                        VStack(12,
+                            VStack(2,
+                                Label("Start a physical count")
+                                    .TextColor(BrandTheme.TextPrimary)
+                                    .FontSize(15)
+                                    .FontAttributes(FontAttributes.Bold),
+                                Label("Count items one by one at the selected location. Any items you don't count stay marked as uncounted and remain unchanged.")
+                                    .TextColor(BrandTheme.TextMuted)
+                                    .FontSize(12)
+                                    .LineBreakMode(LineBreakMode.WordWrap)
+                            ),
+                            isPhone
+                                ? VStack(10,
+                                    new SearchablePicker<Lookup>()
+                                        .Items(locations)
+                                        .IdSelector(l => l.Id)
+                                        .LabelSelector(l => l.Name)
+                                        .SelectedId(startLocId)
+                                        .Placeholder("Select location…")
+                                        .SearchPlaceholder("Filter locations…")
+                                        .OnSelectedId(id => setStartLocId(id)),
+                                    new ShinyButton()
+                                        .Text(starting ? "Preparing count…" : "+ Start stock take")
+                                        .Type(ButtonType.Primary)
+                                        .Appearance(ButtonAppearance.Filled)
+                                        .IsBusy(starting)
+                                        .IsEnabled(startLocId.HasValue && startLocId.Value > 0 && !starting)
+                                        .HeightRequest(40)
+                                        .HFill()
+                                        .OnClicked(StartNewTakeAsync)
+                                )
+                                : Grid("Auto", "300,Auto,*",
+                                    new SearchablePicker<Lookup>()
+                                        .Items(locations)
+                                        .IdSelector(l => l.Id)
+                                        .LabelSelector(l => l.Name)
+                                        .SelectedId(startLocId)
+                                        .Placeholder("Select location…")
+                                        .SearchPlaceholder("Filter locations…")
+                                        .OnSelectedId(id => setStartLocId(id))
+                                        .GridColumn(0),
+                                    new ShinyButton()
+                                        .Text(starting ? "Preparing count…" : "+ Start stock take")
+                                        .Type(ButtonType.Primary)
+                                        .Appearance(ButtonAppearance.Filled)
+                                        .IsBusy(starting)
+                                        .IsEnabled(startLocId.HasValue && startLocId.Value > 0 && !starting)
+                                        .HeightRequest(40)
+                                        .Margin(12, 0, 0, 0)
+                                        .VCenter()
+                                        .OnClicked(StartNewTakeAsync)
+                                        .GridColumn(1),
+                                    BoxView().WidthRequest(0).HeightRequest(0).GridColumn(2)
                                 )
                         ),
-                        padding: 14)
-                        .GridRow(1)
-                    : null,
+                        padding: 16,
+                        radius: BrandTheme.TileRadius),
 
-                error is not null ? UiHelpers.ErrorBanner(error).GridRow(2) : null,
-
-                new ShinyDataGrid<StockTakeRow>()
-                    .ItemsSource(history)
-                    .Columns($"stock-takes:{_tier}:{currency}:{BrandTheme.IsDark}", BuildDirectoryColumns)
-                    .SortMode(DataGridSortMode.Single)
-                    .FilterMode(DataGridFilterMode.Toolbar)
-                    .SelectionMode(DataGridSelectionMode.Single)
-                    .Striped(true)
-                    .Bordered(true)
-                    .Dense(_tier == LayoutTier.Phone)
-                    .IsLoading(loadingHistory)
-                    .EmptyText("No stock takes yet")
-                    .OnItemSelected(row =>
-                    {
-                        if (row is not null) _ = OpenTakeAsync(row.Id);
-                    })
-                    .GridRow(3)
+                    // Stock take history (100% full width)
+                    UiHelpers.Card(
+                        VStack(10,
+                            Grid("Auto", "*,Auto",
+                                Label(activeDrafts.Count > 0 ? "Completed stock takes" : "Stock take history")
+                                    .TextColor(BrandTheme.TextPrimary)
+                                    .FontSize(15)
+                                    .FontAttributes(FontAttributes.Bold)
+                                    .VCenter()
+                                    .GridColumn(0),
+                                Label("Click any record to view its count sheet")
+                                    .TextColor(BrandTheme.TextMuted)
+                                    .FontSize(11)
+                                    .VCenter()
+                                    .GridColumn(1)
+                            ),
+                            Grid(
+                                new ShinyDataGrid<StockTakeRow>()
+                                    .ItemsSource(completedRows)
+                                    .Columns($"stock-takes:{_tier}:{currency}:{BrandTheme.IsDark}", () =>
+                                    [
+                                        new DataGridColumn { Title = "Reference", PropertyName = nameof(StockTakeRow.Id), Width = new GridLength(1.1, GridUnitType.Star), ValueGetter = x => $"Stock take #{((StockTakeRow)x).Id}" },
+                                        new DataGridColumn { Title = "Working date", PropertyName = nameof(StockTakeRow.Date), Width = new GridLength(1.0, GridUnitType.Star), ValueGetter = x => ((StockTakeRow)x).Date.ToString("dd MMM yyyy") },
+                                        new DataGridColumn { Title = "Location", PropertyName = nameof(StockTakeRow.Location), Width = new GridLength(1.3, GridUnitType.Star), ValueGetter = x => ((StockTakeRow)x).Location },
+                                        new DataGridColumn
+                                        {
+                                            Title = "Status",
+                                            PropertyName = nameof(StockTakeRow.CompletedAt),
+                                            Width = new GridLength(0.85, GridUnitType.Star),
+                                            Alignment = DataGridCellAlignment.Center,
+                                            ValueGetter = _ => "Applied",
+                                            CellStyle = _ => new DataGridCellStyle { TextColor = BrandTheme.SuccessSoftFg, FontAttributes = FontAttributes.Bold }
+                                        },
+                                        new DataGridColumn { Title = "Counted items", PropertyName = "Progress", Width = new GridLength(0.95, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => $"{((StockTakeRow)x).Counted} / {((StockTakeRow)x).Items}" },
+                                        new DataGridColumn
+                                        {
+                                            Title = "Net value change",
+                                            PropertyName = nameof(StockTakeRow.VarianceValue),
+                                            Width = new GridLength(1.2, GridUnitType.Star),
+                                            Alignment = DataGridCellAlignment.End,
+                                            ValueGetter = x => ((StockTakeRow)x).VarianceValue,
+                                            TextFormatter = v => v is decimal d ? $"{(d > 0m ? "+" : "")}{UiHelpers.Money(d, currency)}" : "—",
+                                            CellStyle = x =>
+                                            {
+                                                var val = ((StockTakeRow)x).VarianceValue;
+                                                return val < 0m
+                                                    ? new DataGridCellStyle { TextColor = BrandTheme.DangerSoftFg, FontAttributes = FontAttributes.Bold }
+                                                    : val > 0m
+                                                        ? new DataGridCellStyle { TextColor = BrandTheme.SuccessSoftFg, FontAttributes = FontAttributes.Bold }
+                                                        : new DataGridCellStyle { TextColor = BrandTheme.TextSecondary };
+                                            }
+                                        }
+                                    ])
+                                    .SortMode(DataGridSortMode.Single)
+                                    .FilterMode(DataGridFilterMode.Menu)
+                                    .SelectionMode(DataGridSelectionMode.Single)
+                                    .Striped(true)
+                                    .Bordered(true)
+                                    .Dense(isPhone)
+                                    .IsLoading(loadingHistory)
+                                    .EmptyText(activeDrafts.Count > 0 ? "No completed stock takes yet." : "No stock takes yet. Start your first physical count above.")
+                                    .OnItemSelected(row =>
+                                    {
+                                        if (row is not null) _ = OpenTakeAsync(row.Id);
+                                    })
+                            ).HeightRequest(Math.Max(220d, Math.Min(480d, completedRows.Count * 42d + 110d)))
+                        ),
+                        padding: 16,
+                        radius: BrandTheme.TileRadius)
+                )
             )
-            .RowSpacing(12)
-            .Padding(pad);
+            .Padding(pad)
+            .WithKey("take:directory");
         }
 
-        // ACTIVE COUNT WORKSTATION
+        // ────────────────────────────────────────────────────────────────
+        // ACTIVE COUNT WORKSTATION (matching web StockTakeEditor.razor)
+        // ────────────────────────────────────────────────────────────────
         var rows = listData?.Rows ?? [];
-        var totalScoped = Math.Max(1, listData?.TotalScoped ?? activePage?.Items.Count ?? 0);
+        var totalScoped = listData?.TotalScoped ?? activePage?.Items.Count ?? 0;
         var countedCount = listData?.Counted ?? activePage?.Items.Count(i => i.Counted.HasValue) ?? 0;
         var uncountedCount = listData?.Uncounted ?? activePage?.Items.Count(i => !i.Counted.HasValue) ?? 0;
-        var shortagesCount = listData?.Shortages ?? activePage?.Items.Count(i => (i.Difference ?? 0m) < 0m) ?? 0;
-        var extrasCount = listData?.Extras ?? activePage?.Items.Count(i => (i.Difference ?? 0m) > 0m) ?? 0;
+        var shortagesCount = listData?.Shortages ?? activePage?.Items.Count(i => i.Counted.HasValue && (i.Difference ?? 0m) < 0m) ?? 0;
+        var extrasCount = listData?.Extras ?? activePage?.Items.Count(i => i.Counted.HasValue && (i.Difference ?? 0m) > 0m) ?? 0;
         var matchedCount = listData?.Matched ?? activePage?.Items.Count(i => i.Counted.HasValue && i.Difference == 0m) ?? 0;
+        var netVariance = activePage?.Items.Sum(i => i.Value ?? 0m) ?? 0m;
         var isApplied = activePage?.CompletedAt.HasValue == true;
         var canEdit = activePage?.CanEdit == true && !isApplied;
+        var showExpected = !blindMode || reviewMode || isApplied;
+        var progressPct = totalScoped > 0 ? Math.Min(100, (int)Math.Round(countedCount * 100.0 / totalScoped)) : 0;
 
         var selectedRow = selectedProductId.HasValue
             ? rows.FirstOrDefault(r => r.Item.ProductId == selectedProductId.Value)
@@ -584,11 +815,223 @@ public sealed partial class StockTakeView : HookComponent
         var selectedLine = selectedRow?.Item
             ?? (selectedProductId.HasValue ? activePage?.Items.FirstOrDefault(i => i.ProductId == selectedProductId.Value) : null);
 
-        var statusOptions = blindMode
-            ? new (string Key, string Label)[] { ("all", "All"), ("uncounted", "Uncounted"), ("counted", "Counted") }
-            : new (string Key, string Label)[] { ("all", "All"), ("uncounted", "Uncounted"), ("counted", "Counted"), ("differences", "Discrepancies"), ("matched", "Matched") };
+        var statusOptions = blindMode ? BlindStatusTabs : FullStatusTabs;
         var effectiveStatus = statusOptions.Any(s => s.Key == statusFilter) ? statusFilter : "all";
-        var statusIndex = Math.Max(0, Array.FindIndex(statusOptions, s => s.Key == effectiveStatus));
+
+        string StatusTabLabel(string key, string baseLabel) => key switch
+        {
+            "all" => $"{baseLabel} ({totalScoped})",
+            "uncounted" => $"{baseLabel} ({uncountedCount})",
+            "counted" => $"{baseLabel} ({countedCount})",
+            "differences" => $"{baseLabel} ({shortagesCount + extrasCount})",
+            "matched" => $"{baseLabel} ({matchedCount})",
+            _ => baseLabel
+        };
+
+        VisualNode RenderStepBadge(string num, string text, bool active, bool done) =>
+            HStack(6,
+                Border(
+                    Label(done ? "✓" : num)
+                        .TextColor(done ? BrandTheme.SuccessSoftFg : active ? Colors.White : BrandTheme.TextMuted)
+                        .FontSize(10)
+                        .FontAttributes(FontAttributes.Bold)
+                        .HCenter()
+                        .VCenter()
+                )
+                .WidthRequest(20)
+                .HeightRequest(20)
+                .BackgroundColor(done ? BrandTheme.SuccessSoft : active ? BrandTheme.Primary : BrandTheme.SurfaceSubtle)
+                .Stroke(Colors.Transparent)
+                .StrokeThickness(0)
+                .StrokeShape(RoundRectangle().CornerRadius(10)),
+                Label(text)
+                    .TextColor(active ? BrandTheme.PrimarySoftFg : done ? BrandTheme.TextPrimary : BrandTheme.TextMuted)
+                    .FontSize(12)
+                    .FontAttributes(active ? FontAttributes.Bold : FontAttributes.None)
+                    .VCenter()
+            );
+
+        Border RenderHeaderStepperCard() =>
+            UiHelpers.Card(
+                VStack(12,
+                    new ShinyFlexLayout([
+                        HStack(8,
+                            new ShinyButton()
+                                .Text("← All Takes")
+                                .Type(ButtonType.Secondary)
+                                .Appearance(ButtonAppearance.Text)
+                                .HeightRequest(32)
+                                .FontSize(12)
+                                .OnClicked(() =>
+                                {
+                                    setActiveTakeId(null);
+                                    setActivePage(null);
+                                    setListData(null);
+                                    setSelectedProductId(null);
+                                    setMoreActionsOpen(false);
+                                    setReviewMode(false);
+                                    _ = LoadHistoryAsync();
+                                }),
+                            RenderStepBadge("1", "Count items", !reviewMode && !isApplied, reviewMode || isApplied),
+                            Label("→").TextColor(BrandTheme.TextMuted).FontSize(12).VCenter(),
+                            RenderStepBadge("2", isApplied ? "Applied" : "Review & apply", reviewMode && !isApplied, isApplied),
+                            Label(activePage is null ? $"· #{activeTakeId}" : $"· {activePage.Location} · {activePage.Date:dd MMM yyyy}")
+                                .TextColor(BrandTheme.TextMuted)
+                                .FontSize(11)
+                                .LineBreakMode(LineBreakMode.TailTruncation)
+                                .VCenter(),
+                            new PillView()
+                                .Text(isApplied ? "APPLIED" : "DRAFT")
+                                .Type(isApplied ? PillType.Success : PillType.Warning)
+                                .FontSize(10)
+                                .VCenter()
+                        ),
+
+                        !isApplied
+                            ? HStack(6,
+                                canEdit && !reviewMode
+                                    ? UiHelpers.Chip(blindMode ? "Blind count: On" : "Blind count", blindMode, () => setBlindMode(!blindMode))
+                                    : BoxView().WidthRequest(0).HeightRequest(0),
+                                canEdit && !reviewMode
+                                    ? new ShinyButton()
+                                        .Text(moreActionsOpen ? "More actions ▴" : "More actions ▾")
+                                        .Type(ButtonType.Secondary)
+                                        .Appearance(ButtonAppearance.Outlined)
+                                        .HeightRequest(32)
+                                        .FontSize(11)
+                                        .OnClicked(() => setMoreActionsOpen(!moreActionsOpen))
+                                    : BoxView().WidthRequest(0).HeightRequest(0),
+                                new ShinyButton()
+                                    .Text("Delete")
+                                    .Type(ButtonType.Critical)
+                                    .Appearance(ButtonAppearance.Outlined)
+                                    .HeightRequest(32)
+                                    .FontSize(11)
+                                    .IsEnabled(!busyAction)
+                                    .OnClicked(() => _ = DeleteDraftByIdAsync(activeTakeId.Value, returnToDirectory: true)),
+                                canEdit && !reviewMode
+                                    ? new ShinyButton()
+                                        .Text($"Review & apply ({countedCount})")
+                                        .Type(ButtonType.Primary)
+                                        .Appearance(ButtonAppearance.Filled)
+                                        .HeightRequest(32)
+                                        .FontSize(11)
+                                        .IsBusy(busyAction)
+                                        .IsEnabled(!busyAction && countedCount > 0)
+                                        .OnClicked(() =>
+                                        {
+                                            setMoreActionsOpen(false);
+                                            setReviewMode(true);
+                                        })
+                                    : canEdit && reviewMode
+                                        ? new ShinyButton()
+                                            .Text("← Back to counting")
+                                            .Type(ButtonType.Secondary)
+                                            .Appearance(ButtonAppearance.Outlined)
+                                            .HeightRequest(32)
+                                            .FontSize(11)
+                                            .IsEnabled(!busyAction)
+                                            .OnClicked(() => setReviewMode(false))
+                                        : BoxView().WidthRequest(0).HeightRequest(0)
+                            )
+                            : BoxView().WidthRequest(0).HeightRequest(0)
+                    ])
+                    .Wrap(FlexWrap.Wrap)
+                    .JustifyContent(FlexJustify.SpaceBetween)
+                    .AlignItems(FlexAlignItems.Center)
+                    .RowSpacing(8)
+                    .ColumnSpacing(12),
+
+                    moreActionsOpen && canEdit && !reviewMode
+                        ? Tile(
+                            new ShinyFlexLayout([
+                                new ShinyButton()
+                                    .Text("Refresh expected")
+                                    .Type(ButtonType.Secondary)
+                                    .Appearance(ButtonAppearance.Outlined)
+                                    .HeightRequest(34)
+                                    .FontSize(11)
+                                    .IsEnabled(!busyAction)
+                                    .OnClicked(RefreshTakeAsync),
+                                new ShinyButton()
+                                    .Text("Fill remaining uncounted as Expected")
+                                    .Type(ButtonType.Secondary)
+                                    .Appearance(ButtonAppearance.Tonal)
+                                    .HeightRequest(34)
+                                    .FontSize(11)
+                                    .IsEnabled(!busyAction && uncountedCount > 0)
+                                    .OnClicked(() => BulkFillUncountedAsync(asZero: false)),
+                                new ShinyButton()
+                                    .Text("Set remaining uncounted to 0")
+                                    .Type(ButtonType.Critical)
+                                    .Appearance(ButtonAppearance.Outlined)
+                                    .HeightRequest(34)
+                                    .FontSize(11)
+                                    .IsEnabled(!busyAction && uncountedCount > 0)
+                                    .OnClicked(() => BulkFillUncountedAsync(asZero: true))
+                            ])
+                            .Wrap(FlexWrap.Wrap)
+                            .ColumnSpacing(8)
+                            .RowSpacing(6),
+                            padding: 10)
+                        : BoxView().WidthRequest(0).HeightRequest(0),
+
+                    VStack(6,
+                        new ShinyFlexLayout([
+                            HStack(6,
+                                Label($"{countedCount} / {totalScoped} counted")
+                                    .TextColor(BrandTheme.TextPrimary)
+                                    .FontSize(12)
+                                    .FontAttributes(FontAttributes.Bold),
+                                Label($"({progressPct}%)")
+                                    .TextColor(BrandTheme.TextMuted)
+                                    .FontSize(11),
+                                uncountedCount > 0 && !isApplied
+                                    ? Label($"· Uncounted: {uncountedCount}")
+                                        .TextColor(BrandTheme.TextMuted)
+                                        .FontSize(11)
+                                    : BoxView().WidthRequest(0).HeightRequest(0)
+                            ),
+                            showExpected
+                                ? HStack(10,
+                                    Label($"✓ Matched: {matchedCount}")
+                                        .TextColor(BrandTheme.SuccessSoftFg)
+                                        .FontSize(11)
+                                        .FontAttributes(FontAttributes.Bold),
+                                    Label($"Shortages: {shortagesCount}")
+                                        .TextColor(BrandTheme.DangerSoftFg)
+                                        .FontSize(11)
+                                        .FontAttributes(FontAttributes.Bold),
+                                    Label($"Extras: {extrasCount}")
+                                        .TextColor(BrandTheme.SuccessSoftFg)
+                                        .FontSize(11)
+                                        .FontAttributes(FontAttributes.Bold),
+                                    Label($"Net: {(netVariance > 0m ? "+" : "")}{UiHelpers.Money(netVariance, currency)}")
+                                        .TextColor(BrandTheme.TextPrimary)
+                                        .FontSize(11)
+                                        .FontAttributes(FontAttributes.Bold)
+                                )
+                                : Label("Blind count active — expected stock & variances hidden until Review")
+                                    .TextColor(BrandTheme.SkySoftFg)
+                                    .FontSize(11)
+                                    .FontAttributes(FontAttributes.Bold)
+                        ])
+                        .Wrap(FlexWrap.Wrap)
+                        .JustifyContent(FlexJustify.SpaceBetween)
+                        .RowSpacing(4)
+                        .ColumnSpacing(12),
+                        new ShinyProgressBar()
+                            .Value(progressPct)
+                            .Minimum(0)
+                            .Maximum(100)
+                            .TrackHeight(7)
+                            .CornerRadius(4)
+                            .BarColor(isApplied || progressPct == 100 ? BrandTheme.Success : BrandTheme.Primary)
+                            .TrackColor(BrandTheme.SurfaceSubtle)
+                    )
+                ),
+                padding: 14,
+                radius: BrandTheme.TileRadius);
 
         IReadOnlyList<DataGridColumn> BuildWorkstationColumns()
         {
@@ -605,7 +1048,7 @@ public sealed partial class StockTakeView : HookComponent
                 {
                     Title = "Barcode",
                     PropertyName = nameof(StockTakeLine.Barcode),
-                    Width = new GridLength(1.1, GridUnitType.Star),
+                    Width = new GridLength(1.0, GridUnitType.Star),
                     NullText = "—",
                     ValueGetter = x => ((StockTakeListRow)x).Item.Barcode
                 }
@@ -617,10 +1060,10 @@ public sealed partial class StockTakeView : HookComponent
                 {
                     Title = "Expected",
                     PropertyName = nameof(StockTakeLine.Expected),
-                    Width = new GridLength(0.9, GridUnitType.Star),
+                    Width = new GridLength(0.85, GridUnitType.Star),
                     Alignment = DataGridCellAlignment.End,
                     ValueGetter = x => ((StockTakeListRow)x).Item.Expected,
-                    TextFormatter = v => v is decimal d ? $"{d:0.##}" : "—"
+                    TextFormatter = v => v is decimal d ? $"{d:0.###}" : "—"
                 });
             }
 
@@ -628,13 +1071,13 @@ public sealed partial class StockTakeView : HookComponent
             {
                 Title = "Counted",
                 PropertyName = nameof(StockTakeLine.Counted),
-                Width = new GridLength(0.9, GridUnitType.Star),
+                Width = new GridLength(0.85, GridUnitType.Star),
                 Alignment = DataGridCellAlignment.End,
                 NullText = "—",
                 ValueGetter = x => ((StockTakeListRow)x).Item.Counted,
-                TextFormatter = v => v is decimal d ? $"{d:0.##}" : "—",
+                TextFormatter = v => v is decimal d ? $"{d:0.###}" : "—",
                 CellStyle = x => x is StockTakeListRow r && r.Item.Counted.HasValue
-                    ? new DataGridCellStyle { TextColor = BrandTheme.PrimaryText, FontAttributes = FontAttributes.Bold }
+                    ? new DataGridCellStyle { TextColor = BrandTheme.PrimarySoftFg, FontAttributes = FontAttributes.Bold }
                     : null
             });
 
@@ -648,11 +1091,11 @@ public sealed partial class StockTakeView : HookComponent
                     Alignment = DataGridCellAlignment.End,
                     NullText = "—",
                     ValueGetter = x => ((StockTakeListRow)x).Item.Difference,
-                    TextFormatter = v => v is decimal d ? $"{d:+0.##;-0.##;0}" : "—",
+                    TextFormatter = v => v is decimal d ? $"{d:+0.###;-0.###;0}" : "—",
                     CellStyle = x => x is StockTakeListRow r && r.Item.Difference.HasValue
                         ? new DataGridCellStyle
                         {
-                            TextColor = r.Item.Difference < 0m ? BrandTheme.Danger : r.Item.Difference > 0m ? BrandTheme.Success : BrandTheme.TextSecondary,
+                            TextColor = r.Item.Difference < 0m ? BrandTheme.DangerSoftFg : r.Item.Difference > 0m ? BrandTheme.SuccessSoftFg : BrandTheme.TextSecondary,
                             FontAttributes = FontAttributes.Bold
                         }
                         : null
@@ -690,99 +1133,126 @@ public sealed partial class StockTakeView : HookComponent
 
         VisualNode RenderCountPad()
         {
-            if (selectedLine is null)
-            {
-                return UiHelpers.EmptyState("Select an item", "Tap a row in the table or scan a barcode to enter counts.");
-            }
-
+            if (selectedLine is null) return BoxView().WidthRequest(0).HeightRequest(0);
             var currentVal = ParseNullableDecimal(padQtyText) ?? 0m;
+
             return UiHelpers.Card(
-                VStack(10,
-                    VStack(2,
-                        Label(selectedLine.Name)
-                            .TextColor(BrandTheme.TextPrimary)
-                            .FontSize(14)
-                            .FontAttributes(FontAttributes.Bold)
-                            .LineBreakMode(LineBreakMode.TailTruncation),
-                        Label($"{selectedLine.Barcode ?? "No barcode"} · {selectedLine.Unit}")
-                            .TextColor(BrandTheme.TextMuted)
-                            .FontSize(11)
-                    ),
-                    !blindMode
-                        ? HStack(8,
-                            new PillView().Text($"Expected: {selectedLine.Expected:0.##}").Type(PillType.Info).FontSize(10),
-                            selectedLine.Difference.HasValue
-                                ? new PillView()
-                                    .Text($"Diff: {selectedLine.Difference.Value:+0.##;-0.##;0}")
-                                    .Type(selectedLine.Difference.Value < 0m ? PillType.Critical : selectedLine.Difference.Value > 0m ? PillType.Success : PillType.Info)
-                                    .FontSize(10)
-                                : null
-                        )
-                        : null,
+                ScrollView(
+                    VStack(10,
+                        Grid("Auto", "*,Auto",
+                            VStack(2,
+                                Label(selectedLine.Name)
+                                    .TextColor(BrandTheme.TextPrimary)
+                                    .FontSize(14)
+                                    .FontAttributes(FontAttributes.Bold)
+                                    .LineBreakMode(LineBreakMode.TailTruncation),
+                                Label($"{selectedLine.Barcode ?? "No barcode"} · {selectedLine.Unit}")
+                                    .TextColor(BrandTheme.TextMuted)
+                                    .FontSize(11)
+                            ).GridColumn(0),
+                            Button("×", () =>
+                            {
+                                setSelectedProductId(null);
+                                setPadQtyText(string.Empty);
+                            })
+                            .BackgroundColor(BrandTheme.SurfaceSubtle)
+                            .TextColor(BrandTheme.TextSecondary)
+                            .WidthRequest(30)
+                            .HeightRequest(30)
+                            .CornerRadius(7)
+                            .Padding(0)
+                            .GridColumn(1)
+                        ),
 
-                    Grid("Auto", "Auto,*,Auto",
-                        StepperBtn("−", () => setPadQtyText(Math.Max(0m, currentVal - 1m).ToString("0.##", CultureInfo.InvariantCulture)))
-                            .GridColumn(0),
-                        new ShinyTextEntry()
-                            .Placeholder("Counted qty")
-                            .Text(padQtyText)
-                            .OnTextChanged((_, e) => setPadQtyText(e.NewTextValue ?? string.Empty))
-                            .HeightRequest(42)
-                            .GridColumn(1),
-                        StepperBtn("+", () => setPadQtyText((currentVal + 1m).ToString("0.##", CultureInfo.InvariantCulture)))
-                            .GridColumn(2)
-                    )
-                    .ColumnSpacing(8),
+                        !blindMode
+                            ? UiHelpers.InfoRow("Expected", $"{selectedLine.Expected:0.###} {selectedLine.Unit}")
+                            : Badge("Blind Count Active", BrandTheme.SkySoftFg, BrandTheme.SkySoft, 10, BrandTheme.SkySoftBorder).HStart(),
 
-                    canEdit
-                        ? VStack(6,
-                            Grid("Auto", "*,*",
-                                new ShinyButton()
-                                    .Text("Mark 0")
-                                    .Type(ButtonType.Secondary)
-                                    .Appearance(ButtonAppearance.Tonal)
-                                    .HeightRequest(36)
-                                    .OnClicked(() => SaveCountAsync(selectedLine.ProductId, 0m, $"{selectedLine.Name} marked 0"))
-                                    .GridColumn(0),
-                                new ShinyButton()
-                                    .Text("Clear")
-                                    .Type(ButtonType.Secondary)
-                                    .Appearance(ButtonAppearance.Outlined)
-                                    .HeightRequest(36)
-                                    .OnClicked(() => SaveCountAsync(selectedLine.ProductId, null, $"{selectedLine.Name} cleared"))
-                                    .GridColumn(1)
-                            )
-                            .ColumnSpacing(6),
-                            new ShinyButton()
-                                .Text(busyAction ? "Saving…" : "Save Count")
-                                .Type(ButtonType.Primary)
-                                .Appearance(ButtonAppearance.Filled)
-                                .IsBusy(busyAction)
+                        !blindMode && selectedLine.Difference.HasValue
+                            ? UiHelpers.InfoRow(
+                                "Difference",
+                                $"{selectedLine.Difference.Value:+0.###;-0.###;0}",
+                                selectedLine.Difference.Value < 0m ? BrandTheme.DangerSoftFg : selectedLine.Difference.Value > 0m ? BrandTheme.SuccessSoftFg : BrandTheme.TextSecondary)
+                            : BoxView().WidthRequest(0).HeightRequest(0),
+
+                        Grid("Auto", "Auto,*,Auto",
+                            StepperBtn("−", () => setPadQtyText(Math.Max(0m, currentVal - 1m).ToString("0.###", CultureInfo.InvariantCulture)))
+                                .GridColumn(0),
+                            new ShinyTextEntry()
+                                .Placeholder("Counted qty")
+                                .Text(padQtyText)
+                                .OnTextChanged((_, e) => setPadQtyText(e.NewTextValue ?? string.Empty))
                                 .HeightRequest(42)
-                                .HFill()
-                                .OnClicked(() => SaveCountAsync(selectedLine.ProductId, ParseNullableDecimal(padQtyText), $"Saved {selectedLine.Name}"))
-                        )
-                        : Label("This stock take is applied and read-only.")
-                            .TextColor(BrandTheme.TextMuted)
-                            .FontSize(11)
+                                .GridColumn(1),
+                            StepperBtn("+", () => setPadQtyText((currentVal + 1m).ToString("0.###", CultureInfo.InvariantCulture)))
+                                .GridColumn(2)
+                        ).ColumnSpacing(8),
+
+                        canEdit
+                            ? VStack(8,
+                                new ShinyFlexLayout([
+                                    !blindMode
+                                        ? new ShinyButton()
+                                            .Text($"= Expected ({selectedLine.Expected:0.###})")
+                                            .Type(ButtonType.Secondary)
+                                            .Appearance(ButtonAppearance.Tonal)
+                                            .HeightRequest(34)
+                                            .FontSize(11)
+                                            .IsEnabled(!busyAction)
+                                            .OnClicked(() => SaveCountAsync(selectedLine.ProductId, selectedLine.Expected, $"{selectedLine.Name} matched expected"))
+                                        : BoxView().WidthRequest(0).HeightRequest(0),
+                                    new ShinyButton()
+                                        .Text("Mark 0")
+                                        .Type(ButtonType.Secondary)
+                                        .Appearance(ButtonAppearance.Outlined)
+                                        .HeightRequest(34)
+                                        .FontSize(11)
+                                        .IsEnabled(!busyAction)
+                                        .OnClicked(() => SaveCountAsync(selectedLine.ProductId, 0m, $"{selectedLine.Name} marked 0")),
+                                    new ShinyButton()
+                                        .Text("Clear")
+                                        .Type(ButtonType.Secondary)
+                                        .Appearance(ButtonAppearance.Outlined)
+                                        .HeightRequest(34)
+                                        .FontSize(11)
+                                        .IsEnabled(!busyAction)
+                                        .OnClicked(() => SaveCountAsync(selectedLine.ProductId, null, $"{selectedLine.Name} cleared"))
+                                ])
+                                .Wrap(FlexWrap.Wrap)
+                                .ColumnSpacing(6)
+                                .RowSpacing(6),
+                                new ShinyButton()
+                                    .Text(busyAction ? "Saving…" : "Save Count")
+                                    .Type(ButtonType.Primary)
+                                    .Appearance(ButtonAppearance.Filled)
+                                    .IsBusy(busyAction)
+                                    .IsEnabled(!busyAction)
+                                    .HeightRequest(42)
+                                    .HFill()
+                                    .OnClicked(() => SaveCountAsync(selectedLine.ProductId, ParseNullableDecimal(padQtyText), $"Saved {selectedLine.Name}"))
+                            )
+                            : Label("This stock take is applied and read-only.")
+                                .TextColor(BrandTheme.TextMuted)
+                                .FontSize(11)
+                    )
                 ),
-                padding: 14);
+                padding: 14,
+                radius: BrandTheme.TileRadius);
         }
 
-        // 2-STEP REVIEW DISCREPANCIES VIEW BEFORE FINAL APPLY
+        // STEP 2: REVIEW DISCREPANCIES VIEW
         if (reviewMode && activePage is not null)
         {
             var discrepancies = activePage.Items
                 .Where(i => i.Counted.HasValue && (i.Difference ?? 0m) != 0m)
                 .OrderBy(i => i.Value ?? 0m)
                 .ToList();
-            var netVariance = activePage.Items.Sum(i => i.Value ?? 0m);
 
             IReadOnlyList<DataGridColumn> BuildReviewCols() =>
             [
                 new() { Title = "Product", PropertyName = nameof(StockTakeLine.Name), Width = new GridLength(2.0, GridUnitType.Star), ValueGetter = x => ((StockTakeLine)x).Name },
-                new() { Title = "Expected", PropertyName = nameof(StockTakeLine.Expected), Width = new GridLength(0.9, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((StockTakeLine)x).Expected, TextFormatter = v => v is decimal d ? $"{d:0.##}" : "—" },
-                new() { Title = "Counted", PropertyName = nameof(StockTakeLine.Counted), Width = new GridLength(0.9, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((StockTakeLine)x).Counted, TextFormatter = v => v is decimal d ? $"{d:0.##}" : "—" },
+                new() { Title = "Expected", PropertyName = nameof(StockTakeLine.Expected), Width = new GridLength(0.9, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((StockTakeLine)x).Expected, TextFormatter = v => v is decimal d ? $"{d:0.###}" : "—" },
+                new() { Title = "Counted", PropertyName = nameof(StockTakeLine.Counted), Width = new GridLength(0.9, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((StockTakeLine)x).Counted, TextFormatter = v => v is decimal d ? $"{d:0.###}" : "—" },
                 new()
                 {
                     Title = "Diff",
@@ -790,9 +1260,9 @@ public sealed partial class StockTakeView : HookComponent
                     Width = new GridLength(0.85, GridUnitType.Star),
                     Alignment = DataGridCellAlignment.End,
                     ValueGetter = x => ((StockTakeLine)x).Difference,
-                    TextFormatter = v => v is decimal d ? $"{d:+0.##;-0.##;0}" : "—",
+                    TextFormatter = v => v is decimal d ? $"{d:+0.###;-0.###;0}" : "—",
                     CellStyle = x => x is StockTakeLine l
-                        ? new DataGridCellStyle { TextColor = (l.Difference ?? 0m) < 0m ? BrandTheme.Danger : BrandTheme.Success, FontAttributes = FontAttributes.Bold }
+                        ? new DataGridCellStyle { TextColor = (l.Difference ?? 0m) < 0m ? BrandTheme.DangerSoftFg : BrandTheme.SuccessSoftFg, FontAttributes = FontAttributes.Bold }
                         : null
                 },
                 new()
@@ -806,350 +1276,322 @@ public sealed partial class StockTakeView : HookComponent
                 }
             ];
 
-            return Grid("Auto,Auto,*,Auto", "*",
-                Grid("Auto", "*,Auto",
-                    VStack(2,
-                        Label($"Review Discrepancies · {activePage.Location}")
-                            .TextColor(BrandTheme.TextPrimary)
-                            .FontSize(16)
-                            .FontAttributes(FontAttributes.Bold),
-                        Label("Verify every variance before applying permanent stock adjustments.")
-                            .TextColor(BrandTheme.TextSecondary)
-                            .FontSize(12)
-                    ).GridColumn(0),
-                    new ShinyButton()
-                        .Text("← Back to Counting")
-                        .Type(ButtonType.Secondary)
-                        .Appearance(ButtonAppearance.Outlined)
-                        .HeightRequest(36)
-                        .OnClicked(() => setReviewMode(false))
-                        .GridColumn(1)
-                ).GridRow(0),
+            return Grid("Auto,Auto,*", "*",
+                RenderHeaderStepperCard().Margin(0, 0, 0, 10).GridRow(0),
 
-                Grid(_tier == LayoutTier.Phone ? "Auto,Auto" : "Auto", _tier == LayoutTier.Phone ? "*,*" : "*,*,*,*",
-                    UiHelpers.KpiTile("Counted", $"{countedCount}", $"{uncountedCount} uncounted", BrandTheme.Info, compact: _tier == LayoutTier.Phone).GridRow(0).GridColumn(0),
-                    UiHelpers.KpiTile("Shortages", $"{shortagesCount}", "Negative variance", BrandTheme.Danger, compact: _tier == LayoutTier.Phone).GridRow(0).GridColumn(1),
-                    UiHelpers.KpiTile("Extras", $"{extrasCount}", "Positive variance", BrandTheme.Warning, compact: _tier == LayoutTier.Phone).GridRow(_tier == LayoutTier.Phone ? 1 : 0).GridColumn(_tier == LayoutTier.Phone ? 0 : 2),
-                    UiHelpers.KpiTile("Net Variance", UiHelpers.Money(netVariance, currency), $"{discrepancies.Count} item(s)", netVariance < 0m ? BrandTheme.Danger : BrandTheme.Success, compact: _tier == LayoutTier.Phone).GridRow(_tier == LayoutTier.Phone ? 1 : 0).GridColumn(_tier == LayoutTier.Phone ? 1 : 3)
-                ).ColumnSpacing(8).RowSpacing(8).GridRow(1),
+                error is not null
+                    ? UiHelpers.ErrorBanner(error).Margin(0, 0, 0, 10).GridRow(1)
+                    : BoxView().WidthRequest(0).HeightRequest(0).GridRow(1),
 
-                new ShinyDataGrid<StockTakeLine>()
-                    .ItemsSource(discrepancies)
-                    .Columns($"st-review:{_tier}:{currency}:{BrandTheme.IsDark}", BuildReviewCols)
-                    .SortMode(DataGridSortMode.Single)
-                    .SelectionMode(DataGridSelectionMode.None)
-                    .Striped(true)
-                    .Bordered(true)
-                    .Dense(_tier == LayoutTier.Phone)
-                    .EmptyText("No discrepancies found — all counted items match expected stock!")
-                    .GridRow(2),
+                UiHelpers.Card(
+                    Grid("Auto,Auto,*,Auto", "*",
+                        VStack(2,
+                            Label("Review & apply adjustments")
+                                .TextColor(BrandTheme.TextPrimary)
+                                .FontSize(16)
+                                .FontAttributes(FontAttributes.Bold),
+                            Label("Only counted items with a difference will adjust stock. Uncounted items remain unchanged.")
+                                .TextColor(BrandTheme.TextMuted)
+                                .FontSize(12)
+                        ).Margin(0, 0, 0, 10).GridRow(0),
 
-                Grid("Auto", "*,Auto",
-                    (error is not null ? (VisualNode)UiHelpers.ErrorBanner(error) : BoxView().Color(Colors.Transparent)).GridColumn(0),
-                    new ShinyButton()
-                        .Text(busyAction ? "Applying…" : "Confirm & Apply")
-                        .Type(ButtonType.Primary)
-                        .Appearance(ButtonAppearance.Filled)
-                        .IsBusy(busyAction)
-                        .HeightRequest(44)
-                        .OnClicked(ApplyTakeAsync)
-                        .GridColumn(1)
-                ).ColumnSpacing(10).GridRow(3)
+                        Grid("Auto", isPhone ? "*,*" : "*,*,*,*,*",
+                            Tile(VStack(1,
+                                Label("COUNTED").TextColor(BrandTheme.TextMuted).FontSize(9).FontAttributes(FontAttributes.Bold),
+                                Label($"{countedCount}").TextColor(BrandTheme.TextPrimary).FontSize(15).FontAttributes(FontAttributes.Bold)
+                            ), padding: 8).GridColumn(0),
+                            Tile(VStack(1,
+                                Label("UNCOUNTED").TextColor(BrandTheme.TextMuted).FontSize(9).FontAttributes(FontAttributes.Bold),
+                                Label($"{uncountedCount}").TextColor(BrandTheme.TextSecondary).FontSize(15).FontAttributes(FontAttributes.Bold)
+                            ), padding: 8).GridColumn(1),
+                            !isPhone
+                                ? Tile(VStack(1,
+                                    Label("SHORTAGES").TextColor(BrandTheme.TextMuted).FontSize(9).FontAttributes(FontAttributes.Bold),
+                                    Label($"{shortagesCount}").TextColor(BrandTheme.DangerSoftFg).FontSize(15).FontAttributes(FontAttributes.Bold)
+                                ), padding: 8).GridColumn(2)
+                                : BoxView().WidthRequest(0).HeightRequest(0).GridColumn(0),
+                            !isPhone
+                                ? Tile(VStack(1,
+                                    Label("EXTRAS").TextColor(BrandTheme.TextMuted).FontSize(9).FontAttributes(FontAttributes.Bold),
+                                    Label($"{extrasCount}").TextColor(BrandTheme.SuccessSoftFg).FontSize(15).FontAttributes(FontAttributes.Bold)
+                                ), padding: 8).GridColumn(3)
+                                : BoxView().WidthRequest(0).HeightRequest(0).GridColumn(0),
+                            !isPhone
+                                ? Tile(VStack(1,
+                                    Label("NET").TextColor(BrandTheme.TextMuted).FontSize(9).FontAttributes(FontAttributes.Bold),
+                                    Label($"{(netVariance > 0m ? "+" : "")}{UiHelpers.Money(netVariance, currency)}")
+                                        .TextColor(netVariance < 0m ? BrandTheme.DangerSoftFg : netVariance > 0m ? BrandTheme.SuccessSoftFg : BrandTheme.TextPrimary)
+                                        .FontSize(15).FontAttributes(FontAttributes.Bold)
+                                ), padding: 8).GridColumn(4)
+                                : BoxView().WidthRequest(0).HeightRequest(0).GridColumn(0)
+                        ).ColumnSpacing(8).Margin(0, 0, 0, 10).GridRow(1),
+
+                        new ShinyDataGrid<StockTakeLine>()
+                            .ItemsSource(discrepancies)
+                            .Columns($"st-review:{_tier}:{currency}:{BrandTheme.IsDark}", BuildReviewCols)
+                            .SortMode(DataGridSortMode.Single)
+                            .FilterMode(DataGridFilterMode.Menu)
+                            .SelectionMode(DataGridSelectionMode.None)
+                            .Striped(true)
+                            .Bordered(true)
+                            .Dense(isPhone)
+                            .EmptyText("No discrepancies found — all counted items match expected stock!")
+                            .GridRow(2),
+
+                        HStack(8,
+                            new ShinyButton()
+                                .Text("← Back to counting")
+                                .Type(ButtonType.Secondary)
+                                .Appearance(ButtonAppearance.Outlined)
+                                .HeightRequest(40)
+                                .OnClicked(() => setReviewMode(false)),
+                            new ShinyButton()
+                                .Text(busyAction ? "Applying…" : "Confirm & Apply Stock Take")
+                                .Type(ButtonType.Primary)
+                                .Appearance(ButtonAppearance.Filled)
+                                .IsBusy(busyAction)
+                                .IsEnabled(!busyAction)
+                                .HeightRequest(40)
+                                .OnClicked(ApplyTakeAsync)
+                        )
+                        .HEnd()
+                        .Margin(0, 10, 0, 0)
+                        .GridRow(3)
+                    ),
+                    padding: 14)
+                    .GridRow(2)
             )
-            .RowSpacing(12)
-            .Padding(pad);
+            .Padding(pad)
+            .WithKey($"take:review:{activeTakeId}");
         }
 
+        // STEP 1: COUNTING
         var totalBrowsePages = listData is null ? 1 : Math.Max(1, (int)Math.Ceiling(listData.Count / (double)Math.Max(1, listData.PageSize)));
 
-        return Grid("Auto,Auto,Auto,*,Auto,Auto", "*",
-            // Row 0: Header toolbar
-            HScrollView(
-                HStack(8,
-                    new ShinyButton()
-                        .Text("← All Takes")
-                        .Type(ButtonType.Secondary)
-                        .Appearance(ButtonAppearance.Outlined)
-                        .HeightRequest(34)
-                        .OnClicked(() =>
-                        {
-                            setActiveTakeId(null);
-                            setActivePage(null);
-                            setListData(null);
-                            setSelectedProductId(null);
-                            _ = LoadHistoryAsync();
-                        }),
-                    VStack(0,
-                        Label($"{activePage?.Location ?? $"Take #{activeTakeId}"}")
-                            .TextColor(BrandTheme.TextPrimary)
-                            .FontSize(14)
-                            .FontAttributes(FontAttributes.Bold),
-                        Label(activePage is not null ? activePage.Date.ToString("yyyy-MM-dd") : "")
-                            .TextColor(BrandTheme.TextMuted)
-                            .FontSize(10)
-                    )
-                    .VCenter(),
-                    new PillView()
-                        .Text(isApplied ? "APPLIED" : "DRAFT")
-                        .Type(isApplied ? PillType.Success : PillType.Warning)
-                        .FontSize(10)
-                        .VCenter(),
-                    UiHelpers.Chip(blindMode ? "Blind ON" : "Blind Count", blindMode, () => setBlindMode(!blindMode))
-                        .VCenter(),
-                    new ButtonGroup(
-                    [
-                        new ShinyButton().Text("Scan +1").HeightRequest(32),
-                        new ShinyButton().Text("Search & Type").HeightRequest(32)
-                    ])
-                    .SelectionMode(ButtonGroupSelectionMode.Single)
-                    .SelectedIndex(inputMode == "type" ? 1 : 0)
-                    .OnSelectionChanged((_, e) => setInputMode(e.SelectedIndex == 1 ? "type" : "scan"))
-                    .VCenter(),
-                    new ShinyButton()
-                        .Text("Refresh")
-                        .Type(ButtonType.Secondary)
-                        .Appearance(ButtonAppearance.Tonal)
-                        .HeightRequest(34)
-                        .IsEnabled(!busyAction)
-                        .OnClicked(RefreshTakeAsync)
-                        .VCenter()
-                )
-            )
-            .GridRow(0),
-
-            // Row 1: ProgressBar + live stats
-            VStack(6,
-                new ShinyProgressBar()
-                    .Minimum(0)
-                    .Maximum(totalScoped)
-                    .Value(countedCount)
-                    .TrackHeight(8)
-                    .CornerRadius(4)
-                    .BarColor(BrandTheme.Primary)
-                    .TrackColor(BrandTheme.SurfaceSubtle),
-
-                HScrollView(
-                    HStack(8,
-                        new PillView().Text($"Counted: {countedCount}").Type(PillType.Info).FontSize(10),
-                        new PillView().Text($"Uncounted: {uncountedCount}").Type(PillType.Info).FontSize(10),
-                        !blindMode ? new PillView().Text($"Shortages: {shortagesCount}").Type(PillType.Critical).FontSize(10) : null,
-                        !blindMode ? new PillView().Text($"Extras: {extrasCount}").Type(PillType.Warning).FontSize(10) : null,
-                        !blindMode ? new PillView().Text($"Matched: {matchedCount}").Type(PillType.Success).FontSize(10) : null
-                    )
-                ),
-                error is not null ? UiHelpers.ErrorBanner(error) : null
-            )
-            .GridRow(1),
-
-            // Row 2: Status filter ButtonGroup + Category Picker + Search/Scan input
-            Grid(_tier == LayoutTier.Phone ? "Auto,Auto,Auto" : "Auto", _tier == LayoutTier.Phone ? "*" : "Auto,200,*",
-                HScrollView(
-                    new ButtonGroup(
-                        statusOptions.Select(s => new ShinyButton().Text(s.Label).HeightRequest(32)).ToArray()
-                    )
-                    .SelectionMode(ButtonGroupSelectionMode.Single)
-                    .SelectedIndex(statusIndex)
-                    .OnSelectionChanged((_, e) =>
+        VisualNode RenderTakeGrid() =>
+            new ShinyDataGrid<StockTakeListRow>()
+                .ItemsSource(rows)
+                .Columns($"st-work:{_tier}:{blindMode}:{currency}:{BrandTheme.IsDark}", BuildWorkstationColumns)
+                .SummaryRows(BuildSummaryRows)
+                .SortMode(DataGridSortMode.Single)
+                .FilterMode(DataGridFilterMode.Menu)
+                .SelectionMode(DataGridSelectionMode.Single)
+                .Striped(true)
+                .Bordered(true)
+                .Dense(isPhone)
+                .IsLoading(loadingActive)
+                .EmptyText("No items match this filter")
+                .OnItemSelected(row =>
+                {
+                    if (row is not null)
                     {
-                        if (e.SelectedIndex >= 0 && e.SelectedIndex < statusOptions.Length)
-                        {
-                            var next = statusOptions[e.SelectedIndex].Key;
-                            setStatusFilter(next);
-                            if (activeTakeId.HasValue)
-                            {
-                                _ = DebouncedBrowseAsync(activeTakeId.Value, searchText, next, categoryFilterId, 1);
-                            }
-                        }
-                    })
-                )
-                .GridRow(0)
-                .GridColumn(0),
+                        setSelectedProductId(row.Item.ProductId);
+                        setPadQtyText(row.Item.Counted.HasValue ? row.Item.Counted.Value.ToString("0.###", CultureInfo.InvariantCulture) : string.Empty);
+                    }
+                });
 
-                new SearchablePicker<Lookup>()
-                    .Items(listData?.Categories ?? [])
-                    .IdSelector(c => c.Id)
-                    .LabelSelector(c => c.Name)
-                    .SelectedId(categoryFilterId)
-                    .AllLabel("All Categories")
-                    .AllowClear()
-                    .SearchPlaceholder("Filter category…")
-                    .OnSelectedId(id =>
+        Grid RenderPaginationBar() =>
+            Grid("Auto", "Auto,*,Auto",
+                new ShinyButton()
+                    .Text("Prev")
+                    .Type(ButtonType.Secondary)
+                    .Appearance(ButtonAppearance.Outlined)
+                    .IsEnabled(browsePage > 1 && !loadingActive)
+                    .HeightRequest(32)
+                    .OnClicked(() =>
                     {
-                        setCategoryFilterId(id);
                         if (activeTakeId.HasValue)
                         {
-                            _ = BrowseAsync(activeTakeId.Value, searchText, effectiveStatus, id, 1, CancellationToken.None);
+                            _ = BrowseAsync(activeTakeId.Value, searchText, effectiveStatus, categoryFilterId, Math.Max(1, browsePage - 1), CancellationToken.None);
                         }
                     })
-                    .GridRow(_tier == LayoutTier.Phone ? 1 : 0)
-                    .GridColumn(_tier == LayoutTier.Phone ? 0 : 1),
-
-                Grid("Auto", "*,Auto",
-                    new ShinyTextEntry()
-                        .Placeholder(inputMode == "scan" ? "Scan barcode for +1…" : "Search name or barcode…")
-                        .Text(searchText)
-                        .OnTextChanged((_, e) =>
+                    .GridColumn(0),
+                Label($"Page {browsePage} of {totalBrowsePages} · {listData?.Count ?? 0} matching")
+                    .TextColor(BrandTheme.TextMuted)
+                    .FontSize(11)
+                    .HorizontalTextAlignment(TextAlignment.Center)
+                    .VCenter()
+                    .GridColumn(1),
+                new ShinyButton()
+                    .Text("Next")
+                    .Type(ButtonType.Secondary)
+                    .Appearance(ButtonAppearance.Outlined)
+                    .IsEnabled(browsePage < totalBrowsePages && !loadingActive)
+                    .HeightRequest(32)
+                    .OnClicked(() =>
+                    {
+                        if (activeTakeId.HasValue)
                         {
-                            var val = e.NewTextValue ?? string.Empty;
-                            setSearchText(val);
-                            if (activeTakeId.HasValue && inputMode == "type")
+                            _ = BrowseAsync(activeTakeId.Value, searchText, effectiveStatus, categoryFilterId, Math.Min(totalBrowsePages, browsePage + 1), CancellationToken.None);
+                        }
+                    })
+                    .GridColumn(2)
+            );
+
+        return Grid("Auto,Auto,Auto,*", "*",
+            RenderHeaderStepperCard().Margin(0, 0, 0, 10).GridRow(0),
+
+            error is not null
+                ? UiHelpers.ErrorBanner(error).Margin(0, 0, 0, 8).GridRow(1)
+                : BoxView().WidthRequest(0).HeightRequest(0).GridRow(1),
+
+            // Filter tabs + category + search/scan bar
+            UiHelpers.Card(
+                VStack(8,
+                    new ShinyFlexLayout([
+                        ..statusOptions.Select(t =>
+                            UiHelpers.Chip(StatusTabLabel(t.Key, t.Label), effectiveStatus == t.Key, () =>
                             {
-                                _ = DebouncedBrowseAsync(activeTakeId.Value, val, effectiveStatus, categoryFilterId, 1);
-                            }
-                        })
-                        .HeightRequest(40)
-                        .GridColumn(0),
-                    inputMode == "scan"
-                        ? new ShinyButton()
-                            .Text("Scan +1")
-                            .Type(ButtonType.Primary)
-                            .Appearance(ButtonAppearance.Tonal)
-                            .HeightRequest(40)
-                            .Margin(6, 0, 0, 0)
-                            .OnClicked(HandleScanPlusOneAsync)
-                            .GridColumn(1)
-                        : null
+                                setStatusFilter(t.Key);
+                                if (activeTakeId.HasValue)
+                                {
+                                    _ = DebouncedBrowseAsync(activeTakeId.Value, searchText, t.Key, categoryFilterId, 1);
+                                }
+                            }))
+                    ])
+                    .Wrap(FlexWrap.Wrap)
+                    .ColumnSpacing(6)
+                    .RowSpacing(6),
+
+                    isPhone
+                        ? VStack(8,
+                            new SearchablePicker<Lookup>()
+                                .Items(listData?.Categories ?? [])
+                                .IdSelector(c => c.Id)
+                                .LabelSelector(c => c.Name)
+                                .SelectedId(categoryFilterId)
+                                .AllLabel("All Categories")
+                                .AllowClear()
+                                .SearchPlaceholder("Filter category…")
+                                .OnSelectedId(id =>
+                                {
+                                    setCategoryFilterId(id);
+                                    if (activeTakeId.HasValue)
+                                    {
+                                        _ = BrowseAsync(activeTakeId.Value, searchText, effectiveStatus, id, 1, CancellationToken.None);
+                                    }
+                                }),
+                            Grid("Auto", "*,Auto",
+                                new ShinyTextEntry()
+                                    .Placeholder(inputMode == "scan" ? "Scan barcode for +1…" : "Search name or barcode…")
+                                    .Text(searchText)
+                                    .OnTextChanged((_, e) =>
+                                    {
+                                        var val = e.NewTextValue ?? string.Empty;
+                                        setSearchText(val);
+                                        if (activeTakeId.HasValue && inputMode == "type")
+                                        {
+                                            _ = DebouncedBrowseAsync(activeTakeId.Value, val, effectiveStatus, categoryFilterId, 1);
+                                        }
+                                    })
+                                    .HeightRequest(38)
+                                    .GridColumn(0),
+                                inputMode == "scan"
+                                    ? new ShinyButton()
+                                        .Text("+1")
+                                        .Type(ButtonType.Primary)
+                                        .Appearance(ButtonAppearance.Tonal)
+                                        .HeightRequest(38)
+                                        .Margin(6, 0, 0, 0)
+                                        .OnClicked(HandleScanPlusOneAsync)
+                                        .GridColumn(1)
+                                    : BoxView().WidthRequest(0).HeightRequest(0).GridColumn(1)
+                            ),
+                            new ButtonGroup(
+                            [
+                                new ShinyButton().Text("Scan +1").HeightRequest(32),
+                                new ShinyButton().Text("Search & Type").HeightRequest(32)
+                            ])
+                            .SelectionMode(ButtonGroupSelectionMode.Single)
+                            .SelectedIndex(inputMode == "scan" ? 0 : 1)
+                            .OnSelectionChanged((_, e) => setInputMode(e.SelectedIndex == 0 ? "scan" : "type"))
+                            .HStart()
+                        )
+                        : Grid("Auto", "210,*,Auto,Auto",
+                            new SearchablePicker<Lookup>()
+                                .Items(listData?.Categories ?? [])
+                                .IdSelector(c => c.Id)
+                                .LabelSelector(c => c.Name)
+                                .SelectedId(categoryFilterId)
+                                .AllLabel("All Categories")
+                                .AllowClear()
+                                .SearchPlaceholder("Filter category…")
+                                .OnSelectedId(id =>
+                                {
+                                    setCategoryFilterId(id);
+                                    if (activeTakeId.HasValue)
+                                    {
+                                        _ = BrowseAsync(activeTakeId.Value, searchText, effectiveStatus, id, 1, CancellationToken.None);
+                                    }
+                                })
+                                .GridColumn(0),
+                            new ShinyTextEntry()
+                                .Placeholder(inputMode == "scan" ? "Scan barcode for +1…" : "Search name, barcode, or #ID…")
+                                .Text(searchText)
+                                .OnTextChanged((_, e) =>
+                                {
+                                    var val = e.NewTextValue ?? string.Empty;
+                                    setSearchText(val);
+                                    if (activeTakeId.HasValue && inputMode == "type")
+                                    {
+                                        _ = DebouncedBrowseAsync(activeTakeId.Value, val, effectiveStatus, categoryFilterId, 1);
+                                    }
+                                })
+                                .HeightRequest(38)
+                                .VCenter()
+                                .GridColumn(1),
+                            inputMode == "scan"
+                                ? new ShinyButton()
+                                    .Text("Scan +1")
+                                    .Type(ButtonType.Primary)
+                                    .Appearance(ButtonAppearance.Tonal)
+                                    .HeightRequest(38)
+                                    .OnClicked(HandleScanPlusOneAsync)
+                                    .VCenter()
+                                    .GridColumn(2)
+                                : BoxView().WidthRequest(0).HeightRequest(0).GridColumn(2),
+                            new ButtonGroup(
+                            [
+                                new ShinyButton().Text("Scan +1").HeightRequest(32),
+                                new ShinyButton().Text("Search & Type").HeightRequest(32)
+                            ])
+                            .SelectionMode(ButtonGroupSelectionMode.Single)
+                            .SelectedIndex(inputMode == "scan" ? 0 : 1)
+                            .OnSelectionChanged((_, e) => setInputMode(e.SelectedIndex == 0 ? "scan" : "type"))
+                            .VCenter()
+                            .GridColumn(3)
+                        ).ColumnSpacing(10)
+                ),
+                padding: 12,
+                radius: BrandTheme.TileRadius)
+                .Margin(0, 0, 0, 10)
+                .GridRow(2),
+
+            // Full-width counting grid; Count Pad ONLY when a row is selected
+            (isPhone
+                ? (VisualNode)Grid("*,Auto,Auto", "*",
+                    RenderTakeGrid().GridRow(0),
+                    RenderPaginationBar().Margin(0, 6, 0, 0).GridRow(1),
+                    selectedLine is not null
+                        ? Grid(RenderCountPad()).Margin(0, 8, 0, 0).GridRow(2)
+                        : BoxView().WidthRequest(0).HeightRequest(0).GridRow(2)
                 )
-                .GridRow(_tier == LayoutTier.Phone ? 2 : 0)
-                .GridColumn(_tier == LayoutTier.Phone ? 0 : 2)
-            )
-            .ColumnSpacing(10)
-            .RowSpacing(8)
-            .GridRow(2),
-
-            // Row 3: Split DataGrid + Count Pad
-            (_tier != LayoutTier.Phone
-                ? Grid("*", "3*,1.4*",
-                    new ShinyDataGrid<StockTakeListRow>()
-                        .ItemsSource(rows)
-                        .Columns($"st-work:{_tier}:{blindMode}:{currency}:{BrandTheme.IsDark}", BuildWorkstationColumns)
-                        .SummaryRows(BuildSummaryRows)
-                        .SortMode(DataGridSortMode.Single)
-                        .FilterMode(DataGridFilterMode.Toolbar)
-                        .SelectionMode(DataGridSelectionMode.Single)
-                        .Striped(true)
-                        .Bordered(true)
-                        .IsLoading(loadingActive)
-                        .EmptyText("No items in this filter")
-                        .OnItemSelected(row =>
-                        {
-                            if (row is not null)
-                            {
-                                setSelectedProductId(row.Item.ProductId);
-                                setPadQtyText(row.Item.Counted.HasValue ? row.Item.Counted.Value.ToString("0.##", CultureInfo.InvariantCulture) : string.Empty);
-                            }
-                        })
-                        .GridColumn(0),
-
-                    ScrollView(
-                        VStack(RenderCountPad()).VStart()
-                    )
-                    .GridColumn(1)
-                )
-                .ColumnSpacing(12)
-                : Grid("*,Auto", "*",
-                    new ShinyDataGrid<StockTakeListRow>()
-                        .ItemsSource(rows)
-                        .Columns($"st-work:{_tier}:{blindMode}:{currency}:{BrandTheme.IsDark}", BuildWorkstationColumns)
-                        .SummaryRows(BuildSummaryRows)
-                        .SortMode(DataGridSortMode.Single)
-                        .FilterMode(DataGridFilterMode.Toolbar)
-                        .SelectionMode(DataGridSelectionMode.Single)
-                        .Striped(true)
-                        .Bordered(true)
-                        .Dense(true)
-                        .IsLoading(loadingActive)
-                        .EmptyText("No items in this filter")
-                        .OnItemSelected(row =>
-                        {
-                            if (row is not null)
-                            {
-                                setSelectedProductId(row.Item.ProductId);
-                                setPadQtyText(row.Item.Counted.HasValue ? row.Item.Counted.Value.ToString("0.##", CultureInfo.InvariantCulture) : string.Empty);
-                            }
-                        })
-                        .GridRow(0),
-
-                    selectedLine is not null ? RenderCountPad().GridRow(1) : null
-                )
-                .RowSpacing(8))
-                .GridRow(3),
-
-            // Row 4: Pagination footer
-            listData is not null
-                ? Grid("Auto", "Auto,*,Auto",
-                    new ShinyButton()
-                        .Text("Prev")
-                        .Type(ButtonType.Secondary)
-                        .Appearance(ButtonAppearance.Outlined)
-                        .IsEnabled(browsePage > 1)
-                        .HeightRequest(34)
-                        .OnClicked(() =>
-                        {
-                            if (activeTakeId.HasValue)
-                            {
-                                _ = BrowseAsync(activeTakeId.Value, searchText, effectiveStatus, categoryFilterId, Math.Max(1, browsePage - 1), CancellationToken.None);
-                            }
-                        })
-                        .GridColumn(0),
-                    Label($"Page {browsePage} of {totalBrowsePages} · {listData.Count} matching")
-                        .TextColor(BrandTheme.TextSecondary)
-                        .FontSize(12)
-                        .HCenter()
-                        .VCenter()
-                        .GridColumn(1),
-                    new ShinyButton()
-                        .Text("Next")
-                        .Type(ButtonType.Secondary)
-                        .Appearance(ButtonAppearance.Outlined)
-                        .IsEnabled(browsePage < totalBrowsePages)
-                        .HeightRequest(34)
-                        .OnClicked(() =>
-                        {
-                            if (activeTakeId.HasValue)
-                            {
-                                _ = BrowseAsync(activeTakeId.Value, searchText, effectiveStatus, categoryFilterId, Math.Min(totalBrowsePages, browsePage + 1), CancellationToken.None);
-                            }
-                        })
-                        .GridColumn(2)
-                ).GridRow(4)
-                : null,
-
-            // Row 5: Footer Actions (only when CanEdit)
-            canEdit
-                ? Grid("Auto", "Auto,*,Auto,Auto",
-                    new ShinyButton()
-                        .Text("Delete Unapplied")
-                        .Type(ButtonType.Critical)
-                        .Appearance(ButtonAppearance.Outlined)
-                        .HeightRequest(40)
-                        .IsEnabled(!busyAction)
-                        .OnClicked(DeleteDraftAsync)
-                        .GridColumn(0),
-                    BoxView().Color(Colors.Transparent).GridColumn(1),
-                    new ShinyButton()
-                        .Text("Save")
-                        .Type(ButtonType.Secondary)
-                        .Appearance(ButtonAppearance.Tonal)
-                        .HeightRequest(40)
-                        .IsEnabled(!busyAction)
-                        .OnClicked(SaveAllAsync)
-                        .GridColumn(2),
-                    new ShinyButton()
-                        .Text("Review Discrepancies →")
-                        .Type(ButtonType.Primary)
-                        .Appearance(ButtonAppearance.Filled)
-                        .IsEnabled(!busyAction)
-                        .HeightRequest(40)
-                        .OnClicked(() => setReviewMode(true))
-                        .GridColumn(3)
-                )
-                .ColumnSpacing(8)
-                .GridRow(5)
-                : null
+                : selectedLine is not null
+                    ? Grid("*", "*,320",
+                        Grid("*,Auto", "*",
+                            RenderTakeGrid().GridRow(0),
+                            RenderPaginationBar().Margin(0, 6, 0, 0).GridRow(1)
+                        ).GridColumn(0),
+                        RenderCountPad().GridColumn(1)
+                    ).ColumnSpacing(12)
+                    : Grid("*,Auto", "*",
+                        RenderTakeGrid().GridRow(0),
+                        RenderPaginationBar().Margin(0, 6, 0, 0).GridRow(1)
+                    ))
+                .GridRow(3)
         )
-        .RowSpacing(10)
-        .Padding(pad);
+        .Padding(pad)
+        .WithKey($"take:active:{activeTakeId}");
     }
 
     private static VisualNode StepperBtn(string text, Action onTap) =>

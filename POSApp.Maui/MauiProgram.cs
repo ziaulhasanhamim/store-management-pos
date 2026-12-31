@@ -104,6 +104,7 @@ public static class MauiProgram
         services.AddSingleton(_ => new AppDataCache());
         services.AddSingleton(_ => new LocalDraftStore());
         services.AddSingleton(_ => new AppNavigationState());
+        services.AddSingleton(_ => new PosPreferences());
         services.AddSingleton(_ => new PrintCoordinator());
         services.AddSingleton(sp => new DeviceEssentials(sp));
         services.AddSingleton(sp => new NativePrintService(sp.GetRequiredService<DeviceEssentials>()));
