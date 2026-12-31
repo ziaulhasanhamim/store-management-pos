@@ -2,7 +2,6 @@ using System.Globalization;
 using MauiReactor;
 using static MauiReactor.Component;
 using MauiReactor.Shapes;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Maui;
 using Microsoft.Maui.Graphics;
 using Microsoft.Maui.Layouts;
@@ -29,8 +28,18 @@ using PillType = Shiny.Maui.Controls.PillType;
 
 namespace POSApp.Maui.Components;
 
-public sealed class ReceivingView : HookComponent
+public sealed partial class ReceivingView : HookComponent
 {
+    [Inject] AppBrandConfig _brand;
+    [Inject] SessionController _session;
+    [Inject] IReceivingClient _receivingClient;
+    [Inject] ICatalogClient _catalogClient;
+    [Inject] AppNavigationState _navState;
+    [Inject] LocalDraftStore _draftStore;
+    [Inject] DeviceEssentials _essentials;
+    [Inject] IDialogService? _dialogs;
+    [Inject] IToaster? _toaster;
+
     private const string DraftKey = "receiving-draft";
 
     private sealed record PurchaseLine(Guid Key, ItemRow Product, string QuantityText, string CostText, bool IsReturn = false);
@@ -50,17 +59,8 @@ public sealed class ReceivingView : HookComponent
 
     public override VisualNode Render()
     {
-        var brand = Component.Services.GetRequiredService<AppBrandConfig>();
-        var session = Component.Services.GetRequiredService<SessionController>();
-        var receivingClient = Component.Services.GetRequiredService<IReceivingClient>();
-        var catalogClient = Component.Services.GetRequiredService<ICatalogClient>();
-        var navState = Component.Services.GetRequiredService<AppNavigationState>();
-        var draftStore = Component.Services.GetRequiredService<LocalDraftStore>();
-        var essentials = Component.Services.GetRequiredService<DeviceEssentials>();
-        var dialogs = Component.Services.GetService<IDialogService>();
-        var toaster = Component.Services.GetService<IToaster>();
 
-        var currency = session.CurrentSession?.CurrencyCode ?? brand.Currency;
+        var currency = _session.CurrentSession?.CurrencyCode ?? _brand.Currency;
         var pad = _tier == LayoutTier.Phone ? 14 : 20;
 
         var (mode, setMode) = UseState("receive"); // "receive" | "receipts"
@@ -127,7 +127,7 @@ public sealed class ReceivingView : HookComponent
             setError(null);
             try
             {
-                var list = await receivingClient.ReceiptsAsync(CancellationToken.None);
+                var list = await _receivingClient.ReceiptsAsync(CancellationToken.None);
                 if (!ct.IsCancellationRequested)
                 {
                     setRecentReceipts(list);
@@ -156,8 +156,8 @@ public sealed class ReceivingView : HookComponent
         {
             try
             {
-                var optsTask = receivingClient.OptionsAsync();
-                var catsTask = catalogClient.GetCategoriesAsync(CancellationToken.None);
+                var optsTask = _receivingClient.OptionsAsync();
+                var catsTask = _catalogClient.GetCategoriesAsync(CancellationToken.None);
                 await Task.WhenAll(optsTask, catsTask);
                 var opts = await optsTask;
                 var cats = await catsTask;
@@ -188,7 +188,7 @@ public sealed class ReceivingView : HookComponent
             setSearching(true);
             try
             {
-                var found = await receivingClient.SearchAsync(q.Trim(), CancellationToken.None, locationId: null, receivableOnly: true);
+                var found = await _receivingClient.SearchAsync(q.Trim(), CancellationToken.None, locationId: null, receivableOnly: true);
                 if (!ct.IsCancellationRequested)
                 {
                     setSearchResults(found);
@@ -267,14 +267,14 @@ public sealed class ReceivingView : HookComponent
             _ = DebouncedSearchAsync(string.Empty);
 
             // Check Order Intelligence cross-tab prefill first
-            var prefill = navState.ConsumeReceivingPrefill();
+            var prefill = _navState.ConsumeReceivingPrefill();
             if (prefill is not null)
             {
                 ApplyEditorState(prefill, $"Prefilled {prefill.Lines.Length} suggested line(s) from Order Intelligence.", false);
             }
             else
             {
-                var saved = draftStore.Load<ReceivingEditorState>(DraftKey);
+                var saved = _draftStore.Load<ReceivingEditorState>(DraftKey);
                 if (saved is not null && (saved.Lines.Length > 0 || !string.IsNullOrWhiteSpace(saved.Invoice) || !string.IsNullOrWhiteSpace(saved.Notes)))
                 {
                     ApplyEditorState(saved, null, true);
@@ -334,12 +334,12 @@ public sealed class ReceivingView : HookComponent
                     var c = ParseDecimal(l.CostText);
                     return new ReceivingEditorLine(l.Product, signedQ, c, absQ > 0m, c >= 0m);
                 }).ToArray());
-            draftStore.ScheduleSave(DraftKey, state);
+            _draftStore.ScheduleSave(DraftKey, state);
         }
 
         void ClearDraftAndReset()
         {
-            draftStore.Delete(DraftKey);
+            _draftStore.Delete(DraftKey);
             setDraftRestored(false);
             setPrefillBanner(null);
             setRequestId(Guid.NewGuid());
@@ -377,7 +377,7 @@ public sealed class ReceivingView : HookComponent
             }
             setLines(next);
             PersistDraft(supplierId, locationId, invoice, allowDuplicateInvoice, notes, next, paymentMethod, paymentText);
-            essentials.HapticClick();
+            _essentials.HapticClick();
         }
 
         void UpdateLine(Guid key, string? qtyText = null, string? costText = null, bool? isReturn = null)
@@ -426,15 +426,15 @@ public sealed class ReceivingView : HookComponent
             {
                 var phone = string.IsNullOrWhiteSpace(newSupPhone) ? null : newSupPhone.Trim();
                 var opening = ParseDecimal(newSupDueText);
-                var id = await receivingClient.AddSupplierAsync(new SupplierInput(name, phone, opening));
+                var id = await _receivingClient.AddSupplierAsync(new SupplierInput(name, phone, opening));
                 await LoadOptionsAsync();
-                essentials.HapticClick();
+                _essentials.HapticClick();
                 setSupplierId(id);
                 setShowNewSupplier(false);
                 setNewSupName(string.Empty);
                 setNewSupPhone(string.Empty);
                 setNewSupDueText(string.Empty);
-                if (toaster is not null) await toaster.SuccessAsync($"Supplier '{name}' added");
+                if (_toaster is not null) await _toaster.SuccessAsync($"Supplier '{name}' added");
             }
             catch (Exception ex)
             {
@@ -466,7 +466,7 @@ public sealed class ReceivingView : HookComponent
             try
             {
                 var barcode = string.IsNullOrWhiteSpace(newProdBarcode) ? null : newProdBarcode.Trim();
-                var created = await receivingClient.SaveProductAsync(new ProductInput
+                var created = await _receivingClient.SaveProductAsync(new ProductInput
                 {
                     Name = name,
                     Barcode = barcode,
@@ -477,7 +477,7 @@ public sealed class ReceivingView : HookComponent
                     CategoryId = catId,
                     SupplierId = supId
                 });
-                essentials.HapticClick();
+                _essentials.HapticClick();
                 setShowNewProduct(false);
                 setNewProdName(string.Empty);
                 setNewProdBarcode(string.Empty);
@@ -485,7 +485,7 @@ public sealed class ReceivingView : HookComponent
                 setNewProdPrice(string.Empty);
                 setNewProdCost(string.Empty);
                 AddLine(created);
-                if (toaster is not null) await toaster.SuccessAsync($"Added '{created.Name}' to receipt");
+                if (_toaster is not null) await _toaster.SuccessAsync($"Added '{created.Name}' to receipt");
             }
             catch (Exception ex)
             {
@@ -564,9 +564,9 @@ public sealed class ReceivingView : HookComponent
             var locName = options?.Locations.FirstOrDefault(l => l.Id == locationId.Value)?.Name ?? "Location";
             var labelVerb = grandTotal < 0m ? "Supplier Return" : "Purchase Receiving";
 
-            if (dialogs is not null)
+            if (_dialogs is not null)
             {
-                var ok = await dialogs.Confirm(
+                var ok = await _dialogs.Confirm(
                     $"Confirm {labelVerb}",
                     $"{lines.Count} line(s) for {supName} at {locName}\nTotal: {UiHelpers.Money(grandTotal, currency)}\nPaid: {UiHelpers.Money(paidNow, currency)}\nDue Change: {UiHelpers.Money(addedToDue, currency)}",
                     grandTotal < 0m ? "Post Return" : "Receive Stock",
@@ -621,13 +621,13 @@ public sealed class ReceivingView : HookComponent
                     Payments = paymentsPayload
                 };
 
-                var result = await receivingClient.ReceiveAsync(cmd);
-                essentials.HapticLongPress();
+                var result = await _receivingClient.ReceiveAsync(cmd);
+                _essentials.HapticLongPress();
                 ClearDraftAndReset();
                 await LoadOptionsAsync();
-                if (toaster is not null)
+                if (_toaster is not null)
                 {
-                    await toaster.SuccessAsync($"Posted #{result.Number} · {UiHelpers.Money(result.Total, currency)}");
+                    await _toaster.SuccessAsync($"Posted #{result.Number} · {UiHelpers.Money(result.Total, currency)}");
                 }
             }
             catch (Exception ex)

@@ -1,5 +1,4 @@
 using MauiReactor;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Maui;
 using POSApp.Maui.Controls;
 using POSApp.Maui.Resources.Styles;
@@ -17,8 +16,15 @@ using FlexWrap = Microsoft.Maui.Layouts.FlexWrap;
 
 namespace POSApp.Maui.Components.Reports;
 
-public sealed class InventoryVelocityReportPage : HookComponent
+public sealed partial class InventoryVelocityReportPage : HookComponent
 {
+    [Inject] AppBrandConfig _brand;
+    [Inject] SessionController _session;
+    [Inject] IReportsClient _reportsClient;
+    [Inject] AppDataCache _cache;
+    [Inject] DeviceEssentials _essentials;
+    [Inject] IToaster? _toaster;
+
     private static readonly int[] ThresholdOptions = [30, 60, 90];
 
     private static readonly (string Key, string Label)[] TierChips =
@@ -47,15 +53,9 @@ public sealed class InventoryVelocityReportPage : HookComponent
 
     public override VisualNode Render()
     {
-        var brand = Component.Services.GetRequiredService<AppBrandConfig>();
-        var session = Component.Services.GetRequiredService<SessionController>();
-        var reportsClient = Component.Services.GetRequiredService<IReportsClient>();
-        var cache = Component.Services.GetRequiredService<AppDataCache>();
-        var essentials = Component.Services.GetRequiredService<DeviceEssentials>();
-        var toaster = Component.Services.GetService<IToaster>();
 
-        var currency = session.CurrentSession?.CurrencyCode ?? brand.Currency;
-        var canViewCost = session.CurrentSession?.HasPermission("ViewCostPrice") == true;
+        var currency = _session.CurrentSession?.CurrencyCode ?? _brand.Currency;
+        var canViewCost = _session.CurrentSession?.HasPermission("ViewCostPrice") == true;
         static string CacheKey(int days, int? loc, string q) => $"reports:velocity:{days}:{loc}:{q}";
 
         var (daysThreshold, setDaysThreshold) = UseState(60);
@@ -64,7 +64,7 @@ public sealed class InventoryVelocityReportPage : HookComponent
         var (searchText, setSearchText) = UseState(string.Empty);
         var (appliedSearch, setAppliedSearch) = UseState(string.Empty);
 
-        var (report, setReport) = UseState<InventoryVelocityReportData?>(cache.Get<InventoryVelocityReportData>(CacheKey(60, null, "")));
+        var (report, setReport) = UseState<InventoryVelocityReportData?>(_cache.Get<InventoryVelocityReportData>(CacheKey(60, null, "")));
         var (loading, setLoading) = UseState(false);
         var (exporting, setExporting) = UseState(false);
         var (error, setError) = UseState<string?>(null);
@@ -93,7 +93,7 @@ public sealed class InventoryVelocityReportPage : HookComponent
         async Task LoadAsync(bool useCache = true)
         {
             var key = CacheKey(daysThreshold, locationId, appliedSearch);
-            if (useCache && cache.Get<InventoryVelocityReportData>(key) is { } cached)
+            if (useCache && _cache.Get<InventoryVelocityReportData>(key) is { } cached)
             {
                 setReport(cached);
             }
@@ -103,14 +103,14 @@ public sealed class InventoryVelocityReportPage : HookComponent
             setError(null);
             try
             {
-                var data = await reportsClient.GetInventoryVelocityAsync(
+                var data = await _reportsClient.GetInventoryVelocityAsync(
                     daysThreshold: daysThreshold,
                     locationId: locationId,
                     search: string.IsNullOrWhiteSpace(appliedSearch) ? null : appliedSearch,
                     ct: CancellationToken.None);
                 if (mountedRef.Current && !token.IsCancellationRequested)
                 {
-                    cache.Set(key, data);
+                    _cache.Set(key, data);
                     setReport(data);
                 }
             }
@@ -149,7 +149,7 @@ public sealed class InventoryVelocityReportPage : HookComponent
             try
             {
                 await ReportPageChrome.ExportAsync(
-                    reportsClient, essentials, toaster,
+                    _reportsClient, _essentials, _toaster,
                     kind: "inventory-velocity", format: format,
                     locationId: locationId, search: appliedSearch);
             }
@@ -163,15 +163,15 @@ public sealed class InventoryVelocityReportPage : HookComponent
         {
             if (report is null)
             {
-                if (toaster is not null) await toaster.InfoAsync("No velocity data loaded yet");
+                if (_toaster is not null) await _toaster.InfoAsync("No velocity data loaded yet");
                 return;
             }
-            var summary = $"{brand.StoreName} · Inventory Velocity ({daysThreshold}d threshold)\n" +
+            var summary = $"{_brand.StoreName} · Inventory Velocity ({daysThreshold}d threshold)\n" +
                 $"Fast Movers: {report.FastMoversCount}\n" +
                 $"Dead Stock Items: {report.DeadStockItemsCount}" +
                 (canViewCost ? $"\nDead Stock Capital: {UiHelpers.Money(report.TotalDeadStockCapital, currency)}" : "");
-            var shared = await essentials.ShareTextAsync($"{brand.StoreName} Inventory Velocity", summary);
-            if (toaster is not null) await toaster.InfoAsync(shared ? "Report shared" : "Report copied to clipboard");
+            var shared = await _essentials.ShareTextAsync($"{_brand.StoreName} Inventory Velocity", summary);
+            if (_toaster is not null) await _toaster.InfoAsync(shared ? "Report shared" : "Report copied to clipboard");
         }
 
         var filtered = (report?.Items ?? [])

@@ -1,6 +1,5 @@
 using MauiReactor;
 using MauiReactor.Shapes;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Maui;
 using Microsoft.Maui.Graphics;
 using POSApp.Maui.Controls;
@@ -16,15 +15,16 @@ using PillType = Shiny.Maui.Controls.PillType;
 
 namespace POSApp.Maui.Components;
 
-public sealed class LoginView : HookComponent
+public sealed partial class LoginView : HookComponent
 {
+    [Inject] AppBrandConfig _brand;
+    [Inject] ConnectionStore _connection;
+    [Inject] SessionController _session;
+
     public override VisualNode Render()
     {
-        var brand = Component.Services.GetRequiredService<AppBrandConfig>();
-        var connection = Component.Services.GetRequiredService<ConnectionStore>();
-        var session = Component.Services.GetRequiredService<SessionController>();
 
-        var mustChangePassword = session.MustChangePassword;
+        var mustChangePassword = _session.MustChangePassword;
 
         var (username, setUsername) = UseState(string.Empty);
         var (password, setPassword) = UseState(string.Empty);
@@ -57,7 +57,7 @@ public sealed class LoginView : HookComponent
             setError(null);
             try
             {
-                await session.LoginAsync(username, password);
+                await _session.LoginAsync(username, password);
                 setPassword(string.Empty);
             }
             catch (InventoryRequestException ex)
@@ -66,7 +66,7 @@ public sealed class LoginView : HookComponent
             }
             catch (Exception ex)
             {
-                setError($"Unable to reach {connection.ServerHost}. {ex.Message}");
+                setError($"Unable to reach {_connection.ServerHost}. {ex.Message}");
             }
             finally
             {
@@ -99,7 +99,7 @@ public sealed class LoginView : HookComponent
             setError(null);
             try
             {
-                await session.ChangePasswordAsync(currentPassword, newPassword);
+                await _session.ChangePasswordAsync(currentPassword, newPassword);
                 setCurrentPassword(string.Empty);
                 setNewPassword(string.Empty);
                 setConfirmPassword(string.Empty);
@@ -140,7 +140,7 @@ public sealed class LoginView : HookComponent
                                 .HCenter(),
 
                                 VStack(2,
-                                    Label(brand.AppName)
+                                    Label(_brand.AppName)
                                         .TextColor(BrandTheme.TextPrimary)
                                         .FontSize(22)
                                         .FontAttributes(FontAttributes.Bold)
@@ -163,7 +163,7 @@ public sealed class LoginView : HookComponent
                                             .CornerRadius(4)
                                             .Color(BrandTheme.SkySoftFg)
                                             .VCenter(),
-                                        Label($"Locked · {connection.ServerHost}")
+                                        Label($"Locked · {_connection.ServerHost}")
                                             .TextColor(BrandTheme.SkySoftFg)
                                             .FontSize(11)
                                             .FontAttributes(FontAttributes.Bold)
@@ -221,7 +221,7 @@ public sealed class LoginView : HookComponent
                                         .Appearance(ButtonAppearance.Outlined)
                                         .HeightRequest(44)
                                         .HFill()
-                                        .OnClicked(() => _ = session.LogoutAsync())
+                                        .OnClicked(() => _ = _session.LogoutAsync())
                                 )
                                 : VStack(12,
                                     new ShinyTextEntry()
@@ -253,7 +253,7 @@ public sealed class LoginView : HookComponent
                                 ),
 
                             HStack(8,
-                                new PillView().Text(brand.BadgeText).Type(PillType.Info).FontSize(10).VCenter(),
+                                new PillView().Text(_brand.BadgeText).Type(PillType.Info).FontSize(10).VCenter(),
                                 Label("Your session persists securely on this device.")
                                     .TextColor(BrandTheme.TextMuted)
                                     .FontSize(11)

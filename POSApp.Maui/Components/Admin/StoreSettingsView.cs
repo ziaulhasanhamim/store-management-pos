@@ -1,7 +1,6 @@
 using System.Globalization;
 using MauiReactor;
 using static MauiReactor.Component;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Maui;
 using Microsoft.Maui.Layouts;
 using POSApp.Maui.Controls;
@@ -18,8 +17,14 @@ using PillType = Shiny.Maui.Controls.PillType;
 
 namespace POSApp.Maui.Components;
 
-public sealed class StoreSettingsView : HookComponent
+public sealed partial class StoreSettingsView : HookComponent
 {
+    [Inject] IAdminClient _adminClient;
+    [Inject] SessionController _session;
+    [Inject] DeviceEssentials _essentials;
+    [Inject] IDialogService? _dialogs;
+    [Inject] IToaster? _toaster;
+
     private LayoutTier _tier = LayoutTier.Desktop;
 
     public StoreSettingsView Tier(LayoutTier tier)
@@ -30,11 +35,6 @@ public sealed class StoreSettingsView : HookComponent
 
     public override VisualNode Render()
     {
-        var adminClient = Component.Services.GetRequiredService<IAdminClient>();
-        var session = Component.Services.GetRequiredService<SessionController>();
-        var essentials = Component.Services.GetRequiredService<DeviceEssentials>();
-        var dialogs = Component.Services.GetService<IDialogService>();
-        var toaster = Component.Services.GetService<IToaster>();
 
         var compact = _tier == LayoutTier.Phone;
         var pad = new Thickness(compact ? 14 : 20);
@@ -85,7 +85,7 @@ public sealed class StoreSettingsView : HookComponent
             setLoading(true); setError(null);
             try
             {
-                var res = await adminClient.GetSettingsAsync(CancellationToken.None);
+                var res = await _adminClient.GetSettingsAsync(CancellationToken.None);
                 if (ct.IsCancellationRequested) return;
                 ApplySettings(res);
             }
@@ -124,7 +124,7 @@ public sealed class StoreSettingsView : HookComponent
             setSaving(true); setError(null);
             try
             {
-                var updated = await adminClient.SaveSettingsAsync(new AppCustomizationInput
+                var updated = await _adminClient.SaveSettingsAsync(new AppCustomizationInput
                 {
                     StoreName = storeName.Trim(),
                     StoreSubtitle = storeSubtitle.Trim(),
@@ -141,9 +141,9 @@ public sealed class StoreSettingsView : HookComponent
                     ShowPaymentBreakdownOnBill = showPaymentBreakdown
                 }, CancellationToken.None);
                 ApplySettings(updated);
-                await session.ValidateSessionAsync();
-                essentials.HapticClick();
-                if (toaster is not null) await toaster.SuccessAsync("Store settings saved.");
+                await _session.ValidateSessionAsync();
+                _essentials.HapticClick();
+                if (_toaster is not null) await _toaster.SuccessAsync("Store settings saved.");
             }
             catch (Exception ex) { setError(ex.Message); }
             finally { setSaving(false); }
@@ -152,9 +152,9 @@ public sealed class StoreSettingsView : HookComponent
         async Task ResetAsync()
         {
             if (saving) return;
-            if (dialogs is not null)
+            if (_dialogs is not null)
             {
-                var ok = await dialogs.Confirm(
+                var ok = await _dialogs.Confirm(
                     "Reset Store Settings",
                     "Reset all store customization settings back to server defaults?",
                     "Reset",
@@ -164,11 +164,11 @@ public sealed class StoreSettingsView : HookComponent
             setSaving(true); setError(null);
             try
             {
-                var reset = await adminClient.ResetSettingsAsync(CancellationToken.None);
+                var reset = await _adminClient.ResetSettingsAsync(CancellationToken.None);
                 ApplySettings(reset);
-                await session.ValidateSessionAsync();
-                essentials.HapticLongPress();
-                if (toaster is not null) await toaster.InfoAsync("Store settings reset to defaults.");
+                await _session.ValidateSessionAsync();
+                _essentials.HapticLongPress();
+                if (_toaster is not null) await _toaster.InfoAsync("Store settings reset to defaults.");
             }
             catch (Exception ex) { setError(ex.Message); }
             finally { setSaving(false); }

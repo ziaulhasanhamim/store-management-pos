@@ -2,7 +2,6 @@ using System.Globalization;
 using MauiReactor;
 using static MauiReactor.Component;
 using MauiReactor.Shapes;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Maui;
 using Microsoft.Maui.Graphics;
 using POSApp.Maui.Controls;
@@ -23,8 +22,18 @@ using PillType = Shiny.Maui.Controls.PillType;
 
 namespace POSApp.Maui.Components;
 
-public sealed class PosView : HookComponent
+public sealed partial class PosView : HookComponent
 {
+    [Inject] AppBrandConfig _brand;
+    [Inject] SessionController _session;
+    [Inject] ISalesClient _salesClient;
+    [Inject] ICatalogClient _catalogClient;
+    [Inject] AppDataCache _cache;
+    [Inject] DeviceEssentials _essentials;
+    [Inject] IDialogService? _dialogs;
+    [Inject] IKeyboardShortcutService? _shortcuts;
+    [Inject] IToaster? _toaster;
+
     private sealed record CartItem(SalesProduct Product, decimal Quantity, decimal UnitPrice, string PriceText);
 
     private LayoutTier _tier = LayoutTier.Desktop;
@@ -45,23 +54,14 @@ public sealed class PosView : HookComponent
 
     public override VisualNode Render()
     {
-        var brand = Component.Services.GetRequiredService<AppBrandConfig>();
-        var session = Component.Services.GetRequiredService<SessionController>();
-        var salesClient = Component.Services.GetRequiredService<ISalesClient>();
-        var catalogClient = Component.Services.GetRequiredService<ICatalogClient>();
-        var cache = Component.Services.GetRequiredService<AppDataCache>();
-        var essentials = Component.Services.GetRequiredService<DeviceEssentials>();
-        var dialogs = Component.Services.GetService<IDialogService>();
-        var shortcuts = Component.Services.GetService<IKeyboardShortcutService>();
-        var toaster = Component.Services.GetService<IToaster>();
 
-        var currency = session.CurrentSession?.CurrencyCode ?? brand.Currency;
+        var currency = _session.CurrentSession?.CurrencyCode ?? _brand.Currency;
         var splitLayout = _tier != LayoutTier.Phone;
 
-        var cachedOptions = cache.Get<SalesOptions>("pos:options");
+        var cachedOptions = _cache.Get<SalesOptions>("pos:options");
         var initialLocId = ResolveDefaultLocation(cachedOptions);
         var cachedProducts = initialLocId.HasValue
-            ? cache.Get<IReadOnlyList<SalesProduct>>($"pos:items:{initialLocId.Value}") ?? []
+            ? _cache.Get<IReadOnlyList<SalesProduct>>($"pos:items:{initialLocId.Value}") ?? []
             : [];
 
         var (options, setOptions) = UseState<SalesOptions?>(cachedOptions);
@@ -144,11 +144,11 @@ public sealed class PosView : HookComponent
             setSearching(true);
             try
             {
-                var found = await salesClient.SearchAsync(locId, string.IsNullOrWhiteSpace(query) ? null : query.Trim(), CancellationToken.None);
+                var found = await _salesClient.SearchAsync(locId, string.IsNullOrWhiteSpace(query) ? null : query.Trim(), CancellationToken.None);
                 if (ct.IsCancellationRequested) return;
                 if (string.IsNullOrWhiteSpace(query))
                 {
-                    cache.Set($"pos:items:{locId}", found);
+                    _cache.Set($"pos:items:{locId}", found);
                 }
                 setProducts(found);
             }
@@ -211,7 +211,7 @@ public sealed class PosView : HookComponent
             try
             {
                 if (!await RequestCancellation.DelayAsync(250, ct)) return;
-                var list = await salesClient.SearchCustomersAsync(query.Trim(), CancellationToken.None);
+                var list = await _salesClient.SearchCustomersAsync(query.Trim(), CancellationToken.None);
                 if (!ct.IsCancellationRequested)
                 {
                     setCustomerResults(list);
@@ -230,8 +230,8 @@ public sealed class PosView : HookComponent
         {
             try
             {
-                var opts = await salesClient.OptionsAsync();
-                cache.Set("pos:options", opts);
+                var opts = await _salesClient.OptionsAsync();
+                _cache.Set("pos:options", opts);
                 var defaultLoc = ResolveDefaultLocation(opts);
 
                 setOptions(opts);
@@ -329,9 +329,9 @@ public sealed class PosView : HookComponent
         async Task ConfirmClearCartAsync()
         {
             if (cart.Count == 0 && !originalSaleId.HasValue && !activeDraftRequestId.HasValue) return;
-            if (dialogs is not null)
+            if (_dialogs is not null)
             {
-                var ok = await dialogs.Confirm("Clear cart?", "Remove all items from the current cart?", "Clear", "Keep");
+                var ok = await _dialogs.Confirm("Clear cart?", "Remove all items from the current cart?", "Clear", "Keep");
                 if (!ok) return;
             }
             ResetEditor();
@@ -352,9 +352,9 @@ public sealed class PosView : HookComponent
             {
                 var phone = string.IsNullOrWhiteSpace(newCustPhone) ? null : newCustPhone.Trim();
                 var addr = string.IsNullOrWhiteSpace(newCustAddress) ? null : newCustAddress.Trim();
-                var id = await salesClient.AddCustomerAsync(new CustomerInput(name, phone, 0m) { Address = addr });
+                var id = await _salesClient.AddCustomerAsync(new CustomerInput(name, phone, 0m) { Address = addr });
                 var created = new CustomerOption(id, name, 0m) { Phone = phone, Address = addr };
-                essentials.HapticClick();
+                _essentials.HapticClick();
                 setSelectedCustomer(created);
                 setShowNewCustomer(false);
                 setNewCustName(string.Empty);
@@ -362,9 +362,9 @@ public sealed class PosView : HookComponent
                 setNewCustAddress(string.Empty);
                 setCustomerResults([]);
                 customerQueryRef.Current = string.Empty;
-                if (toaster is not null)
+                if (_toaster is not null)
                 {
-                    await toaster.SuccessAsync($"Customer '{name}' created");
+                    await _toaster.SuccessAsync($"Customer '{name}' created");
                 }
             }
             catch (Exception ex)
@@ -385,7 +385,7 @@ public sealed class PosView : HookComponent
             setError(null);
             try
             {
-                var bill = await salesClient.FindReceiptAsync(num);
+                var bill = await _salesClient.FindReceiptAsync(num);
                 if (bill is null)
                 {
                     setFoundBill(null);
@@ -416,7 +416,7 @@ public sealed class PosView : HookComponent
                 Price: line.UnitPrice,
                 Available: 0m,
                 AllowFractionUnit: line.Quantity % 1m != 0m);
-            essentials.HapticClick();
+            _essentials.HapticClick();
             setOriginalSaleId(bill.Id);
             AddToCart(product, qty: -Math.Abs(line.Quantity), priceOverride: line.UnitPrice);
         }
@@ -432,22 +432,22 @@ public sealed class PosView : HookComponent
             if (exact is not null)
             {
                 queryRef.Current = string.Empty;
-                essentials.HapticClick();
+                _essentials.HapticClick();
                 AddToCart(exact);
-                if (toaster is not null) await toaster.SuccessAsync($"Added {exact.Name}");
+                if (_toaster is not null) await _toaster.SuccessAsync($"Added {exact.Name}");
                 return;
             }
 
             try
             {
-                var row = await catalogClient.FindByBarcodeAsync(code);
+                var row = await _catalogClient.FindByBarcodeAsync(code);
                 if (row is not null)
                 {
                     var salesItem = new SalesProduct(row.Id, row.Name, row.Barcode, row.Unit, row.Price, row.Stock, row.AllowFractionUnit, row.IsNonStocked);
                     queryRef.Current = string.Empty;
-                    essentials.HapticClick();
+                    _essentials.HapticClick();
                     AddToCart(salesItem);
-                    if (toaster is not null) await toaster.SuccessAsync($"Added {row.Name}");
+                    if (_toaster is not null) await _toaster.SuccessAsync($"Added {row.Name}");
                 }
                 else
                 {
@@ -530,13 +530,13 @@ public sealed class PosView : HookComponent
             try
             {
                 var cmd = BuildCommand(locationId.Value);
-                await salesClient.SaveAsync(cmd, complete: false);
-                essentials.HapticClick();
+                await _salesClient.SaveAsync(cmd, complete: false);
+                _essentials.HapticClick();
                 ResetEditor();
                 await LoadOptionsAsync();
-                if (toaster is not null)
+                if (_toaster is not null)
                 {
-                    await toaster.SuccessAsync("Cart parked");
+                    await _toaster.SuccessAsync("Cart parked");
                 }
             }
             catch (InventoryRequestException ex)
@@ -556,9 +556,9 @@ public sealed class PosView : HookComponent
         async Task ResumeDraftAsync(SalesDraftRow row)
         {
             if (draftBusy) return;
-            if (cart.Count > 0 && dialogs is not null)
+            if (cart.Count > 0 && _dialogs is not null)
             {
-                var ok = await dialogs.Confirm("Replace current cart?", $"Load parked cart #{row.Number} and replace the current items?", "Replace", "Cancel");
+                var ok = await _dialogs.Confirm("Replace current cart?", $"Load parked cart #{row.Number} and replace the current items?", "Replace", "Cancel");
                 if (!ok) return;
             }
 
@@ -566,7 +566,7 @@ public sealed class PosView : HookComponent
             setError(null);
             try
             {
-                var draft = await salesClient.DraftAsync(row.RequestId);
+                var draft = await _salesClient.DraftAsync(row.RequestId);
                 if (draft is null)
                 {
                     setError($"Parked cart #{row.Number} is no longer available.");
@@ -577,7 +577,7 @@ public sealed class PosView : HookComponent
                 CustomerOption? cust = draft.Customer;
                 if (cust is null && draft.CustomerId.HasValue)
                 {
-                    try { cust = await salesClient.GetCustomerAsync(draft.CustomerId.Value); } catch { }
+                    try { cust = await _salesClient.GetCustomerAsync(draft.CustomerId.Value); } catch { }
                 }
 
                 setLocationId(draft.LocationId);
@@ -608,10 +608,10 @@ public sealed class PosView : HookComponent
                 setDraftRevision(draft.Revision);
                 setShowParked(false);
                 if (!splitLayout) setPhonePane("cart");
-                essentials.HapticClick();
-                if (toaster is not null)
+                _essentials.HapticClick();
+                if (_toaster is not null)
                 {
-                    await toaster.InfoAsync($"Resumed draft #{row.Number}");
+                    await _toaster.InfoAsync($"Resumed draft #{row.Number}");
                 }
             }
             catch (Exception ex)
@@ -627,9 +627,9 @@ public sealed class PosView : HookComponent
         async Task DiscardDraftAsync(SalesDraftRow row)
         {
             if (draftBusy) return;
-            if (dialogs is not null)
+            if (_dialogs is not null)
             {
-                var ok = await dialogs.Confirm("Discard parked cart?", $"Permanently discard parked cart #{row.Number}?", "Discard", "Keep");
+                var ok = await _dialogs.Confirm("Discard parked cart?", $"Permanently discard parked cart #{row.Number}?", "Discard", "Keep");
                 if (!ok) return;
             }
 
@@ -637,16 +637,16 @@ public sealed class PosView : HookComponent
             setError(null);
             try
             {
-                await salesClient.DiscardDraftAsync(row.RequestId);
+                await _salesClient.DiscardDraftAsync(row.RequestId);
                 if (activeDraftRequestId == row.RequestId)
                 {
                     setActiveDraftRequestId(null);
                     setDraftRevision(0L);
                 }
                 await LoadOptionsAsync();
-                if (toaster is not null)
+                if (_toaster is not null)
                 {
-                    await toaster.InfoAsync($"Discarded draft #{row.Number}");
+                    await _toaster.InfoAsync($"Discarded draft #{row.Number}");
                 }
             }
             catch (Exception ex)
@@ -681,15 +681,15 @@ public sealed class PosView : HookComponent
             try
             {
                 var cmd = BuildCommand(locationId.Value);
-                var result = await salesClient.SaveAsync(cmd, complete: true);
-                essentials.HapticLongPress();
+                var result = await _salesClient.SaveAsync(cmd, complete: true);
+                _essentials.HapticLongPress();
                 setLastReceipt(result);
                 ResetEditor();
                 if (!splitLayout) setPhonePane("catalog");
                 _ = LoadOptionsAsync();
-                if (toaster is not null)
+                if (_toaster is not null)
                 {
-                    await toaster.SuccessAsync($"Receipt {result.Number} completed · {UiHelpers.Money(result.Total, currency)}");
+                    await _toaster.SuccessAsync($"Receipt {result.Number} completed · {UiHelpers.Money(result.Total, currency)}");
                 }
             }
             catch (InventoryRequestException ex)
@@ -745,15 +745,15 @@ public sealed class PosView : HookComponent
             _ = LoadOptionsAsync();
 
             var shortcutHandles = new List<IDisposable>();
-            if (shortcuts is not null)
+            if (_shortcuts is not null)
             {
                 try
                 {
-                    if (shortcuts.IsSupported)
+                    if (_shortcuts.IsSupported)
                     {
                         void Reg(string gesture, Action action)
                         {
-                            shortcutHandles.Add(shortcuts.Register(
+                            shortcutHandles.Add(_shortcuts.Register(
                                 gesture,
                                 _ =>
                                 {
@@ -799,7 +799,7 @@ public sealed class PosView : HookComponent
         UseEffect(() =>
         {
             if (!locationId.HasValue) return;
-            var cached = cache.Get<IReadOnlyList<SalesProduct>>($"pos:items:{locationId.Value}");
+            var cached = _cache.Get<IReadOnlyList<SalesProduct>>($"pos:items:{locationId.Value}");
             if (cached is not null && string.IsNullOrWhiteSpace(queryRef.Current))
             {
                 setProducts(cached);
@@ -843,10 +843,10 @@ public sealed class PosView : HookComponent
                             .HeightRequest(32)
                             .OnClicked(async () =>
                             {
-                                await essentials.CopyTextAsync(receipt.Number);
-                                if (toaster is not null)
+                                await _essentials.CopyTextAsync(receipt.Number);
+                                if (_toaster is not null)
                                 {
-                                    await toaster.InfoAsync($"Copied {receipt.Number}");
+                                    await _toaster.InfoAsync($"Copied {receipt.Number}");
                                 }
                             }),
 
@@ -857,11 +857,11 @@ public sealed class PosView : HookComponent
                             .HeightRequest(32)
                             .OnClicked(async () =>
                             {
-                                var summary = $"{brand.StoreName}\nReceipt #{receipt.Number}\nTotal: {UiHelpers.Money(receipt.Total, currency)}\nPaid: {UiHelpers.Money(receipt.Paid, currency)}\nDue: {UiHelpers.Money(receipt.Due, currency)}";
-                                var shared = await essentials.ShareTextAsync($"Receipt {receipt.Number}", summary);
-                                if (toaster is not null)
+                                var summary = $"{_brand.StoreName}\nReceipt #{receipt.Number}\nTotal: {UiHelpers.Money(receipt.Total, currency)}\nPaid: {UiHelpers.Money(receipt.Paid, currency)}\nDue: {UiHelpers.Money(receipt.Due, currency)}";
+                                var shared = await _essentials.ShareTextAsync($"Receipt {receipt.Number}", summary);
+                                if (_toaster is not null)
                                 {
-                                    await toaster.InfoAsync(shared ? "Receipt shared" : "Receipt copied to clipboard");
+                                    await _toaster.InfoAsync(shared ? "Receipt shared" : "Receipt copied to clipboard");
                                 }
                             }),
 
@@ -1099,7 +1099,7 @@ public sealed class PosView : HookComponent
                     }, renderKey: currency)
                     .OnItemSelected(product =>
                     {
-                        essentials.HapticClick();
+                        _essentials.HapticClick();
                         AddToCart(product);
                     })
                     .GridRow(3)

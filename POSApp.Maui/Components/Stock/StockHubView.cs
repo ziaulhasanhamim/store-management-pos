@@ -1,6 +1,5 @@
 using MauiReactor;
 using static MauiReactor.Component;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Maui;
 using POSApp.Maui.Controls;
 using POSApp.Maui.Resources.Styles;
@@ -13,8 +12,10 @@ namespace POSApp.Maui.Components;
 /// Stock Ops Hub hosting Stock Takes, Damage & Waste, Adjustments, Transfers, and Manage.
 /// (Catalog & Receiving are promoted to top-level destinations in AppShell.)
 /// </summary>
-public sealed class StockHubView : HookComponent
+public sealed partial class StockHubView : HookComponent
 {
+    [Inject] SessionController _session;
+
     private sealed record SubTab(string Key, string Label);
 
     private LayoutTier _tier = LayoutTier.Desktop;
@@ -37,8 +38,7 @@ public sealed class StockHubView : HookComponent
 
     public override VisualNode Render()
     {
-        var session = Component.Services.GetRequiredService<SessionController>();
-        var current = session.CurrentSession;
+        var current = _session.CurrentSession;
 
         var canInventory = current?.HasPermission("ManageInventory") == true;
         var canAdjust = current?.HasPermission("ManageStockAdjustment") == true;

@@ -2,7 +2,6 @@ using System.Globalization;
 using MauiReactor;
 using static MauiReactor.Component;
 using MauiReactor.Shapes;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Maui;
 using Microsoft.Maui.Graphics;
 using POSApp.Maui.Controls;
@@ -31,8 +30,16 @@ using LineBreakMode = Microsoft.Maui.LineBreakMode;
 
 namespace POSApp.Maui.Components;
 
-public sealed class CodDeliveryView : HookComponent
+public sealed partial class CodDeliveryView : HookComponent
 {
+    [Inject] AppBrandConfig _brand;
+    [Inject] SessionController _session;
+    [Inject] IDeliveryClearingClient _client;
+    [Inject] AppDataCache _cache;
+    [Inject] DeviceEssentials _essentials;
+    [Inject] IDialogService? _dialogs;
+    [Inject] IToaster? _toaster;
+
     private LayoutTier _tier = LayoutTier.Desktop;
 
     public CodDeliveryView Tier(LayoutTier tier)
@@ -43,21 +50,14 @@ public sealed class CodDeliveryView : HookComponent
 
     public override VisualNode Render()
     {
-        var brand = Component.Services.GetRequiredService<AppBrandConfig>();
-        var session = Component.Services.GetRequiredService<SessionController>();
-        var client = Component.Services.GetRequiredService<IDeliveryClearingClient>();
-        var cache = Component.Services.GetRequiredService<AppDataCache>();
-        var essentials = Component.Services.GetRequiredService<DeviceEssentials>();
-        var dialogs = Component.Services.GetService<IDialogService>();
-        var toaster = Component.Services.GetService<IToaster>();
 
-        var currency = session.CurrentSession?.CurrencyCode ?? brand.Currency;
+        var currency = _session.CurrentSession?.CurrencyCode ?? _brand.Currency;
         var compact = _tier == LayoutTier.Phone;
         var isDesktop = _tier == LayoutTier.Desktop;
         var pad = new Thickness(compact ? 14 : 20);
 
-        var (data, setData) = UseState<DeliveryClearingPageData?>(cache.Get<DeliveryClearingPageData>("money:cod"));
-        var (marginReport, setMarginReport) = UseState<DeliveryMarginReportDto?>(cache.Get<DeliveryMarginReportDto>("money:cod:margin"));
+        var (data, setData) = UseState<DeliveryClearingPageData?>(_cache.Get<DeliveryClearingPageData>("money:cod"));
+        var (marginReport, setMarginReport) = UseState<DeliveryMarginReportDto?>(_cache.Get<DeliveryMarginReportDto>("money:cod:margin"));
         var (locationFilter, setLocationFilter) = UseState<int?>(null);
         var (subView, setSubView) = UseState("transit");
         var (loading, setLoading) = UseState(false);
@@ -93,9 +93,9 @@ public sealed class CodDeliveryView : HookComponent
             setError(null);
             try
             {
-                var res = await client.ReadAsync(locationFilter, CancellationToken.None);
+                var res = await _client.ReadAsync(locationFilter, CancellationToken.None);
                 if (ct.IsCancellationRequested) return;
-                if (!locationFilter.HasValue) cache.Set("money:cod", res);
+                if (!locationFilter.HasValue) _cache.Set("money:cod", res);
                 setData(res);
                 setSelectedCod([]);
                 codNetDirtyRef.Current = false;
@@ -108,9 +108,9 @@ public sealed class CodDeliveryView : HookComponent
 
                 if (subView == "margin")
                 {
-                    var m = await client.GetDeliveryMarginReportAsync(locationId: locationFilter, ct: CancellationToken.None);
+                    var m = await _client.GetDeliveryMarginReportAsync(locationId: locationFilter, ct: CancellationToken.None);
                     if (ct.IsCancellationRequested) return;
-                    if (!locationFilter.HasValue) cache.Set("money:cod:margin", m);
+                    if (!locationFilter.HasValue) _cache.Set("money:cod:margin", m);
                     setMarginReport(m);
                 }
             }
@@ -149,12 +149,12 @@ public sealed class CodDeliveryView : HookComponent
         async Task MarkDeliveredAsync()
         {
             if (saving || selectedOrder is null || data is null) return;
-            if (dialogs is not null)
+            if (_dialogs is not null)
             {
                 var msg = settleCodNow
                     ? $"Mark {selectedOrder.SaleNumber} delivered and settle {UiHelpers.Money(selectedOrder.PendingCodAmount, currency)} COD immediately?"
                     : $"Mark {selectedOrder.SaleNumber} as delivered?";
-                var ok = await dialogs.Confirm("Mark Delivered", msg, "Confirm", "Cancel");
+                var ok = await _dialogs.Confirm("Mark Delivered", msg, "Confirm", "Cancel");
                 if (!ok) return;
             }
 
@@ -162,7 +162,7 @@ public sealed class CodDeliveryView : HookComponent
             setError(null);
             try
             {
-                await client.MarkDeliveredAsync(new MarkDeliveredInput
+                await _client.MarkDeliveredAsync(new MarkDeliveredInput
                 {
                     SaleId = selectedOrder.SaleId,
                     DeliveryDate = data.WorkingDate,
@@ -171,8 +171,8 @@ public sealed class CodDeliveryView : HookComponent
                     Reference = string.IsNullOrWhiteSpace(deliverRef) ? null : deliverRef.Trim(),
                     Notes = string.IsNullOrWhiteSpace(deliverNotes) ? null : deliverNotes.Trim()
                 });
-                essentials.HapticClick();
-                if (toaster is not null) await toaster.SuccessAsync($"{selectedOrder.SaleNumber} marked delivered.");
+                _essentials.HapticClick();
+                if (_toaster is not null) await _toaster.SuccessAsync($"{selectedOrder.SaleNumber} marked delivered.");
                 setSelectedOrder(null);
                 setSettleCodNow(false);
                 setDeliverRef(string.Empty);
@@ -209,9 +209,9 @@ public sealed class CodDeliveryView : HookComponent
                 return;
             }
 
-            if (dialogs is not null)
+            if (_dialogs is not null)
             {
-                var ok = await dialogs.Confirm(
+                var ok = await _dialogs.Confirm(
                     "Record Delivery Return",
                     $"Return {selectedOrder.SaleNumber}?\nRefund: {UiHelpers.Money(refund, currency)}\nCourier Cost: {UiHelpers.Money(courierCost, currency)}\nFine: {UiHelpers.Money(fine, currency)}",
                     "Record Return",
@@ -223,7 +223,7 @@ public sealed class CodDeliveryView : HookComponent
             setError(null);
             try
             {
-                await client.ReturnDeliveryAsync(new ReturnDeliveryInput
+                await _client.ReturnDeliveryAsync(new ReturnDeliveryInput
                 {
                     SaleId = selectedOrder.SaleId,
                     ReturnDate = data.WorkingDate,
@@ -232,8 +232,8 @@ public sealed class CodDeliveryView : HookComponent
                     CustomerFineAmount = fine,
                     Notes = returnNotes.Trim()
                 });
-                essentials.HapticClick();
-                if (toaster is not null) await toaster.SuccessAsync($"{selectedOrder.SaleNumber} returned.");
+                _essentials.HapticClick();
+                if (_toaster is not null) await _toaster.SuccessAsync($"{selectedOrder.SaleNumber} returned.");
                 setSelectedOrder(null);
                 setShowReturnForm(false);
                 setRefundText("0");
@@ -280,9 +280,9 @@ public sealed class CodDeliveryView : HookComponent
             }
 
             var first = selectedCod[0];
-            if (dialogs is not null)
+            if (_dialogs is not null)
             {
-                var ok = await dialogs.Confirm(
+                var ok = await _dialogs.Confirm(
                     "Settle COD Payout",
                     $"Settle {selectedCod.Count} COD entries at {first.StockLocationName}?\nGross: {UiHelpers.Money(codGross, currency)}\nNet: {UiHelpers.Money(codNet, currency)}\nFee: {UiHelpers.Money(codFee, currency)}",
                     "Settle COD",
@@ -294,7 +294,7 @@ public sealed class CodDeliveryView : HookComponent
             setError(null);
             try
             {
-                await client.RecordCodPayoutAsync(new RecordPayoutInput
+                await _client.RecordCodPayoutAsync(new RecordPayoutInput
                 {
                     StockLocationId = first.StockLocationId,
                     Method = PaymentMethod.CashOnDelivery,
@@ -306,8 +306,8 @@ public sealed class CodDeliveryView : HookComponent
                     Reference = string.IsNullOrWhiteSpace(codReference) ? null : codReference.Trim(),
                     Notes = codNotes.Trim()
                 });
-                essentials.HapticClick();
-                if (toaster is not null) await toaster.SuccessAsync($"COD payout settled · {UiHelpers.Money(codNet, currency)}");
+                _essentials.HapticClick();
+                if (_toaster is not null) await _toaster.SuccessAsync($"COD payout settled · {UiHelpers.Money(codNet, currency)}");
                 setSelectedCod([]);
                 setCodNetInput(string.Empty);
                 setCodReference(string.Empty);
@@ -440,8 +440,8 @@ public sealed class CodDeliveryView : HookComponent
             saving,
             MarkDeliveredAsync,
             RecordReturnAsync,
-            essentials,
-            toaster);
+            _essentials,
+            _toaster);
 
         VisualNode unsettledCodGrid = new ShinyDataGrid<ClearingSaleItemDto>()
             .ItemsSource(data?.UnsettledCodEntries ?? [])

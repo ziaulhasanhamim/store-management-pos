@@ -1,6 +1,5 @@
 using MauiReactor;
 using static MauiReactor.Component;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Maui;
 using POSApp.Maui.Controls;
 using POSApp.Maui.Resources.Styles;
@@ -17,8 +16,10 @@ using FontAttributes = Microsoft.Maui.Controls.FontAttributes;
 
 namespace POSApp.Maui.Components;
 
-public sealed class AuditLogView : HookComponent
+public sealed partial class AuditLogView : HookComponent
 {
+    [Inject] IAdminClient _adminClient;
+
     private LayoutTier _tier = LayoutTier.Desktop;
 
     public AuditLogView Tier(LayoutTier tier)
@@ -29,7 +30,6 @@ public sealed class AuditLogView : HookComponent
 
     public override VisualNode Render()
     {
-        var adminClient = Component.Services.GetRequiredService<IAdminClient>();
         var compact = _tier == LayoutTier.Phone;
         var pad = new Thickness(compact ? 14 : 20);
 
@@ -51,7 +51,7 @@ public sealed class AuditLogView : HookComponent
             try
             {
                 var q = string.IsNullOrWhiteSpace(search) ? null : search.Trim();
-                var res = await adminClient.GetAuditLogAsync(q, page: targetPage, pageSize: 30, ct: CancellationToken.None);
+                var res = await _adminClient.GetAuditLogAsync(q, page: targetPage, pageSize: 30, ct: CancellationToken.None);
                 if (!ct.IsCancellationRequested) setResult(res);
             }
             catch (OperationCanceledException) { }

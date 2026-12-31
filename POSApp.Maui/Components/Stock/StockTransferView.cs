@@ -2,7 +2,6 @@ using System.Globalization;
 using MauiReactor;
 using static MauiReactor.Component;
 using MauiReactor.Shapes;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Maui;
 using Microsoft.Maui.Graphics;
 using POSApp.Maui.Controls;
@@ -26,8 +25,13 @@ using PillType = Shiny.Maui.Controls.PillType;
 
 namespace POSApp.Maui.Components;
 
-public sealed class StockTransferView : HookComponent
+public sealed partial class StockTransferView : HookComponent
 {
+    [Inject] IReceivingClient _receivingClient;
+    [Inject] DeviceEssentials _essentials;
+    [Inject] IDialogService? _dialogs;
+    [Inject] IToaster? _toaster;
+
     private sealed record TransferDraftLine(ItemRow Product, string QuantityText);
 
     private LayoutTier _tier = LayoutTier.Desktop;
@@ -50,10 +54,6 @@ public sealed class StockTransferView : HookComponent
 
     public override VisualNode Render()
     {
-        var receivingClient = Component.Services.GetRequiredService<IReceivingClient>();
-        var essentials = Component.Services.GetRequiredService<DeviceEssentials>();
-        var dialogs = Component.Services.GetService<IDialogService>();
-        var toaster = Component.Services.GetService<IToaster>();
 
         var (loadedOptions, setLoadedOptions) = UseState<ReceivingOptions?>(_options);
         var locations = (_options ?? loadedOptions)?.Locations ?? [];
@@ -89,7 +89,7 @@ public sealed class StockTransferView : HookComponent
             setError(null);
             try
             {
-                var res = await receivingClient.TransferHistoryAsync(page: pageNum, pageSize: 30, ct: CancellationToken.None);
+                var res = await _receivingClient.TransferHistoryAsync(page: pageNum, pageSize: 30, ct: CancellationToken.None);
                 if (!ct.IsCancellationRequested)
                 {
                     setHistoryPageNum(pageNum);
@@ -120,7 +120,7 @@ public sealed class StockTransferView : HookComponent
             setSearching(true);
             try
             {
-                var found = await receivingClient.SearchAsync(query.Trim(), CancellationToken.None, locationId: locId, receivableOnly: false);
+                var found = await _receivingClient.SearchAsync(query.Trim(), CancellationToken.None, locationId: locId, receivableOnly: false);
                 if (!ct.IsCancellationRequested)
                 {
                     setSearchResults(found);
@@ -165,7 +165,7 @@ public sealed class StockTransferView : HookComponent
             if (_options is not null) return;
             try
             {
-                var opts = await receivingClient.OptionsAsync();
+                var opts = await _receivingClient.OptionsAsync();
                 setLoadedOptions(opts);
                 if (!fromLocationId.HasValue && opts.Locations.Count > 0)
                 {
@@ -220,7 +220,7 @@ public sealed class StockTransferView : HookComponent
                 next.Add(new TransferDraftLine(item, "1"));
             }
             setLines(next);
-            essentials.HapticClick();
+            _essentials.HapticClick();
         }
 
         void UpdateLineQty(int productId, string qtyText)
@@ -262,9 +262,9 @@ public sealed class StockTransferView : HookComponent
             var fromName = locations.FirstOrDefault(l => l.Id == effectiveFromId.Value)?.Name ?? "Source";
             var toName = locations.FirstOrDefault(l => l.Id == effectiveToId.Value)?.Name ?? "Destination";
 
-            if (dialogs is not null)
+            if (_dialogs is not null)
             {
-                var ok = await dialogs.Confirm(
+                var ok = await _dialogs.Confirm(
                     "Confirm Stock Transfer",
                     $"Transfer {lines.Count} line(s) from {fromName} to {toName}?",
                     "Transfer",
@@ -286,14 +286,14 @@ public sealed class StockTransferView : HookComponent
                     WorkingDate = (_options ?? loadedOptions)?.WorkingDate
                 };
 
-                var result = await receivingClient.TransferAsync(cmd);
-                essentials.HapticLongPress();
+                var result = await _receivingClient.TransferAsync(cmd);
+                _essentials.HapticLongPress();
                 setLines([]);
                 setNotes(string.Empty);
                 _ = DebouncedSearchAsync(effectiveFromId.Value, queryRef.Current);
-                if (toaster is not null)
+                if (_toaster is not null)
                 {
-                    await toaster.SuccessAsync($"Transfer #{result.Id} completed ({result.ItemCount} items)");
+                    await _toaster.SuccessAsync($"Transfer #{result.Id} completed ({result.ItemCount} items)");
                 }
             }
             catch (Exception ex)

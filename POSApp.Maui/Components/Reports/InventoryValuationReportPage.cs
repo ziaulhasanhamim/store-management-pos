@@ -1,5 +1,4 @@
 using MauiReactor;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Maui;
 using POSApp.Maui.Controls;
 using POSApp.Maui.Resources.Styles;
@@ -19,8 +18,15 @@ using FontAttributes = Microsoft.Maui.Controls.FontAttributes;
 
 namespace POSApp.Maui.Components.Reports;
 
-public sealed class InventoryValuationReportPage : HookComponent
+public sealed partial class InventoryValuationReportPage : HookComponent
 {
+    [Inject] AppBrandConfig _brand;
+    [Inject] SessionController _session;
+    [Inject] IReportsClient _reportsClient;
+    [Inject] AppDataCache _cache;
+    [Inject] DeviceEssentials _essentials;
+    [Inject] IToaster? _toaster;
+
     private LayoutTier _tier = LayoutTier.Desktop;
     private Action? _onBack;
 
@@ -38,15 +44,9 @@ public sealed class InventoryValuationReportPage : HookComponent
 
     public override VisualNode Render()
     {
-        var brand = Component.Services.GetRequiredService<AppBrandConfig>();
-        var session = Component.Services.GetRequiredService<SessionController>();
-        var reportsClient = Component.Services.GetRequiredService<IReportsClient>();
-        var cache = Component.Services.GetRequiredService<AppDataCache>();
-        var essentials = Component.Services.GetRequiredService<DeviceEssentials>();
-        var toaster = Component.Services.GetService<IToaster>();
 
-        var currency = session.CurrentSession?.CurrencyCode ?? brand.Currency;
-        var canViewCost = session.CurrentSession?.HasPermission("ViewCostPrice") == true;
+        var currency = _session.CurrentSession?.CurrencyCode ?? _brand.Currency;
+        var canViewCost = _session.CurrentSession?.HasPermission("ViewCostPrice") == true;
         const int PageSize = ReportPageChrome.DefaultPageSize;
 
         string CacheKey(int? loc, string q, int pg) => $"reports:inventory:{loc}:{q}:{pg}";
@@ -56,7 +56,7 @@ public sealed class InventoryValuationReportPage : HookComponent
         var (appliedSearch, setAppliedSearch) = UseState(string.Empty);
         var (page, setPage) = UseState(1);
 
-        var (report, setReport) = UseState<InventoryValueReport?>(cache.Get<InventoryValueReport>(CacheKey(null, "", 1)));
+        var (report, setReport) = UseState<InventoryValueReport?>(_cache.Get<InventoryValueReport>(CacheKey(null, "", 1)));
         var (loading, setLoading) = UseState(false);
         var (exporting, setExporting) = UseState(false);
         var (error, setError) = UseState<string?>(null);
@@ -86,7 +86,7 @@ public sealed class InventoryValuationReportPage : HookComponent
         async Task LoadAsync(bool useCache = true)
         {
             var key = CacheKey(locationId, appliedSearch, page);
-            if (useCache && cache.Get<InventoryValueReport>(key) is { } cached)
+            if (useCache && _cache.Get<InventoryValueReport>(key) is { } cached)
             {
                 setReport(cached);
             }
@@ -96,7 +96,7 @@ public sealed class InventoryValuationReportPage : HookComponent
             setError(null);
             try
             {
-                var data = await reportsClient.GetInventoryValuationAsync(
+                var data = await _reportsClient.GetInventoryValuationAsync(
                     locationId: locationId,
                     search: string.IsNullOrWhiteSpace(appliedSearch) ? null : appliedSearch,
                     page: page,
@@ -104,7 +104,7 @@ public sealed class InventoryValuationReportPage : HookComponent
                     ct: CancellationToken.None);
                 if (mountedRef.Current && !token.IsCancellationRequested)
                 {
-                    cache.Set(key, data);
+                    _cache.Set(key, data);
                     setReport(data);
                 }
             }
@@ -143,7 +143,7 @@ public sealed class InventoryValuationReportPage : HookComponent
             try
             {
                 await ReportPageChrome.ExportAsync(
-                    reportsClient, essentials, toaster,
+                    _reportsClient, _essentials, _toaster,
                     kind: "inventory", format: format,
                     locationId: locationId, search: appliedSearch);
             }
@@ -157,10 +157,10 @@ public sealed class InventoryValuationReportPage : HookComponent
         {
             if (report is null)
             {
-                if (toaster is not null) await toaster.InfoAsync("No inventory valuation loaded yet");
+                if (_toaster is not null) await _toaster.InfoAsync("No inventory valuation loaded yet");
                 return;
             }
-            var summary = $"{brand.StoreName} · Inventory Valuation\n" +
+            var summary = $"{_brand.StoreName} · Inventory Valuation\n" +
                 $"Active SKUs: {report.Count}";
             if (canViewCost)
             {
@@ -170,8 +170,8 @@ public sealed class InventoryValuationReportPage : HookComponent
                     summary += $"\nSupplier Due: {UiHelpers.Money(report.SupplierDue.Value, currency)}";
                 }
             }
-            var shared = await essentials.ShareTextAsync($"{brand.StoreName} Inventory Valuation", summary);
-            if (toaster is not null) await toaster.InfoAsync(shared ? "Report shared" : "Report copied to clipboard");
+            var shared = await _essentials.ShareTextAsync($"{_brand.StoreName} Inventory Valuation", summary);
+            if (_toaster is not null) await _toaster.InfoAsync(shared ? "Report shared" : "Report copied to clipboard");
         }
 
         return Grid("Auto,*,Auto", "*",

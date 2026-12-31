@@ -2,7 +2,6 @@ using System.Globalization;
 using MauiReactor;
 using static MauiReactor.Component;
 using MauiReactor.Shapes;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Maui;
 using Microsoft.Maui.Graphics;
 using Microsoft.Maui.Layouts;
@@ -22,8 +21,16 @@ using PillType = Shiny.Maui.Controls.PillType;
 
 namespace POSApp.Maui.Components;
 
-public sealed class MoneyView : HookComponent
+public sealed partial class MoneyView : HookComponent
 {
+    [Inject] AppBrandConfig _brand;
+    [Inject] SessionController _session;
+    [Inject] ICashDrawerClient _drawerClient;
+    [Inject] IMoneyEntryClient _moneyClient;
+    [Inject] AppDataCache _cache;
+    [Inject] IDialogService? _dialogs;
+    [Inject] IToaster? _toaster;
+
     private LayoutTier _tier = LayoutTier.Desktop;
 
     public MoneyView Tier(LayoutTier tier)
@@ -34,20 +41,13 @@ public sealed class MoneyView : HookComponent
 
     public override VisualNode Render()
     {
-        var brand = Component.Services.GetRequiredService<AppBrandConfig>();
-        var session = Component.Services.GetRequiredService<SessionController>();
-        var drawerClient = Component.Services.GetRequiredService<ICashDrawerClient>();
-        var moneyClient = Component.Services.GetRequiredService<IMoneyEntryClient>();
-        var cache = Component.Services.GetRequiredService<AppDataCache>();
-        var dialogs = Component.Services.GetService<IDialogService>();
-        var toaster = Component.Services.GetService<IToaster>();
 
-        var currency = session.CurrentSession?.CurrencyCode ?? brand.Currency;
+        var currency = _session.CurrentSession?.CurrencyCode ?? _brand.Currency;
         var compact = _tier == LayoutTier.Phone;
         var today = DateOnly.FromDateTime(DateTime.Today);
 
-        var cachedDrawer = cache.Get<CashDrawerPage>("money:drawer");
-        var cachedExpenses = cache.Get<MoneyEntryPage>("money:expenses");
+        var cachedDrawer = _cache.Get<CashDrawerPage>("money:drawer");
+        var cachedExpenses = _cache.Get<MoneyEntryPage>("money:expenses");
 
         var (tab, setTab) = UseState("drawer");
         var (drawer, setDrawer) = UseState<CashDrawerPage?>(cachedDrawer);
@@ -107,14 +107,14 @@ public sealed class MoneyView : HookComponent
                 if (tab == "expenses")
                 {
                     var targetDate = overrideExpenseDate ?? ParseExpenseDate();
-                    var page = await moneyClient.ReadAsync("expenses", date: targetDate, page: 1, pageSize: 50);
+                    var page = await _moneyClient.ReadAsync("expenses", date: targetDate, page: 1, pageSize: 50);
                     if (ct.IsCancellationRequested) return;
-                    if (targetDate == today) cache.Set("money:expenses", page);
+                    if (targetDate == today) _cache.Set("money:expenses", page);
 
                     IReadOnlyList<ExpenseCategoryOption> catList = page.Categories;
                     try
                     {
-                        var fetchedCats = await moneyClient.GetCategoriesAsync(CancellationToken.None);
+                        var fetchedCats = await _moneyClient.GetCategoriesAsync(CancellationToken.None);
                         if (fetchedCats.Count > 0) catList = fetchedCats;
                     }
                     catch (OperationCanceledException) { return; }
@@ -131,9 +131,9 @@ public sealed class MoneyView : HookComponent
                 }
                 else
                 {
-                    var page = await drawerClient.GetCashDrawerAsync(ct: CancellationToken.None);
+                    var page = await _drawerClient.GetCashDrawerAsync(ct: CancellationToken.None);
                     if (ct.IsCancellationRequested) return;
-                    cache.Set("money:drawer", page);
+                    _cache.Set("money:drawer", page);
                     setDrawer(page);
                     var currentLoc = selectedLocationIdRef.Current;
                     if (!currentLoc.HasValue || !page.Locations.Any(l => l.Id == currentLoc.Value))
@@ -184,7 +184,7 @@ public sealed class MoneyView : HookComponent
             _ = LoadAsync();
         }, [tab]);
 
-        var canManageDrawer = session.CurrentSession?.HasPermission("ManageDrawer") == true;
+        var canManageDrawer = _session.CurrentSession?.HasPermission("ManageDrawer") == true;
         var selectedLoc = drawer?.Locations.FirstOrDefault(l => l.Id == selectedLocationId)
             ?? drawer?.Locations.FirstOrDefault();
         var bookCash = selectedLoc is not null && selectedLoc.Id != drawer?.SelectedLocationId
@@ -203,14 +203,14 @@ public sealed class MoneyView : HookComponent
             setSaving(true); setError(null);
             try
             {
-                await drawerClient.OpenAsync(new OpenCashInput
+                await _drawerClient.OpenAsync(new OpenCashInput
                 {
                     RequestId = Guid.NewGuid(),
                     StockLocationId = locId,
                     OpeningCash = amount
                 });
                 setOpenAmount(string.Empty);
-                if (toaster is not null) await toaster.SuccessAsync($"Drawer opened · {UiHelpers.Money(amount, currency)}");
+                if (_toaster is not null) await _toaster.SuccessAsync($"Drawer opened · {UiHelpers.Money(amount, currency)}");
                 await LoadAsync();
             }
             catch (Exception ex) { setError(ex.Message); }
@@ -233,7 +233,7 @@ public sealed class MoneyView : HookComponent
             setSaving(true); setError(null);
             try
             {
-                await drawerClient.TransferAsync(new CashTransferInput
+                await _drawerClient.TransferAsync(new CashTransferInput
                 {
                     RequestId = Guid.NewGuid(),
                     SourceLocationId = xferSourceId.Value,
@@ -242,7 +242,7 @@ public sealed class MoneyView : HookComponent
                     Notes = xferNotes.Trim()
                 });
                 setXferAmount(string.Empty); setXferNotes(string.Empty);
-                if (toaster is not null) await toaster.SuccessAsync($"Cash transferred · {UiHelpers.Money(amount, currency)}");
+                if (_toaster is not null) await _toaster.SuccessAsync($"Cash transferred · {UiHelpers.Money(amount, currency)}");
                 await LoadAsync();
             }
             catch (Exception ex) { setError(ex.Message); }
@@ -266,7 +266,7 @@ public sealed class MoneyView : HookComponent
             setSaving(true); setError(null);
             try
             {
-                await drawerClient.AdjustAsync(new CashAdjustmentInput
+                await _drawerClient.AdjustAsync(new CashAdjustmentInput
                 {
                     RequestId = Guid.NewGuid(),
                     SessionId = selectedLoc?.SessionId ?? drawer.Current?.Id,
@@ -276,7 +276,7 @@ public sealed class MoneyView : HookComponent
                     Notes = adjNotes.Trim()
                 });
                 setAdjAmount(string.Empty); setAdjNotes(string.Empty);
-                if (toaster is not null) await toaster.SuccessAsync($"{(adjIsPayout ? "Cash payout" : "Cash added")} · {UiHelpers.Money(amount, currency)}");
+                if (_toaster is not null) await _toaster.SuccessAsync($"{(adjIsPayout ? "Cash payout" : "Cash added")} · {UiHelpers.Money(amount, currency)}");
                 await LoadAsync();
             }
             catch (Exception ex) { setError(ex.Message); }
@@ -286,9 +286,9 @@ public sealed class MoneyView : HookComponent
         async Task AcceptVarianceAsync(CashCountRow pending)
         {
             if (saving) return;
-            if (dialogs is not null)
+            if (_dialogs is not null)
             {
-                var ok = await dialogs.Confirm(
+                var ok = await _dialogs.Confirm(
                     "Accept Cash Variance",
                     $"Accept variance of {UiHelpers.Money(pending.Variance, currency)} counted by {pending.CountedBy}?",
                     "Accept",
@@ -298,13 +298,13 @@ public sealed class MoneyView : HookComponent
             setSaving(true); setError(null);
             try
             {
-                await drawerClient.AcceptVarianceAsync(new AcceptVarianceInput
+                await _drawerClient.AcceptVarianceAsync(new AcceptVarianceInput
                 {
                     CountId = pending.Id,
                     Confirmed = true,
                     Notes = pending.Notes
                 });
-                if (toaster is not null) await toaster.SuccessAsync("Cash variance accepted.");
+                if (_toaster is not null) await _toaster.SuccessAsync("Cash variance accepted.");
                 await LoadAsync();
             }
             catch (Exception ex) { setError(ex.Message); }
@@ -314,9 +314,9 @@ public sealed class MoneyView : HookComponent
         async Task DeleteCountAsync(CashCountRow pending)
         {
             if (saving) return;
-            if (dialogs is not null)
+            if (_dialogs is not null)
             {
-                var ok = await dialogs.Confirm(
+                var ok = await _dialogs.Confirm(
                     "Delete Pending Count",
                     $"Delete the pending cash count of {UiHelpers.Money(pending.CountedCash, currency)}?",
                     "Delete",
@@ -326,8 +326,8 @@ public sealed class MoneyView : HookComponent
             setSaving(true); setError(null);
             try
             {
-                await drawerClient.DeleteCountAsync(pending.Id);
-                if (toaster is not null) await toaster.InfoAsync("Pending cash count deleted.");
+                await _drawerClient.DeleteCountAsync(pending.Id);
+                if (_toaster is not null) await _toaster.InfoAsync("Pending cash count deleted.");
                 await LoadAsync();
             }
             catch (Exception ex) { setError(ex.Message); }
@@ -358,7 +358,7 @@ public sealed class MoneyView : HookComponent
             setSaving(true); setError(null);
             try
             {
-                await drawerClient.SubmitCountAsync(new CashCountInput
+                await _drawerClient.SubmitCountAsync(new CashCountInput
                 {
                     RequestId = Guid.NewGuid(),
                     LocationId = locId,
@@ -368,7 +368,7 @@ public sealed class MoneyView : HookComponent
                     Notes = string.IsNullOrWhiteSpace(countNotes) ? null : countNotes.Trim()
                 });
                 setCountAmount(string.Empty); setCountNotes(string.Empty);
-                if (toaster is not null) await toaster.SuccessAsync("Cash count submitted.");
+                if (_toaster is not null) await _toaster.SuccessAsync("Cash count submitted.");
                 await LoadAsync();
             }
             catch (Exception ex) { setError(ex.Message); }
@@ -405,13 +405,13 @@ public sealed class MoneyView : HookComponent
                     Notes = expNotes.Trim()
                 };
                 var workingDate = editingExpense is not null ? expenses.Date : expenses.WorkingDate;
-                await moneyClient.SaveAsync("expenses", new MoneyEntryCommand(Guid.NewGuid(), workingDate, [input]));
+                await _moneyClient.SaveAsync("expenses", new MoneyEntryCommand(Guid.NewGuid(), workingDate, [input]));
                 setEditingExpense(null);
                 setExpAmount(string.Empty);
                 setExpNotes(string.Empty);
-                if (toaster is not null)
+                if (_toaster is not null)
                 {
-                    await toaster.SuccessAsync(editingExpense is not null
+                    await _toaster.SuccessAsync(editingExpense is not null
                         ? $"Expense updated · {UiHelpers.Money(amount, currency)}"
                         : $"Expense logged · {UiHelpers.Money(amount, currency)}");
                 }
@@ -434,11 +434,11 @@ public sealed class MoneyView : HookComponent
             setSaving(true); setError(null);
             try
             {
-                var savedId = await moneyClient.SaveCategoryAsync(new ExpenseCategoryInput(id, trimmed, isArchived));
+                var savedId = await _moneyClient.SaveCategoryAsync(new ExpenseCategoryInput(id, trimmed, isArchived));
                 setCatNameInput(string.Empty);
                 setEditCatId(null);
                 if (!isArchived) setExpCategoryId(savedId);
-                if (toaster is not null) await toaster.SuccessAsync(id.HasValue ? $"Category \"{trimmed}\" updated." : $"Category \"{trimmed}\" added.");
+                if (_toaster is not null) await _toaster.SuccessAsync(id.HasValue ? $"Category \"{trimmed}\" updated." : $"Category \"{trimmed}\" added.");
                 await LoadAsync();
             }
             catch (Exception ex) { setError(ex.Message); }
@@ -448,9 +448,9 @@ public sealed class MoneyView : HookComponent
         async Task DeleteExpenseAsync(MoneyEntryRow row)
         {
             if (saving || !row.CanEdit) return;
-            if (dialogs is not null)
+            if (_dialogs is not null)
             {
-                var ok = await dialogs.Confirm(
+                var ok = await _dialogs.Confirm(
                     "Delete Expense",
                     $"Delete {row.Category} expense of {UiHelpers.Money(row.Amount, currency)}?",
                     "Delete",
@@ -461,8 +461,8 @@ public sealed class MoneyView : HookComponent
             setSaving(true); setError(null);
             try
             {
-                await moneyClient.DeleteAsync("expenses", row.Id);
-                if (toaster is not null) await toaster.InfoAsync("Expense deleted.");
+                await _moneyClient.DeleteAsync("expenses", row.Id);
+                if (_toaster is not null) await _toaster.InfoAsync("Expense deleted.");
                 if (editingExpense?.Id == row.Id)
                 {
                     setEditingExpense(null); setExpAmount(string.Empty); setExpNotes(string.Empty);

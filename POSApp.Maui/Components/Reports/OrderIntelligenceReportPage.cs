@@ -1,6 +1,5 @@
 using MauiReactor;
 using MauiReactor.Shapes;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Maui;
 using POSApp.Maui.Controls;
 using POSApp.Maui.Resources.Styles;
@@ -20,8 +19,17 @@ using FlexWrap = Microsoft.Maui.Layouts.FlexWrap;
 
 namespace POSApp.Maui.Components.Reports;
 
-public sealed class OrderIntelligenceReportPage : HookComponent
+public sealed partial class OrderIntelligenceReportPage : HookComponent
 {
+    [Inject] AppBrandConfig _brand;
+    [Inject] SessionController _session;
+    [Inject] IReportsClient _reportsClient;
+    [Inject] IReceivingClient _receivingClient;
+    [Inject] AppNavigationState _navState;
+    [Inject] AppDataCache _cache;
+    [Inject] DeviceEssentials _essentials;
+    [Inject] IToaster? _toaster;
+
     private LayoutTier _tier = LayoutTier.Desktop;
     private Action? _onBack;
 
@@ -39,17 +47,9 @@ public sealed class OrderIntelligenceReportPage : HookComponent
 
     public override VisualNode Render()
     {
-        var brand = Component.Services.GetRequiredService<AppBrandConfig>();
-        var session = Component.Services.GetRequiredService<SessionController>();
-        var reportsClient = Component.Services.GetRequiredService<IReportsClient>();
-        var receivingClient = Component.Services.GetRequiredService<IReceivingClient>();
-        var navState = Component.Services.GetRequiredService<AppNavigationState>();
-        var cache = Component.Services.GetRequiredService<AppDataCache>();
-        var essentials = Component.Services.GetRequiredService<DeviceEssentials>();
-        var toaster = Component.Services.GetService<IToaster>();
 
-        var currency = session.CurrentSession?.CurrencyCode ?? brand.Currency;
-        var canViewCostPerm = session.CurrentSession?.HasPermission("ViewCostPrice") == true;
+        var currency = _session.CurrentSession?.CurrencyCode ?? _brand.Currency;
+        var canViewCostPerm = _session.CurrentSession?.HasPermission("ViewCostPrice") == true;
         static string CacheKey(int? sup, int? loc, bool all) => $"reports:order-intel:{sup}:{loc}:{all}";
 
         var (suppliers, setSuppliers) = UseState<IReadOnlyList<Lookup>>([]);
@@ -57,7 +57,7 @@ public sealed class OrderIntelligenceReportPage : HookComponent
         var (locationId, setLocationId) = UseState<int?>(null);
         var (includeAll, setIncludeAll) = UseState(false);
 
-        var (report, setReport) = UseState<SupplierOrderIntelligenceData?>(cache.Get<SupplierOrderIntelligenceData>(CacheKey(null, null, false)));
+        var (report, setReport) = UseState<SupplierOrderIntelligenceData?>(_cache.Get<SupplierOrderIntelligenceData>(CacheKey(null, null, false)));
         var (loading, setLoading) = UseState(false);
         var (exporting, setExporting) = UseState(false);
         var (openingReceiving, setOpeningReceiving) = UseState(false);
@@ -72,7 +72,7 @@ public sealed class OrderIntelligenceReportPage : HookComponent
             {
                 try
                 {
-                    var opts = await receivingClient.OptionsAsync();
+                    var opts = await _receivingClient.OptionsAsync();
                     if (mountedRef.Current && opts.Suppliers.Count > 0)
                     {
                         var list = opts.Suppliers
@@ -94,7 +94,7 @@ public sealed class OrderIntelligenceReportPage : HookComponent
         async Task LoadAsync(bool forceRefresh = false)
         {
             var key = CacheKey(supplierId, locationId, includeAll);
-            if (!forceRefresh && cache.Get<SupplierOrderIntelligenceData>(key) is { } cached)
+            if (!forceRefresh && _cache.Get<SupplierOrderIntelligenceData>(key) is { } cached)
             {
                 setReport(cached);
             }
@@ -104,7 +104,7 @@ public sealed class OrderIntelligenceReportPage : HookComponent
             setError(null);
             try
             {
-                var data = await reportsClient.GetOrderIntelligenceAsync(
+                var data = await _reportsClient.GetOrderIntelligenceAsync(
                     supplierId: supplierId,
                     locationId: locationId,
                     includeAllPurchased: includeAll,
@@ -112,7 +112,7 @@ public sealed class OrderIntelligenceReportPage : HookComponent
                     ct: CancellationToken.None);
                 if (mountedRef.Current && !token.IsCancellationRequested)
                 {
-                    cache.Set(key, data);
+                    _cache.Set(key, data);
                     setReport(data);
                     if (suppliers.Count == 0 && data.AvailableSuppliers.Count > 0)
                     {
@@ -156,32 +156,32 @@ public sealed class OrderIntelligenceReportPage : HookComponent
             var targetSupplierId = supplierId ?? report?.SupplierId;
             if (!targetSupplierId.HasValue || targetSupplierId.Value <= 0)
             {
-                if (toaster is not null) await toaster.InfoAsync("Select a supplier first.");
+                if (_toaster is not null) await _toaster.InfoAsync("Select a supplier first.");
                 return;
             }
 
             setOpeningReceiving(true);
             try
             {
-                var prefill = await reportsClient.GetOrderIntelligencePrefillAsync(
+                var prefill = await _reportsClient.GetOrderIntelligencePrefillAsync(
                     targetSupplierId.Value,
                     locationId,
                     CancellationToken.None);
 
                 if (prefill is null)
                 {
-                    if (toaster is not null) await toaster.InfoAsync("No recommended reorder lines to prefill for this supplier.");
+                    if (_toaster is not null) await _toaster.InfoAsync("No recommended reorder lines to prefill for this supplier.");
                     return;
                 }
 
-                navState.PendingReceivingPrefill = prefill;
-                navState.NavigateHandler?.Invoke("receiving");
+                _navState.PendingReceivingPrefill = prefill;
+                _navState.NavigateHandler?.Invoke("receiving");
             }
             catch (OperationCanceledException) { }
             catch (ObjectDisposedException) { }
             catch (Exception ex)
             {
-                if (toaster is not null) await toaster.DangerAsync($"Could not open Receiving: {ex.Message}");
+                if (_toaster is not null) await _toaster.DangerAsync($"Could not open Receiving: {ex.Message}");
             }
             finally
             {
@@ -195,7 +195,7 @@ public sealed class OrderIntelligenceReportPage : HookComponent
             try
             {
                 await ReportPageChrome.ExportAsync(
-                    reportsClient, essentials, toaster,
+                    _reportsClient, _essentials, _toaster,
                     kind: "order-intelligence", format: format,
                     locationId: locationId,
                     supplierId: supplierId ?? report?.SupplierId);
@@ -212,10 +212,10 @@ public sealed class OrderIntelligenceReportPage : HookComponent
         {
             if (report is null)
             {
-                if (toaster is not null) await toaster.InfoAsync("No order intelligence loaded yet");
+                if (_toaster is not null) await _toaster.InfoAsync("No order intelligence loaded yet");
                 return;
             }
-            var summary = $"{brand.StoreName} · Order Intelligence\n" +
+            var summary = $"{_brand.StoreName} · Order Intelligence\n" +
                 $"Supplier: {report.SupplierName ?? "Select supplier"}\n" +
                 $"Recommended SKUs: {report.RecommendedSkuCount} ({report.UrgentSkuCount} urgent)\n" +
                 $"Coverage: {report.CoverageDays}d · Cadence: {report.InferredCadenceDays}d";
@@ -224,8 +224,8 @@ public sealed class OrderIntelligenceReportPage : HookComponent
                 summary += $"\nEst. Order Total: {UiHelpers.Money(report.EstimatedOrderTotal, currency)}" +
                     $"\nExpected Profit: {UiHelpers.Money(report.ExpectedProfitTotal, currency)}";
             }
-            var shared = await essentials.ShareTextAsync($"{brand.StoreName} Order Intelligence", summary);
-            if (toaster is not null) await toaster.InfoAsync(shared ? "Report shared" : "Report copied to clipboard");
+            var shared = await _essentials.ShareTextAsync($"{_brand.StoreName} Order Intelligence", summary);
+            if (_toaster is not null) await _toaster.InfoAsync(shared ? "Report shared" : "Report copied to clipboard");
         }
 
         var effectiveSupplierList = suppliers.Count > 0

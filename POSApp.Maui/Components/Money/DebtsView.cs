@@ -2,7 +2,6 @@ using System.Globalization;
 using MauiReactor;
 using static MauiReactor.Component;
 using MauiReactor.Shapes;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Maui;
 using Microsoft.Maui.Layouts;
 using POSApp.Maui.Controls;
@@ -24,8 +23,15 @@ using FontAttributes = Microsoft.Maui.Controls.FontAttributes;
 
 namespace POSApp.Maui.Components;
 
-public sealed class DebtsView : HookComponent
+public sealed partial class DebtsView : HookComponent
 {
+    [Inject] AppBrandConfig _brand;
+    [Inject] SessionController _session;
+    [Inject] IFinanceBookClient _financeClient;
+    [Inject] AppDataCache _cache;
+    [Inject] DeviceEssentials _essentials;
+    [Inject] IToaster? _toaster;
+
     private LayoutTier _tier = LayoutTier.Desktop;
 
     public DebtsView Tier(LayoutTier tier)
@@ -36,18 +42,12 @@ public sealed class DebtsView : HookComponent
 
     public override VisualNode Render()
     {
-        var brand = Component.Services.GetRequiredService<AppBrandConfig>();
-        var session = Component.Services.GetRequiredService<SessionController>();
-        var financeClient = Component.Services.GetRequiredService<IFinanceBookClient>();
-        var cache = Component.Services.GetRequiredService<AppDataCache>();
-        var essentials = Component.Services.GetRequiredService<DeviceEssentials>();
-        var toaster = Component.Services.GetService<IToaster>();
 
-        var currency = session.CurrentSession?.CurrencyCode ?? brand.Currency;
+        var currency = _session.CurrentSession?.CurrencyCode ?? _brand.Currency;
         var compact = _tier == LayoutTier.Phone;
         var pad = new Thickness(compact ? 14 : 20);
 
-        var (debtPage, setDebtPage) = UseState<DebtPage?>(cache.Get<DebtPage>("money:debts"));
+        var (debtPage, setDebtPage) = UseState<DebtPage?>(_cache.Get<DebtPage>("money:debts"));
         var (lenderPage, setLenderPage) = UseState(1);
         var (historyPage, setHistoryPage) = UseState(1);
         var (selectedLenderId, setSelectedLenderId) = UseState<int?>(null);
@@ -76,14 +76,14 @@ public sealed class DebtsView : HookComponent
             setError(null);
             try
             {
-                var res = await financeClient.GetDebtsAsync(
+                var res = await _financeClient.GetDebtsAsync(
                     lenderId: selectedLenderId,
                     page: lenderPage,
                     pageSize: 25,
                     historyPage: historyPage,
                     ct: CancellationToken.None);
                 if (ct.IsCancellationRequested) return;
-                cache.Set("money:debts", res);
+                _cache.Set("money:debts", res);
                 setDebtPage(res);
                 if (!cashLocationId.HasValue && res.Locations.FirstOrDefault() is { } loc)
                 {
@@ -144,7 +144,7 @@ public sealed class DebtsView : HookComponent
             setError(null);
             try
             {
-                var id = await financeClient.AddLenderAsync(new LenderInput
+                var id = await _financeClient.AddLenderAsync(new LenderInput
                 {
                     RequestId = Guid.NewGuid(),
                     WorkingDate = debtPage.WorkingDate,
@@ -152,8 +152,8 @@ public sealed class DebtsView : HookComponent
                     Phone = string.IsNullOrWhiteSpace(newLenderPhone) ? null : newLenderPhone.Trim(),
                     OpeningBalance = opening
                 });
-                essentials.HapticClick();
-                if (toaster is not null) await toaster.SuccessAsync($"Lender \"{name}\" added.");
+                _essentials.HapticClick();
+                if (_toaster is not null) await _toaster.SuccessAsync($"Lender \"{name}\" added.");
                 setNewLenderName(string.Empty);
                 setNewLenderPhone(string.Empty);
                 setNewLenderOpening("0");
@@ -188,7 +188,7 @@ public sealed class DebtsView : HookComponent
             setError(null);
             try
             {
-                await financeClient.PostDebtPaymentAsync(new DebtPaymentInput
+                await _financeClient.PostDebtPaymentAsync(new DebtPaymentInput
                 {
                     RequestId = Guid.NewGuid(),
                     WorkingDate = debtPage.WorkingDate,
@@ -199,10 +199,10 @@ public sealed class DebtsView : HookComponent
                     CashLocationId = method == PaymentMethod.Cash ? cashLocationId : null,
                     Notes = notes.Trim()
                 });
-                essentials.HapticClick();
-                if (toaster is not null)
+                _essentials.HapticClick();
+                if (_toaster is not null)
                 {
-                    await toaster.SuccessAsync($"{entryKind} recorded · {UiHelpers.Money(amount, currency)}");
+                    await _toaster.SuccessAsync($"{entryKind} recorded · {UiHelpers.Money(amount, currency)}");
                 }
                 setAmountText(string.Empty);
                 setNotes(string.Empty);

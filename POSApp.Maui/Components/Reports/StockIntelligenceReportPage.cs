@@ -1,5 +1,4 @@
 using MauiReactor;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Maui;
 using POSApp.Maui.Controls;
 using POSApp.Maui.Resources.Styles;
@@ -17,8 +16,15 @@ using FlexWrap = Microsoft.Maui.Layouts.FlexWrap;
 
 namespace POSApp.Maui.Components.Reports;
 
-public sealed class StockIntelligenceReportPage : HookComponent
+public sealed partial class StockIntelligenceReportPage : HookComponent
 {
+    [Inject] AppBrandConfig _brand;
+    [Inject] SessionController _session;
+    [Inject] IReportsClient _reportsClient;
+    [Inject] AppDataCache _cache;
+    [Inject] DeviceEssentials _essentials;
+    [Inject] IToaster? _toaster;
+
     private static readonly (string Key, string Label)[] SegmentChips =
     [
         ("all", "All"),
@@ -47,15 +53,9 @@ public sealed class StockIntelligenceReportPage : HookComponent
 
     public override VisualNode Render()
     {
-        var brand = Component.Services.GetRequiredService<AppBrandConfig>();
-        var session = Component.Services.GetRequiredService<SessionController>();
-        var reportsClient = Component.Services.GetRequiredService<IReportsClient>();
-        var cache = Component.Services.GetRequiredService<AppDataCache>();
-        var essentials = Component.Services.GetRequiredService<DeviceEssentials>();
-        var toaster = Component.Services.GetService<IToaster>();
 
-        var currency = session.CurrentSession?.CurrencyCode ?? brand.Currency;
-        var canViewCost = session.CurrentSession?.HasPermission("ViewCostPrice") == true;
+        var currency = _session.CurrentSession?.CurrencyCode ?? _brand.Currency;
+        var canViewCost = _session.CurrentSession?.HasPermission("ViewCostPrice") == true;
         static string CacheKey(int? loc) => $"reports:stock-intel:{loc}";
 
         var (locationId, setLocationId) = UseState<int?>(null);
@@ -63,7 +63,7 @@ public sealed class StockIntelligenceReportPage : HookComponent
         var (searchText, setSearchText) = UseState(string.Empty);
         var (appliedSearch, setAppliedSearch) = UseState(string.Empty);
 
-        var (report, setReport) = UseState<StockIntelligenceReportData?>(cache.Get<StockIntelligenceReportData>(CacheKey(null)));
+        var (report, setReport) = UseState<StockIntelligenceReportData?>(_cache.Get<StockIntelligenceReportData>(CacheKey(null)));
         var (loading, setLoading) = UseState(false);
         var (exporting, setExporting) = UseState(false);
         var (error, setError) = UseState<string?>(null);
@@ -92,7 +92,7 @@ public sealed class StockIntelligenceReportPage : HookComponent
         async Task LoadAsync(bool forceRefresh = false)
         {
             var key = CacheKey(locationId);
-            if (!forceRefresh && cache.Get<StockIntelligenceReportData>(key) is { } cached)
+            if (!forceRefresh && _cache.Get<StockIntelligenceReportData>(key) is { } cached)
             {
                 setReport(cached);
             }
@@ -102,13 +102,13 @@ public sealed class StockIntelligenceReportPage : HookComponent
             setError(null);
             try
             {
-                var data = await reportsClient.GetStockIntelligenceAsync(
+                var data = await _reportsClient.GetStockIntelligenceAsync(
                     locationId: locationId,
                     forceRefresh: forceRefresh,
                     ct: CancellationToken.None);
                 if (mountedRef.Current && !token.IsCancellationRequested)
                 {
-                    cache.Set(key, data);
+                    _cache.Set(key, data);
                     setReport(data);
                 }
             }
@@ -147,7 +147,7 @@ public sealed class StockIntelligenceReportPage : HookComponent
             try
             {
                 await ReportPageChrome.ExportAsync(
-                    reportsClient, essentials, toaster,
+                    _reportsClient, _essentials, _toaster,
                     kind: "stock-intelligence", format: format,
                     locationId: locationId, search: appliedSearch);
             }
@@ -161,10 +161,10 @@ public sealed class StockIntelligenceReportPage : HookComponent
         {
             if (report is null)
             {
-                if (toaster is not null) await toaster.InfoAsync("No stock intelligence loaded yet");
+                if (_toaster is not null) await _toaster.InfoAsync("No stock intelligence loaded yet");
                 return;
             }
-            var summary = $"{brand.StoreName} · Stock Intelligence\n" +
+            var summary = $"{_brand.StoreName} · Stock Intelligence\n" +
                 $"SKUs: {report.Items.Count}\n" +
                 $"Urgent Reorder SKUs: {report.UrgentReorderSkuCount}" +
                 (canViewCost ? $" ({UiHelpers.Money(report.UrgentReorderValue, currency)})" : "") + "\n" +
@@ -172,11 +172,11 @@ public sealed class StockIntelligenceReportPage : HookComponent
                 (canViewCost ? $" ({UiHelpers.Money(report.TrappedDeadStockValue, currency)})" : "");
             if (canViewCost)
             {
-                summary = $"{brand.StoreName} · Stock Intelligence\nInventory Value: {UiHelpers.Money(report.TotalInventoryInvestment, currency)}\n" +
+                summary = $"{_brand.StoreName} · Stock Intelligence\nInventory Value: {UiHelpers.Money(report.TotalInventoryInvestment, currency)}\n" +
                     summary.Split('\n', 2)[1];
             }
-            var shared = await essentials.ShareTextAsync($"{brand.StoreName} Stock Intelligence", summary);
-            if (toaster is not null) await toaster.InfoAsync(shared ? "Report shared" : "Report copied to clipboard");
+            var shared = await _essentials.ShareTextAsync($"{_brand.StoreName} Stock Intelligence", summary);
+            if (_toaster is not null) await _toaster.InfoAsync(shared ? "Report shared" : "Report copied to clipboard");
         }
 
         var filtered = (report?.Items ?? [])

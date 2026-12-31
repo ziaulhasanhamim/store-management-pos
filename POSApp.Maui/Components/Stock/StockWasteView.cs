@@ -2,7 +2,6 @@ using System.Globalization;
 using MauiReactor;
 using static MauiReactor.Component;
 using MauiReactor.Shapes;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Maui;
 using Microsoft.Maui.Layouts;
 using POSApp.Maui.Controls;
@@ -24,8 +23,17 @@ namespace POSApp.Maui.Components;
 /// <summary>
 /// Dedicated Damage & Waste recording screen submitting negative-quantity StockAdjustmentCommand.
 /// </summary>
-public sealed class StockWasteView : HookComponent
+public sealed partial class StockWasteView : HookComponent
 {
+    [Inject] AppBrandConfig _brand;
+    [Inject] SessionController _session;
+    [Inject] IStockAdjustmentClient _adjClient;
+    [Inject] IReceivingClient _receivingClient;
+    [Inject] ICatalogClient _catalogClient;
+    [Inject] DeviceEssentials _essentials;
+    [Inject] IDialogService? _dialogs;
+    [Inject] IToaster? _toaster;
+
     private sealed record WasteLine(StockAdjustmentProduct Product, string QtyText, string CostText, StockAdjustmentReason Reason);
 
     private static readonly StockAdjustmentReason[] WasteReasons =
@@ -60,17 +68,9 @@ public sealed class StockWasteView : HookComponent
 
     public override VisualNode Render()
     {
-        var brand = Component.Services.GetRequiredService<AppBrandConfig>();
-        var session = Component.Services.GetRequiredService<SessionController>();
-        var adjClient = Component.Services.GetRequiredService<IStockAdjustmentClient>();
-        var receivingClient = Component.Services.GetRequiredService<IReceivingClient>();
-        var catalogClient = Component.Services.GetRequiredService<ICatalogClient>();
-        var essentials = Component.Services.GetRequiredService<DeviceEssentials>();
-        var dialogs = Component.Services.GetService<IDialogService>();
-        var toaster = Component.Services.GetService<IToaster>();
 
-        var currency = session.CurrentSession?.CurrencyCode ?? brand.Currency;
-        var canViewCost = session.CurrentSession?.HasPermission("ViewCostPrice") == true;
+        var currency = _session.CurrentSession?.CurrencyCode ?? _brand.Currency;
+        var canViewCost = _session.CurrentSession?.HasPermission("ViewCostPrice") == true;
         var pad = _tier == LayoutTier.Phone ? 14 : 20;
         var splitDesktop = _tier == LayoutTier.Desktop;
 
@@ -94,8 +94,8 @@ public sealed class StockWasteView : HookComponent
         {
             try
             {
-                var locsTask = catalogClient.GetLocationsAsync(CancellationToken.None);
-                Task<ReceivingOptions?> optsTask = FetchOptsAsync(receivingClient);
+                var locsTask = _catalogClient.GetLocationsAsync(CancellationToken.None);
+                Task<ReceivingOptions?> optsTask = FetchOptsAsync(_receivingClient);
 
                 static async Task<ReceivingOptions?> FetchOptsAsync(IReceivingClient client)
                 {
@@ -128,7 +128,7 @@ public sealed class StockWasteView : HookComponent
             setSearching(true);
             try
             {
-                var found = await adjClient.SearchAsync(locId, q.Trim(), CancellationToken.None);
+                var found = await _adjClient.SearchAsync(locId, q.Trim(), CancellationToken.None);
                 if (!ct.IsCancellationRequested)
                 {
                     setSearchResults(found);
@@ -198,7 +198,7 @@ public sealed class StockWasteView : HookComponent
                     defaultReason));
             }
             setLines(next);
-            essentials.HapticClick();
+            _essentials.HapticClick();
         }
 
         var totalUnits = lines.Sum(l => ParseNonNeg(l.QtyText));
@@ -213,10 +213,10 @@ public sealed class StockWasteView : HookComponent
                 return;
             }
             var locName = locations.FirstOrDefault(l => l.Id == locationId.Value)?.Name ?? "Location";
-            if (dialogs is not null)
+            if (_dialogs is not null)
             {
                 var lossLine = canViewCost ? $"\nEstimated Loss: {UiHelpers.Money(totalLoss, currency)}" : "";
-                var ok = await dialogs.Confirm(
+                var ok = await _dialogs.Confirm(
                     "Record Damage & Waste",
                     $"Write off {totalUnits:0.##} unit(s) across {lines.Count} line(s) at {locName}?{lossLine}",
                     "Post Write-Off",
@@ -246,13 +246,13 @@ public sealed class StockWasteView : HookComponent
                     Reason = primaryReason
                 };
 
-                var result = await adjClient.CreateAsync(cmd);
-                essentials.HapticLongPress();
+                var result = await _adjClient.CreateAsync(cmd);
+                _essentials.HapticLongPress();
                 setLines([]);
                 setNotes(string.Empty);
-                if (toaster is not null)
+                if (_toaster is not null)
                 {
-                    await toaster.SuccessAsync($"Waste recorded (#{result.Id}, {result.ItemCount} item(s))");
+                    await _toaster.SuccessAsync($"Waste recorded (#{result.Id}, {result.ItemCount} item(s))");
                 }
             }
             catch (Exception ex)

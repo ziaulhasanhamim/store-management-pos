@@ -1,5 +1,4 @@
 using MauiReactor;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Maui;
 using POSApp.Maui.Controls;
 using POSApp.Maui.Resources.Styles;
@@ -19,8 +18,15 @@ using FontAttributes = Microsoft.Maui.Controls.FontAttributes;
 
 namespace POSApp.Maui.Components.Reports;
 
-public sealed class SupplierPerformanceReportPage : HookComponent
+public sealed partial class SupplierPerformanceReportPage : HookComponent
 {
+    [Inject] AppBrandConfig _brand;
+    [Inject] SessionController _session;
+    [Inject] IReportsClient _reportsClient;
+    [Inject] AppDataCache _cache;
+    [Inject] DeviceEssentials _essentials;
+    [Inject] IToaster? _toaster;
+
     private LayoutTier _tier = LayoutTier.Desktop;
     private Action? _onBack;
 
@@ -38,15 +44,9 @@ public sealed class SupplierPerformanceReportPage : HookComponent
 
     public override VisualNode Render()
     {
-        var brand = Component.Services.GetRequiredService<AppBrandConfig>();
-        var session = Component.Services.GetRequiredService<SessionController>();
-        var reportsClient = Component.Services.GetRequiredService<IReportsClient>();
-        var cache = Component.Services.GetRequiredService<AppDataCache>();
-        var essentials = Component.Services.GetRequiredService<DeviceEssentials>();
-        var toaster = Component.Services.GetService<IToaster>();
 
-        var currency = session.CurrentSession?.CurrencyCode ?? brand.Currency;
-        var canViewCost = session.CurrentSession?.HasPermission("ViewCostPrice") == true;
+        var currency = _session.CurrentSession?.CurrencyCode ?? _brand.Currency;
+        var canViewCost = _session.CurrentSession?.HasPermission("ViewCostPrice") == true;
         var defaultRange = ReportPageChrome.ResolveDateRange("month");
 
         string CacheKey(DateOnly s, DateOnly e, int? loc, string q) =>
@@ -63,7 +63,7 @@ public sealed class SupplierPerformanceReportPage : HookComponent
         var (searchText, setSearchText) = UseState(string.Empty);
         var (appliedSearch, setAppliedSearch) = UseState(string.Empty);
 
-        var (report, setReport) = UseState<SupplierSalesPerformanceReportData?>(cache.Get<SupplierSalesPerformanceReportData>(CacheKey(defaultRange.Start, defaultRange.End, null, "")));
+        var (report, setReport) = UseState<SupplierSalesPerformanceReportData?>(_cache.Get<SupplierSalesPerformanceReportData>(CacheKey(defaultRange.Start, defaultRange.End, null, "")));
         var (loading, setLoading) = UseState(false);
         var (exporting, setExporting) = UseState(false);
         var (error, setError) = UseState<string?>(null);
@@ -94,7 +94,7 @@ public sealed class SupplierPerformanceReportPage : HookComponent
             var (start, end) = ReportPageChrome.ResolveDateRange(period, customStart, customEnd);
             var key = CacheKey(start, end, locationId, appliedSearch);
 
-            if (useCache && cache.Get<SupplierSalesPerformanceReportData>(key) is { } cached)
+            if (useCache && _cache.Get<SupplierSalesPerformanceReportData>(key) is { } cached)
             {
                 setReport(cached);
             }
@@ -104,14 +104,14 @@ public sealed class SupplierPerformanceReportPage : HookComponent
             setError(null);
             try
             {
-                var data = await reportsClient.GetSupplierSalesPerformanceAsync(
+                var data = await _reportsClient.GetSupplierSalesPerformanceAsync(
                     start, end,
                     locationId: locationId,
                     search: string.IsNullOrWhiteSpace(appliedSearch) ? null : appliedSearch,
                     ct: CancellationToken.None);
                 if (mountedRef.Current && !token.IsCancellationRequested)
                 {
-                    cache.Set(key, data);
+                    _cache.Set(key, data);
                     setReport(data);
                 }
             }
@@ -168,7 +168,7 @@ public sealed class SupplierPerformanceReportPage : HookComponent
             {
                 var (s, e) = ReportPageChrome.ResolveDateRange(period, customStart, customEnd);
                 await ReportPageChrome.ExportAsync(
-                    reportsClient, essentials, toaster,
+                    _reportsClient, _essentials, _toaster,
                     kind: "suppliers-sales", format: format,
                     period: period, start: s, end: e,
                     locationId: locationId, search: appliedSearch);
@@ -183,10 +183,10 @@ public sealed class SupplierPerformanceReportPage : HookComponent
         {
             if (report is null)
             {
-                if (toaster is not null) await toaster.InfoAsync("No supplier performance data loaded yet");
+                if (_toaster is not null) await _toaster.InfoAsync("No supplier performance data loaded yet");
                 return;
             }
-            var summary = $"{brand.StoreName} · Supplier Performance ({ReportPageChrome.PeriodLabel(period, customStart, customEnd)})\n" +
+            var summary = $"{_brand.StoreName} · Supplier Performance ({ReportPageChrome.PeriodLabel(period, customStart, customEnd)})\n" +
                 $"Suppliers: {report.Suppliers.Count}\n" +
                 $"Revenue: {UiHelpers.Money(report.TotalRevenue, currency)}";
             if (canViewCost)
@@ -194,8 +194,8 @@ public sealed class SupplierPerformanceReportPage : HookComponent
                 summary += $"\nGross Profit: {UiHelpers.Money(report.TotalProfit, currency)}" +
                     $"\nCurrent Stock Value: {UiHelpers.Money(report.TotalStockValue, currency)}";
             }
-            var shared = await essentials.ShareTextAsync($"{brand.StoreName} Supplier Performance", summary);
-            if (toaster is not null) await toaster.InfoAsync(shared ? "Report shared" : "Report copied to clipboard");
+            var shared = await _essentials.ShareTextAsync($"{_brand.StoreName} Supplier Performance", summary);
+            if (_toaster is not null) await _toaster.InfoAsync(shared ? "Report shared" : "Report copied to clipboard");
         }
 
         var label = ReportPageChrome.PeriodLabel(period, customStart, customEnd);

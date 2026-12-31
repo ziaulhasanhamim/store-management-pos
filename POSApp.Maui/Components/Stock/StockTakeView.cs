@@ -3,7 +3,6 @@ using System.Text.Json;
 using MauiReactor;
 using static MauiReactor.Component;
 using MauiReactor.Shapes;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Maui;
 using Microsoft.Maui.Graphics;
 using POSApp.Maui.Controls;
@@ -32,8 +31,17 @@ using PillType = Shiny.Maui.Controls.PillType;
 
 namespace POSApp.Maui.Components;
 
-public sealed class StockTakeView : HookComponent
+public sealed partial class StockTakeView : HookComponent
 {
+    [Inject] AppBrandConfig _brand;
+    [Inject] SessionController _session;
+    [Inject] IStockTakeClient _stockTakeClient;
+    [Inject] IReceivingClient _receivingClient;
+    [Inject] IDraftClient _draftClient;
+    [Inject] DeviceEssentials _essentials;
+    [Inject] IDialogService? _dialogs;
+    [Inject] IToaster? _toaster;
+
     private static readonly JsonSerializerOptions DraftJsonOptions = new(JsonSerializerDefaults.Web);
 
     private LayoutTier _tier = LayoutTier.Desktop;
@@ -52,16 +60,8 @@ public sealed class StockTakeView : HookComponent
 
     public override VisualNode Render()
     {
-        var brand = Component.Services.GetRequiredService<AppBrandConfig>();
-        var session = Component.Services.GetRequiredService<SessionController>();
-        var stockTakeClient = Component.Services.GetRequiredService<IStockTakeClient>();
-        var receivingClient = Component.Services.GetRequiredService<IReceivingClient>();
-        var draftClient = Component.Services.GetRequiredService<IDraftClient>();
-        var essentials = Component.Services.GetRequiredService<DeviceEssentials>();
-        var dialogs = Component.Services.GetService<IDialogService>();
-        var toaster = Component.Services.GetService<IToaster>();
 
-        var currency = session.CurrentSession?.CurrencyCode ?? brand.Currency;
+        var currency = _session.CurrentSession?.CurrencyCode ?? _brand.Currency;
         var pad = _tier == LayoutTier.Phone ? 14 : 20;
 
         // Directory state
@@ -101,7 +101,7 @@ public sealed class StockTakeView : HookComponent
             setError(null);
             try
             {
-                var paged = await stockTakeClient.HistoryAsync(1, 50);
+                var paged = await _stockTakeClient.HistoryAsync(1, 50);
                 setHistory(paged.Items);
             }
             catch (OperationCanceledException) { }
@@ -119,7 +119,7 @@ public sealed class StockTakeView : HookComponent
         {
             try
             {
-                var opts = await receivingClient.OptionsAsync();
+                var opts = await _receivingClient.OptionsAsync();
                 setLocations(opts.Locations);
             }
             catch { }
@@ -129,7 +129,7 @@ public sealed class StockTakeView : HookComponent
         {
             try
             {
-                var res = await stockTakeClient.BrowseAsync(takeId, q, status == "all" ? "" : status, catId, "name", targetPage, browsePageSize, CancellationToken.None);
+                var res = await _stockTakeClient.BrowseAsync(takeId, q, status == "all" ? "" : status, catId, "name", targetPage, browsePageSize, CancellationToken.None);
                 if (!ct.IsCancellationRequested)
                 {
                     setBrowsePage(targetPage);
@@ -159,8 +159,8 @@ public sealed class StockTakeView : HookComponent
             setError(null);
             try
             {
-                var pg = await stockTakeClient.ReadAsync(takeId);
-                var list = await stockTakeClient.BrowseAsync(takeId, searchText, statusFilter == "all" ? "" : statusFilter, null, "name", 1, browsePageSize);
+                var pg = await _stockTakeClient.ReadAsync(takeId);
+                var list = await _stockTakeClient.BrowseAsync(takeId, searchText, statusFilter == "all" ? "" : statusFilter, null, "name", 1, browsePageSize);
                 setActivePage(pg);
                 setListData(list);
             }
@@ -182,10 +182,10 @@ public sealed class StockTakeView : HookComponent
             setError(null);
             try
             {
-                var newId = await stockTakeClient.StartAsync(new StockTakeStartInput { LocationId = locationId });
+                var newId = await _stockTakeClient.StartAsync(new StockTakeStartInput { LocationId = locationId });
                 setShowStartPicker(false);
-                essentials.HapticClick();
-                if (toaster is not null) await toaster.SuccessAsync($"Started stock take #{newId}");
+                _essentials.HapticClick();
+                if (_toaster is not null) await _toaster.SuccessAsync($"Started stock take #{newId}");
                 await OpenTakeAsync(newId);
             }
             catch (Exception ex)
@@ -224,7 +224,7 @@ public sealed class StockTakeView : HookComponent
                 var snapshotItem = listData?.Rows.FirstOrDefault(r => r.Item.ProductId == productId)?.Item
                     ?? activePage.Items.FirstOrDefault(i => i.ProductId == productId);
                 var count = new StockTakeCount(productId, qty) { Snapshot = snapshotItem };
-                var updated = await stockTakeClient.SaveAsync(
+                var updated = await _stockTakeClient.SaveAsync(
                     activeTakeId.Value,
                     new StockTakeSave(activePage.Revision, activePage.Reason, [count]));
 
@@ -238,13 +238,13 @@ public sealed class StockTakeView : HookComponent
                     try
                     {
                         var payload = JsonSerializer.Serialize(new { Revision = updated.Revision, ProductId = productId, Quantity = qty }, DraftJsonOptions);
-                        await draftClient.SaveAsync($"stock-take:{activeTakeId.Value}", new EditorDraftInput(updated.Revision, payload, Guid.NewGuid()));
+                        await _draftClient.SaveAsync($"stock-take:{activeTakeId.Value}", new EditorDraftInput(updated.Revision, payload, Guid.NewGuid()));
                     }
                     catch { }
                 });
 
-                essentials.HapticClick();
-                if (toaster is not null) await toaster.SuccessAsync(toastLabel);
+                _essentials.HapticClick();
+                if (_toaster is not null) await _toaster.SuccessAsync(toastLabel);
             }
             catch (Exception ex)
             {
@@ -271,7 +271,7 @@ public sealed class StockTakeView : HookComponent
 
                 if (match is null)
                 {
-                    var searched = await stockTakeClient.SearchAsync(activeTakeId.Value, code);
+                    var searched = await _stockTakeClient.SearchAsync(activeTakeId.Value, code);
                     match = searched.FirstOrDefault(i =>
                         string.Equals(i.Barcode, code, StringComparison.OrdinalIgnoreCase));
                 }
@@ -300,10 +300,10 @@ public sealed class StockTakeView : HookComponent
             setError(null);
             try
             {
-                var updated = await stockTakeClient.RefreshAsync(activeTakeId.Value, new StockTakeRefresh(activePage.Revision));
+                var updated = await _stockTakeClient.RefreshAsync(activeTakeId.Value, new StockTakeRefresh(activePage.Revision));
                 setActivePage(updated);
                 await BrowseAsync(activeTakeId.Value, searchText, statusFilter, categoryFilterId, browsePage, CancellationToken.None);
-                if (toaster is not null) await toaster.InfoAsync("Expected quantities refreshed");
+                if (_toaster is not null) await _toaster.InfoAsync("Expected quantities refreshed");
             }
             catch (Exception ex)
             {
@@ -322,7 +322,7 @@ public sealed class StockTakeView : HookComponent
             setError(null);
             try
             {
-                var updated = await stockTakeClient.SaveAsync(
+                var updated = await _stockTakeClient.SaveAsync(
                     activeTakeId.Value,
                     new StockTakeSave(activePage.Revision, activePage.Reason, []));
                 setActivePage(updated);
@@ -330,11 +330,11 @@ public sealed class StockTakeView : HookComponent
                 try
                 {
                     var payload = JsonSerializer.Serialize(new { updated.Revision, updated.Id }, DraftJsonOptions);
-                    await draftClient.SaveAsync($"stock-take:{activeTakeId.Value}", new EditorDraftInput(updated.Revision, payload, Guid.NewGuid()));
+                    await _draftClient.SaveAsync($"stock-take:{activeTakeId.Value}", new EditorDraftInput(updated.Revision, payload, Guid.NewGuid()));
                 }
                 catch { }
 
-                if (toaster is not null) await toaster.SuccessAsync("Stock take draft saved");
+                if (_toaster is not null) await _toaster.SuccessAsync("Stock take draft saved");
             }
             catch (Exception ex)
             {
@@ -349,22 +349,22 @@ public sealed class StockTakeView : HookComponent
         async Task DeleteDraftAsync()
         {
             if (!activeTakeId.HasValue || busyAction) return;
-            if (dialogs is not null)
+            if (_dialogs is not null)
             {
-                var ok = await dialogs.Confirm("Delete unapplied stock take?", $"Delete draft stock take #{activeTakeId.Value}? All unapplied counts will be lost.", "Delete", "Keep");
+                var ok = await _dialogs.Confirm("Delete unapplied stock take?", $"Delete draft stock take #{activeTakeId.Value}? All unapplied counts will be lost.", "Delete", "Keep");
                 if (!ok) return;
             }
             setBusyAction(true);
             setError(null);
             try
             {
-                await stockTakeClient.DiscardDraftAsync(activeTakeId.Value);
+                await _stockTakeClient.DiscardDraftAsync(activeTakeId.Value);
                 setActiveTakeId(null);
                 setActivePage(null);
                 setListData(null);
                 setSelectedProductId(null);
                 await LoadHistoryAsync();
-                if (toaster is not null) await toaster.InfoAsync("Draft stock take deleted");
+                if (_toaster is not null) await _toaster.InfoAsync("Draft stock take deleted");
             }
             catch (Exception ex)
             {
@@ -385,10 +385,10 @@ public sealed class StockTakeView : HookComponent
             var extras = listData?.Extras ?? activePage.Items.Count(i => (i.Difference ?? 0m) > 0m);
             var netVariance = activePage.Items.Sum(i => i.Value ?? 0m);
 
-            if (dialogs is not null)
+            if (_dialogs is not null)
             {
                 var msg = $"Counted: {counted} · Uncounted: {uncounted}\nShortages: {shortages} · Extras: {extras}\nNet Value Impact: {UiHelpers.Money(netVariance, currency)}\n\nApply adjustments to inventory?";
-                var ok = await dialogs.Confirm("Review & Apply Stock Take", msg, "Apply Stock Take", "Cancel");
+                var ok = await _dialogs.Confirm("Review & Apply Stock Take", msg, "Apply Stock Take", "Cancel");
                 if (!ok) return;
             }
 
@@ -396,14 +396,14 @@ public sealed class StockTakeView : HookComponent
             setError(null);
             try
             {
-                var applied = await stockTakeClient.ApplyAsync(
+                var applied = await _stockTakeClient.ApplyAsync(
                     activeTakeId.Value,
                     new StockTakeApply(Guid.NewGuid(), activePage.Revision, Confirmed: true));
-                essentials.HapticLongPress();
+                _essentials.HapticLongPress();
                 setActivePage(applied);
                 setReviewMode(false);
                 await BrowseAsync(activeTakeId.Value, searchText, statusFilter, categoryFilterId, browsePage, CancellationToken.None);
-                if (toaster is not null) await toaster.SuccessAsync($"Stock take #{applied.Id} applied");
+                if (_toaster is not null) await _toaster.SuccessAsync($"Stock take #{applied.Id} applied");
             }
             catch (Exception ex)
             {

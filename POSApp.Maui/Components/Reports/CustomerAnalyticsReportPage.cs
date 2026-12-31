@@ -1,5 +1,4 @@
 using MauiReactor;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Maui;
 using POSApp.Maui.Controls;
 using POSApp.Maui.Resources.Styles;
@@ -17,8 +16,15 @@ using FlexWrap = Microsoft.Maui.Layouts.FlexWrap;
 
 namespace POSApp.Maui.Components.Reports;
 
-public sealed class CustomerAnalyticsReportPage : HookComponent
+public sealed partial class CustomerAnalyticsReportPage : HookComponent
 {
+    [Inject] AppBrandConfig _brand;
+    [Inject] SessionController _session;
+    [Inject] IReportsClient _reportsClient;
+    [Inject] AppDataCache _cache;
+    [Inject] DeviceEssentials _essentials;
+    [Inject] IToaster? _toaster;
+
     private static readonly (string Key, string Label)[] SegmentChips =
     [
         ("all", "All"),
@@ -48,15 +54,9 @@ public sealed class CustomerAnalyticsReportPage : HookComponent
 
     public override VisualNode Render()
     {
-        var brand = Component.Services.GetRequiredService<AppBrandConfig>();
-        var session = Component.Services.GetRequiredService<SessionController>();
-        var reportsClient = Component.Services.GetRequiredService<IReportsClient>();
-        var cache = Component.Services.GetRequiredService<AppDataCache>();
-        var essentials = Component.Services.GetRequiredService<DeviceEssentials>();
-        var toaster = Component.Services.GetService<IToaster>();
 
-        var currency = session.CurrentSession?.CurrencyCode ?? brand.Currency;
-        var canViewCost = session.CurrentSession?.HasPermission("ViewCostPrice") == true;
+        var currency = _session.CurrentSession?.CurrencyCode ?? _brand.Currency;
+        var canViewCost = _session.CurrentSession?.HasPermission("ViewCostPrice") == true;
         var defaultRange = ReportPageChrome.ResolveDateRange("month");
 
         string CacheKey(DateOnly s, DateOnly e, string seg, string q) =>
@@ -73,7 +73,7 @@ public sealed class CustomerAnalyticsReportPage : HookComponent
         var (searchText, setSearchText) = UseState(string.Empty);
         var (appliedSearch, setAppliedSearch) = UseState(string.Empty);
 
-        var (report, setReport) = UseState<CustomerAnalyticsReport?>(cache.Get<CustomerAnalyticsReport>(CacheKey(defaultRange.Start, defaultRange.End, "all", "")));
+        var (report, setReport) = UseState<CustomerAnalyticsReport?>(_cache.Get<CustomerAnalyticsReport>(CacheKey(defaultRange.Start, defaultRange.End, "all", "")));
         var (loading, setLoading) = UseState(false);
         var (error, setError) = UseState<string?>(null);
 
@@ -103,7 +103,7 @@ public sealed class CustomerAnalyticsReportPage : HookComponent
             var (start, end) = ReportPageChrome.ResolveDateRange(period, customStart, customEnd);
             var key = CacheKey(start, end, segment, appliedSearch);
 
-            if (useCache && cache.Get<CustomerAnalyticsReport>(key) is { } cached)
+            if (useCache && _cache.Get<CustomerAnalyticsReport>(key) is { } cached)
             {
                 setReport(cached);
             }
@@ -113,7 +113,7 @@ public sealed class CustomerAnalyticsReportPage : HookComponent
             setError(null);
             try
             {
-                var data = await reportsClient.GetCustomerAnalyticsAsync(
+                var data = await _reportsClient.GetCustomerAnalyticsAsync(
                     startDate: start,
                     endDate: end,
                     segment: segment == "all" ? null : segment,
@@ -121,7 +121,7 @@ public sealed class CustomerAnalyticsReportPage : HookComponent
                     ct: CancellationToken.None);
                 if (mountedRef.Current && !token.IsCancellationRequested)
                 {
-                    cache.Set(key, data);
+                    _cache.Set(key, data);
                     setReport(data);
                 }
             }
@@ -177,18 +177,18 @@ public sealed class CustomerAnalyticsReportPage : HookComponent
         {
             if (report is null)
             {
-                if (toaster is not null) await toaster.InfoAsync("No customer analytics loaded yet");
+                if (_toaster is not null) await _toaster.InfoAsync("No customer analytics loaded yet");
                 return;
             }
-            var summary = $"{brand.StoreName} · Customer Analytics ({ReportPageChrome.PeriodLabel(period, customStart, customEnd)})\n" +
+            var summary = $"{_brand.StoreName} · Customer Analytics ({ReportPageChrome.PeriodLabel(period, customStart, customEnd)})\n" +
                 $"Active Customers: {report.ActiveCustomers} / {report.TotalCustomers}\n" +
                 $"Repeat Buyer Rate: {report.RepeatBuyerRatePercent:0.0}%\n" +
                 $"Named Sales: {UiHelpers.Money(report.NamedCustomerSales, currency)}\n" +
                 $"Walk-In Sales: {UiHelpers.Money(report.WalkInSales, currency)} ({report.WalkInSharePercent:0.0}%)\n" +
                 $"Avg LTV: {UiHelpers.Money(report.AverageCustomerLifetimeValue, currency)}\n" +
                 $"Outstanding Due: {UiHelpers.Money(report.TotalOutstandingDue, currency)}";
-            var shared = await essentials.ShareTextAsync($"{brand.StoreName} Customer Analytics", summary);
-            if (toaster is not null) await toaster.InfoAsync(shared ? "Report shared" : "Report copied to clipboard");
+            var shared = await _essentials.ShareTextAsync($"{_brand.StoreName} Customer Analytics", summary);
+            if (_toaster is not null) await _toaster.InfoAsync(shared ? "Report shared" : "Report copied to clipboard");
         }
 
         var label = ReportPageChrome.PeriodLabel(period, customStart, customEnd);

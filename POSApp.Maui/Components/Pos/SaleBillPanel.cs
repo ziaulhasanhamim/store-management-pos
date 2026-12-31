@@ -2,7 +2,6 @@ using System.Text;
 using MauiReactor;
 using static MauiReactor.Component;
 using MauiReactor.Shapes;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Maui;
 using Microsoft.Maui.Graphics;
 using POSApp.Maui.Controls;
@@ -25,8 +24,15 @@ using PillType = Shiny.Maui.Controls.PillType;
 
 namespace POSApp.Maui.Components;
 
-public sealed class SaleBillPanel : HookComponent
+public sealed partial class SaleBillPanel : HookComponent
 {
+    [Inject] AppBrandConfig _brand;
+    [Inject] SessionController _session;
+    [Inject] ISalesClient _salesClient;
+    [Inject] DeviceEssentials _essentials;
+    [Inject] IDialogService? _dialogs;
+    [Inject] IToaster? _toaster;
+
     private int? _saleId;
     private SaleBill? _initialBill;
     private LayoutTier _tier = LayoutTier.Desktop;
@@ -65,14 +71,8 @@ public sealed class SaleBillPanel : HookComponent
 
     public override VisualNode Render()
     {
-        var brand = Component.Services.GetRequiredService<AppBrandConfig>();
-        var session = Component.Services.GetRequiredService<SessionController>();
-        var salesClient = Component.Services.GetRequiredService<ISalesClient>();
-        var essentials = Component.Services.GetRequiredService<DeviceEssentials>();
-        var dialogs = Component.Services.GetService<IDialogService>();
-        var toaster = Component.Services.GetService<IToaster>();
 
-        var currency = session.CurrentSession?.CurrencyCode ?? brand.Currency;
+        var currency = _session.CurrentSession?.CurrencyCode ?? _brand.Currency;
         var compact = _tier == LayoutTier.Phone;
         var targetId = _saleId ?? _initialBill?.Id;
 
@@ -92,7 +92,7 @@ public sealed class SaleBillPanel : HookComponent
             setError(null);
             try
             {
-                var loaded = await salesClient.BillAsync(id, CancellationToken.None);
+                var loaded = await _salesClient.BillAsync(id, CancellationToken.None);
                 if (ct.IsCancellationRequested) return;
                 if (loaded is null)
                 {
@@ -152,9 +152,9 @@ public sealed class SaleBillPanel : HookComponent
         async Task VoidSaleAsync()
         {
             if (voiding || bill is null || bill.IsVoided || !bill.CanVoid) return;
-            if (dialogs is null) return;
+            if (_dialogs is null) return;
 
-            var prompt = await dialogs.Prompt(
+            var prompt = await _dialogs.Prompt(
                 "Void Sale",
                 $"Enter a reason to void receipt #{bill.Number}:",
                 "Void Reason",
@@ -173,7 +173,7 @@ public sealed class SaleBillPanel : HookComponent
                 return;
             }
 
-            var confirmed = await dialogs.Confirm(
+            var confirmed = await _dialogs.Confirm(
                 "Confirm Void Sale",
                 $"Permanently void receipt #{bill.Number} ({UiHelpers.Money(bill.Total, currency)})?\nStock, cash/bank postings, and customer dues will be reversed.\n\nReason: {reason}",
                 "Void Sale",
@@ -184,15 +184,15 @@ public sealed class SaleBillPanel : HookComponent
             setError(null);
             try
             {
-                await salesClient.VoidSaleAsync(bill.Id, new RecordCorrectionInput
+                await _salesClient.VoidSaleAsync(bill.Id, new RecordCorrectionInput
                 {
                     Reason = reason,
                     ExpectedRevision = bill.Revision
                 });
-                essentials.HapticLongPress();
-                if (toaster is not null) await toaster.SuccessAsync($"Receipt #{bill.Number} voided");
+                _essentials.HapticLongPress();
+                if (_toaster is not null) await _toaster.SuccessAsync($"Receipt #{bill.Number} voided");
 
-                var updated = await salesClient.BillAsync(bill.Id);
+                var updated = await _salesClient.BillAsync(bill.Id);
                 if (updated is not null)
                 {
                     setBill(updated);
@@ -223,7 +223,7 @@ public sealed class SaleBillPanel : HookComponent
         {
             var sb = new StringBuilder();
             const string line = "--------------------------------";
-            sb.AppendLine(brand.StoreName.ToUpperInvariant());
+            sb.AppendLine(_brand.StoreName.ToUpperInvariant());
             sb.AppendLine(b.Location);
             sb.AppendLine(line);
             sb.AppendLine($"Receipt: #{b.Number}");
@@ -518,8 +518,8 @@ public sealed class SaleBillPanel : HookComponent
                                 .HeightRequest(38)
                                 .OnClicked(async () =>
                                 {
-                                    await essentials.CopyTextAsync(bill.Number);
-                                    if (toaster is not null) await toaster.InfoAsync($"Copied {bill.Number}");
+                                    await _essentials.CopyTextAsync(bill.Number);
+                                    if (_toaster is not null) await _toaster.InfoAsync($"Copied {bill.Number}");
                                 }),
 
                             new ShinyButton()
@@ -530,10 +530,10 @@ public sealed class SaleBillPanel : HookComponent
                                 .OnClicked(async () =>
                                 {
                                     var text = FormatReceipt80mm(bill);
-                                    var shared = await essentials.ShareTextAsync($"Receipt #{bill.Number}", text);
-                                    if (toaster is not null)
+                                    var shared = await _essentials.ShareTextAsync($"Receipt #{bill.Number}", text);
+                                    if (_toaster is not null)
                                     {
-                                        await toaster.InfoAsync(shared ? "80mm receipt shared" : "80mm receipt copied to clipboard");
+                                        await _toaster.InfoAsync(shared ? "80mm receipt shared" : "80mm receipt copied to clipboard");
                                     }
                                 }),
 

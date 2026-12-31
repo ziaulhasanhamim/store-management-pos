@@ -2,7 +2,6 @@ using System.Globalization;
 using MauiReactor;
 using static MauiReactor.Component;
 using MauiReactor.Shapes;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Maui;
 using Microsoft.Maui.Layouts;
 using POSApp.Maui.Controls;
@@ -18,8 +17,15 @@ using LineBreakMode = Microsoft.Maui.LineBreakMode;
 
 namespace POSApp.Maui.Components;
 
-public sealed class FinanceReportView : HookComponent
+public sealed partial class FinanceReportView : HookComponent
 {
+    [Inject] AppBrandConfig _brand;
+    [Inject] SessionController _session;
+    [Inject] IFinanceBookClient _financeClient;
+    [Inject] AppDataCache _cache;
+    [Inject] DeviceEssentials _essentials;
+    [Inject] IToaster? _toaster;
+
     private LayoutTier _tier = LayoutTier.Desktop;
 
     public FinanceReportView Tier(LayoutTier tier)
@@ -30,14 +36,8 @@ public sealed class FinanceReportView : HookComponent
 
     public override VisualNode Render()
     {
-        var brand = Component.Services.GetRequiredService<AppBrandConfig>();
-        var session = Component.Services.GetRequiredService<SessionController>();
-        var financeClient = Component.Services.GetRequiredService<IFinanceBookClient>();
-        var cache = Component.Services.GetRequiredService<AppDataCache>();
-        var essentials = Component.Services.GetRequiredService<DeviceEssentials>();
-        var toaster = Component.Services.GetService<IToaster>();
 
-        var currency = session.CurrentSession?.CurrencyCode ?? brand.Currency;
+        var currency = _session.CurrentSession?.CurrencyCode ?? _brand.Currency;
         var compact = _tier == LayoutTier.Phone;
         var pad = new Thickness(compact ? 14 : 20);
         var thisMonth = new DateOnly(DateTime.Today.Year, DateTime.Today.Month, 1);
@@ -45,7 +45,7 @@ public sealed class FinanceReportView : HookComponent
         var (fromText, setFromText) = UseState(thisMonth.AddMonths(-2).ToString("yyyy-MM", CultureInfo.InvariantCulture));
         var (toText, setToText) = UseState(thisMonth.ToString("yyyy-MM", CultureInfo.InvariantCulture));
         var (tab, setTab) = UseState("profit");
-        var (report, setReport) = UseState<FinancialMonthRange?>(cache.Get<FinancialMonthRange>("money:report"));
+        var (report, setReport) = UseState<FinancialMonthRange?>(_cache.Get<FinancialMonthRange>("money:report"));
         var (loading, setLoading) = UseState(false);
         var (exporting, setExporting) = UseState(false);
         var (error, setError) = UseState<string?>(null);
@@ -67,9 +67,9 @@ public sealed class FinanceReportView : HookComponent
             setError(null);
             try
             {
-                var res = await financeClient.GetMonthRangeAsync(f, t, ct: CancellationToken.None);
+                var res = await _financeClient.GetMonthRangeAsync(f, t, ct: CancellationToken.None);
                 if (ct.IsCancellationRequested) return;
-                cache.Set("money:report", res);
+                _cache.Set("money:report", res);
                 setReport(res);
             }
             catch (OperationCanceledException) { }
@@ -124,11 +124,11 @@ public sealed class FinanceReportView : HookComponent
             try
             {
                 var path = $"api/finance/report.xlsx?from={Uri.EscapeDataString(f)}&to={Uri.EscapeDataString(t)}";
-                var (bytes, fileName) = await financeClient.DownloadExcelAsync(path, CancellationToken.None);
-                var shared = await essentials.SaveAndShareFileAsync(fileName, bytes, "Finance Report");
-                if (toaster is not null)
+                var (bytes, fileName) = await _financeClient.DownloadExcelAsync(path, CancellationToken.None);
+                var shared = await _essentials.SaveAndShareFileAsync(fileName, bytes, "Finance Report");
+                if (_toaster is not null)
                 {
-                    await toaster.SuccessAsync(shared ? $"Exported {fileName}" : $"Saved {fileName} to cache");
+                    await _toaster.SuccessAsync(shared ? $"Exported {fileName}" : $"Saved {fileName} to cache");
                 }
             }
             catch (Exception ex)

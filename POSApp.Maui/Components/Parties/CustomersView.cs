@@ -2,7 +2,6 @@ using System.Globalization;
 using MauiReactor;
 using static MauiReactor.Component;
 using MauiReactor.Shapes;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Maui;
 using Microsoft.Maui.Layouts;
 using POSApp.Maui.Controls;
@@ -24,8 +23,18 @@ using FontAttributes = Microsoft.Maui.Controls.FontAttributes;
 
 namespace POSApp.Maui.Components;
 
-public sealed class CustomersView : HookComponent
+public sealed partial class CustomersView : HookComponent
 {
+    [Inject] AppBrandConfig _brand;
+    [Inject] SessionController _session;
+    [Inject] ICustomerDirectoryClient _customerClient;
+    [Inject] ISalesClient _salesClient;
+    [Inject] AppNavigationState _navState;
+    [Inject] AppDataCache _cache;
+    [Inject] DeviceEssentials _essentials;
+    [Inject] IDialogService? _dialogs;
+    [Inject] IToaster? _toaster;
+
     private LayoutTier _tier = LayoutTier.Desktop;
 
     public CustomersView Tier(LayoutTier tier)
@@ -36,20 +45,11 @@ public sealed class CustomersView : HookComponent
 
     public override VisualNode Render()
     {
-        var brand = Component.Services.GetRequiredService<AppBrandConfig>();
-        var session = Component.Services.GetRequiredService<SessionController>();
-        var customerClient = Component.Services.GetRequiredService<ICustomerDirectoryClient>();
-        var salesClient = Component.Services.GetRequiredService<ISalesClient>();
-        var navState = Component.Services.GetRequiredService<AppNavigationState>();
-        var cache = Component.Services.GetRequiredService<AppDataCache>();
-        var essentials = Component.Services.GetRequiredService<DeviceEssentials>();
-        var dialogs = Component.Services.GetService<IDialogService>();
-        var toaster = Component.Services.GetService<IToaster>();
 
-        var currency = session.CurrentSession?.CurrencyCode ?? brand.Currency;
+        var currency = _session.CurrentSession?.CurrencyCode ?? _brand.Currency;
         var compact = _tier == LayoutTier.Phone;
 
-        var (directory, setDirectory) = UseState<CustomerDirectory?>(cache.Get<CustomerDirectory>("more:customers"));
+        var (directory, setDirectory) = UseState<CustomerDirectory?>(_cache.Get<CustomerDirectory>("more:customers"));
         var (pageNum, setPageNum) = UseState(1);
         var (selected, setSelected) = UseState<CustomerAccount?>(null);
         var (ledgerParty, setLedgerParty) = UseState<(int Id, string Name)?>(null);
@@ -79,9 +79,9 @@ public sealed class CustomersView : HookComponent
             try
             {
                 var q = string.IsNullOrWhiteSpace(searchRef.Current) ? null : searchRef.Current.Trim();
-                var res = await customerClient.GetCustomersAsync(q, page: targetPage, pageSize: 30, ct: CancellationToken.None);
+                var res = await _customerClient.GetCustomersAsync(q, page: targetPage, pageSize: 30, ct: CancellationToken.None);
                 if (ct.IsCancellationRequested) return;
-                if (q is null && targetPage == 1) cache.Set("more:customers", res);
+                if (q is null && targetPage == 1) _cache.Set("more:customers", res);
                 setDirectory(res);
             }
             catch (OperationCanceledException) { }
@@ -102,7 +102,7 @@ public sealed class CustomersView : HookComponent
             var cts = RequestCancellation.Replace(detailCtsRef, out var ct);
             try
             {
-                var detail = await customerClient.GetCustomerAsync(id, ct: CancellationToken.None);
+                var detail = await _customerClient.GetCustomerAsync(id, ct: CancellationToken.None);
                 if (!ct.IsCancellationRequested) setSelected(detail);
             }
             catch (OperationCanceledException) { }
@@ -146,9 +146,9 @@ public sealed class CustomersView : HookComponent
             setSaving(true); setError(null);
             try
             {
-                await salesClient.AddCustomerAsync(new CustomerInput(name, string.IsNullOrWhiteSpace(newPhone) ? null : newPhone.Trim(), opening));
-                essentials.HapticClick();
-                if (toaster is not null) await toaster.SuccessAsync($"Customer \"{name}\" added.");
+                await _salesClient.AddCustomerAsync(new CustomerInput(name, string.IsNullOrWhiteSpace(newPhone) ? null : newPhone.Trim(), opening));
+                _essentials.HapticClick();
+                if (_toaster is not null) await _toaster.SuccessAsync($"Customer \"{name}\" added.");
                 setNewName(string.Empty);
                 setNewPhone(string.Empty);
                 setNewBalance("0");
@@ -172,12 +172,12 @@ public sealed class CustomersView : HookComponent
             setSaving(true); setError(null);
             try
             {
-                var updated = await customerClient.UpdateCustomerAsync(
+                var updated = await _customerClient.UpdateCustomerAsync(
                     editingCustomer.Id,
                     new PartyUpdateInput(name, string.IsNullOrWhiteSpace(editPhone) ? null : editPhone.Trim()),
                     CancellationToken.None);
-                essentials.HapticClick();
-                if (toaster is not null) await toaster.SuccessAsync($"Updated \"{updated.Name}\".");
+                _essentials.HapticClick();
+                if (_toaster is not null) await _toaster.SuccessAsync($"Updated \"{updated.Name}\".");
                 setEditingCustomer(null);
                 await LoadAsync();
                 await InspectAsync(updated.Id);
@@ -189,17 +189,17 @@ public sealed class CustomersView : HookComponent
         async Task ArchiveActionAsync(CustomerRow row, string action)
         {
             var label = action == "restore" ? "Restore" : "Archive";
-            if (dialogs is not null)
+            if (_dialogs is not null)
             {
-                var ok = await dialogs.Confirm($"{label} Customer", $"{label} \"{row.Name}\"?", label, "Cancel");
+                var ok = await _dialogs.Confirm($"{label} Customer", $"{label} \"{row.Name}\"?", label, "Cancel");
                 if (!ok) return;
             }
             setSaving(true); setError(null);
             try
             {
-                await customerClient.SetArchiveAsync(row.Id, action, CancellationToken.None);
-                essentials.HapticLongPress();
-                if (toaster is not null) await toaster.SuccessAsync($"{label}: {row.Name}");
+                await _customerClient.SetArchiveAsync(row.Id, action, CancellationToken.None);
+                _essentials.HapticLongPress();
+                if (_toaster is not null) await _toaster.SuccessAsync($"{label}: {row.Name}");
                 setSelected(null); setEditingCustomer(null);
                 await LoadAsync();
             }
@@ -365,8 +365,8 @@ public sealed class CustomersView : HookComponent
                                     .HeightRequest(34)
                                     .OnClicked(() =>
                                     {
-                                        navState.PendingMoneyTab = "payments";
-                                        navState.NavigateTo("money");
+                                        _navState.PendingMoneyTab = "payments";
+                                        _navState.NavigateTo("money");
                                     }),
                                 new ShinyButton()
                                     .Text("Full Ledger")
@@ -407,8 +407,8 @@ public sealed class CustomersView : HookComponent
                                         .HeightRequest(34)
                                         .OnClicked(async () =>
                                         {
-                                            await essentials.CopyTextAsync(selected.Customer.Phone!);
-                                            if (toaster is not null) await toaster.InfoAsync($"Copied {selected.Customer.Phone}");
+                                            await _essentials.CopyTextAsync(selected.Customer.Phone!);
+                                            if (_toaster is not null) await _toaster.InfoAsync($"Copied {selected.Customer.Phone}");
                                         })
                                     : null,
                                 !string.IsNullOrWhiteSpace(selected.Customer.Phone)
@@ -419,10 +419,10 @@ public sealed class CustomersView : HookComponent
                                         .HeightRequest(34)
                                         .OnClicked(async () =>
                                         {
-                                            if (!essentials.DialPhone(selected.Customer.Phone!))
+                                            if (!_essentials.DialPhone(selected.Customer.Phone!))
                                             {
-                                                await essentials.CopyTextAsync(selected.Customer.Phone!);
-                                                if (toaster is not null) await toaster.InfoAsync("Dialer unavailable — phone copied");
+                                                await _essentials.CopyTextAsync(selected.Customer.Phone!);
+                                                if (_toaster is not null) await _toaster.InfoAsync("Dialer unavailable — phone copied");
                                             }
                                         })
                                     : null

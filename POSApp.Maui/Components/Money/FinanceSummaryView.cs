@@ -2,7 +2,6 @@ using System.Globalization;
 using MauiReactor;
 using static MauiReactor.Component;
 using MauiReactor.Shapes;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Maui;
 using Microsoft.Maui.Layouts;
 using POSApp.Maui.Controls;
@@ -19,8 +18,15 @@ using PillType = Shiny.Maui.Controls.PillType;
 
 namespace POSApp.Maui.Components;
 
-public sealed class FinanceSummaryView : HookComponent
+public sealed partial class FinanceSummaryView : HookComponent
 {
+    [Inject] AppBrandConfig _brand;
+    [Inject] SessionController _session;
+    [Inject] IFinanceBookClient _financeClient;
+    [Inject] AppDataCache _cache;
+    [Inject] DeviceEssentials _essentials;
+    [Inject] IToaster? _toaster;
+
     private LayoutTier _tier = LayoutTier.Desktop;
 
     public FinanceSummaryView Tier(LayoutTier tier)
@@ -31,14 +37,8 @@ public sealed class FinanceSummaryView : HookComponent
 
     public override VisualNode Render()
     {
-        var brand = Component.Services.GetRequiredService<AppBrandConfig>();
-        var session = Component.Services.GetRequiredService<SessionController>();
-        var financeClient = Component.Services.GetRequiredService<IFinanceBookClient>();
-        var cache = Component.Services.GetRequiredService<AppDataCache>();
-        var essentials = Component.Services.GetRequiredService<DeviceEssentials>();
-        var toaster = Component.Services.GetService<IToaster>();
 
-        var currency = session.CurrentSession?.CurrencyCode ?? brand.Currency;
+        var currency = _session.CurrentSession?.CurrencyCode ?? _brand.Currency;
         var compact = _tier == LayoutTier.Phone;
         var pad = new Thickness(compact ? 14 : 20);
         var today = DateOnly.FromDateTime(DateTime.Today);
@@ -47,7 +47,7 @@ public sealed class FinanceSummaryView : HookComponent
         var (dateText, setDateText) = UseState(today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
         var (locationId, setLocationId) = UseState<int?>(null);
         var (tab, setTab) = UseState("profit");
-        var (summary, setSummary) = UseState<ClosingTotals?>(cache.Get<ClosingTotals>("money:summary"));
+        var (summary, setSummary) = UseState<ClosingTotals?>(_cache.Get<ClosingTotals>("money:summary"));
         var (loading, setLoading) = UseState(false);
         var (exporting, setExporting) = UseState(false);
         var (error, setError) = UseState<string?>(null);
@@ -71,14 +71,14 @@ public sealed class FinanceSummaryView : HookComponent
             setError(null);
             try
             {
-                var res = await financeClient.GetSummaryAsync(
+                var res = await _financeClient.GetSummaryAsync(
                     date: targetDate,
                     period: targetPeriod,
                     locationId: targetLoc,
                     includeForecast: targetPeriod == "month",
                     ct: CancellationToken.None);
                 if (ct.IsCancellationRequested) return;
-                cache.Set("money:summary", res);
+                _cache.Set("money:summary", res);
                 setSummary(res);
             }
             catch (OperationCanceledException) { }
@@ -127,11 +127,11 @@ public sealed class FinanceSummaryView : HookComponent
             {
                 var d = ParseDate();
                 var path = $"api/finance/summary.xlsx?date={d:yyyy-MM-dd}&period={period}{(locationId.HasValue ? $"&locationId={locationId.Value}" : "")}";
-                var (bytes, fileName) = await financeClient.DownloadExcelAsync(path, CancellationToken.None);
-                var shared = await essentials.SaveAndShareFileAsync(fileName, bytes, $"Finance Summary ({period})");
-                if (toaster is not null)
+                var (bytes, fileName) = await _financeClient.DownloadExcelAsync(path, CancellationToken.None);
+                var shared = await _essentials.SaveAndShareFileAsync(fileName, bytes, $"Finance Summary ({period})");
+                if (_toaster is not null)
                 {
-                    await toaster.SuccessAsync(shared ? $"Exported {fileName}" : $"Saved {fileName} to cache");
+                    await _toaster.SuccessAsync(shared ? $"Exported {fileName}" : $"Saved {fileName} to cache");
                 }
             }
             catch (Exception ex)

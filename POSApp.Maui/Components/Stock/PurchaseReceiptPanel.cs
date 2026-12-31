@@ -2,7 +2,6 @@ using System.Text;
 using MauiReactor;
 using static MauiReactor.Component;
 using MauiReactor.Shapes;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Maui;
 using POSApp.Maui.Controls;
 using POSApp.Maui.Resources.Styles;
@@ -25,8 +24,14 @@ namespace POSApp.Maui.Components;
 /// <summary>
 /// Full purchase receipt drill-down panel using IReceivingClient.GetReceiptAsync.
 /// </summary>
-public sealed class PurchaseReceiptPanel : HookComponent
+public sealed partial class PurchaseReceiptPanel : HookComponent
 {
+    [Inject] AppBrandConfig _brand;
+    [Inject] SessionController _session;
+    [Inject] IReceivingClient _receivingClient;
+    [Inject] DeviceEssentials _essentials;
+    [Inject] IToaster? _toaster;
+
     private int _receiptId;
     private LayoutTier _tier = LayoutTier.Desktop;
     private Action? _onClose;
@@ -51,13 +56,8 @@ public sealed class PurchaseReceiptPanel : HookComponent
 
     public override VisualNode Render()
     {
-        var brand = Component.Services.GetRequiredService<AppBrandConfig>();
-        var session = Component.Services.GetRequiredService<SessionController>();
-        var receivingClient = Component.Services.GetRequiredService<IReceivingClient>();
-        var essentials = Component.Services.GetRequiredService<DeviceEssentials>();
-        var toaster = Component.Services.GetService<IToaster>();
 
-        var currency = session.CurrentSession?.CurrencyCode ?? brand.Currency;
+        var currency = _session.CurrentSession?.CurrencyCode ?? _brand.Currency;
         var compact = _tier == LayoutTier.Phone;
 
         var (detail, setDetail) = UseState<PurchaseDetail?>(null);
@@ -74,7 +74,7 @@ public sealed class PurchaseReceiptPanel : HookComponent
             setError(null);
             try
             {
-                var loaded = await receivingClient.GetReceiptAsync(id, CancellationToken.None);
+                var loaded = await _receivingClient.GetReceiptAsync(id, CancellationToken.None);
                 if (ct.IsCancellationRequested) return;
                 if (loaded is null)
                 {
@@ -139,10 +139,10 @@ public sealed class PurchaseReceiptPanel : HookComponent
             sb.AppendLine($"Due: {UiHelpers.Money(due, currency)}");
             if (!string.IsNullOrWhiteSpace(d.Notes)) sb.AppendLine($"Notes: {d.Notes}");
 
-            var shared = await essentials.ShareTextAsync($"Receipt {r.Number}", sb.ToString().TrimEnd());
-            if (toaster is not null)
+            var shared = await _essentials.ShareTextAsync($"Receipt {r.Number}", sb.ToString().TrimEnd());
+            if (_toaster is not null)
             {
-                await toaster.InfoAsync(shared ? "Receipt summary shared" : "Receipt summary copied to clipboard");
+                await _toaster.InfoAsync(shared ? "Receipt summary shared" : "Receipt summary copied to clipboard");
             }
         }
 

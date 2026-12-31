@@ -2,7 +2,6 @@ using System.Runtime.InteropServices;
 using MauiReactor;
 using static MauiReactor.Component;
 using MauiReactor.Shapes;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Maui;
 using Microsoft.Maui.Graphics;
 using POSApp.Maui.Components.Reports;
@@ -22,8 +21,16 @@ using PillType = Shiny.Maui.Controls.PillType;
 
 namespace POSApp.Maui.Components;
 
-public sealed class MoreView : HookComponent
+public sealed partial class MoreView : HookComponent
 {
+    [Inject] AppBrandConfig _brand;
+    [Inject] ConnectionStore _connection;
+    [Inject] SessionController _session;
+    [Inject] IAuthClient _authClient;
+    [Inject] DeviceEssentials _essentials;
+    [Inject] IDialogService? _dialogs;
+    [Inject] IToaster? _toaster;
+
     private LayoutTier _tier = LayoutTier.Desktop;
     private string _section = "account";
     private string _themeMode = "dark";
@@ -69,13 +76,6 @@ public sealed class MoreView : HookComponent
 
     public override VisualNode Render()
     {
-        var brand = Component.Services.GetRequiredService<AppBrandConfig>();
-        var connection = Component.Services.GetRequiredService<ConnectionStore>();
-        var session = Component.Services.GetRequiredService<SessionController>();
-        var authClient = Component.Services.GetRequiredService<IAuthClient>();
-        var essentials = Component.Services.GetRequiredService<DeviceEssentials>();
-        var dialogs = Component.Services.GetService<IDialogService>();
-        var toaster = Component.Services.GetService<IToaster>();
 
         var compact = _tier == LayoutTier.Phone;
         var pad = new Thickness(compact ? 14 : 20);
@@ -116,13 +116,13 @@ public sealed class MoreView : HookComponent
             setSavingPwd(true); setError(null);
             try
             {
-                await authClient.ChangePasswordAsync(new ChangePasswordRequest(currentPwd, newPwd));
-                await session.ValidateSessionAsync();
-                essentials.HapticClick();
+                await _authClient.ChangePasswordAsync(new ChangePasswordRequest(currentPwd, newPwd));
+                await _session.ValidateSessionAsync();
+                _essentials.HapticClick();
                 setCurrentPwd(string.Empty);
                 setNewPwd(string.Empty);
                 setConfirmPwd(string.Empty);
-                if (toaster is not null) await toaster.SuccessAsync("Password changed successfully.");
+                if (_toaster is not null) await _toaster.SuccessAsync("Password changed successfully.");
             }
             catch (Exception ex) { setError(ex.Message); }
             finally { setSavingPwd(false); }
@@ -130,15 +130,15 @@ public sealed class MoreView : HookComponent
 
         async Task HandleSignOutAsync()
         {
-            if (dialogs is not null)
+            if (_dialogs is not null)
             {
-                var ok = await dialogs.Confirm("Sign out", "Sign out of this device and clear cached credentials?", "Sign out", "Cancel");
+                var ok = await _dialogs.Confirm("Sign out", "Sign out of this device and clear cached credentials?", "Sign out", "Cancel");
                 if (!ok) return;
             }
-            await session.LogoutAsync();
+            await _session.LogoutAsync();
         }
 
-        var canAdmin = session.CurrentSession?.HasPermission("ManageUsers") == true;
+        var canAdmin = _session.CurrentSession?.HasPermission("ManageUsers") == true;
 
         if (_section == "menu")
         {
@@ -211,9 +211,9 @@ public sealed class MoreView : HookComponent
             VStack(16,
                 tabBar,
                 error is not null ? UiHelpers.ErrorBanner(error) : null,
-                RenderAccount(brand, connection, session, _themeMode, _onThemeChanged, HandleSignOutAsync,
+                RenderAccount(_brand, _connection, _session, _themeMode, _onThemeChanged, HandleSignOutAsync,
                     currentPwd, setCurrentPwd, newPwd, setNewPwd, confirmPwd, setConfirmPwd, savingPwd, HandleChangePasswordAsync,
-                    essentials, toaster)
+                    _essentials, _toaster)
             )
             .Padding(pad)
         );

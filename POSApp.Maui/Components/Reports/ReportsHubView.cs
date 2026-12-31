@@ -1,6 +1,5 @@
 using MauiReactor;
 using MauiReactor.Shapes;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Maui;
 using Microsoft.Maui.Graphics;
 using POSApp.Maui.Controls;
@@ -13,8 +12,10 @@ using LineBreakMode = Microsoft.Maui.LineBreakMode;
 
 namespace POSApp.Maui.Components.Reports;
 
-public sealed class ReportsHubView : HookComponent
+public sealed partial class ReportsHubView : HookComponent
 {
+    [Inject] SessionController _session;
+
     private sealed record ReportEntry(
         string Key,
         string Title,
@@ -53,7 +54,6 @@ public sealed class ReportsHubView : HookComponent
 
     public override VisualNode Render()
     {
-        var session = Component.Services.GetRequiredService<SessionController>();
         var (activeReport, setActiveReport) = UseState<string?>(ReadSnapshotSubTab());
         var (hubQuery, setHubQuery) = UseState(string.Empty);
 
@@ -123,7 +123,7 @@ public sealed class ReportsHubView : HookComponent
         ];
 
         bool HasAnyAccess(ReportEntry entry) =>
-            entry.Policies.Any(p => session.CurrentSession?.HasPermission(p) == true);
+            entry.Policies.Any(p => _session.CurrentSession?.HasPermission(p) == true);
 
         var trimmed = hubQuery.Trim();
         bool MatchesSearch(ReportEntry entry) =>

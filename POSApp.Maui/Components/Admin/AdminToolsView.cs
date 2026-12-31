@@ -2,7 +2,6 @@ using System.Globalization;
 using MauiReactor;
 using static MauiReactor.Component;
 using MauiReactor.Shapes;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Maui;
 using Microsoft.Maui.Layouts;
 using POSApp.Maui.Controls;
@@ -20,8 +19,16 @@ using PillType = Shiny.Maui.Controls.PillType;
 
 namespace POSApp.Maui.Components;
 
-public sealed class AdminToolsView : HookComponent
+public sealed partial class AdminToolsView : HookComponent
 {
+    [Inject] AppBrandConfig _brand;
+    [Inject] SessionController _session;
+    [Inject] IAdminClient _adminClient;
+    [Inject] IFinanceBookClient _financeClient;
+    [Inject] DeviceEssentials _essentials;
+    [Inject] IDialogService? _dialogs;
+    [Inject] IToaster? _toaster;
+
     private LayoutTier _tier = LayoutTier.Desktop;
 
     public AdminToolsView Tier(LayoutTier tier)
@@ -32,15 +39,8 @@ public sealed class AdminToolsView : HookComponent
 
     public override VisualNode Render()
     {
-        var brand = Component.Services.GetRequiredService<AppBrandConfig>();
-        var session = Component.Services.GetRequiredService<SessionController>();
-        var adminClient = Component.Services.GetRequiredService<IAdminClient>();
-        var financeClient = Component.Services.GetRequiredService<IFinanceBookClient>();
-        var essentials = Component.Services.GetRequiredService<DeviceEssentials>();
-        var dialogs = Component.Services.GetService<IDialogService>();
-        var toaster = Component.Services.GetService<IToaster>();
 
-        var currency = session.CurrentSession?.CurrencyCode ?? brand.Currency;
+        var currency = _session.CurrentSession?.CurrencyCode ?? _brand.Currency;
         var compact = _tier == LayoutTier.Phone;
         var pad = new Thickness(compact ? 14 : 20);
         var today = DateOnly.FromDateTime(DateTime.Today);
@@ -80,7 +80,7 @@ public sealed class AdminToolsView : HookComponent
             setBusy(true); setError(null); setSelectedIds([]);
             try
             {
-                var found = await adminClient.SearchDateCorrectionsAsync(
+                var found = await _adminClient.SearchDateCorrectionsAsync(
                     recordType: recordType,
                     query: string.IsNullOrWhiteSpace(query) ? null : query.Trim(),
                     limit: 50,
@@ -116,9 +116,9 @@ public sealed class AdminToolsView : HookComponent
                 setError("Enter a valid timestamp (e.g., 2026-12-30 14:30).");
                 return;
             }
-            if (dialogs is not null)
+            if (_dialogs is not null)
             {
-                var ok = await dialogs.Confirm(
+                var ok = await _dialogs.Confirm(
                     "Rewrite Timestamps",
                     $"Rewrite timestamp for {selectedIds.Count} {recordType} record(s) to {newTs.ToLocalTime():MMM d, yyyy HH:mm}?",
                     "Apply",
@@ -128,13 +128,13 @@ public sealed class AdminToolsView : HookComponent
             setBusy(true); setError(null);
             try
             {
-                var updated = await adminClient.BulkDateCorrectionsAsync(new BulkDateCorrectionInput(
+                var updated = await _adminClient.BulkDateCorrectionsAsync(new BulkDateCorrectionInput(
                     recordType,
                     selectedIds.ToArray(),
                     newTs,
                     corrReason.Trim()), CancellationToken.None);
-                essentials.HapticLongPress();
-                if (toaster is not null) await toaster.SuccessAsync($"Updated {updated} record timestamp(s).");
+                _essentials.HapticLongPress();
+                if (_toaster is not null) await _toaster.SuccessAsync($"Updated {updated} record timestamp(s).");
                 setSelectedIds([]); setCorrReason(string.Empty);
                 await SearchCandidatesAsync();
             }
@@ -148,12 +148,12 @@ public sealed class AdminToolsView : HookComponent
             setBusy(true); setError(null);
             try
             {
-                var found = await financeClient.GetBalanceChecksAsync(CancellationToken.None);
+                var found = await _financeClient.GetBalanceChecksAsync(CancellationToken.None);
                 setIssues(found); setChecksRun(true);
-                if (toaster is not null)
+                if (_toaster is not null)
                 {
-                    if (found.Count == 0) await toaster.SuccessAsync("All balances passed integrity checks.");
-                    else await toaster.DangerAsync($"{found.Count} balance issue(s) detected.");
+                    if (found.Count == 0) await _toaster.SuccessAsync("All balances passed integrity checks.");
+                    else await _toaster.DangerAsync($"{found.Count} balance issue(s) detected.");
                 }
             }
             catch (Exception ex) { setError(ex.Message); }
@@ -176,7 +176,7 @@ public sealed class AdminToolsView : HookComponent
             setBusy(true); setError(null); setReopenTarget(null);
             try
             {
-                var target = await financeClient.GetReopenTargetAsync("drawer", id, date, CancellationToken.None);
+                var target = await _financeClient.GetReopenTargetAsync("drawer", id, date, CancellationToken.None);
                 setReopenTarget(target);
             }
             catch (Exception ex) { setError(ex.Message); }
@@ -191,9 +191,9 @@ public sealed class AdminToolsView : HookComponent
                 setError("Enter a mandatory reason to reopen this closed shift.");
                 return;
             }
-            if (dialogs is not null)
+            if (_dialogs is not null)
             {
-                var ok = await dialogs.Confirm(
+                var ok = await _dialogs.Confirm(
                     "Reopen Closed Shift",
                     $"Reopen {reopenTarget.Title} ({reopenTarget.Date:MMM d, yyyy})?",
                     "Reopen",
@@ -203,7 +203,7 @@ public sealed class AdminToolsView : HookComponent
             setBusy(true); setError(null);
             try
             {
-                await financeClient.ReopenAsync(new ReopenInput
+                await _financeClient.ReopenAsync(new ReopenInput
                 {
                     RequestId = Guid.NewGuid(),
                     Kind = reopenTarget.Kind,
@@ -213,8 +213,8 @@ public sealed class AdminToolsView : HookComponent
                     Reason = reopenReason.Trim(),
                     Confirmed = true
                 }, CancellationToken.None);
-                essentials.HapticLongPress();
-                if (toaster is not null) await toaster.SuccessAsync($"Reopened {reopenTarget.Title}.");
+                _essentials.HapticLongPress();
+                if (_toaster is not null) await _toaster.SuccessAsync($"Reopened {reopenTarget.Title}.");
                 setReopenTarget(null); setReopenReason(string.Empty); setReopenIdText(string.Empty);
             }
             catch (Exception ex) { setError(ex.Message); }

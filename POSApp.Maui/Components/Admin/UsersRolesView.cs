@@ -1,7 +1,6 @@
 using MauiReactor;
 using static MauiReactor.Component;
 using MauiReactor.Shapes;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Maui;
 using Microsoft.Maui.Layouts;
 using POSApp.Maui.Controls;
@@ -19,8 +18,12 @@ using PillType = Shiny.Maui.Controls.PillType;
 
 namespace POSApp.Maui.Components;
 
-public sealed class UsersRolesView : HookComponent
+public sealed partial class UsersRolesView : HookComponent
 {
+    [Inject] IAdminClient _adminClient;
+    [Inject] DeviceEssentials _essentials;
+    [Inject] IToaster? _toaster;
+
     private LayoutTier _tier = LayoutTier.Desktop;
 
     public UsersRolesView Tier(LayoutTier tier)
@@ -31,9 +34,6 @@ public sealed class UsersRolesView : HookComponent
 
     public override VisualNode Render()
     {
-        var adminClient = Component.Services.GetRequiredService<IAdminClient>();
-        var essentials = Component.Services.GetRequiredService<DeviceEssentials>();
-        var toaster = Component.Services.GetService<IToaster>();
 
         var compact = _tier == LayoutTier.Phone;
         var pad = new Thickness(compact ? 14 : 20);
@@ -64,8 +64,8 @@ public sealed class UsersRolesView : HookComponent
             setLoading(true); setError(null);
             try
             {
-                var uTask = adminClient.GetUsersAsync(page: pageNum, pageSize: 30, ct: CancellationToken.None);
-                var lTask = adminClient.GetSellingLocationsAsync(CancellationToken.None);
+                var uTask = _adminClient.GetUsersAsync(page: pageNum, pageSize: 30, ct: CancellationToken.None);
+                var lTask = _adminClient.GetSellingLocationsAsync(CancellationToken.None);
                 await Task.WhenAll(uTask, lTask);
                 if (ct.IsCancellationRequested) return;
                 setUsersPage(uTask.Result);
@@ -90,7 +90,7 @@ public sealed class UsersRolesView : HookComponent
             setLoading(true); setError(null);
             try
             {
-                var rows = await adminClient.GetRolePermissionsAsync(CancellationToken.None);
+                var rows = await _adminClient.GetRolePermissionsAsync(CancellationToken.None);
                 if (!ct.IsCancellationRequested) setMatrix(rows);
             }
             catch (OperationCanceledException) { }
@@ -157,15 +157,15 @@ public sealed class UsersRolesView : HookComponent
                     cashLocId);
                 if (editingUserId.HasValue)
                 {
-                    await adminClient.UpdateUserAsync(editingUserId.Value, input, CancellationToken.None);
-                    if (toaster is not null) await toaster.SuccessAsync($"Updated user \"{u}\".");
+                    await _adminClient.UpdateUserAsync(editingUserId.Value, input, CancellationToken.None);
+                    if (_toaster is not null) await _toaster.SuccessAsync($"Updated user \"{u}\".");
                 }
                 else
                 {
-                    await adminClient.CreateUserAsync(input, CancellationToken.None);
-                    if (toaster is not null) await toaster.SuccessAsync($"Created user \"{u}\".");
+                    await _adminClient.CreateUserAsync(input, CancellationToken.None);
+                    if (_toaster is not null) await _toaster.SuccessAsync($"Created user \"{u}\".");
                 }
-                essentials.HapticClick();
+                _essentials.HapticClick();
                 ResetUserForm();
                 await LoadUsersAsync();
             }
@@ -201,9 +201,9 @@ public sealed class UsersRolesView : HookComponent
                     if (row.SalesAssociateGranted) granted.Add(new RolePermissionEntry(AppRoles.SalesAssociate, row.PolicyName));
                     if (row.InventoryViewerGranted) granted.Add(new RolePermissionEntry(AppRoles.InventoryViewer, row.PolicyName));
                 }
-                await adminClient.SaveRolePermissionsAsync(new SaveRolePermissionsInput(granted), CancellationToken.None);
-                essentials.HapticClick();
-                if (toaster is not null) await toaster.SuccessAsync("Role permissions saved.");
+                await _adminClient.SaveRolePermissionsAsync(new SaveRolePermissionsInput(granted), CancellationToken.None);
+                _essentials.HapticClick();
+                if (_toaster is not null) await _toaster.SuccessAsync("Role permissions saved.");
                 await LoadMatrixAsync();
             }
             catch (Exception ex) { setError(ex.Message); }

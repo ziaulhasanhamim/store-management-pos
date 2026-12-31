@@ -1,5 +1,4 @@
 using MauiReactor;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Maui;
 using POSApp.Maui.Controls;
 using POSApp.Maui.Resources.Styles;
@@ -18,8 +17,15 @@ using DataGridSummaryRow = Shiny.Maui.Controls.DataGrid.DataGridSummaryRow;
 
 namespace POSApp.Maui.Components.Reports;
 
-public sealed class SalesReportPage : HookComponent
+public sealed partial class SalesReportPage : HookComponent
 {
+    [Inject] AppBrandConfig _brand;
+    [Inject] SessionController _session;
+    [Inject] IReportsClient _reportsClient;
+    [Inject] AppDataCache _cache;
+    [Inject] DeviceEssentials _essentials;
+    [Inject] IToaster? _toaster;
+
     private LayoutTier _tier = LayoutTier.Desktop;
     private Action? _onBack;
 
@@ -37,15 +43,9 @@ public sealed class SalesReportPage : HookComponent
 
     public override VisualNode Render()
     {
-        var brand = Component.Services.GetRequiredService<AppBrandConfig>();
-        var session = Component.Services.GetRequiredService<SessionController>();
-        var reportsClient = Component.Services.GetRequiredService<IReportsClient>();
-        var cache = Component.Services.GetRequiredService<AppDataCache>();
-        var essentials = Component.Services.GetRequiredService<DeviceEssentials>();
-        var toaster = Component.Services.GetService<IToaster>();
 
-        var currency = session.CurrentSession?.CurrencyCode ?? brand.Currency;
-        var canViewCost = session.CurrentSession?.HasPermission("ViewCostPrice") == true;
+        var currency = _session.CurrentSession?.CurrencyCode ?? _brand.Currency;
+        var canViewCost = _session.CurrentSession?.HasPermission("ViewCostPrice") == true;
         var defaultRange = ReportPageChrome.ResolveDateRange("month");
         const int PageSize = ReportPageChrome.DefaultPageSize;
 
@@ -64,7 +64,7 @@ public sealed class SalesReportPage : HookComponent
         var (appliedSearch, setAppliedSearch) = UseState(string.Empty);
         var (page, setPage) = UseState(1);
 
-        var (report, setReport) = UseState<ReportPage?>(cache.Get<ReportPage>(CacheKey("month", null, null, null, "", 1)));
+        var (report, setReport) = UseState<ReportPage?>(_cache.Get<ReportPage>(CacheKey("month", null, null, null, "", 1)));
         var (loading, setLoading) = UseState(false);
         var (exporting, setExporting) = UseState(false);
         var (error, setError) = UseState<string?>(null);
@@ -99,7 +99,7 @@ public sealed class SalesReportPage : HookComponent
             var e = isCustom ? customEnd : null;
             var key = CacheKey(period, s, e, locationId, appliedSearch, page);
 
-            if (useCache && cache.Get<ReportPage>(key) is { } cached)
+            if (useCache && _cache.Get<ReportPage>(key) is { } cached)
             {
                 setReport(cached);
             }
@@ -109,7 +109,7 @@ public sealed class SalesReportPage : HookComponent
             setError(null);
             try
             {
-                var data = await reportsClient.GetSalesReportAsync(
+                var data = await _reportsClient.GetSalesReportAsync(
                     period: isCustom ? null : period,
                     start: s,
                     end: e,
@@ -120,7 +120,7 @@ public sealed class SalesReportPage : HookComponent
                     ct: CancellationToken.None);
                 if (mountedRef.Current && !token.IsCancellationRequested)
                 {
-                    cache.Set(key, data);
+                    _cache.Set(key, data);
                     setReport(data);
                 }
             }
@@ -192,7 +192,7 @@ public sealed class SalesReportPage : HookComponent
                 DateOnly? s = null, e = null;
                 if (period == "custom") (s, e) = ReportPageChrome.ResolveDateRange("custom", customStart, customEnd);
                 await ReportPageChrome.ExportAsync(
-                    reportsClient, essentials, toaster,
+                    _reportsClient, _essentials, _toaster,
                     kind: "sales", format: format,
                     period: period, start: s, end: e,
                     locationId: locationId, search: appliedSearch);
@@ -207,10 +207,10 @@ public sealed class SalesReportPage : HookComponent
         {
             if (report is null)
             {
-                if (toaster is not null) await toaster.InfoAsync("No sales data loaded yet");
+                if (_toaster is not null) await _toaster.InfoAsync("No sales data loaded yet");
                 return;
             }
-            var summary = $"{brand.StoreName} · Sales Report ({ReportPageChrome.PeriodLabel(period, customStart, customEnd)})\n" +
+            var summary = $"{_brand.StoreName} · Sales Report ({ReportPageChrome.PeriodLabel(period, customStart, customEnd)})\n" +
                 $"Receipts: {report.Count}\n" +
                 $"Total: {UiHelpers.Money(report.Total, currency)}\n" +
                 $"Paid: {UiHelpers.Money(report.Paid, currency)}";
@@ -218,8 +218,8 @@ public sealed class SalesReportPage : HookComponent
             {
                 summary += $"\nProfit: {UiHelpers.Money(profit, currency)}";
             }
-            var shared = await essentials.ShareTextAsync($"{brand.StoreName} Sales Report", summary);
-            if (toaster is not null) await toaster.InfoAsync(shared ? "Report shared" : "Report copied to clipboard");
+            var shared = await _essentials.ShareTextAsync($"{_brand.StoreName} Sales Report", summary);
+            if (_toaster is not null) await _toaster.InfoAsync(shared ? "Report shared" : "Report copied to clipboard");
         }
 
         var showProfit = canViewCost && report?.CanViewCosts == true && report.Profit.HasValue;

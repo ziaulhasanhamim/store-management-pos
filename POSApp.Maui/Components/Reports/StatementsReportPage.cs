@@ -1,6 +1,5 @@
 using MauiReactor;
 using MauiReactor.Shapes;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Maui;
 using POSApp.Maui.Controls;
 using POSApp.Maui.Resources.Styles;
@@ -18,8 +17,14 @@ using FlexWrap = Microsoft.Maui.Layouts.FlexWrap;
 
 namespace POSApp.Maui.Components.Reports;
 
-public sealed class StatementsReportPage : HookComponent
+public sealed partial class StatementsReportPage : HookComponent
 {
+    [Inject] AppBrandConfig _brand;
+    [Inject] SessionController _session;
+    [Inject] IReportsClient _reportsClient;
+    [Inject] DeviceEssentials _essentials;
+    [Inject] IToaster? _toaster;
+
     private LayoutTier _tier = LayoutTier.Desktop;
     private Action? _onBack;
 
@@ -37,16 +42,11 @@ public sealed class StatementsReportPage : HookComponent
 
     public override VisualNode Render()
     {
-        var brand = Component.Services.GetRequiredService<AppBrandConfig>();
-        var session = Component.Services.GetRequiredService<SessionController>();
-        var reportsClient = Component.Services.GetRequiredService<IReportsClient>();
-        var essentials = Component.Services.GetRequiredService<DeviceEssentials>();
-        var toaster = Component.Services.GetService<IToaster>();
 
-        var currency = session.CurrentSession?.CurrencyCode ?? brand.Currency;
-        var canFinance = session.CurrentSession?.HasPermission("ViewFinancialReports") == true;
-        var canInventory = session.CurrentSession?.HasPermission("ManageInventory") == true;
-        var canViewCost = session.CurrentSession?.HasPermission("ViewCostPrice") == true;
+        var currency = _session.CurrentSession?.CurrencyCode ?? _brand.Currency;
+        var canFinance = _session.CurrentSession?.HasPermission("ViewFinancialReports") == true;
+        var canInventory = _session.CurrentSession?.HasPermission("ManageInventory") == true;
+        var canViewCost = _session.CurrentSession?.HasPermission("ViewCostPrice") == true;
 
         var defaultTab = canFinance ? "cash" : "stock";
         var defaultRange = ReportPageChrome.ResolveDateRange("month");
@@ -88,7 +88,7 @@ public sealed class StatementsReportPage : HookComponent
             {
                 if (ledgerTab == "stock")
                 {
-                    var data = await reportsClient.GetStockStatementAsync(
+                    var data = await _reportsClient.GetStockStatementAsync(
                         productId: productId,
                         locationId: locationId,
                         period: apiPeriod,
@@ -108,7 +108,7 @@ public sealed class StatementsReportPage : HookComponent
                 }
                 else
                 {
-                    var data = await reportsClient.GetBalanceStatementAsync(
+                    var data = await _reportsClient.GetBalanceStatementAsync(
                         account: ledgerTab,
                         period: apiPeriod,
                         start: s,
@@ -172,30 +172,30 @@ public sealed class StatementsReportPage : HookComponent
         {
             if (ledgerTab == "stock" && stockReport is not null)
             {
-                var summary = $"{brand.StoreName} · Stock Ledger ({stockReport.ProductName})\n" +
+                var summary = $"{_brand.StoreName} · Stock Ledger ({stockReport.ProductName})\n" +
                     $"Period: {ReportPageChrome.PeriodLabel(period, customStart, customEnd)}\n" +
                     $"Opening: {stockReport.OpeningQuantity:0.##} · In: +{stockReport.InQuantity:0.##} · Out: -{stockReport.OutQuantity:0.##}\n" +
                     $"Closing: {stockReport.ClosingQuantity:0.##} {stockReport.Unit}" +
                     (canViewCost ? $"\nClosing Value: {UiHelpers.Money(stockReport.ClosingValue, currency)}" : "");
-                var shared = await essentials.ShareTextAsync($"{brand.StoreName} Stock Ledger", summary);
-                if (toaster is not null) await toaster.InfoAsync(shared ? "Statement shared" : "Statement copied to clipboard");
+                var shared = await _essentials.ShareTextAsync($"{_brand.StoreName} Stock Ledger", summary);
+                if (_toaster is not null) await _toaster.InfoAsync(shared ? "Statement shared" : "Statement copied to clipboard");
                 return;
             }
 
             if (balanceReport is not null)
             {
                 var accTitle = ledgerTab == "bank" ? "Bank Ledger" : "Cash Ledger";
-                var summary = $"{brand.StoreName} · {accTitle} ({ReportPageChrome.PeriodLabel(period, customStart, customEnd)})\n" +
+                var summary = $"{_brand.StoreName} · {accTitle} ({ReportPageChrome.PeriodLabel(period, customStart, customEnd)})\n" +
                     $"Opening: {UiHelpers.Money(balanceReport.Opening, currency)}\n" +
                     $"Money In: {UiHelpers.Money(balanceReport.MoneyIn, currency)}\n" +
                     $"Money Out: {UiHelpers.Money(balanceReport.MoneyOut, currency)}\n" +
                     $"Closing: {UiHelpers.Money(balanceReport.Closing, currency)}";
-                var shared = await essentials.ShareTextAsync($"{brand.StoreName} {accTitle}", summary);
-                if (toaster is not null) await toaster.InfoAsync(shared ? "Statement shared" : "Statement copied to clipboard");
+                var shared = await _essentials.ShareTextAsync($"{_brand.StoreName} {accTitle}", summary);
+                if (_toaster is not null) await _toaster.InfoAsync(shared ? "Statement shared" : "Statement copied to clipboard");
                 return;
             }
 
-            if (toaster is not null) await toaster.InfoAsync("No statement loaded yet");
+            if (_toaster is not null) await _toaster.InfoAsync("No statement loaded yet");
         }
 
         var tabChips = new List<VisualNode>();

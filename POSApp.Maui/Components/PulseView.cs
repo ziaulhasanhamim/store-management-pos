@@ -1,6 +1,5 @@
 using MauiReactor;
 using MauiReactor.Shapes;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Maui;
 using Microsoft.Maui.Graphics;
 using POSApp.Maui.Controls;
@@ -17,8 +16,13 @@ using PillType = Shiny.Maui.Controls.PillType;
 
 namespace POSApp.Maui.Components;
 
-public sealed class PulseView : HookComponent
+public sealed partial class PulseView : HookComponent
 {
+    [Inject] AppBrandConfig _brand;
+    [Inject] SessionController _session;
+    [Inject] IDashboardClient _dashboardClient;
+    [Inject] AppDataCache _cache;
+
     private LayoutTier _tier = LayoutTier.Desktop;
     private Action<string>? _onNavigate;
 
@@ -36,14 +40,10 @@ public sealed class PulseView : HookComponent
 
     public override VisualNode Render()
     {
-        var brand = Component.Services.GetRequiredService<AppBrandConfig>();
-        var session = Component.Services.GetRequiredService<SessionController>();
-        var dashboardClient = Component.Services.GetRequiredService<IDashboardClient>();
-        var cache = Component.Services.GetRequiredService<AppDataCache>();
 
-        var (data, setData) = UseState<DashboardData?>(cache.Get<DashboardData>("dashboard"));
-        var (pace, setPace) = UseState<DashboardMonthPaceResult?>(cache.Get<DashboardMonthPaceResult>("month_pace"));
-        var (loading, setLoading) = UseState(cache.Get<DashboardData>("dashboard") is null);
+        var (data, setData) = UseState<DashboardData?>(_cache.Get<DashboardData>("dashboard"));
+        var (pace, setPace) = UseState<DashboardMonthPaceResult?>(_cache.Get<DashboardMonthPaceResult>("month_pace"));
+        var (loading, setLoading) = UseState(_cache.Get<DashboardData>("dashboard") is null);
         var (paceLoading, setPaceLoading) = UseState(false);
         var (error, setError) = UseState<string?>(null);
         var (feedTab, setFeedTab) = UseState("sales");
@@ -61,9 +61,9 @@ public sealed class PulseView : HookComponent
             {
                 try
                 {
-                    var fresh = await dashboardClient.GetDashboardAsync(CancellationToken.None);
+                    var fresh = await _dashboardClient.GetDashboardAsync(CancellationToken.None);
                     if (ct.IsCancellationRequested) return;
-                    cache.Set("dashboard", fresh);
+                    _cache.Set("dashboard", fresh);
                     setData(fresh);
                 }
                 catch (OperationCanceledException)
@@ -100,9 +100,9 @@ public sealed class PulseView : HookComponent
                 setPaceLoading(true);
                 try
                 {
-                    var paceResult = await dashboardClient.GetMonthPaceAsync(CancellationToken.None);
+                    var paceResult = await _dashboardClient.GetMonthPaceAsync(CancellationToken.None);
                     if (ct.IsCancellationRequested) return;
-                    cache.Set("month_pace", paceResult);
+                    _cache.Set("month_pace", paceResult);
                     setPace(paceResult);
                 }
                 catch (OperationCanceledException)
@@ -148,8 +148,8 @@ public sealed class PulseView : HookComponent
 
         var compact = _tier == LayoutTier.Phone;
         var wide = _tier == LayoutTier.Desktop;
-        var currency = session.CurrentSession?.CurrencyCode ?? brand.Currency;
-        var username = session.CurrentSession?.Username ?? "Operator";
+        var currency = _session.CurrentSession?.CurrencyCode ?? _brand.Currency;
+        var username = _session.CurrentSession?.Username ?? "Operator";
 
         var alerts = new List<BusinessAlertItem>();
         if (data?.BusinessAlerts is { Count: > 0 }) alerts.AddRange(data.BusinessAlerts);

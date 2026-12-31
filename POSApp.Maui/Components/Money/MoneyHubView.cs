@@ -1,6 +1,5 @@
 using MauiReactor;
 using static MauiReactor.Component;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Maui;
 using POSApp.Maui.Controls;
 using POSApp.Maui.Resources.Styles;
@@ -9,8 +8,11 @@ using ButtonGroupSelectionMode = Shiny.Maui.Controls.ButtonGroupSelectionMode;
 
 namespace POSApp.Maui.Components;
 
-public sealed class MoneyHubView : HookComponent
+public sealed partial class MoneyHubView : HookComponent
 {
+    [Inject] SessionController _session;
+    [Inject] AppNavigationState _navState;
+
     private sealed record SubTab(string Key, string Label);
 
     private LayoutTier _tier = LayoutTier.Desktop;
@@ -33,9 +35,7 @@ public sealed class MoneyHubView : HookComponent
 
     public override VisualNode Render()
     {
-        var session = Component.Services.GetRequiredService<SessionController>();
-        var navState = Component.Services.GetRequiredService<AppNavigationState>();
-        var current = session.CurrentSession;
+        var current = _session.CurrentSession;
 
         var canReports = current?.HasPermission("ViewFinancialReports") == true;
         var canClearing = current?.HasPermission("ManagePaymentClearing") == true;
@@ -78,7 +78,7 @@ public sealed class MoneyHubView : HookComponent
 
         UseEffect(() =>
         {
-            var requested = navState.ConsumeMoneyTab();
+            var requested = _navState.ConsumeMoneyTab();
             if (!string.IsNullOrEmpty(requested) && tabs.Any(t => t.Key == requested))
             {
                 setActiveSubTab(requested);

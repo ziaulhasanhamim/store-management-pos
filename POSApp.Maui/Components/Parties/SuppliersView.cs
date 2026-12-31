@@ -2,7 +2,6 @@ using System.Globalization;
 using MauiReactor;
 using static MauiReactor.Component;
 using MauiReactor.Shapes;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Maui;
 using Microsoft.Maui.Layouts;
 using POSApp.Maui.Controls;
@@ -24,8 +23,18 @@ using FontAttributes = Microsoft.Maui.Controls.FontAttributes;
 
 namespace POSApp.Maui.Components;
 
-public sealed class SuppliersView : HookComponent
+public sealed partial class SuppliersView : HookComponent
 {
+    [Inject] AppBrandConfig _brand;
+    [Inject] SessionController _session;
+    [Inject] ISupplierDirectoryClient _supplierClient;
+    [Inject] IReceivingClient _receivingClient;
+    [Inject] AppNavigationState _navState;
+    [Inject] AppDataCache _cache;
+    [Inject] DeviceEssentials _essentials;
+    [Inject] IDialogService? _dialogs;
+    [Inject] IToaster? _toaster;
+
     private LayoutTier _tier = LayoutTier.Desktop;
 
     public SuppliersView Tier(LayoutTier tier)
@@ -36,20 +45,11 @@ public sealed class SuppliersView : HookComponent
 
     public override VisualNode Render()
     {
-        var brand = Component.Services.GetRequiredService<AppBrandConfig>();
-        var session = Component.Services.GetRequiredService<SessionController>();
-        var supplierClient = Component.Services.GetRequiredService<ISupplierDirectoryClient>();
-        var receivingClient = Component.Services.GetRequiredService<IReceivingClient>();
-        var navState = Component.Services.GetRequiredService<AppNavigationState>();
-        var cache = Component.Services.GetRequiredService<AppDataCache>();
-        var essentials = Component.Services.GetRequiredService<DeviceEssentials>();
-        var dialogs = Component.Services.GetService<IDialogService>();
-        var toaster = Component.Services.GetService<IToaster>();
 
-        var currency = session.CurrentSession?.CurrencyCode ?? brand.Currency;
+        var currency = _session.CurrentSession?.CurrencyCode ?? _brand.Currency;
         var compact = _tier == LayoutTier.Phone;
 
-        var (suppliers, setSuppliers) = UseState<PagedResult<SupplierRow>?>(cache.Get<PagedResult<SupplierRow>>("more:suppliers"));
+        var (suppliers, setSuppliers) = UseState<PagedResult<SupplierRow>?>(_cache.Get<PagedResult<SupplierRow>>("more:suppliers"));
         var (pageNum, setPageNum) = UseState(1);
         var (selected, setSelected) = UseState<SupplierDetail?>(null);
         var (ledgerParty, setLedgerParty) = UseState<(int Id, string Name)?>(null);
@@ -80,9 +80,9 @@ public sealed class SuppliersView : HookComponent
             try
             {
                 var q = string.IsNullOrWhiteSpace(searchRef.Current) ? null : searchRef.Current.Trim();
-                var res = await supplierClient.GetSuppliersAsync(q, archived: showArchived, page: targetPage, pageSize: 30, ct: CancellationToken.None);
+                var res = await _supplierClient.GetSuppliersAsync(q, archived: showArchived, page: targetPage, pageSize: 30, ct: CancellationToken.None);
                 if (ct.IsCancellationRequested) return;
-                if (q is null && !showArchived && targetPage == 1) cache.Set("more:suppliers", res);
+                if (q is null && !showArchived && targetPage == 1) _cache.Set("more:suppliers", res);
                 setSuppliers(res);
             }
             catch (OperationCanceledException) { }
@@ -103,7 +103,7 @@ public sealed class SuppliersView : HookComponent
             var cts = RequestCancellation.Replace(detailCtsRef, out var ct);
             try
             {
-                var detail = await supplierClient.GetSupplierAsync(id, ct: CancellationToken.None);
+                var detail = await _supplierClient.GetSupplierAsync(id, ct: CancellationToken.None);
                 if (!ct.IsCancellationRequested) setSelected(detail);
             }
             catch (OperationCanceledException) { }
@@ -147,9 +147,9 @@ public sealed class SuppliersView : HookComponent
             setSaving(true); setError(null);
             try
             {
-                await receivingClient.AddSupplierAsync(new SupplierInput(name, string.IsNullOrWhiteSpace(newPhone) ? null : newPhone.Trim(), opening));
-                essentials.HapticClick();
-                if (toaster is not null) await toaster.SuccessAsync($"Supplier \"{name}\" added.");
+                await _receivingClient.AddSupplierAsync(new SupplierInput(name, string.IsNullOrWhiteSpace(newPhone) ? null : newPhone.Trim(), opening));
+                _essentials.HapticClick();
+                if (_toaster is not null) await _toaster.SuccessAsync($"Supplier \"{name}\" added.");
                 setNewName(string.Empty);
                 setNewPhone(string.Empty);
                 setNewBalance("0");
@@ -173,12 +173,12 @@ public sealed class SuppliersView : HookComponent
             setSaving(true); setError(null);
             try
             {
-                var updated = await supplierClient.UpdateSupplierAsync(
+                var updated = await _supplierClient.UpdateSupplierAsync(
                     editingSupplier.Id,
                     new PartyUpdateInput(name, string.IsNullOrWhiteSpace(editPhone) ? null : editPhone.Trim()),
                     CancellationToken.None);
-                essentials.HapticClick();
-                if (toaster is not null) await toaster.SuccessAsync($"Updated \"{updated.Name}\".");
+                _essentials.HapticClick();
+                if (_toaster is not null) await _toaster.SuccessAsync($"Updated \"{updated.Name}\".");
                 setEditingSupplier(null);
                 await LoadAsync();
                 await InspectAsync(updated.Id);
@@ -191,17 +191,17 @@ public sealed class SuppliersView : HookComponent
         {
             var action = row.IsArchived ? "restore" : "archive";
             var label = row.IsArchived ? "Restore" : "Archive";
-            if (dialogs is not null)
+            if (_dialogs is not null)
             {
-                var ok = await dialogs.Confirm($"{label} Supplier", $"{label} \"{row.Name}\"?", label, "Cancel");
+                var ok = await _dialogs.Confirm($"{label} Supplier", $"{label} \"{row.Name}\"?", label, "Cancel");
                 if (!ok) return;
             }
             setSaving(true); setError(null);
             try
             {
-                await supplierClient.SetArchiveAsync(row.Id, action, CancellationToken.None);
-                essentials.HapticLongPress();
-                if (toaster is not null) await toaster.SuccessAsync($"{label}: {row.Name}");
+                await _supplierClient.SetArchiveAsync(row.Id, action, CancellationToken.None);
+                _essentials.HapticLongPress();
+                if (_toaster is not null) await _toaster.SuccessAsync($"{label}: {row.Name}");
                 setSelected(null); setEditingSupplier(null);
                 await LoadAsync();
             }
@@ -377,8 +377,8 @@ public sealed class SuppliersView : HookComponent
                                     .HeightRequest(34)
                                     .OnClicked(() =>
                                     {
-                                        navState.PendingMoneyTab = "payments";
-                                        navState.NavigateTo("money");
+                                        _navState.PendingMoneyTab = "payments";
+                                        _navState.NavigateTo("money");
                                     }),
                                 new ShinyButton()
                                     .Text("Full Ledger")
@@ -412,8 +412,8 @@ public sealed class SuppliersView : HookComponent
                                         .HeightRequest(34)
                                         .OnClicked(async () =>
                                         {
-                                            await essentials.CopyTextAsync(selected.Supplier.Phone!);
-                                            if (toaster is not null) await toaster.InfoAsync($"Copied {selected.Supplier.Phone}");
+                                            await _essentials.CopyTextAsync(selected.Supplier.Phone!);
+                                            if (_toaster is not null) await _toaster.InfoAsync($"Copied {selected.Supplier.Phone}");
                                         })
                                     : null,
                                 !string.IsNullOrWhiteSpace(selected.Supplier.Phone)
@@ -424,10 +424,10 @@ public sealed class SuppliersView : HookComponent
                                         .HeightRequest(34)
                                         .OnClicked(async () =>
                                         {
-                                            if (!essentials.DialPhone(selected.Supplier.Phone!))
+                                            if (!_essentials.DialPhone(selected.Supplier.Phone!))
                                             {
-                                                await essentials.CopyTextAsync(selected.Supplier.Phone!);
-                                                if (toaster is not null) await toaster.InfoAsync("Dialer unavailable — phone copied");
+                                                await _essentials.CopyTextAsync(selected.Supplier.Phone!);
+                                                if (_toaster is not null) await _toaster.InfoAsync("Dialer unavailable — phone copied");
                                             }
                                         })
                                     : null

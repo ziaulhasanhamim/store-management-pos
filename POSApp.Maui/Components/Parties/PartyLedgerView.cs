@@ -1,7 +1,6 @@
 using System.Text;
 using MauiReactor;
 using static MauiReactor.Component;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Maui;
 using Microsoft.Maui.Layouts;
 using POSApp.Maui.Controls;
@@ -22,8 +21,15 @@ using FontAttributes = Microsoft.Maui.Controls.FontAttributes;
 
 namespace POSApp.Maui.Components;
 
-public sealed class PartyLedgerView : HookComponent
+public sealed partial class PartyLedgerView : HookComponent
 {
+    [Inject] AppBrandConfig _brand;
+    [Inject] SessionController _session;
+    [Inject] ICustomerDirectoryClient _customerClient;
+    [Inject] ISupplierDirectoryClient _supplierClient;
+    [Inject] DeviceEssentials _essentials;
+    [Inject] IToaster? _toaster;
+
     private LayoutTier _tier = LayoutTier.Desktop;
     private bool _isSupplier;
     private int _partyId;
@@ -42,14 +48,8 @@ public sealed class PartyLedgerView : HookComponent
 
     public override VisualNode Render()
     {
-        var brand = Component.Services.GetRequiredService<AppBrandConfig>();
-        var session = Component.Services.GetRequiredService<SessionController>();
-        var customerClient = Component.Services.GetRequiredService<ICustomerDirectoryClient>();
-        var supplierClient = Component.Services.GetRequiredService<ISupplierDirectoryClient>();
-        var essentials = Component.Services.GetRequiredService<DeviceEssentials>();
-        var toaster = Component.Services.GetService<IToaster>();
 
-        var currency = session.CurrentSession?.CurrencyCode ?? brand.Currency;
+        var currency = _session.CurrentSession?.CurrencyCode ?? _brand.Currency;
         var compact = _tier == LayoutTier.Phone;
 
         var (period, setPeriod) = UseState("month");
@@ -67,8 +67,8 @@ public sealed class PartyLedgerView : HookComponent
             try
             {
                 var res = _isSupplier
-                    ? await supplierClient.GetLedgerAsync(_partyId, period: targetPeriod, ct: CancellationToken.None)
-                    : await customerClient.GetLedgerAsync(_partyId, period: targetPeriod, ct: CancellationToken.None);
+                    ? await _supplierClient.GetLedgerAsync(_partyId, period: targetPeriod, ct: CancellationToken.None)
+                    : await _customerClient.GetLedgerAsync(_partyId, period: targetPeriod, ct: CancellationToken.None);
                 if (!ct.IsCancellationRequested)
                 {
                     setReport(res);
@@ -117,10 +117,10 @@ public sealed class PartyLedgerView : HookComponent
             {
                 sb.AppendLine($"{row.Date.ToLocalTime():MMM d} · {row.Subject} | Dr:{row.Debit?.ToString("N2") ?? "-"} Cr:{row.Credit?.ToString("N2") ?? "-"} Bal:{row.Balance:N2}");
             }
-            var shared = await essentials.ShareTextAsync($"{report.PartyName} Ledger", sb.ToString().TrimEnd());
-            if (toaster is not null)
+            var shared = await _essentials.ShareTextAsync($"{report.PartyName} Ledger", sb.ToString().TrimEnd());
+            if (_toaster is not null)
             {
-                await toaster.InfoAsync(shared ? "Ledger shared" : "Ledger copied to clipboard");
+                await _toaster.InfoAsync(shared ? "Ledger shared" : "Ledger copied to clipboard");
             }
         }
 

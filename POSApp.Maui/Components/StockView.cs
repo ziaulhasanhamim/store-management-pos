@@ -2,7 +2,6 @@ using System.Globalization;
 using System.Text;
 using MauiReactor;
 using MauiReactor.Shapes;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Maui;
 using Microsoft.Maui.Graphics;
 using Microsoft.Maui.Layouts;
@@ -28,8 +27,19 @@ using PillType = Shiny.Maui.Controls.PillType;
 
 namespace POSApp.Maui.Components;
 
-public sealed class StockView : HookComponent
+public sealed partial class StockView : HookComponent
 {
+    [Inject] AppBrandConfig _brand;
+    [Inject] SessionController _session;
+    [Inject] ICatalogClient _catalogClient;
+    [Inject] IReceivingClient _receivingClient;
+    [Inject] IAttributeDefinitionClient _attrClient;
+    [Inject] IReportsClient _reportsClient;
+    [Inject] AppDataCache _cache;
+    [Inject] DeviceEssentials _essentials;
+    [Inject] IDialogService? _dialogs;
+    [Inject] IToaster? _toaster;
+
     private sealed class AttrDraft
     {
         public string TextValue { get; set; } = string.Empty;
@@ -124,24 +134,14 @@ public sealed class StockView : HookComponent
 
     public override VisualNode Render()
     {
-        var brand = Component.Services.GetRequiredService<AppBrandConfig>();
-        var session = Component.Services.GetRequiredService<SessionController>();
-        var catalogClient = Component.Services.GetRequiredService<ICatalogClient>();
-        var receivingClient = Component.Services.GetRequiredService<IReceivingClient>();
-        var attrClient = Component.Services.GetRequiredService<IAttributeDefinitionClient>();
-        var reportsClient = Component.Services.GetRequiredService<IReportsClient>();
-        var cache = Component.Services.GetRequiredService<AppDataCache>();
-        var essentials = Component.Services.GetRequiredService<DeviceEssentials>();
-        var dialogs = Component.Services.GetService<IDialogService>();
-        var toaster = Component.Services.GetService<IToaster>();
 
-        var currency = session.CurrentSession?.CurrencyCode ?? brand.Currency;
+        var currency = _session.CurrentSession?.CurrencyCode ?? _brand.Currency;
         var splitInspector = _tier == LayoutTier.Desktop;
-        var canViewCost = session.CurrentSession?.HasPermission("ViewCostPrice") == true;
-        var canManageInventory = session.CurrentSession?.HasPermission("ManageInventory") == true;
+        var canViewCost = _session.CurrentSession?.HasPermission("ViewCostPrice") == true;
+        var canManageInventory = _session.CurrentSession?.HasPermission("ManageInventory") == true;
 
-        var cachedCats = cache.Get<IReadOnlyList<Lookup>>("stock:categories") ?? [];
-        var cachedPage = cache.Get<CatalogPageDto>("stock:page1");
+        var cachedCats = _cache.Get<IReadOnlyList<Lookup>>("stock:categories") ?? [];
+        var cachedPage = _cache.Get<CatalogPageDto>("stock:page1");
 
         // Filters
         var (stockFilter, setStockFilter) = UseState("all"); // "all" | "in" | "out"
@@ -225,10 +225,10 @@ public sealed class StockView : HookComponent
             var cts = RequestCancellation.Replace(metaCtsRef, out var ct);
             try
             {
-                var catsTask = catalogClient.GetCategoriesAsync(CancellationToken.None);
-                var locsTask = catalogClient.GetLocationsAsync(CancellationToken.None);
-                var attrsTask = attrClient.ReadAsync(CancellationToken.None);
-                Task<ReceivingOptions?> optsTask = FetchOptionsAsync(receivingClient);
+                var catsTask = _catalogClient.GetCategoriesAsync(CancellationToken.None);
+                var locsTask = _catalogClient.GetLocationsAsync(CancellationToken.None);
+                var attrsTask = _attrClient.ReadAsync(CancellationToken.None);
+                Task<ReceivingOptions?> optsTask = FetchOptionsAsync(_receivingClient);
 
                 static async Task<ReceivingOptions?> FetchOptionsAsync(IReceivingClient client)
                 {
@@ -244,7 +244,7 @@ public sealed class StockView : HookComponent
                 var defs = await attrsTask;
                 var opts = await optsTask;
 
-                cache.Set("stock:categories", cats);
+                _cache.Set("stock:categories", cats);
                 setCategories(cats);
                 setLocations(locs.Locations);
                 setAttrDefs(defs);
@@ -277,7 +277,7 @@ public sealed class StockView : HookComponent
             try
             {
                 var trimmed = string.IsNullOrWhiteSpace(q) ? null : q.Trim();
-                var result = await catalogClient.GetItemsAsync(
+                var result = await _catalogClient.GetItemsAsync(
                     search: trimmed,
                     page: targetPage,
                     pageSize: pageSize,
@@ -292,7 +292,7 @@ public sealed class StockView : HookComponent
                 if (trimmed is null && targetPage == 1 && !targetCatId.HasValue && !targetSupplierId.HasValue
                     && !targetLocationId.HasValue && targetStockFilter == "all" && targetArchive is null)
                 {
-                    cache.Set("stock:page1", result);
+                    _cache.Set("stock:page1", result);
                 }
                 setPage(targetPage);
                 setItemsPage(result);
@@ -375,7 +375,7 @@ public sealed class StockView : HookComponent
             setError(null);
             try
             {
-                var detail = await catalogClient.GetItemAsync(id, CancellationToken.None);
+                var detail = await _catalogClient.GetItemAsync(id, CancellationToken.None);
                 if (!ct.IsCancellationRequested)
                 {
                     setSelectedDetail(detail);
@@ -409,7 +409,7 @@ public sealed class StockView : HookComponent
             try
             {
                 var trimmed = string.IsNullOrWhiteSpace(queryRef.Current) ? null : queryRef.Current.Trim();
-                var (bytes, fileName) = await reportsClient.DownloadExportAsync(
+                var (bytes, fileName) = await _reportsClient.DownloadExportAsync(
                     kind: "products",
                     locationId: locationFilterId,
                     supplierId: supplierFilterId,
@@ -417,11 +417,11 @@ public sealed class StockView : HookComponent
                     search: trimmed,
                     format: format,
                     ct: CancellationToken.None);
-                var shared = await essentials.SaveAndShareFileAsync(fileName, bytes, $"Export Products ({format.ToUpperInvariant()})");
-                essentials.HapticClick();
-                if (toaster is not null)
+                var shared = await _essentials.SaveAndShareFileAsync(fileName, bytes, $"Export Products ({format.ToUpperInvariant()})");
+                _essentials.HapticClick();
+                if (_toaster is not null)
                 {
-                    await toaster.SuccessAsync(shared ? $"Exported {fileName}" : $"Saved/copied {fileName}");
+                    await _toaster.SuccessAsync(shared ? $"Exported {fileName}" : $"Saved/copied {fileName}");
                 }
             }
             catch (Exception ex)
@@ -465,7 +465,7 @@ public sealed class StockView : HookComponent
             setSavingProduct(true); setError(null);
             try
             {
-                var created = await receivingClient.SaveProductAsync(new ProductInput
+                var created = await _receivingClient.SaveProductAsync(new ProductInput
                 {
                     Name = name,
                     Barcode = barcode,
@@ -481,7 +481,7 @@ public sealed class StockView : HookComponent
                     SupplierId = supId,
                     Attributes = BuildAttributeInputs(attrDefs, newAttrs)
                 });
-                essentials.HapticClick();
+                _essentials.HapticClick();
                 setShowNewProduct(false);
                 setNewName(string.Empty);
                 setNewBarcode(string.Empty);
@@ -495,7 +495,7 @@ public sealed class StockView : HookComponent
                 setNewDescription(string.Empty);
                 setNewAttrs([]);
                 ApplyFilter(1, categoryId, supplierFilterId, locationFilterId, stockFilter, archiveFilter);
-                if (toaster is not null) await toaster.SuccessAsync($"Created '{created.Name}'");
+                if (_toaster is not null) await _toaster.SuccessAsync($"Created '{created.Name}'");
             }
             catch (Exception ex)
             {
@@ -552,7 +552,7 @@ public sealed class StockView : HookComponent
             setUpdatingProduct(true); setError(null);
             try
             {
-                var updated = await catalogClient.UpdateProductAsync(detail.Item.Id, new ProductInput
+                var updated = await _catalogClient.UpdateProductAsync(detail.Item.Id, new ProductInput
                 {
                     Name = name,
                     Barcode = barcode,
@@ -568,8 +568,8 @@ public sealed class StockView : HookComponent
                     SupplierId = supId,
                     Attributes = BuildAttributeInputs(attrDefs, editAttrs)
                 });
-                essentials.HapticClick();
-                if (toaster is not null) await toaster.SuccessAsync($"Updated '{updated.Name}'");
+                _essentials.HapticClick();
+                if (_toaster is not null) await _toaster.SuccessAsync($"Updated '{updated.Name}'");
                 setEditingProductId(null);
                 await LoadDetailAsync(detail.Item.Id);
                 ApplyFilter(page, categoryId, supplierFilterId, locationFilterId, stockFilter, archiveFilter);
@@ -586,17 +586,17 @@ public sealed class StockView : HookComponent
 
         async Task SetProductArchiveActionAsync(ItemRow item, string action, string label)
         {
-            if (dialogs is not null)
+            if (_dialogs is not null)
             {
-                var ok = await dialogs.Confirm($"{label} Product", $"{label} \"{item.Name}\"?", label, "Cancel");
+                var ok = await _dialogs.Confirm($"{label} Product", $"{label} \"{item.Name}\"?", label, "Cancel");
                 if (!ok) return;
             }
             setError(null);
             try
             {
-                await catalogClient.SetProductArchiveAsync(item.Id, action);
-                essentials.HapticLongPress();
-                if (toaster is not null) await toaster.SuccessAsync($"{label}: {item.Name}");
+                await _catalogClient.SetProductArchiveAsync(item.Id, action);
+                _essentials.HapticLongPress();
+                if (_toaster is not null) await _toaster.SuccessAsync($"{label}: {item.Name}");
                 await LoadDetailAsync(item.Id);
                 ApplyFilter(page, categoryId, supplierFilterId, locationFilterId, stockFilter, archiveFilter);
             }
@@ -609,9 +609,9 @@ public sealed class StockView : HookComponent
         async Task BulkArchiveSelectedAsync()
         {
             if (bulkBusy || selectedForBatch.Count == 0) return;
-            if (dialogs is not null)
+            if (_dialogs is not null)
             {
-                var ok = await dialogs.Confirm(
+                var ok = await _dialogs.Confirm(
                     "Bulk Archive Products",
                     $"Archive {selectedForBatch.Count} selected product(s)?",
                     "Archive",
@@ -621,10 +621,10 @@ public sealed class StockView : HookComponent
             setBulkBusy(true); setError(null);
             try
             {
-                var count = await catalogClient.BulkArchiveProductsAsync(selectedForBatch.Select(i => i.Id).ToArray(), "archive");
-                essentials.HapticLongPress();
+                var count = await _catalogClient.BulkArchiveProductsAsync(selectedForBatch.Select(i => i.Id).ToArray(), "archive");
+                _essentials.HapticLongPress();
                 setSelectedForBatch([]);
-                if (toaster is not null) await toaster.SuccessAsync($"Archived {count} product(s)");
+                if (_toaster is not null) await _toaster.SuccessAsync($"Archived {count} product(s)");
                 ApplyFilter(page, categoryId, supplierFilterId, locationFilterId, stockFilter, archiveFilter);
             }
             catch (Exception ex)
@@ -657,10 +657,10 @@ public sealed class StockView : HookComponent
             setLoadingLabels(true); setError(null);
             try
             {
-                var labels = await catalogClient.GetLabelsAsync(distinct);
-                essentials.HapticClick();
+                var labels = await _catalogClient.GetLabelsAsync(distinct);
+                _essentials.HapticClick();
                 setGeneratedLabels(labels);
-                if (toaster is not null) await toaster.SuccessAsync($"Generated {labels.Count} label(s)");
+                if (_toaster is not null) await _toaster.SuccessAsync($"Generated {labels.Count} label(s)");
             }
             catch (Exception ex)
             {
@@ -938,11 +938,11 @@ public sealed class StockView : HookComponent
                             .HeightRequest(40)
                             .OnClicked(async () =>
                             {
-                                var ok = await essentials.CopyTextAsync(codeValue);
-                                if (toaster is not null)
+                                var ok = await _essentials.CopyTextAsync(codeValue);
+                                if (_toaster is not null)
                                 {
-                                    if (ok) await toaster.SuccessAsync($"Copied {codeValue}");
-                                    else await toaster.DangerAsync("Unable to copy barcode");
+                                    if (ok) await _toaster.SuccessAsync($"Copied {codeValue}");
+                                    else await _toaster.DangerAsync("Unable to copy barcode");
                                 }
                             })
                             .GridColumn(0),
@@ -955,10 +955,10 @@ public sealed class StockView : HookComponent
                             .OnClicked(async () =>
                             {
                                 var summary = $"{item.Name}\nBarcode/SKU: {codeValue}\nPrice: {UiHelpers.Money(item.Price, currency)}\nCopies: {labelCopies}\nStock: {UiHelpers.StockLabel(item.Stock, item.Unit, item.IsNonStocked)}";
-                                var shared = await essentials.ShareTextAsync(item.Name, summary);
-                                if (toaster is not null)
+                                var shared = await _essentials.ShareTextAsync(item.Name, summary);
+                                if (_toaster is not null)
                                 {
-                                    await toaster.InfoAsync(shared ? "Label shared" : "Label details copied");
+                                    await _toaster.InfoAsync(shared ? "Label shared" : "Label details copied");
                                 }
                             })
                             .GridColumn(1)
@@ -1418,8 +1418,8 @@ public sealed class StockView : HookComponent
                                     .HeightRequest(34)
                                     .OnClicked(async () =>
                                     {
-                                        await essentials.CopyTextAsync(FormatLabelsText());
-                                        if (toaster is not null) await toaster.SuccessAsync($"Copied {generatedLabels.Count} labels");
+                                        await _essentials.CopyTextAsync(FormatLabelsText());
+                                        if (_toaster is not null) await _toaster.SuccessAsync($"Copied {generatedLabels.Count} labels");
                                     }),
                                 new ShinyButton()
                                     .Text("Share")
@@ -1428,8 +1428,8 @@ public sealed class StockView : HookComponent
                                     .HeightRequest(34)
                                     .OnClicked(async () =>
                                     {
-                                        var shared = await essentials.ShareTextAsync("Barcode Labels", FormatLabelsText());
-                                        if (toaster is not null) await toaster.InfoAsync(shared ? "Labels shared" : "Labels copied to clipboard");
+                                        var shared = await _essentials.ShareTextAsync("Barcode Labels", FormatLabelsText());
+                                        if (_toaster is not null) await _toaster.InfoAsync(shared ? "Labels shared" : "Labels copied to clipboard");
                                     })
                             )
                             : null

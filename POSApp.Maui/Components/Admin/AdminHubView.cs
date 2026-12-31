@@ -1,6 +1,5 @@
 using MauiReactor;
 using static MauiReactor.Component;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Maui;
 using POSApp.Maui.Controls;
 using POSApp.Maui.Resources.Styles;
@@ -9,8 +8,10 @@ using ButtonGroupSelectionMode = Shiny.Maui.Controls.ButtonGroupSelectionMode;
 
 namespace POSApp.Maui.Components;
 
-public sealed class AdminHubView : HookComponent
+public sealed partial class AdminHubView : HookComponent
 {
+    [Inject] SessionController _session;
+
     private sealed record SubTab(string Key, string Label);
 
     private static readonly SubTab[] Tabs =
@@ -32,8 +33,7 @@ public sealed class AdminHubView : HookComponent
 
     public override VisualNode Render()
     {
-        var session = Component.Services.GetRequiredService<SessionController>();
-        var canAdmin = session.CurrentSession?.HasPermission("ManageUsers") == true;
+        var canAdmin = _session.CurrentSession?.HasPermission("ManageUsers") == true;
         var padH = _tier == LayoutTier.Phone ? 14 : 20;
 
         if (!canAdmin)

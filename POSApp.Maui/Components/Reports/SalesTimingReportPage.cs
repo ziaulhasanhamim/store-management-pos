@@ -1,5 +1,4 @@
 using MauiReactor;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Maui;
 using POSApp.Maui.Controls;
 using POSApp.Maui.Resources.Styles;
@@ -11,8 +10,15 @@ using FontAttributes = Microsoft.Maui.Controls.FontAttributes;
 
 namespace POSApp.Maui.Components.Reports;
 
-public sealed class SalesTimingReportPage : HookComponent
+public sealed partial class SalesTimingReportPage : HookComponent
 {
+    [Inject] AppBrandConfig _brand;
+    [Inject] SessionController _session;
+    [Inject] IReportsClient _reportsClient;
+    [Inject] AppDataCache _cache;
+    [Inject] DeviceEssentials _essentials;
+    [Inject] IToaster? _toaster;
+
     private static readonly string[] WeekdayNames = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 
     private LayoutTier _tier = LayoutTier.Desktop;
@@ -32,14 +38,8 @@ public sealed class SalesTimingReportPage : HookComponent
 
     public override VisualNode Render()
     {
-        var brand = Component.Services.GetRequiredService<AppBrandConfig>();
-        var session = Component.Services.GetRequiredService<SessionController>();
-        var reportsClient = Component.Services.GetRequiredService<IReportsClient>();
-        var cache = Component.Services.GetRequiredService<AppDataCache>();
-        var essentials = Component.Services.GetRequiredService<DeviceEssentials>();
-        var toaster = Component.Services.GetService<IToaster>();
 
-        var currency = session.CurrentSession?.CurrencyCode ?? brand.Currency;
+        var currency = _session.CurrentSession?.CurrencyCode ?? _brand.Currency;
         var defaultRange = ReportPageChrome.ResolveDateRange("month");
 
         string CacheKey(DateOnly s, DateOnly e, int? loc) => $"reports:sales-timing:{s}:{e}:{loc}";
@@ -52,7 +52,7 @@ public sealed class SalesTimingReportPage : HookComponent
         var (dateError, setDateError) = UseState<string?>(null);
         var (locationId, setLocationId) = UseState<int?>(null);
 
-        var (report, setReport) = UseState<SalesTimingReport?>(cache.Get<SalesTimingReport>(CacheKey(defaultRange.Start, defaultRange.End, null)));
+        var (report, setReport) = UseState<SalesTimingReport?>(_cache.Get<SalesTimingReport>(CacheKey(defaultRange.Start, defaultRange.End, null)));
         var (loading, setLoading) = UseState(false);
         var (error, setError) = UseState<string?>(null);
 
@@ -64,7 +64,7 @@ public sealed class SalesTimingReportPage : HookComponent
             var (start, end) = ReportPageChrome.ResolveDateRange(period, customStart, customEnd);
             var key = CacheKey(start, end, locationId);
 
-            if (useCache && cache.Get<SalesTimingReport>(key) is { } cached)
+            if (useCache && _cache.Get<SalesTimingReport>(key) is { } cached)
             {
                 setReport(cached);
             }
@@ -74,10 +74,10 @@ public sealed class SalesTimingReportPage : HookComponent
             setError(null);
             try
             {
-                var data = await reportsClient.GetSalesTimingAsync(start, end, locationId, CancellationToken.None);
+                var data = await _reportsClient.GetSalesTimingAsync(start, end, locationId, CancellationToken.None);
                 if (mountedRef.Current && !token.IsCancellationRequested)
                 {
-                    cache.Set(key, data);
+                    _cache.Set(key, data);
                     setReport(data);
                 }
             }
@@ -153,18 +153,18 @@ public sealed class SalesTimingReportPage : HookComponent
         {
             if (report is null)
             {
-                if (toaster is not null) await toaster.InfoAsync("No timing data loaded yet");
+                if (_toaster is not null) await _toaster.InfoAsync("No timing data loaded yet");
                 return;
             }
             var peakDay = peakDayIdx >= 0 && peakDayIdx < WeekdayNames.Length ? WeekdayNames[peakDayIdx] : "—";
             var peakHour = peakHourIdx >= 0 ? HourLabel(peakHourIdx) : "—";
-            var summary = $"{brand.StoreName} · Sales Timing & Heatmap ({ReportPageChrome.PeriodLabel(period, customStart, customEnd)})\n" +
+            var summary = $"{_brand.StoreName} · Sales Timing & Heatmap ({ReportPageChrome.PeriodLabel(period, customStart, customEnd)})\n" +
                 $"Timezone: {report.TimeZone}\n" +
                 $"Peak Day: {peakDay}\n" +
                 $"Peak Hour: {peakHour}\n" +
                 $"Total Sales: {totalOrders} · Net: {UiHelpers.Money(totalNetSales, currency)}";
-            var shared = await essentials.ShareTextAsync($"{brand.StoreName} Sales Timing", summary);
-            if (toaster is not null) await toaster.InfoAsync(shared ? "Report shared" : "Report copied to clipboard");
+            var shared = await _essentials.ShareTextAsync($"{_brand.StoreName} Sales Timing", summary);
+            if (_toaster is not null) await _toaster.InfoAsync(shared ? "Report shared" : "Report copied to clipboard");
         }
 
         Border weekdayCard = UiHelpers.Card(

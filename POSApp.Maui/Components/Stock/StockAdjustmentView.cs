@@ -2,7 +2,6 @@ using System.Globalization;
 using MauiReactor;
 using static MauiReactor.Component;
 using MauiReactor.Shapes;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Maui;
 using Microsoft.Maui.Graphics;
 using Microsoft.Maui.Layouts;
@@ -29,8 +28,17 @@ using PillType = Shiny.Maui.Controls.PillType;
 
 namespace POSApp.Maui.Components;
 
-public sealed class StockAdjustmentView : HookComponent
+public sealed partial class StockAdjustmentView : HookComponent
 {
+    [Inject] AppBrandConfig _brand;
+    [Inject] SessionController _session;
+    [Inject] IStockAdjustmentClient _adjClient;
+    [Inject] IReceivingClient _receivingClient;
+    [Inject] ICatalogClient _catalogClient;
+    [Inject] DeviceEssentials _essentials;
+    [Inject] IDialogService? _dialogs;
+    [Inject] IToaster? _toaster;
+
     private sealed record AdjLine(StockAdjustmentProduct Product, string QtyText, string CostText);
 
     private static readonly StockAdjustmentReason[] NegativeReasons =
@@ -71,17 +79,9 @@ public sealed class StockAdjustmentView : HookComponent
 
     public override VisualNode Render()
     {
-        var brand = Component.Services.GetRequiredService<AppBrandConfig>();
-        var session = Component.Services.GetRequiredService<SessionController>();
-        var adjClient = Component.Services.GetRequiredService<IStockAdjustmentClient>();
-        var receivingClient = Component.Services.GetRequiredService<IReceivingClient>();
-        var catalogClient = Component.Services.GetRequiredService<ICatalogClient>();
-        var essentials = Component.Services.GetRequiredService<DeviceEssentials>();
-        var dialogs = Component.Services.GetService<IDialogService>();
-        var toaster = Component.Services.GetService<IToaster>();
 
-        var currency = session.CurrentSession?.CurrencyCode ?? brand.Currency;
-        var canViewCost = session.CurrentSession?.HasPermission("ViewCostPrice") == true;
+        var currency = _session.CurrentSession?.CurrencyCode ?? _brand.Currency;
+        var canViewCost = _session.CurrentSession?.HasPermission("ViewCostPrice") == true;
         var pad = _tier == LayoutTier.Phone ? 14 : 20;
         var splitDesktop = _tier == LayoutTier.Desktop;
 
@@ -114,8 +114,8 @@ public sealed class StockAdjustmentView : HookComponent
         {
             try
             {
-                var locsTask = catalogClient.GetLocationsAsync(CancellationToken.None);
-                Task<ReceivingOptions?> optsTask = FetchOptsAsync(receivingClient);
+                var locsTask = _catalogClient.GetLocationsAsync(CancellationToken.None);
+                Task<ReceivingOptions?> optsTask = FetchOptsAsync(_receivingClient);
 
                 static async Task<ReceivingOptions?> FetchOptsAsync(IReceivingClient client)
                 {
@@ -150,7 +150,7 @@ public sealed class StockAdjustmentView : HookComponent
             setError(null);
             try
             {
-                var detail = await adjClient.ReadAsync(id, CancellationToken.None);
+                var detail = await _adjClient.ReadAsync(id, CancellationToken.None);
                 if (!ct.IsCancellationRequested)
                 {
                     setSelectedDetail(detail);
@@ -177,7 +177,7 @@ public sealed class StockAdjustmentView : HookComponent
             setLoadingHistory(true);
             try
             {
-                var paged = await adjClient.HistoryAsync(1, 50);
+                var paged = await _adjClient.HistoryAsync(1, 50);
                 setHistory(paged.Items);
             }
             catch { }
@@ -192,7 +192,7 @@ public sealed class StockAdjustmentView : HookComponent
             setSearching(true);
             try
             {
-                var found = await adjClient.SearchAsync(locId, q.Trim(), CancellationToken.None);
+                var found = await _adjClient.SearchAsync(locId, q.Trim(), CancellationToken.None);
                 if (!ct.IsCancellationRequested)
                 {
                     setSearchResults(found);
@@ -266,7 +266,7 @@ public sealed class StockAdjustmentView : HookComponent
                 next.Add(new AdjLine(product, "1", product.Cost.ToString("0.##", CultureInfo.InvariantCulture)));
             }
             setLines(next);
-            essentials.HapticClick();
+            _essentials.HapticClick();
         }
 
         static decimal ParseNonNegCost(string? text) =>
@@ -286,9 +286,9 @@ public sealed class StockAdjustmentView : HookComponent
             }
 
             var locName = locations.FirstOrDefault(l => l.Id == locationId.Value)?.Name ?? "Location";
-            if (dialogs is not null)
+            if (_dialogs is not null)
             {
-                var ok = await dialogs.Confirm(
+                var ok = await _dialogs.Confirm(
                     "Post Stock Adjustment",
                     $"Post {ReasonLabel(reason)} adjustment ({lines.Count} line(s)) at {locName}?\nFinancial Impact: {UiHelpers.Money(totalImpact, currency)}",
                     "Post Adjustment",
@@ -318,14 +318,14 @@ public sealed class StockAdjustmentView : HookComponent
                     Reason = reason
                 };
 
-                var result = await adjClient.CreateAsync(cmd);
-                essentials.HapticLongPress();
+                var result = await _adjClient.CreateAsync(cmd);
+                _essentials.HapticLongPress();
                 setLines([]);
                 setNotes(string.Empty);
                 _ = LoadHistoryAsync();
-                if (toaster is not null)
+                if (_toaster is not null)
                 {
-                    await toaster.SuccessAsync($"Adjustment #{result.Id} posted ({result.ItemCount} items)");
+                    await _toaster.SuccessAsync($"Adjustment #{result.Id} posted ({result.ItemCount} items)");
                 }
             }
             catch (Exception ex)

@@ -2,7 +2,6 @@ using System.Globalization;
 using MauiReactor;
 using static MauiReactor.Component;
 using MauiReactor.Shapes;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Maui;
 using Microsoft.Maui.Graphics;
 using POSApp.Maui.Controls;
@@ -31,8 +30,16 @@ using LineBreakMode = Microsoft.Maui.LineBreakMode;
 
 namespace POSApp.Maui.Components;
 
-public sealed class ClearingView : HookComponent
+public sealed partial class ClearingView : HookComponent
 {
+    [Inject] AppBrandConfig _brand;
+    [Inject] SessionController _session;
+    [Inject] IPaymentClearingClient _client;
+    [Inject] AppDataCache _cache;
+    [Inject] DeviceEssentials _essentials;
+    [Inject] IDialogService? _dialogs;
+    [Inject] IToaster? _toaster;
+
     private LayoutTier _tier = LayoutTier.Desktop;
 
     public ClearingView Tier(LayoutTier tier)
@@ -43,20 +50,13 @@ public sealed class ClearingView : HookComponent
 
     public override VisualNode Render()
     {
-        var brand = Component.Services.GetRequiredService<AppBrandConfig>();
-        var session = Component.Services.GetRequiredService<SessionController>();
-        var client = Component.Services.GetRequiredService<IPaymentClearingClient>();
-        var cache = Component.Services.GetRequiredService<AppDataCache>();
-        var essentials = Component.Services.GetRequiredService<DeviceEssentials>();
-        var dialogs = Component.Services.GetService<IDialogService>();
-        var toaster = Component.Services.GetService<IToaster>();
 
-        var currency = session.CurrentSession?.CurrencyCode ?? brand.Currency;
+        var currency = _session.CurrentSession?.CurrencyCode ?? _brand.Currency;
         var compact = _tier == LayoutTier.Phone;
         var isDesktop = _tier == LayoutTier.Desktop;
         var pad = new Thickness(compact ? 14 : 20);
 
-        var (data, setData) = UseState<PaymentClearingPageData?>(cache.Get<PaymentClearingPageData>("money:clearing"));
+        var (data, setData) = UseState<PaymentClearingPageData?>(_cache.Get<PaymentClearingPageData>("money:clearing"));
         var (locationFilter, setLocationFilter) = UseState<int?>(null);
         var (methodFilter, setMethodFilter) = UseState<PaymentMethod?>(null);
         var (subView, setSubView) = UseState("pending");
@@ -81,11 +81,11 @@ public sealed class ClearingView : HookComponent
             setError(null);
             try
             {
-                var res = await client.ReadAsync(locationFilter, methodFilter, CancellationToken.None);
+                var res = await _client.ReadAsync(locationFilter, methodFilter, CancellationToken.None);
                 if (ct.IsCancellationRequested) return;
                 if (!locationFilter.HasValue && !methodFilter.HasValue)
                 {
-                    cache.Set("money:clearing", res);
+                    _cache.Set("money:clearing", res);
                 }
                 setData(res);
                 setSelectedItems([]);
@@ -165,9 +165,9 @@ public sealed class ClearingView : HookComponent
             }
 
             var first = selectedItems[0];
-            if (dialogs is not null)
+            if (_dialogs is not null)
             {
-                var ok = await dialogs.Confirm(
+                var ok = await _dialogs.Confirm(
                     "Settle Payout",
                     $"Settle {selectedItems.Count} {FormatMethod(first.Method)} entries at {first.StockLocationName}?\nGross: {UiHelpers.Money(grossTotal, currency)}\nNet: {UiHelpers.Money(netAmount, currency)}\nFee: {UiHelpers.Money(feeAmount, currency)} ({feePercent:0.00}%)",
                     "Settle Payout",
@@ -191,9 +191,9 @@ public sealed class ClearingView : HookComponent
                     Reference = string.IsNullOrWhiteSpace(reference) ? null : reference.Trim(),
                     Notes = notes.Trim()
                 };
-                await client.RecordPayoutAsync(input);
-                essentials.HapticClick();
-                if (toaster is not null) await toaster.SuccessAsync($"Payout settled · {UiHelpers.Money(netAmount, currency)}");
+                await _client.RecordPayoutAsync(input);
+                _essentials.HapticClick();
+                if (_toaster is not null) await _toaster.SuccessAsync($"Payout settled · {UiHelpers.Money(netAmount, currency)}");
                 setSelectedItems([]);
                 setNetInput(string.Empty);
                 setReference(string.Empty);

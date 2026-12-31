@@ -1,7 +1,6 @@
 using System.Globalization;
 using MauiReactor;
 using static MauiReactor.Component;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Maui;
 using Microsoft.Maui.Layouts;
 using POSApp.Maui.Controls;
@@ -22,8 +21,15 @@ using FontAttributes = Microsoft.Maui.Controls.FontAttributes;
 
 namespace POSApp.Maui.Components;
 
-public sealed class BankView : HookComponent
+public sealed partial class BankView : HookComponent
 {
+    [Inject] AppBrandConfig _brand;
+    [Inject] SessionController _session;
+    [Inject] IFinanceBookClient _financeClient;
+    [Inject] AppDataCache _cache;
+    [Inject] DeviceEssentials _essentials;
+    [Inject] IToaster? _toaster;
+
     private LayoutTier _tier = LayoutTier.Desktop;
 
     public BankView Tier(LayoutTier tier)
@@ -34,20 +40,14 @@ public sealed class BankView : HookComponent
 
     public override VisualNode Render()
     {
-        var brand = Component.Services.GetRequiredService<AppBrandConfig>();
-        var session = Component.Services.GetRequiredService<SessionController>();
-        var financeClient = Component.Services.GetRequiredService<IFinanceBookClient>();
-        var cache = Component.Services.GetRequiredService<AppDataCache>();
-        var essentials = Component.Services.GetRequiredService<DeviceEssentials>();
-        var toaster = Component.Services.GetService<IToaster>();
 
-        var currency = session.CurrentSession?.CurrencyCode ?? brand.Currency;
+        var currency = _session.CurrentSession?.CurrencyCode ?? _brand.Currency;
         var compact = _tier == LayoutTier.Phone;
         var pad = new Thickness(compact ? 14 : 20);
         var today = DateOnly.FromDateTime(DateTime.Today);
 
         var (mode, setMode) = UseState("transfer");
-        var (bankPage, setBankPage) = UseState<BankPage?>(cache.Get<BankPage>("money:bank"));
+        var (bankPage, setBankPage) = UseState<BankPage?>(_cache.Get<BankPage>("money:bank"));
         var (loading, setLoading) = UseState(false);
         var (saving, setSaving) = UseState(false);
         var (error, setError) = UseState<string?>(null);
@@ -68,9 +68,9 @@ public sealed class BankView : HookComponent
             setError(null);
             try
             {
-                var res = await financeClient.GetBankAsync(CancellationToken.None);
+                var res = await _financeClient.GetBankAsync(CancellationToken.None);
                 if (ct.IsCancellationRequested) return;
-                cache.Set("money:bank", res);
+                _cache.Set("money:bank", res);
                 setBankPage(res);
             }
             catch (OperationCanceledException) { }
@@ -128,7 +128,7 @@ public sealed class BankView : HookComponent
             setError(null);
             try
             {
-                await financeClient.SaveBankAsync(new BankInput
+                await _financeClient.SaveBankAsync(new BankInput
                 {
                     RequestId = Guid.NewGuid(),
                     Action = action,
@@ -136,8 +136,8 @@ public sealed class BankView : HookComponent
                     Date = date,
                     Notes = notes.Trim()
                 });
-                essentials.HapticClick();
-                if (toaster is not null)
+                _essentials.HapticClick();
+                if (_toaster is not null)
                 {
                     var label = action switch
                     {
@@ -146,7 +146,7 @@ public sealed class BankView : HookComponent
                         "opening" => "Opening balance saved",
                         _ => "Bank adjustment recorded"
                     };
-                    await toaster.SuccessAsync($"{label} · {UiHelpers.Money(amount, currency)}");
+                    await _toaster.SuccessAsync($"{label} · {UiHelpers.Money(amount, currency)}");
                 }
                 setAmountText(string.Empty);
                 setNotes(string.Empty);

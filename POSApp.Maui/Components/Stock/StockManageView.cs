@@ -1,7 +1,6 @@
 using MauiReactor;
 using static MauiReactor.Component;
 using MauiReactor.Shapes;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Maui;
 using Microsoft.Maui.Graphics;
 using POSApp.Maui.Controls;
@@ -26,8 +25,18 @@ using PillType = Shiny.Maui.Controls.PillType;
 
 namespace POSApp.Maui.Components;
 
-public sealed class StockManageView : HookComponent
+public sealed partial class StockManageView : HookComponent
 {
+    [Inject] AppBrandConfig _brand;
+    [Inject] SessionController _session;
+    [Inject] ICatalogClient _catalogClient;
+    [Inject] IReceivingClient _receivingClient;
+    [Inject] IAttributeDefinitionClient _attrClient;
+    [Inject] IImportClient _importClient;
+    [Inject] DeviceEssentials _essentials;
+    [Inject] IDialogService? _dialogs;
+    [Inject] IToaster? _toaster;
+
     private static readonly (string Key, string Label)[] SubTabs =
     [
         ("categories", "Categories"),
@@ -50,17 +59,8 @@ public sealed class StockManageView : HookComponent
 
     public override VisualNode Render()
     {
-        var brand = Component.Services.GetRequiredService<AppBrandConfig>();
-        var session = Component.Services.GetRequiredService<SessionController>();
-        var catalogClient = Component.Services.GetRequiredService<ICatalogClient>();
-        var receivingClient = Component.Services.GetRequiredService<IReceivingClient>();
-        var attrClient = Component.Services.GetRequiredService<IAttributeDefinitionClient>();
-        var importClient = Component.Services.GetRequiredService<IImportClient>();
-        var essentials = Component.Services.GetRequiredService<DeviceEssentials>();
-        var dialogs = Component.Services.GetService<IDialogService>();
-        var toaster = Component.Services.GetService<IToaster>();
 
-        var currency = session.CurrentSession?.CurrencyCode ?? brand.Currency;
+        var currency = _session.CurrentSession?.CurrencyCode ?? _brand.Currency;
         var compact = _tier == LayoutTier.Phone;
         var pad = new Thickness(compact ? 14 : 20);
 
@@ -127,19 +127,19 @@ public sealed class StockManageView : HookComponent
                 {
                     case "categories":
                     {
-                        var rows = await catalogClient.GetCategoryRowsAsync(CancellationToken.None);
+                        var rows = await _catalogClient.GetCategoryRowsAsync(CancellationToken.None);
                         if (!ct.IsCancellationRequested) setCategories(rows);
                         break;
                     }
                     case "attributes":
                     {
-                        var rows = await attrClient.ReadAsync(CancellationToken.None);
+                        var rows = await _attrClient.ReadAsync(CancellationToken.None);
                         if (!ct.IsCancellationRequested) setAttributes(rows);
                         break;
                     }
                     case "locations":
                     {
-                        var rows = await catalogClient.GetLocationRowsAsync(CancellationToken.None);
+                        var rows = await _catalogClient.GetLocationRowsAsync(CancellationToken.None);
                         if (!ct.IsCancellationRequested) {
                             setLocations(rows);
                             if (selectedLoc is not null)
@@ -151,15 +151,15 @@ public sealed class StockManageView : HookComponent
                     }
                     case "bulk":
                     {
-                        var pageTask = catalogClient.GetItemsAsync(
+                        var pageTask = _catalogClient.GetItemsAsync(
                             search: string.IsNullOrWhiteSpace(bulkSearch) ? null : bulkSearch.Trim(),
                             page: 1,
                             pageSize: 60,
                             archive: bulkArchiveFilter,
                             ct: CancellationToken.None);
-                        var catsTask = categories.Count == 0 ? catalogClient.GetCategoryRowsAsync(CancellationToken.None) : Task.FromResult(categories);
+                        var catsTask = categories.Count == 0 ? _catalogClient.GetCategoryRowsAsync(CancellationToken.None) : Task.FromResult(categories);
                         Task<ReceivingOptions?> optsTask = bulkSuppliers.Count == 0
-                            ? FetchOptsAsync(receivingClient)
+                            ? FetchOptsAsync(_receivingClient)
                             : Task.FromResult<ReceivingOptions?>(null);
 
                         static async Task<ReceivingOptions?> FetchOptsAsync(IReceivingClient client) => await client.OptionsAsync();
@@ -177,8 +177,8 @@ public sealed class StockManageView : HookComponent
                     }
                     case "import":
                     {
-                        var historyTask = importClient.ReadAsync(importKind, CancellationToken.None);
-                        var locTask = locations.Count == 0 ? catalogClient.GetLocationRowsAsync(CancellationToken.None) : Task.FromResult(locations);
+                        var historyTask = _importClient.ReadAsync(importKind, CancellationToken.None);
+                        var locTask = locations.Count == 0 ? _catalogClient.GetLocationRowsAsync(CancellationToken.None) : Task.FromResult(locations);
                         await Task.WhenAll(historyTask, locTask);
                         if (ct.IsCancellationRequested) return;
                         var history = await historyTask;
@@ -245,14 +245,14 @@ public sealed class StockManageView : HookComponent
             setSaving(true); setError(null);
             try
             {
-                await catalogClient.SaveCategoryAsync(new CategoryInput
+                await _catalogClient.SaveCategoryAsync(new CategoryInput
                 {
                     Id = editCatId,
                     Name = name,
                     Description = string.IsNullOrWhiteSpace(catDesc) ? null : catDesc.Trim()
                 });
-                essentials.HapticClick();
-                if (toaster is not null) await toaster.SuccessAsync(editCatId.HasValue ? $"Updated '{name}'" : $"Created '{name}'");
+                _essentials.HapticClick();
+                if (_toaster is not null) await _toaster.SuccessAsync(editCatId.HasValue ? $"Updated '{name}'" : $"Created '{name}'");
                 ClearCategoryForm();
                 await LoadActiveTabAsync();
             }
@@ -317,7 +317,7 @@ public sealed class StockManageView : HookComponent
             setSaving(true); setError(null);
             try
             {
-                await attrClient.SaveAsync(new ProductAttributeDefinitionInput
+                await _attrClient.SaveAsync(new ProductAttributeDefinitionInput
                 {
                     Id = editAttrId,
                     Key = key,
@@ -331,8 +331,8 @@ public sealed class StockManageView : HookComponent
                     ShowInStockAdjustment = attrShowAdjust,
                     Options = options
                 });
-                essentials.HapticClick();
-                if (toaster is not null) await toaster.SuccessAsync(editAttrId > 0 ? $"Updated '{display}'" : $"Created '{display}'");
+                _essentials.HapticClick();
+                if (_toaster is not null) await _toaster.SuccessAsync(editAttrId > 0 ? $"Updated '{display}'" : $"Created '{display}'");
                 ClearAttrForm();
                 await LoadActiveTabAsync();
             }
@@ -359,9 +359,9 @@ public sealed class StockManageView : HookComponent
             setSaving(true); setError(null);
             try
             {
-                await receivingClient.AddLocationAsync(new LocationInput(name, newLocCanSell));
-                essentials.HapticClick();
-                if (toaster is not null) await toaster.SuccessAsync($"Added location '{name}'");
+                await _receivingClient.AddLocationAsync(new LocationInput(name, newLocCanSell));
+                _essentials.HapticClick();
+                if (_toaster is not null) await _toaster.SuccessAsync($"Added location '{name}'");
                 setNewLocName(string.Empty); setNewLocCanSell(true);
                 await LoadActiveTabAsync();
             }
@@ -381,9 +381,9 @@ public sealed class StockManageView : HookComponent
             setSaving(true); setError(null);
             try
             {
-                await catalogClient.SetLocationSellingAsync(loc.Id, !loc.CanSell);
-                essentials.HapticClick();
-                if (toaster is not null) await toaster.SuccessAsync($"{loc.Name}: selling {(!loc.CanSell ? "enabled" : "disabled")}");
+                await _catalogClient.SetLocationSellingAsync(loc.Id, !loc.CanSell);
+                _essentials.HapticClick();
+                if (_toaster is not null) await _toaster.SuccessAsync($"{loc.Name}: selling {(!loc.CanSell ? "enabled" : "disabled")}");
                 await LoadActiveTabAsync();
             }
             catch (Exception ex)
@@ -405,9 +405,9 @@ public sealed class StockManageView : HookComponent
                 setError("Pick a target category and/or supplier to update.");
                 return;
             }
-            if (dialogs is not null)
+            if (_dialogs is not null)
             {
-                var ok = await dialogs.Confirm(
+                var ok = await _dialogs.Confirm(
                     "Bulk Update Products",
                     $"Update {bulkSelected.Count} selected product(s)?",
                     "Apply Update",
@@ -417,14 +417,14 @@ public sealed class StockManageView : HookComponent
             setSaving(true); setError(null);
             try
             {
-                var updated = await catalogClient.BulkUpdateProductsAsync(new BulkEditInput
+                var updated = await _catalogClient.BulkUpdateProductsAsync(new BulkEditInput
                 {
                     ProductIds = bulkSelected.Select(i => i.Id).ToList(),
                     TargetCategoryId = targetCategoryId,
                     TargetSupplierId = targetSupplierId
                 });
-                essentials.HapticLongPress();
-                if (toaster is not null) await toaster.SuccessAsync($"Updated {updated} product(s)");
+                _essentials.HapticLongPress();
+                if (_toaster is not null) await _toaster.SuccessAsync($"Updated {updated} product(s)");
                 setTargetCategoryId(null); setTargetSupplierId(null);
                 await LoadActiveTabAsync();
             }
@@ -441,9 +441,9 @@ public sealed class StockManageView : HookComponent
         async Task RunBulkArchiveAsync(string action, string label)
         {
             if (saving || bulkSelected.Count == 0) return;
-            if (dialogs is not null)
+            if (_dialogs is not null)
             {
-                var ok = await dialogs.Confirm(
+                var ok = await _dialogs.Confirm(
                     $"Bulk {label}",
                     $"{label} {bulkSelected.Count} selected product(s)?",
                     label,
@@ -453,9 +453,9 @@ public sealed class StockManageView : HookComponent
             setSaving(true); setError(null);
             try
             {
-                var count = await catalogClient.BulkArchiveProductsAsync(bulkSelected.Select(i => i.Id).ToArray(), action);
-                essentials.HapticLongPress();
-                if (toaster is not null) await toaster.SuccessAsync($"{label}: {count} product(s) updated");
+                var count = await _catalogClient.BulkArchiveProductsAsync(bulkSelected.Select(i => i.Id).ToArray(), action);
+                _essentials.HapticLongPress();
+                if (_toaster is not null) await _toaster.SuccessAsync($"{label}: {count} product(s) updated");
                 await LoadActiveTabAsync();
             }
             catch (Exception ex)
@@ -483,9 +483,9 @@ public sealed class StockManageView : HookComponent
                 setError("Select a location for stock adjustment imports.");
                 return;
             }
-            if (dialogs is not null)
+            if (_dialogs is not null)
             {
-                var ok = await dialogs.Confirm(
+                var ok = await _dialogs.Confirm(
                     "Enqueue Import",
                     $"Enqueue a '{importKind}' JSON import job ({importFileName.Trim()})?",
                     "Enqueue",
@@ -495,15 +495,15 @@ public sealed class StockManageView : HookComponent
             setSaving(true); setError(null);
             try
             {
-                var status = await importClient.EnqueueAsync(importKind, new ImportInput(
+                var status = await _importClient.EnqueueAsync(importKind, new ImportInput(
                     RequestId: Guid.NewGuid(),
                     FileName: string.IsNullOrWhiteSpace(importFileName) ? $"{importKind}.json" : importFileName.Trim(),
                     Json: json,
                     LocationId: importKind == "stock-adjustment" ? importLocationId : null,
                     Date: importKind == "stock-adjustment" ? DateOnly.FromDateTime(DateTime.Today) : null,
                     Notes: importNotes.Trim()));
-                essentials.HapticClick();
-                if (toaster is not null) await toaster.SuccessAsync($"Import queued · {status.Status}");
+                _essentials.HapticClick();
+                if (_toaster is not null) await _toaster.SuccessAsync($"Import queued · {status.Status}");
                 setImportJson(string.Empty); setImportNotes(string.Empty);
                 await LoadActiveTabAsync();
             }

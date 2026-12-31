@@ -1,6 +1,5 @@
 using MauiReactor;
 using MauiReactor.Shapes;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Maui;
 using Microsoft.Maui.Graphics;
 using POSApp.Maui.Controls;
@@ -17,8 +16,16 @@ namespace POSApp.Maui.Components;
 
 public sealed record NavItem(string Key, string Label, string ShortLabel, string Code, string Group, string Subtitle);
 
-public sealed class AppShell : HookComponent
+public sealed partial class AppShell : HookComponent
 {
+    [Inject] AppBrandConfig _brand;
+    [Inject] ConnectionStore _connection;
+    [Inject] SessionController _session;
+    [Inject] AppNavigationState _navState;
+    [Inject] DeviceEssentials _essentials;
+    [Inject] IDialogService? _dialogs;
+    [Inject] IKeyboardShortcutService? _shortcuts;
+
     private static readonly NavItem[] PrimaryTabs =
     [
         new("pulse", "Pulse", "Pulse", "PL", "STORE", "Live sales, cash position, month pace, and alerts."),
@@ -68,13 +75,6 @@ public sealed class AppShell : HookComponent
 
     public override VisualNode Render()
     {
-        var brand = Component.Services.GetRequiredService<AppBrandConfig>();
-        var connection = Component.Services.GetRequiredService<ConnectionStore>();
-        var session = Component.Services.GetRequiredService<SessionController>();
-        var navState = Component.Services.GetRequiredService<AppNavigationState>();
-        var essentials = Component.Services.GetRequiredService<DeviceEssentials>();
-        var dialogs = Component.Services.GetService<IDialogService>();
-        var shortcuts = Component.Services.GetService<IKeyboardShortcutService>();
 
         var initialTab = ResolveInitialTab();
         var initialTier = UiHelpers.GetTier(ResolveInitialWidth());
@@ -83,23 +83,23 @@ public sealed class AppShell : HookComponent
         var (activeKey, setActiveKey) = UseState(initialTab);
         var (moreSection, setMoreSection) = UseState(ResolveInitialMoreSection(initialTab));
         var (tier, setTier) = UseState(initialTier);
-        var (isOnline, setIsOnline) = UseState(essentials.IsOnline);
-        var (connLabel, setConnLabel) = UseState(essentials.ConnectionStatusLabel);
+        var (isOnline, setIsOnline) = UseState(_essentials.IsOnline);
+        var (connLabel, setConnLabel) = UseState(_essentials.ConnectionStatusLabel);
         var tierRef = UseRef(initialTier);
         var mountedRef = UseRef(true);
-        var (themeMode, setThemeMode) = UseState(connection.ThemeMode);
+        var (themeMode, setThemeMode) = UseState(_connection.ThemeMode);
 
         void ToggleTheme()
         {
             var next = BrandTheme.IsDark ? "light" : "dark";
-            connection.ThemeMode = next;
+            _connection.ThemeMode = next;
             BrandTheme.ApplyMode(next);
             setThemeMode(next);
         }
 
         void SetTheme(string mode)
         {
-            connection.ThemeMode = mode;
+            _connection.ThemeMode = mode;
             BrandTheme.ApplyMode(mode);
             setThemeMode(mode);
         }
@@ -124,16 +124,16 @@ public sealed class AppShell : HookComponent
 
         async Task ConfirmSignOutAsync()
         {
-            if (dialogs is not null)
+            if (_dialogs is not null)
             {
-                var confirmed = await dialogs.Confirm(
+                var confirmed = await _dialogs.Confirm(
                     "Sign out",
                     "Sign out of this device and clear cached credentials?",
                     "Sign out",
                     "Cancel");
                 if (!confirmed) return;
             }
-            await session.LogoutAsync();
+            await _session.LogoutAsync();
         }
 
         var navigateRef = UseRef<Action<string>>(Navigate);
@@ -172,9 +172,9 @@ public sealed class AppShell : HookComponent
                 });
             }
 
-            session.SessionChanged += OnChanged;
-            essentials.ConnectivityChanged += OnConnectivityChanged;
-            navState.NavigateHandler = key =>
+            _session.SessionChanged += OnChanged;
+            _essentials.ConnectivityChanged += OnConnectivityChanged;
+            _navState.NavigateHandler = key =>
             {
                 if (!mountedRef.Current) return;
                 UiHelpers.OnMainThread(() =>
@@ -185,18 +185,18 @@ public sealed class AppShell : HookComponent
                     }
                 });
             };
-            _ = session.ValidateSessionAsync();
+            _ = _session.ValidateSessionAsync();
 
             var shortcutHandles = new List<IDisposable>();
-            if (shortcuts is not null)
+            if (_shortcuts is not null)
             {
                 try
                 {
-                    if (shortcuts.IsSupported)
+                    if (_shortcuts.IsSupported)
                     {
                         void Reg(string gesture, Action action)
                         {
-                            shortcutHandles.Add(shortcuts.Register(
+                            shortcutHandles.Add(_shortcuts.Register(
                                 gesture,
                                 _ =>
                                 {
@@ -231,9 +231,9 @@ public sealed class AppShell : HookComponent
             return () =>
             {
                 mountedRef.Current = false;
-                session.SessionChanged -= OnChanged;
-                essentials.ConnectivityChanged -= OnConnectivityChanged;
-                navState.NavigateHandler = null;
+                _session.SessionChanged -= OnChanged;
+                _essentials.ConnectivityChanged -= OnConnectivityChanged;
+                _navState.NavigateHandler = null;
                 foreach (var handle in shortcutHandles)
                 {
                     try { handle.Dispose(); } catch { }
@@ -244,11 +244,11 @@ public sealed class AppShell : HookComponent
         // Ensure we re-render whenever session ticks change
         _ = sessionTick;
 
-        var showLogin = !session.IsAuthenticated || session.MustChangePassword;
+        var showLogin = !_session.IsAuthenticated || _session.MustChangePassword;
         var isDesktop = tier == LayoutTier.Desktop;
         var isTablet = tier == LayoutTier.Tablet;
 
-        var canAdmin = session.CurrentSession?.HasPermission("ManageUsers") == true;
+        var canAdmin = _session.CurrentSession?.HasPermission("ManageUsers") == true;
         var visibleNavItems = PrimaryTabs
             .Where(item => item.Key != "admin" || canAdmin)
             .ToArray();
@@ -289,18 +289,18 @@ public sealed class AppShell : HookComponent
         VisualNode shellContent = showLogin
             ? new LoginView()
             : isDesktop
-                ? RenderDesktopLayout(brand, session, visibleNavItems, activeKey, Navigate, activeItem, ToggleTheme, () => _ = ConfirmSignOutAsync(), isOnline, connLabel, RenderBody())
+                ? RenderDesktopLayout(_brand, _session, visibleNavItems, activeKey, Navigate, activeItem, ToggleTheme, () => _ = ConfirmSignOutAsync(), isOnline, connLabel, RenderBody())
                 : isTablet
-                    ? RenderTabletRailLayout(brand, visibleNavItems, activeKey, Navigate, activeItem, ToggleTheme, () => _ = ConfirmSignOutAsync(), isOnline, connLabel, RenderBody())
-                    : RenderPhoneLayout(brand, activeKey, setActiveKey, setMoreSection, Navigate, activeItem, ToggleTheme, isOnline, connLabel, RenderBody());
+                    ? RenderTabletRailLayout(_brand, visibleNavItems, activeKey, Navigate, activeItem, ToggleTheme, () => _ = ConfirmSignOutAsync(), isOnline, connLabel, RenderBody())
+                    : RenderPhoneLayout(_brand, activeKey, setActiveKey, setMoreSection, Navigate, activeItem, ToggleTheme, isOnline, connLabel, RenderBody());
 
         return Window(
-            ContentPage(brand.AppName,
+            ContentPage(_brand.AppName,
                 shellContent
             )
             .BackgroundColor(BrandTheme.WindowBackground)
         )
-        .Title(showLogin ? $"{brand.AppName} · Sign In" : $"{brand.AppName} · {brand.StoreName}")
+        .Title(showLogin ? $"{_brand.AppName} · Sign In" : $"{_brand.AppName} · {_brand.StoreName}")
         .OnSizeChanged((sender, _) =>
         {
             if (sender is Microsoft.Maui.Controls.Window win && win.Width > 0)

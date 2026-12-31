@@ -1,5 +1,4 @@
 using MauiReactor;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Maui;
 using POSApp.Maui.Controls;
 using POSApp.Maui.Resources.Styles;
@@ -19,8 +18,15 @@ using FontAttributes = Microsoft.Maui.Controls.FontAttributes;
 
 namespace POSApp.Maui.Components.Reports;
 
-public sealed class CategoryPerformanceReportPage : HookComponent
+public sealed partial class CategoryPerformanceReportPage : HookComponent
 {
+    [Inject] AppBrandConfig _brand;
+    [Inject] SessionController _session;
+    [Inject] IReportsClient _reportsClient;
+    [Inject] AppDataCache _cache;
+    [Inject] DeviceEssentials _essentials;
+    [Inject] IToaster? _toaster;
+
     private LayoutTier _tier = LayoutTier.Desktop;
     private Action? _onBack;
 
@@ -38,15 +44,9 @@ public sealed class CategoryPerformanceReportPage : HookComponent
 
     public override VisualNode Render()
     {
-        var brand = Component.Services.GetRequiredService<AppBrandConfig>();
-        var session = Component.Services.GetRequiredService<SessionController>();
-        var reportsClient = Component.Services.GetRequiredService<IReportsClient>();
-        var cache = Component.Services.GetRequiredService<AppDataCache>();
-        var essentials = Component.Services.GetRequiredService<DeviceEssentials>();
-        var toaster = Component.Services.GetService<IToaster>();
 
-        var currency = session.CurrentSession?.CurrencyCode ?? brand.Currency;
-        var canViewCostPerm = session.CurrentSession?.HasPermission("ViewCostPrice") == true;
+        var currency = _session.CurrentSession?.CurrencyCode ?? _brand.Currency;
+        var canViewCostPerm = _session.CurrentSession?.HasPermission("ViewCostPrice") == true;
         var defaultRange = ReportPageChrome.ResolveDateRange("month");
 
         string CacheKey(DateOnly s, DateOnly e, int? loc, string q) =>
@@ -63,7 +63,7 @@ public sealed class CategoryPerformanceReportPage : HookComponent
         var (searchText, setSearchText) = UseState(string.Empty);
         var (appliedSearch, setAppliedSearch) = UseState(string.Empty);
 
-        var (report, setReport) = UseState<CategoryPerformanceReportData?>(cache.Get<CategoryPerformanceReportData>(CacheKey(defaultRange.Start, defaultRange.End, null, "")));
+        var (report, setReport) = UseState<CategoryPerformanceReportData?>(_cache.Get<CategoryPerformanceReportData>(CacheKey(defaultRange.Start, defaultRange.End, null, "")));
         var (loading, setLoading) = UseState(false);
         var (exporting, setExporting) = UseState(false);
         var (error, setError) = UseState<string?>(null);
@@ -94,7 +94,7 @@ public sealed class CategoryPerformanceReportPage : HookComponent
             var (start, end) = ReportPageChrome.ResolveDateRange(period, customStart, customEnd);
             var key = CacheKey(start, end, locationId, appliedSearch);
 
-            if (useCache && cache.Get<CategoryPerformanceReportData>(key) is { } cached)
+            if (useCache && _cache.Get<CategoryPerformanceReportData>(key) is { } cached)
             {
                 setReport(cached);
             }
@@ -104,14 +104,14 @@ public sealed class CategoryPerformanceReportPage : HookComponent
             setError(null);
             try
             {
-                var data = await reportsClient.GetCategoryPerformanceAsync(
+                var data = await _reportsClient.GetCategoryPerformanceAsync(
                     start, end,
                     locationId: locationId,
                     search: string.IsNullOrWhiteSpace(appliedSearch) ? null : appliedSearch,
                     ct: CancellationToken.None);
                 if (mountedRef.Current && !token.IsCancellationRequested)
                 {
-                    cache.Set(key, data);
+                    _cache.Set(key, data);
                     setReport(data);
                 }
             }
@@ -168,7 +168,7 @@ public sealed class CategoryPerformanceReportPage : HookComponent
             {
                 var (s, e) = ReportPageChrome.ResolveDateRange(period, customStart, customEnd);
                 await ReportPageChrome.ExportAsync(
-                    reportsClient, essentials, toaster,
+                    _reportsClient, _essentials, _toaster,
                     kind: "categories", format: format,
                     period: period, start: s, end: e,
                     locationId: locationId, search: appliedSearch);
@@ -185,10 +185,10 @@ public sealed class CategoryPerformanceReportPage : HookComponent
         {
             if (report is null)
             {
-                if (toaster is not null) await toaster.InfoAsync("No category data loaded yet");
+                if (_toaster is not null) await _toaster.InfoAsync("No category data loaded yet");
                 return;
             }
-            var summary = $"{brand.StoreName} · Category Performance ({ReportPageChrome.PeriodLabel(period, customStart, customEnd)})\n" +
+            var summary = $"{_brand.StoreName} · Category Performance ({ReportPageChrome.PeriodLabel(period, customStart, customEnd)})\n" +
                 $"Categories: {report.Categories.Count}\n" +
                 $"Purchased Units: {report.TotalPurchasedUnits:0.##}\n" +
                 $"Units Sold: {report.TotalUnitsSold:0.##}\n" +
@@ -201,8 +201,8 @@ public sealed class CategoryPerformanceReportPage : HookComponent
                     $"\nGross Profit: {UiHelpers.Money(report.TotalProfit, currency)}" +
                     $"\nGross Margin: {report.OverallMarginPercent:0.0}%";
             }
-            var shared = await essentials.ShareTextAsync($"{brand.StoreName} Category Performance", summary);
-            if (toaster is not null) await toaster.InfoAsync(shared ? "Report shared" : "Report copied to clipboard");
+            var shared = await _essentials.ShareTextAsync($"{_brand.StoreName} Category Performance", summary);
+            if (_toaster is not null) await _toaster.InfoAsync(shared ? "Report shared" : "Report copied to clipboard");
         }
 
         var label = ReportPageChrome.PeriodLabel(period, customStart, customEnd);

@@ -1,5 +1,4 @@
 using MauiReactor;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Maui;
 using Microsoft.Maui.Graphics;
 using POSApp.Maui.Controls;
@@ -17,8 +16,15 @@ using FontAttributes = Microsoft.Maui.Controls.FontAttributes;
 
 namespace POSApp.Maui.Components.Reports;
 
-public sealed class ProfitLossReportPage : HookComponent
+public sealed partial class ProfitLossReportPage : HookComponent
 {
+    [Inject] AppBrandConfig _brand;
+    [Inject] SessionController _session;
+    [Inject] IReportsClient _reportsClient;
+    [Inject] AppDataCache _cache;
+    [Inject] DeviceEssentials _essentials;
+    [Inject] IToaster? _toaster;
+
     private LayoutTier _tier = LayoutTier.Desktop;
     private Action? _onBack;
 
@@ -36,14 +42,8 @@ public sealed class ProfitLossReportPage : HookComponent
 
     public override VisualNode Render()
     {
-        var brand = Component.Services.GetRequiredService<AppBrandConfig>();
-        var session = Component.Services.GetRequiredService<SessionController>();
-        var reportsClient = Component.Services.GetRequiredService<IReportsClient>();
-        var cache = Component.Services.GetRequiredService<AppDataCache>();
-        var essentials = Component.Services.GetRequiredService<DeviceEssentials>();
-        var toaster = Component.Services.GetService<IToaster>();
 
-        var currency = session.CurrentSession?.CurrencyCode ?? brand.Currency;
+        var currency = _session.CurrentSession?.CurrencyCode ?? _brand.Currency;
         var defaultRange = ReportPageChrome.ResolveDateRange("month");
 
         string CacheKey(string p, DateOnly? s, DateOnly? e) => $"reports:pnl:{p}:{s}:{e}";
@@ -55,7 +55,7 @@ public sealed class ProfitLossReportPage : HookComponent
         var (customEnd, setCustomEnd) = UseState<DateOnly?>(defaultRange.End);
         var (dateError, setDateError) = UseState<string?>(null);
 
-        var (report, setReport) = UseState<ProfitReport?>(cache.Get<ProfitReport>(CacheKey("month", null, null)));
+        var (report, setReport) = UseState<ProfitReport?>(_cache.Get<ProfitReport>(CacheKey("month", null, null)));
         var (loading, setLoading) = UseState(false);
         var (error, setError) = UseState<string?>(null);
 
@@ -69,7 +69,7 @@ public sealed class ProfitLossReportPage : HookComponent
             var e = isCustom ? customEnd : null;
             var key = CacheKey(period, s, e);
 
-            if (useCache && cache.Get<ProfitReport>(key) is { } cached)
+            if (useCache && _cache.Get<ProfitReport>(key) is { } cached)
             {
                 setReport(cached);
             }
@@ -79,14 +79,14 @@ public sealed class ProfitLossReportPage : HookComponent
             setError(null);
             try
             {
-                var data = await reportsClient.GetProfitLossAsync(
+                var data = await _reportsClient.GetProfitLossAsync(
                     period: isCustom ? null : period,
                     start: s,
                     end: e,
                     ct: CancellationToken.None);
                 if (mountedRef.Current && !token.IsCancellationRequested)
                 {
-                    cache.Set(key, data);
+                    _cache.Set(key, data);
                     setReport(data);
                 }
             }
@@ -145,10 +145,10 @@ public sealed class ProfitLossReportPage : HookComponent
         {
             if (report is null)
             {
-                if (toaster is not null) await toaster.InfoAsync("No P&L data loaded yet");
+                if (_toaster is not null) await _toaster.InfoAsync("No P&L data loaded yet");
                 return;
             }
-            var summary = $"{brand.StoreName} · Profit & Loss ({ReportPageChrome.PeriodLabel(period, customStart, customEnd)})\n" +
+            var summary = $"{_brand.StoreName} · Profit & Loss ({ReportPageChrome.PeriodLabel(period, customStart, customEnd)})\n" +
                 $"Gross Sales: {UiHelpers.Money(report.GrossSales, currency)}\n" +
                 $"Returns: -{UiHelpers.Money(Math.Abs(report.Returns), currency)}\n" +
                 $"Discounts: -{UiHelpers.Money(Math.Abs(report.Discount), currency)}\n" +
@@ -158,8 +158,8 @@ public sealed class ProfitLossReportPage : HookComponent
                 $"Operating Expenses: -{UiHelpers.Money(Math.Abs(report.Expenses), currency)}\n" +
                 $"Salaries: -{UiHelpers.Money(Math.Abs(report.Salaries), currency)}\n" +
                 $"Net Profit: {UiHelpers.Money(netProfit, currency)} ({netMarginPct:0.0}%)";
-            var shared = await essentials.ShareTextAsync($"{brand.StoreName} Profit & Loss", summary);
-            if (toaster is not null) await toaster.InfoAsync(shared ? "Report shared" : "Report copied to clipboard");
+            var shared = await _essentials.ShareTextAsync($"{_brand.StoreName} Profit & Loss", summary);
+            if (_toaster is not null) await _toaster.InfoAsync(shared ? "Report shared" : "Report copied to clipboard");
         }
 
         VisualNode WaterfallRow(string title, decimal amount, bool isTotal = false, bool emphasizeNegative = false, Color? accent = null)

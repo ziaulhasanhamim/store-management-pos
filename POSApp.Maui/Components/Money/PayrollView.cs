@@ -1,7 +1,6 @@
 using System.Globalization;
 using MauiReactor;
 using static MauiReactor.Component;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Maui;
 using Microsoft.Maui.Layouts;
 using POSApp.Maui.Controls;
@@ -23,8 +22,15 @@ using FontAttributes = Microsoft.Maui.Controls.FontAttributes;
 
 namespace POSApp.Maui.Components;
 
-public sealed class PayrollView : HookComponent
+public sealed partial class PayrollView : HookComponent
 {
+    [Inject] AppBrandConfig _brand;
+    [Inject] SessionController _session;
+    [Inject] IFinanceBookClient _financeClient;
+    [Inject] AppDataCache _cache;
+    [Inject] DeviceEssentials _essentials;
+    [Inject] IToaster? _toaster;
+
     private LayoutTier _tier = LayoutTier.Desktop;
 
     public PayrollView Tier(LayoutTier tier)
@@ -35,14 +41,8 @@ public sealed class PayrollView : HookComponent
 
     public override VisualNode Render()
     {
-        var brand = Component.Services.GetRequiredService<AppBrandConfig>();
-        var session = Component.Services.GetRequiredService<SessionController>();
-        var financeClient = Component.Services.GetRequiredService<IFinanceBookClient>();
-        var cache = Component.Services.GetRequiredService<AppDataCache>();
-        var essentials = Component.Services.GetRequiredService<DeviceEssentials>();
-        var toaster = Component.Services.GetService<IToaster>();
 
-        var currency = session.CurrentSession?.CurrencyCode ?? brand.Currency;
+        var currency = _session.CurrentSession?.CurrencyCode ?? _brand.Currency;
         var compact = _tier == LayoutTier.Phone;
         var pad = new Thickness(compact ? 14 : 20);
         var defaultMonth = new DateOnly(DateTime.Today.Year, DateTime.Today.Month, 1);
@@ -51,7 +51,7 @@ public sealed class PayrollView : HookComponent
         var (monthText, setMonthText) = UseState(defaultMonth.ToString("yyyy-MM", CultureInfo.InvariantCulture));
         var (pageNum, setPageNum) = UseState(1);
         var (searchText, setSearchText) = UseState(string.Empty);
-        var (board, setBoard) = UseState<PayrollBoardData?>(cache.Get<PayrollBoardData>("money:payroll"));
+        var (board, setBoard) = UseState<PayrollBoardData?>(_cache.Get<PayrollBoardData>("money:payroll"));
         var (loading, setLoading) = UseState(false);
         var (saving, setSaving) = UseState(false);
         var (error, setError) = UseState<string?>(null);
@@ -90,7 +90,7 @@ public sealed class PayrollView : HookComponent
             try
             {
                 var month = ParseMonth();
-                var res = await financeClient.GetPayrollBoardAsync(
+                var res = await _financeClient.GetPayrollBoardAsync(
                     period: "month",
                     month: month,
                     page: pageNum,
@@ -98,7 +98,7 @@ public sealed class PayrollView : HookComponent
                     search: string.IsNullOrWhiteSpace(searchText) ? null : searchText.Trim(),
                     ct: CancellationToken.None);
                 if (ct.IsCancellationRequested) return;
-                cache.Set("money:payroll", res);
+                _cache.Set("money:payroll", res);
                 setBoard(res);
                 var allEmps = res.Setup.AllEmployees ?? res.Setup.Employees;
                 if (!payEmpId.HasValue && allEmps.FirstOrDefault() is { } first)
@@ -160,15 +160,15 @@ public sealed class PayrollView : HookComponent
             setError(null);
             try
             {
-                await financeClient.SaveEmployeeAsync(new EmployeeInput
+                await _financeClient.SaveEmployeeAsync(new EmployeeInput
                 {
                     Id = editEmpId,
                     Name = name,
                     Phone = string.IsNullOrWhiteSpace(empPhone) ? null : empPhone.Trim(),
                     MonthlySalary = monthly
                 });
-                essentials.HapticClick();
-                if (toaster is not null) await toaster.SuccessAsync(editEmpId.HasValue ? "Employee updated." : "Employee added.");
+                _essentials.HapticClick();
+                if (_toaster is not null) await _toaster.SuccessAsync(editEmpId.HasValue ? "Employee updated." : "Employee added.");
                 setEditEmpId(null);
                 setEmpName(string.Empty);
                 setEmpPhone(string.Empty);
@@ -202,15 +202,15 @@ public sealed class PayrollView : HookComponent
             setError(null);
             try
             {
-                await financeClient.CreateSalaryAsync(new SalaryInput
+                await _financeClient.CreateSalaryAsync(new SalaryInput
                 {
                     EmployeeId = salaryEmpId.Value,
                     Month = ParseMonth(),
                     Amount = amount,
                     Notes = salaryNotes.Trim()
                 });
-                essentials.HapticClick();
-                if (toaster is not null) await toaster.SuccessAsync($"Monthly salary set · {UiHelpers.Money(amount, currency)}");
+                _essentials.HapticClick();
+                if (_toaster is not null) await _toaster.SuccessAsync($"Monthly salary set · {UiHelpers.Money(amount, currency)}");
                 setSalaryAmount(string.Empty);
                 setSalaryNotes(string.Empty);
                 await LoadAsync();
@@ -244,7 +244,7 @@ public sealed class PayrollView : HookComponent
             {
                 var month = ParseMonth();
                 var today = DateOnly.FromDateTime(DateTime.Today);
-                await financeClient.AddPayrollAsync(new PayrollInput
+                await _financeClient.AddPayrollAsync(new PayrollInput
                 {
                     RequestId = Guid.NewGuid(),
                     WorkingDate = today,
@@ -256,8 +256,8 @@ public sealed class PayrollView : HookComponent
                     Method = payMethod,
                     Notes = payNotes.Trim()
                 });
-                essentials.HapticClick();
-                if (toaster is not null) await toaster.SuccessAsync($"{payKind} payout recorded · {UiHelpers.Money(amount, currency)}");
+                _essentials.HapticClick();
+                if (_toaster is not null) await _toaster.SuccessAsync($"{payKind} payout recorded · {UiHelpers.Money(amount, currency)}");
                 setPayAmount(string.Empty);
                 setPayNotes(string.Empty);
                 await LoadAsync();

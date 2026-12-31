@@ -1,5 +1,4 @@
 using MauiReactor;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Maui;
 using POSApp.Maui.Controls;
 using POSApp.Maui.Resources.Styles;
@@ -17,8 +16,15 @@ using FlexWrap = Microsoft.Maui.Layouts.FlexWrap;
 
 namespace POSApp.Maui.Components.Reports;
 
-public sealed class MarginMatrixReportPage : HookComponent
+public sealed partial class MarginMatrixReportPage : HookComponent
 {
+    [Inject] AppBrandConfig _brand;
+    [Inject] SessionController _session;
+    [Inject] IReportsClient _reportsClient;
+    [Inject] AppDataCache _cache;
+    [Inject] DeviceEssentials _essentials;
+    [Inject] IToaster? _toaster;
+
     private static readonly (string Key, string Label)[] QuadrantChips =
     [
         ("all", "All"),
@@ -45,15 +51,9 @@ public sealed class MarginMatrixReportPage : HookComponent
 
     public override VisualNode Render()
     {
-        var brand = Component.Services.GetRequiredService<AppBrandConfig>();
-        var session = Component.Services.GetRequiredService<SessionController>();
-        var reportsClient = Component.Services.GetRequiredService<IReportsClient>();
-        var cache = Component.Services.GetRequiredService<AppDataCache>();
-        var essentials = Component.Services.GetRequiredService<DeviceEssentials>();
-        var toaster = Component.Services.GetService<IToaster>();
 
-        var currency = session.CurrentSession?.CurrencyCode ?? brand.Currency;
-        var canViewCost = session.CurrentSession?.HasPermission("ViewCostPrice") == true;
+        var currency = _session.CurrentSession?.CurrencyCode ?? _brand.Currency;
+        var canViewCost = _session.CurrentSession?.HasPermission("ViewCostPrice") == true;
         var defaultRange = ReportPageChrome.ResolveDateRange("month");
 
         string CacheKey(DateOnly s, DateOnly e, string m, int? loc, string q) =>
@@ -72,7 +72,7 @@ public sealed class MarginMatrixReportPage : HookComponent
         var (searchText, setSearchText) = UseState(string.Empty);
         var (appliedSearch, setAppliedSearch) = UseState(string.Empty);
 
-        var (report, setReport) = UseState<MarginMatrixReportData?>(cache.Get<MarginMatrixReportData>(CacheKey(defaultRange.Start, defaultRange.End, "ai", null, "")));
+        var (report, setReport) = UseState<MarginMatrixReportData?>(_cache.Get<MarginMatrixReportData>(CacheKey(defaultRange.Start, defaultRange.End, "ai", null, "")));
         var (loading, setLoading) = UseState(false);
         var (exporting, setExporting) = UseState(false);
         var (error, setError) = UseState<string?>(null);
@@ -103,7 +103,7 @@ public sealed class MarginMatrixReportPage : HookComponent
             var (start, end) = ReportPageChrome.ResolveDateRange(period, customStart, customEnd);
             var key = CacheKey(start, end, mode, locationId, appliedSearch);
 
-            if (useCache && cache.Get<MarginMatrixReportData>(key) is { } cached)
+            if (useCache && _cache.Get<MarginMatrixReportData>(key) is { } cached)
             {
                 setReport(cached);
             }
@@ -113,7 +113,7 @@ public sealed class MarginMatrixReportPage : HookComponent
             setError(null);
             try
             {
-                var data = await reportsClient.GetMarginMatrixAsync(
+                var data = await _reportsClient.GetMarginMatrixAsync(
                     start, end,
                     locationId: locationId,
                     mode: mode,
@@ -121,7 +121,7 @@ public sealed class MarginMatrixReportPage : HookComponent
                     ct: CancellationToken.None);
                 if (mountedRef.Current && !token.IsCancellationRequested)
                 {
-                    cache.Set(key, data);
+                    _cache.Set(key, data);
                     setReport(data);
                 }
             }
@@ -178,7 +178,7 @@ public sealed class MarginMatrixReportPage : HookComponent
             {
                 var (s, e) = ReportPageChrome.ResolveDateRange(period, customStart, customEnd);
                 await ReportPageChrome.ExportAsync(
-                    reportsClient, essentials, toaster,
+                    _reportsClient, _essentials, _toaster,
                     kind: "margin-matrix", format: format,
                     period: period, start: s, end: e,
                     locationId: locationId, search: appliedSearch);
@@ -193,15 +193,15 @@ public sealed class MarginMatrixReportPage : HookComponent
         {
             if (report is null)
             {
-                if (toaster is not null) await toaster.InfoAsync("No margin matrix data loaded yet");
+                if (_toaster is not null) await _toaster.InfoAsync("No margin matrix data loaded yet");
                 return;
             }
-            var summary = $"{brand.StoreName} · Profit Margin Matrix ({(mode == "ai" ? "AI Forecast" : "Historical")})\n" +
+            var summary = $"{_brand.StoreName} · Profit Margin Matrix ({(mode == "ai" ? "AI Forecast" : "Historical")})\n" +
                 $"Stars: {report.StarsCount} · Cash Cows: {report.CashCowsCount}\n" +
                 $"Opportunities: {report.OpportunitiesCount} · Laggards: {report.LaggardsCount}\n" +
                 $"Median Vol: {report.MedianVolume:0.##} · Median Margin: {report.MedianMargin:0.0}%";
-            var shared = await essentials.ShareTextAsync($"{brand.StoreName} Profit Margin Matrix", summary);
-            if (toaster is not null) await toaster.InfoAsync(shared ? "Report shared" : "Report copied to clipboard");
+            var shared = await _essentials.ShareTextAsync($"{_brand.StoreName} Profit Margin Matrix", summary);
+            if (_toaster is not null) await _toaster.InfoAsync(shared ? "Report shared" : "Report copied to clipboard");
         }
 
         var filtered = (report?.Items ?? [])

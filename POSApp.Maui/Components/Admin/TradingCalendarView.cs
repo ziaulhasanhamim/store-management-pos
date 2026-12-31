@@ -2,7 +2,6 @@ using System.Globalization;
 using MauiReactor;
 using static MauiReactor.Component;
 using MauiReactor.Shapes;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Maui;
 using Microsoft.Maui.Layouts;
 using POSApp.Maui.Controls;
@@ -19,8 +18,13 @@ using PillType = Shiny.Maui.Controls.PillType;
 
 namespace POSApp.Maui.Components;
 
-public sealed class TradingCalendarView : HookComponent
+public sealed partial class TradingCalendarView : HookComponent
 {
+    [Inject] IAdminClient _adminClient;
+    [Inject] DeviceEssentials _essentials;
+    [Inject] IDialogService? _dialogs;
+    [Inject] IToaster? _toaster;
+
     private LayoutTier _tier = LayoutTier.Desktop;
 
     public TradingCalendarView Tier(LayoutTier tier)
@@ -31,10 +35,6 @@ public sealed class TradingCalendarView : HookComponent
 
     public override VisualNode Render()
     {
-        var adminClient = Component.Services.GetRequiredService<IAdminClient>();
-        var essentials = Component.Services.GetRequiredService<DeviceEssentials>();
-        var dialogs = Component.Services.GetService<IDialogService>();
-        var toaster = Component.Services.GetService<IToaster>();
 
         var compact = _tier == LayoutTier.Phone;
         var pad = new Thickness(compact ? 14 : 20);
@@ -59,7 +59,7 @@ public sealed class TradingCalendarView : HookComponent
             setLoading(true); setError(null);
             try
             {
-                var res = await adminClient.GetCalendarAsync(year, CancellationToken.None);
+                var res = await _adminClient.GetCalendarAsync(year, CancellationToken.None);
                 if (!ct.IsCancellationRequested) setData(res);
             }
             catch (OperationCanceledException) { }
@@ -101,14 +101,14 @@ public sealed class TradingCalendarView : HookComponent
             setSaving(true); setError(null);
             try
             {
-                await adminClient.MarkClosedDayAsync(new MarkNonTradingDayInput
+                await _adminClient.MarkClosedDayAsync(new MarkNonTradingDayInput
                 {
                     Date = date,
                     StockLocationId = locationId,
                     Reason = string.IsNullOrWhiteSpace(reason) ? null : reason.Trim()
                 }, CancellationToken.None);
-                essentials.HapticClick();
-                if (toaster is not null) await toaster.SuccessAsync($"Marked {date:MMM d, yyyy} as non-trading.");
+                _essentials.HapticClick();
+                if (_toaster is not null) await _toaster.SuccessAsync($"Marked {date:MMM d, yyyy} as non-trading.");
                 setReason(string.Empty);
                 if (date.Year != year) setYear(date.Year);
                 else await LoadAsync();
@@ -120,9 +120,9 @@ public sealed class TradingCalendarView : HookComponent
         async Task RemoveClosureAsync(NonTradingDayDto row)
         {
             if (saving) return;
-            if (dialogs is not null)
+            if (_dialogs is not null)
             {
-                var ok = await dialogs.Confirm(
+                var ok = await _dialogs.Confirm(
                     "Remove Closure",
                     $"Re-open {row.Date:MMM d, yyyy} ({row.LocationName ?? "All locations"}) as a trading day?",
                     "Remove",
@@ -132,9 +132,9 @@ public sealed class TradingCalendarView : HookComponent
             setSaving(true); setError(null);
             try
             {
-                await adminClient.RemoveClosedDayAsync(row.Id, CancellationToken.None);
-                essentials.HapticClick();
-                if (toaster is not null) await toaster.InfoAsync($"Removed closure for {row.Date:MMM d, yyyy}.");
+                await _adminClient.RemoveClosedDayAsync(row.Id, CancellationToken.None);
+                _essentials.HapticClick();
+                if (_toaster is not null) await _toaster.InfoAsync($"Removed closure for {row.Date:MMM d, yyyy}.");
                 await LoadAsync();
             }
             catch (Exception ex) { setError(ex.Message); }

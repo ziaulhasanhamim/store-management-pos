@@ -1,5 +1,4 @@
 using MauiReactor;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Maui;
 using POSApp.Maui.Controls;
 using POSApp.Maui.Resources.Styles;
@@ -17,8 +16,15 @@ using FlexWrap = Microsoft.Maui.Layouts.FlexWrap;
 
 namespace POSApp.Maui.Components.Reports;
 
-public sealed class OutstandingAccountsReportPage : HookComponent
+public sealed partial class OutstandingAccountsReportPage : HookComponent
 {
+    [Inject] AppBrandConfig _brand;
+    [Inject] SessionController _session;
+    [Inject] IReportsClient _reportsClient;
+    [Inject] AppDataCache _cache;
+    [Inject] DeviceEssentials _essentials;
+    [Inject] IToaster? _toaster;
+
     private LayoutTier _tier = LayoutTier.Desktop;
     private Action? _onBack;
 
@@ -36,14 +42,8 @@ public sealed class OutstandingAccountsReportPage : HookComponent
 
     public override VisualNode Render()
     {
-        var brand = Component.Services.GetRequiredService<AppBrandConfig>();
-        var session = Component.Services.GetRequiredService<SessionController>();
-        var reportsClient = Component.Services.GetRequiredService<IReportsClient>();
-        var cache = Component.Services.GetRequiredService<AppDataCache>();
-        var essentials = Component.Services.GetRequiredService<DeviceEssentials>();
-        var toaster = Component.Services.GetService<IToaster>();
 
-        var currency = session.CurrentSession?.CurrencyCode ?? brand.Currency;
+        var currency = _session.CurrentSession?.CurrencyCode ?? _brand.Currency;
         static string CacheKey(bool sup, bool cred, string q, int pg) => $"reports:outstanding:{sup}:{cred}:{q}:{pg}";
 
         var (isSuppliers, setIsSuppliers) = UseState(false);
@@ -52,7 +52,7 @@ public sealed class OutstandingAccountsReportPage : HookComponent
         var (appliedSearch, setAppliedSearch) = UseState(string.Empty);
         var (page, setPage) = UseState(1);
 
-        var (report, setReport) = UseState<OutstandingAccountsReport?>(cache.Get<OutstandingAccountsReport>(CacheKey(false, false, "", 1)));
+        var (report, setReport) = UseState<OutstandingAccountsReport?>(_cache.Get<OutstandingAccountsReport>(CacheKey(false, false, "", 1)));
         var (loading, setLoading) = UseState(false);
         var (error, setError) = UseState<string?>(null);
 
@@ -81,7 +81,7 @@ public sealed class OutstandingAccountsReportPage : HookComponent
         async Task LoadAsync(bool useCache = true)
         {
             var key = CacheKey(isSuppliers, isCredits, appliedSearch, page);
-            if (useCache && cache.Get<OutstandingAccountsReport>(key) is { } cached)
+            if (useCache && _cache.Get<OutstandingAccountsReport>(key) is { } cached)
             {
                 setReport(cached);
             }
@@ -91,7 +91,7 @@ public sealed class OutstandingAccountsReportPage : HookComponent
             setError(null);
             try
             {
-                var data = await reportsClient.GetOutstandingAccountsAsync(
+                var data = await _reportsClient.GetOutstandingAccountsAsync(
                     suppliers: isSuppliers,
                     credits: isCredits,
                     search: string.IsNullOrWhiteSpace(appliedSearch) ? null : appliedSearch,
@@ -99,7 +99,7 @@ public sealed class OutstandingAccountsReportPage : HookComponent
                     ct: CancellationToken.None);
                 if (mountedRef.Current && !token.IsCancellationRequested)
                 {
-                    cache.Set(key, data);
+                    _cache.Set(key, data);
                     setReport(data);
                 }
             }
@@ -139,15 +139,15 @@ public sealed class OutstandingAccountsReportPage : HookComponent
         {
             if (report is null)
             {
-                if (toaster is not null) await toaster.InfoAsync("No outstanding accounts loaded yet");
+                if (_toaster is not null) await _toaster.InfoAsync("No outstanding accounts loaded yet");
                 return;
             }
-            var summary = $"{brand.StoreName} · Outstanding Accounts ({partyLabel} · {modeLabel})\n" +
+            var summary = $"{_brand.StoreName} · Outstanding Accounts ({partyLabel} · {modeLabel})\n" +
                 $"Accounts: {report.Rows.Pagination.Total}\n" +
                 $"Total Dues: {UiHelpers.Money(report.Due, currency)}\n" +
                 $"Total Credits: {UiHelpers.Money(report.Credit, currency)}";
-            var shared = await essentials.ShareTextAsync($"{brand.StoreName} Outstanding Accounts", summary);
-            if (toaster is not null) await toaster.InfoAsync(shared ? "Report shared" : "Report copied to clipboard");
+            var shared = await _essentials.ShareTextAsync($"{_brand.StoreName} Outstanding Accounts", summary);
+            if (_toaster is not null) await _toaster.InfoAsync(shared ? "Report shared" : "Report copied to clipboard");
         }
 
         var pageSize = report?.Rows.Pagination.Size ?? ReportPageChrome.DefaultPageSize;

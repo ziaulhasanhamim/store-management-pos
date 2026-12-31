@@ -2,7 +2,6 @@ using System.Globalization;
 using MauiReactor;
 using static MauiReactor.Component;
 using MauiReactor.Shapes;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Maui;
 using Microsoft.Maui.Layouts;
 using POSApp.Maui.Controls;
@@ -31,8 +30,17 @@ using LineBreakMode = Microsoft.Maui.LineBreakMode;
 
 namespace POSApp.Maui.Components;
 
-public sealed class PartyPaymentsView : HookComponent
+public sealed partial class PartyPaymentsView : HookComponent
 {
+    [Inject] AppBrandConfig _brand;
+    [Inject] SessionController _session;
+    [Inject] IMoneyEntryClient _moneyClient;
+    [Inject] IFinanceBookClient _financeClient;
+    [Inject] AppDataCache _cache;
+    [Inject] DeviceEssentials _essentials;
+    [Inject] IDialogService? _dialogs;
+    [Inject] IToaster? _toaster;
+
     private LayoutTier _tier = LayoutTier.Desktop;
 
     public PartyPaymentsView Tier(LayoutTier tier)
@@ -43,17 +51,9 @@ public sealed class PartyPaymentsView : HookComponent
 
     public override VisualNode Render()
     {
-        var brand = Component.Services.GetRequiredService<AppBrandConfig>();
-        var session = Component.Services.GetRequiredService<SessionController>();
-        var moneyClient = Component.Services.GetRequiredService<IMoneyEntryClient>();
-        var financeClient = Component.Services.GetRequiredService<IFinanceBookClient>();
-        var cache = Component.Services.GetRequiredService<AppDataCache>();
-        var essentials = Component.Services.GetRequiredService<DeviceEssentials>();
-        var dialogs = Component.Services.GetService<IDialogService>();
-        var toaster = Component.Services.GetService<IToaster>();
 
-        var currency = session.CurrentSession?.CurrencyCode ?? brand.Currency;
-        var canManageParties = session.CurrentSession?.HasPermission("ManageParties") == true;
+        var currency = _session.CurrentSession?.CurrencyCode ?? _brand.Currency;
+        var canManageParties = _session.CurrentSession?.HasPermission("ManageParties") == true;
         var compact = _tier == LayoutTier.Phone;
         var pad = new Thickness(compact ? 14 : 20);
         var today = DateOnly.FromDateTime(DateTime.Today);
@@ -62,7 +62,7 @@ public sealed class PartyPaymentsView : HookComponent
         var (subMode, setSubMode) = UseState("record"); // "record" | "adjust"
         var (dateText, setDateText) = UseState(today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
         var (phonePane, setPhonePane) = UseState("record");
-        var (page, setPage) = UseState<MoneyEntryPage?>(cache.Get<MoneyEntryPage>("money:party:customer-payments"));
+        var (page, setPage) = UseState<MoneyEntryPage?>(_cache.Get<MoneyEntryPage>("money:party:customer-payments"));
         var (accountsPage, setAccountsPage) = UseState<PartyPage?>(null);
         var (loading, setLoading) = UseState(false);
         var (saving, setSaving) = UseState(false);
@@ -110,7 +110,7 @@ public sealed class PartyPaymentsView : HookComponent
             {
                 if (subMode == "adjust" && canManageParties)
                 {
-                    var acct = await financeClient.GetPartyAccountsAsync(
+                    var acct = await _financeClient.GetPartyAccountsAsync(
                         accountKind,
                         partyId: selectedPartyId,
                         page: 1,
@@ -121,9 +121,9 @@ public sealed class PartyPaymentsView : HookComponent
                 }
                 else
                 {
-                    var res = await moneyClient.ReadAsync(mode, date: targetDate, page: 1, pageSize: 50);
+                    var res = await _moneyClient.ReadAsync(mode, date: targetDate, page: 1, pageSize: 50);
                     if (ct.IsCancellationRequested) return;
-                    if (targetDate == today) cache.Set($"money:party:{mode}", res);
+                    if (targetDate == today) _cache.Set($"money:party:{mode}", res);
                     setPage(res);
                     setSelectedLocationId(res.ResolvedCashLocationId ?? res.UserDefaultLocationId ?? res.DrawerBalances.FirstOrDefault()?.LocationId);
                 }
@@ -186,7 +186,7 @@ public sealed class PartyPaymentsView : HookComponent
                 try
                 {
                     if (!await RequestCancellation.DelayAsync(220, ct)) return;
-                    var found = await moneyClient.SearchCustomersAsync(q, CancellationToken.None);
+                    var found = await _moneyClient.SearchCustomersAsync(q, CancellationToken.None);
                     if (!ct.IsCancellationRequested)
                     {
                         setCustomerMatches(found);
@@ -248,11 +248,11 @@ public sealed class PartyPaymentsView : HookComponent
                     Notes = notes.Trim()
                 };
                 var workingDate = editingRow is not null ? page.Date : page.WorkingDate;
-                var res = await moneyClient.SaveAsync(mode, new MoneyEntryCommand(Guid.NewGuid(), workingDate, [input]));
-                essentials.HapticClick();
-                if (toaster is not null)
+                var res = await _moneyClient.SaveAsync(mode, new MoneyEntryCommand(Guid.NewGuid(), workingDate, [input]));
+                _essentials.HapticClick();
+                if (_toaster is not null)
                 {
-                    await toaster.SuccessAsync(editingRow is not null
+                    await _toaster.SuccessAsync(editingRow is not null
                         ? $"Payment updated · {UiHelpers.Money(parsedAmount, currency)}"
                         : $"Payment saved · {UiHelpers.Money(parsedAmount, currency)}");
                 }
@@ -289,7 +289,7 @@ public sealed class PartyPaymentsView : HookComponent
             setSaving(true); setError(null);
             try
             {
-                await financeClient.AdjustPartyAccountAsync(accountKind, new BalanceAdjustmentInput
+                await _financeClient.AdjustPartyAccountAsync(accountKind, new BalanceAdjustmentInput
                 {
                     RequestId = Guid.NewGuid(),
                     PartyId = selectedPartyId.Value,
@@ -297,8 +297,8 @@ public sealed class PartyPaymentsView : HookComponent
                     Opening = adjOpening,
                     Reason = adjReason.Trim()
                 });
-                essentials.HapticClick();
-                if (toaster is not null) await toaster.SuccessAsync(adjOpening ? "Opening balance updated." : "Balance adjustment saved.");
+                _essentials.HapticClick();
+                if (_toaster is not null) await _toaster.SuccessAsync(adjOpening ? "Opening balance updated." : "Balance adjustment saved.");
                 setAdjAmount(string.Empty); setAdjReason(string.Empty);
                 await LoadAsync();
             }
@@ -309,9 +309,9 @@ public sealed class PartyPaymentsView : HookComponent
         async Task DeleteRowAsync(MoneyEntryRow row)
         {
             if (!row.CanEdit) return;
-            if (dialogs is not null)
+            if (_dialogs is not null)
             {
-                var ok = await dialogs.Confirm(
+                var ok = await _dialogs.Confirm(
                     "Delete Payment",
                     $"Delete payment of {UiHelpers.Money(row.Amount, currency)} for {row.Party}?",
                     "Delete",
@@ -322,9 +322,9 @@ public sealed class PartyPaymentsView : HookComponent
             setSaving(true); setError(null);
             try
             {
-                await moneyClient.DeleteAsync(mode, row.Id);
-                essentials.HapticClick();
-                if (toaster is not null) await toaster.InfoAsync("Payment deleted.");
+                await _moneyClient.DeleteAsync(mode, row.Id);
+                _essentials.HapticClick();
+                if (_toaster is not null) await _toaster.InfoAsync("Payment deleted.");
                 setSelectedRow(null);
                 if (editingRow?.Id == row.Id) setEditingRow(null);
                 await LoadAsync();
