@@ -171,7 +171,7 @@ public sealed partial class StockView : HookComponent
     {
 
         var currency = _session.CurrentSession?.CurrencyCode ?? _brand.Currency;
-        var splitInspector = _tier == LayoutTier.Desktop;
+        var pagePad = _tier == LayoutTier.Phone ? 12 : 18;
         var canViewCost = _session.CurrentSession?.HasPermission("ViewCostPrice") == true;
         var canManageInventory = _session.CurrentSession?.HasPermission("ManageInventory") == true;
 
@@ -882,7 +882,7 @@ public sealed partial class StockView : HookComponent
                 {
                     Title = "Product",
                     PropertyName = nameof(ItemRow.Name),
-                    Width = new GridLength(2, GridUnitType.Star),
+                    Width = new GridLength(2.6, GridUnitType.Star),
                     ValueGetter = x => ((ItemRow)x).Name
                 }
             };
@@ -893,10 +893,22 @@ public sealed partial class StockView : HookComponent
                 {
                     Title = "Category",
                     PropertyName = nameof(ItemRow.Category),
-                    Width = new GridLength(1.1, GridUnitType.Star),
+                    Width = new GridLength(1.3, GridUnitType.Star),
                     NullText = "—",
                     ValueGetter = x => ((ItemRow)x).Category
                 });
+                cols.Add(new()
+                {
+                    Title = "Supplier",
+                    PropertyName = nameof(ItemRow.Supplier),
+                    Width = new GridLength(1.4, GridUnitType.Star),
+                    NullText = "—",
+                    ValueGetter = x => ((ItemRow)x).Supplier
+                });
+            }
+
+            if (_tier == LayoutTier.Desktop)
+            {
                 cols.Add(new()
                 {
                     Title = "Barcode",
@@ -911,7 +923,7 @@ public sealed partial class StockView : HookComponent
             {
                 Title = "Stock",
                 PropertyName = nameof(ItemRow.Stock),
-                Width = new GridLength(0.9, GridUnitType.Star),
+                Width = new GridLength(0.85, GridUnitType.Star),
                 Alignment = DataGridCellAlignment.End,
                 ValueGetter = x => ((ItemRow)x).IsNonStocked ? (object)"Service" : ((ItemRow)x).Stock,
                 TextFormatter = v => v is decimal d ? $"{d:0.##}" : v?.ToString() ?? "—",
@@ -928,7 +940,7 @@ public sealed partial class StockView : HookComponent
             {
                 Title = "Price",
                 PropertyName = nameof(ItemRow.Price),
-                Width = new GridLength(1.0, GridUnitType.Star),
+                Width = new GridLength(1.05, GridUnitType.Star),
                 Alignment = DataGridCellAlignment.End,
                 ValueGetter = x => ((ItemRow)x).Price,
                 TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—"
@@ -940,7 +952,7 @@ public sealed partial class StockView : HookComponent
                 {
                     Title = "Cost",
                     PropertyName = nameof(ItemRow.Cost),
-                    Width = new GridLength(0.9, GridUnitType.Star),
+                    Width = new GridLength(1.05, GridUnitType.Star),
                     Alignment = DataGridCellAlignment.End,
                     NullText = "—",
                     ValueGetter = x => ((ItemRow)x).Cost,
@@ -1368,11 +1380,24 @@ public sealed partial class StockView : HookComponent
 
             return UiHelpers.Card(
                 VStack(12,
+                    new ShinyButton()
+                        .Text("← Back to Catalog")
+                        .Type(ButtonType.Secondary)
+                        .Appearance(ButtonAppearance.Outlined)
+                        .HStart()
+                        .HeightRequest(34)
+                        .OnClicked(() =>
+                        {
+                            setSelectedDetail(null);
+                            setEditingProductId(null);
+                            setDetailLoading(false);
+                        }),
+
                     Grid("Auto", "*,Auto",
                         VStack(2,
                             Label(item.Name)
                                 .TextColor(BrandTheme.TextPrimary)
-                                .FontSize(16)
+                                .FontSize(22)
                                 .FontAttributes(FontAttributes.Bold),
                             Label($"{item.Category ?? "Uncategorized"} · {item.Supplier}")
                                 .TextColor(BrandTheme.TextSecondary)
@@ -1386,15 +1411,6 @@ public sealed partial class StockView : HookComponent
                             .VCenter()
                             .GridColumn(1)
                     ),
-
-                    !splitInspector
-                        ? new ShinyButton()
-                            .Text("← Back to Catalog")
-                            .Type(ButtonType.Secondary)
-                            .Appearance(ButtonAppearance.Outlined)
-                            .HeightRequest(36)
-                            .OnClicked(() => setSelectedDetail(null))
-                        : null,
 
                     new ButtonGroup(
                         tabs.Select(t => new ShinyButton().Text(t.Label).HeightRequest(32)).ToArray()
@@ -1946,42 +1962,20 @@ public sealed partial class StockView : HookComponent
             .RowSpacing(10)
             .Padding(padding);
 
-        if (showBatchLabelsPane && splitInspector)
+        if (showBatchLabelsPane)
         {
-            return Grid("*", "1.05*,1*",
-                RenderBoundedListPane(new Thickness(20, 20, 8, 20)).GridColumn(0),
-                RenderBatchLabelsPane(new Thickness(8, 20, 20, 20)).GridColumn(1)
-            );
-        }
-
-        if (showBatchLabelsPane && !splitInspector)
-        {
-            return Grid("1*,1*", "*",
-                RenderBoundedListPane(new Thickness(14, 14, 14, 6)).GridRow(0),
-                RenderBatchLabelsPane(new Thickness(14, 6, 14, 14)).GridRow(1)
-            );
-        }
-
-        if (splitInspector)
-        {
-            return Grid("*", "*,400",
-                RenderBoundedListPane(new Thickness(20, 20, 8, 20)).GridColumn(0),
-                ScrollView(
-                    VStack(RenderInspector()).VStart().Padding(8, 20, 20, 20)
-                )
-                .GridColumn(1)
-            );
+            return RenderBatchLabelsPane(new Thickness(pagePad));
         }
 
         if (selectedDetail is not null || detailLoading)
         {
             return ScrollView(
                 VStack(12, RenderInspector())
-                    .Padding(14)
+                    .Padding(pagePad)
             );
         }
 
-        return RenderBoundedListPane(new Thickness(14));
+        return RenderBoundedListPane(new Thickness(pagePad));
     }
 
     private static VisualNode StepperBtn(string text, Action onTap) =>
