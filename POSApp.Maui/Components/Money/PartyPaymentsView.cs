@@ -1,6 +1,5 @@
 using System.Globalization;
 using MauiReactor;
-using static MauiReactor.Component;
 using MauiReactor.Shapes;
 using Microsoft.Maui;
 using Microsoft.Maui.Layouts;
@@ -30,7 +29,40 @@ using LineBreakMode = Microsoft.Maui.LineBreakMode;
 
 namespace POSApp.Maui.Components;
 
-public sealed partial class PartyPaymentsView : HookComponent
+public sealed class PartyPaymentsViewState
+{
+    public string Mode { get; set; } = "customer-payments";
+    public string SubMode { get; set; } = "record"; // "record" | "adjust"
+    public string DateText { get; set; } = DateOnly.FromDateTime(DateTime.Today).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+    public string PhonePane { get; set; } = "record";
+    public MoneyEntryPage? Page { get; set; }
+    public PartyPage? AccountsPage { get; set; }
+    public bool Loading { get; set; }
+    public bool Saving { get; set; }
+    public string? Error { get; set; }
+    public IReadOnlyList<string> Warnings { get; set; } = [];
+
+    public string PartySearch { get; set; } = string.Empty;
+    public IReadOnlyList<CustomerOption> CustomerMatches { get; set; } = [];
+    public int? SelectedPartyId { get; set; }
+    public string? SelectedPartyName { get; set; }
+    public decimal SelectedPartyBalance { get; set; }
+    public int? SelectedLocationId { get; set; }
+    public string AmountText { get; set; } = string.Empty;
+    public PaymentMethod Method { get; set; } = PaymentMethod.Cash;
+    public string Receipt { get; set; } = string.Empty;
+    public string Notes { get; set; } = string.Empty;
+    public MoneyEntryRow? SelectedRow { get; set; }
+    public MoneyEntryRow? EditingRow { get; set; }
+    internal PartyPaymentsView.PaymentReceiptCardData? LastReceipt { get; set; }
+
+    // Balance adjustment state
+    public bool AdjOpening { get; set; }
+    public string AdjAmount { get; set; } = string.Empty;
+    public string AdjReason { get; set; } = string.Empty;
+}
+
+public sealed partial class PartyPaymentsView : Component<PartyPaymentsViewState>
 {
     [Inject] AppBrandConfig _brand;
     [Inject] SessionController _session;
@@ -43,7 +75,7 @@ public sealed partial class PartyPaymentsView : HookComponent
     [Inject] IDialogService? _dialogs;
     [Inject] IToaster? _toaster;
 
-    private sealed record PaymentReceiptCardData(
+    internal sealed record PaymentReceiptCardData(
         string PartyKind,
         string PartyName,
         decimal Amount,
@@ -55,6 +87,10 @@ public sealed partial class PartyPaymentsView : HookComponent
         DateTimeOffset At);
 
     private LayoutTier _tier = LayoutTier.Desktop;
+    private bool _mounted;
+    private readonly Ref<CancellationTokenSource?> _loadCts = new(null);
+    private readonly Ref<CancellationTokenSource?> _searchCts = new(null);
+    private (string Kind, int PartyId, string? Name, decimal? Due)? _pendingPrefill;
 
     public PartyPaymentsView Tier(LayoutTier tier)
     {
@@ -62,367 +98,482 @@ public sealed partial class PartyPaymentsView : HookComponent
         return this;
     }
 
-    public override VisualNode Render()
+    private string Currency => _session.CurrentSession?.CurrencyCode ?? _brand.Currency;
+    private bool CanManageParties => _session.CurrentSession?.HasPermission("ManageParties") == true;
+    private bool Compact => _tier == LayoutTier.Phone;
+    private static DateOnly Today => DateOnly.FromDateTime(DateTime.Today);
+    private bool IsCustomer => State.Mode == "customer-payments";
+    private string AccountKind => IsCustomer ? "customers" : "suppliers";
+
+    private DateOnly ParseDate() =>
+        DateOnly.TryParseExact(State.DateText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d)
+            ? d
+            : Today;
+
+    protected override void OnMounted()
     {
+        base.OnMounted();
+        _mounted = true;
 
-        var currency = _session.CurrentSession?.CurrencyCode ?? _brand.Currency;
-        var canManageParties = _session.CurrentSession?.HasPermission("ManageParties") == true;
-        var compact = _tier == LayoutTier.Phone;
-        var pad = new Thickness(compact ? 14 : 20);
-        var today = DateOnly.FromDateTime(DateTime.Today);
+        var cached = _cache.Get<MoneyEntryPage>("money:party:customer-payments");
+        var prefill = _navState.ConsumePartyPrefill();
 
-        var (mode, setMode) = UseState("customer-payments");
-        var (subMode, setSubMode) = UseState("record"); // "record" | "adjust"
-        var (dateText, setDateText) = UseState(today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
-        var (phonePane, setPhonePane) = UseState("record");
-        var (page, setPage) = UseState<MoneyEntryPage?>(_cache.Get<MoneyEntryPage>("money:party:customer-payments"));
-        var (accountsPage, setAccountsPage) = UseState<PartyPage?>(null);
-        var (loading, setLoading) = UseState(false);
-        var (saving, setSaving) = UseState(false);
-        var (error, setError) = UseState<string?>(null);
-        var (warnings, setWarnings) = UseState<IReadOnlyList<string>>([]);
+        string initialMode = "customer-payments";
+        string initialSubMode = "record";
 
-        var (partySearch, setPartySearch) = UseState(string.Empty);
-        var (customerMatches, setCustomerMatches) = UseState<IReadOnlyList<CustomerOption>>([]);
-        var (selectedPartyId, setSelectedPartyId) = UseState<int?>(null);
-        var (selectedPartyName, setSelectedPartyName) = UseState<string?>(null);
-        var (selectedPartyBalance, setSelectedPartyBalance) = UseState(0m);
-        var (selectedLocationId, setSelectedLocationId) = UseState<int?>(null);
-        var (amountText, setAmountText) = UseState(string.Empty);
-        var (method, setMethod) = UseState(PaymentMethod.Cash);
-        var (receipt, setReceipt) = UseState(string.Empty);
-        var (notes, setNotes) = UseState(string.Empty);
-        var (selectedRow, setSelectedRow) = UseState<MoneyEntryRow?>(null);
-        var (editingRow, setEditingRow) = UseState<MoneyEntryRow?>(null);
-        var (lastReceipt, setLastReceipt) = UseState<PaymentReceiptCardData?>(null);
-
-        // Balance adjustment state
-        var (adjOpening, setAdjOpening) = UseState(false);
-        var (adjAmount, setAdjAmount) = UseState(string.Empty);
-        var (adjReason, setAdjReason) = UseState(string.Empty);
-
-        var loadCtsRef = UseRef<CancellationTokenSource?>(null);
-        var searchCtsRef = UseRef<CancellationTokenSource?>(null);
-        var pendingPrefillRef = UseRef<(string Kind, int PartyId, string? Name, decimal? Due)?>(null);
-
-        DateOnly ParseDate() =>
-            DateOnly.TryParseExact(dateText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d)
-                ? d
-                : today;
-
-        var isCustomer = mode == "customer-payments";
-        var accountKind = isCustomer ? "customers" : "suppliers";
-
-        async Task LoadAsync(DateOnly? overrideDate = null)
+        if (prefill is { } p)
         {
-            var cts = RequestCancellation.Replace(loadCtsRef, out var ct);
-            var targetDate = overrideDate ?? ParseDate();
-
-            setLoading(true);
-            setError(null);
-            if (subMode == "adjust" && canManageParties)
+            _pendingPrefill = p;
+            initialMode = p.Kind == "supplier" ? "supplier-payments" : "customer-payments";
+            initialSubMode = "record";
+            SetState(s =>
             {
-                var res = await _financeClient.GetPartyAccountsAsync(
-                    accountKind,
-                    partyId: selectedPartyId,
-                    page: 1,
-                    pageSize: 50,
-                    ct: CancellationToken.None).ToResultAsync(ct);
-                if (!ct.IsCancellationRequested)
+                if (cached is not null) s.Page = cached;
+                s.Mode = initialMode;
+                s.SubMode = initialSubMode;
+                s.SelectedPartyId = p.PartyId;
+                if (!string.IsNullOrWhiteSpace(p.Name)) s.SelectedPartyName = p.Name;
+                if (p.Due.HasValue)
+                {
+                    s.SelectedPartyBalance = p.Due.Value;
+                    s.AmountText = p.Due.Value.ToString("0.00", CultureInfo.InvariantCulture);
+                }
+                s.PartySearch = string.Empty;
+                s.CustomerMatches = [];
+                s.SelectedRow = null;
+                s.EditingRow = null;
+                s.Warnings = [];
+            });
+            _pendingPrefill = null;
+        }
+        else if (cached is not null)
+        {
+            SetState(s => s.Page = cached);
+        }
+
+        _ = LoadAsync(overrideMode: initialMode, overrideSubMode: initialSubMode);
+    }
+
+    protected override void OnWillUnmount()
+    {
+        _mounted = false;
+        RequestCancellation.CancelSlot(_loadCts);
+        RequestCancellation.CancelSlot(_searchCts);
+        base.OnWillUnmount();
+    }
+
+    private async Task LoadAsync(
+        DateOnly? overrideDate = null,
+        string? overrideMode = null,
+        string? overrideSubMode = null,
+        int? overridePartyId = null)
+    {
+        var cts = RequestCancellation.Replace(_loadCts, out var ct);
+        var activeMode = overrideMode ?? State.Mode;
+        var activeSubMode = overrideSubMode ?? State.SubMode;
+        var activePartyId = overridePartyId ?? State.SelectedPartyId;
+        var activeAccountKind = activeMode == "customer-payments" ? "customers" : "suppliers";
+        var targetDate = overrideDate ?? ParseDate();
+        var today = Today;
+
+        SetState(s =>
+        {
+            s.Loading = true;
+            s.Error = null;
+        });
+
+        if (activeSubMode == "adjust" && CanManageParties)
+        {
+            var res = await _financeClient.GetPartyAccountsAsync(
+                activeAccountKind,
+                partyId: activePartyId,
+                page: 1,
+                pageSize: 50,
+                ct: CancellationToken.None).ToResultAsync(ct);
+            if (_mounted && !ct.IsCancellationRequested)
+            {
+                SetState(s =>
                 {
                     if (res.IsFailure)
                     {
-                        if (!res.IsCanceled()) setError(res.UserMessage("Unable to load payments."));
+                        if (!res.IsCanceled()) s.Error = res.UserMessage("Unable to load payments.");
                     }
                     else if (res.TryGetOk(out var acct))
                     {
-                        setAccountsPage(acct);
+                        s.AccountsPage = acct;
                     }
-                    setLoading(false);
-                }
+                    s.Loading = false;
+                });
             }
-            else
+        }
+        else
+        {
+            var res = await _moneyClient.ReadAsync(activeMode, date: targetDate, page: 1, pageSize: 50).ToResultAsync(ct);
+            if (_mounted && !ct.IsCancellationRequested)
             {
-                var res = await _moneyClient.ReadAsync(mode, date: targetDate, page: 1, pageSize: 50).ToResultAsync(ct);
-                if (!ct.IsCancellationRequested)
+                SetState(s =>
                 {
                     if (res.IsFailure)
                     {
-                        if (!res.IsCanceled()) setError(res.UserMessage("Unable to load payments."));
+                        if (!res.IsCanceled()) s.Error = res.UserMessage("Unable to load payments.");
                     }
                     else if (res.TryGetOk(out var pageData) && pageData is not null)
                     {
-                        if (targetDate == today) _cache.Set($"money:party:{mode}", pageData);
-                        setPage(pageData);
-                        setSelectedLocationId(pageData.ResolvedCashLocationId ?? pageData.UserDefaultLocationId ?? pageData.DrawerBalances.FirstOrDefault()?.LocationId);
+                        if (targetDate == today) _cache.Set($"money:party:{activeMode}", pageData);
+                        s.Page = pageData;
+                        s.SelectedLocationId = pageData.ResolvedCashLocationId
+                            ?? pageData.UserDefaultLocationId
+                            ?? pageData.DrawerBalances.FirstOrDefault()?.LocationId;
                     }
-                    setLoading(false);
-                }
+                    s.Loading = false;
+                });
             }
-            RequestCancellation.ReleaseOwned(loadCtsRef, cts);
         }
 
-        UseEffect(() =>
-        {
-            if (_navState.ConsumePartyPrefill() is { } prefill)
-            {
-                pendingPrefillRef.Current = prefill;
-                var targetMode = prefill.Kind == "supplier" ? "supplier-payments" : "customer-payments";
-                setSubMode("record");
-                if (targetMode != mode)
-                {
-                    setMode(targetMode);
-                }
-                else
-                {
-                    setSelectedPartyId(prefill.PartyId);
-                    if (!string.IsNullOrWhiteSpace(prefill.Name)) setSelectedPartyName(prefill.Name);
-                    if (prefill.Due.HasValue)
-                    {
-                        setSelectedPartyBalance(prefill.Due.Value);
-                        setAmountText(prefill.Due.Value.ToString("0.00", CultureInfo.InvariantCulture));
-                    }
-                    pendingPrefillRef.Current = null;
-                }
-            }
-            return () =>
-            {
-                RequestCancellation.CancelSlot(loadCtsRef);
-                RequestCancellation.CancelSlot(searchCtsRef);
-            };
-        }, []);
+        RequestCancellation.ReleaseOwned(_loadCts, cts);
+    }
 
-        UseEffect(() =>
+    private void ChangeModeOrSubMode(string nextMode, string nextSubMode)
+    {
+        RequestCancellation.CancelSlot(_searchCts);
+        int? nextPartyId = null;
+        string? nextPartyName = null;
+        decimal nextPartyBalance = 0m;
+        string? nextAmountText = null;
+
+        if (_pendingPrefill is { } p
+            && ((p.Kind == "supplier" && nextMode == "supplier-payments") || (p.Kind != "supplier" && nextMode == "customer-payments")))
         {
-            if (pendingPrefillRef.Current is { } p
-                && ((p.Kind == "supplier" && mode == "supplier-payments") || (p.Kind != "supplier" && mode == "customer-payments")))
+            nextPartyId = p.PartyId;
+            nextPartyName = p.Name;
+            nextPartyBalance = p.Due ?? 0m;
+            if (p.Due.HasValue && p.Due.Value > 0m)
             {
-                setSelectedPartyId(p.PartyId);
-                setSelectedPartyName(p.Name);
-                setSelectedPartyBalance(p.Due ?? 0m);
-                if (p.Due.HasValue && p.Due.Value > 0m)
+                nextAmountText = p.Due.Value.ToString("0.00", CultureInfo.InvariantCulture);
+            }
+            _pendingPrefill = null;
+        }
+
+        SetState(s =>
+        {
+            s.Mode = nextMode;
+            s.SubMode = nextSubMode;
+            s.SelectedPartyId = nextPartyId;
+            s.SelectedPartyName = nextPartyName;
+            s.SelectedPartyBalance = nextPartyBalance;
+            if (nextAmountText is not null) s.AmountText = nextAmountText;
+            s.PartySearch = string.Empty;
+            s.CustomerMatches = [];
+            s.SelectedRow = null;
+            s.EditingRow = null;
+            s.Warnings = [];
+        });
+
+        _ = LoadAsync(overrideMode: nextMode, overrideSubMode: nextSubMode, overridePartyId: nextPartyId);
+    }
+
+    private void HandlePartySearchChanged(string value)
+    {
+        SetState(s => s.PartySearch = value);
+        if (!IsCustomer) return;
+
+        var q = value.Trim();
+        if (q.Length < 1)
+        {
+            RequestCancellation.CancelSlot(_searchCts);
+            SetState(s => s.CustomerMatches = []);
+            return;
+        }
+
+        var cts = RequestCancellation.Replace(_searchCts, out var ct);
+        _ = Task.Run(async () =>
+        {
+            var res = await ResultTaskExtensions.TryAsync(async () =>
+            {
+                if (!await RequestCancellation.DelayAsync(250, ct)) return;
+                var found = await _moneyClient.SearchCustomersAsync(q, CancellationToken.None);
+                if (_mounted && !ct.IsCancellationRequested)
                 {
-                    setAmountText(p.Due.Value.ToString("0.00", CultureInfo.InvariantCulture));
+                    SetState(s => s.CustomerMatches = found);
                 }
-                pendingPrefillRef.Current = null;
-            }
-            else
-            {
-                setSelectedPartyId(null);
-                setSelectedPartyName(null);
-                setSelectedPartyBalance(0m);
-            }
-            setPartySearch(string.Empty);
-            setCustomerMatches([]);
-            setSelectedRow(null);
-            setEditingRow(null);
-            setWarnings([]);
-            _ = LoadAsync();
-        }, [mode, subMode]);
+            }, ct);
+            _ = res.IsSuccess;
+            RequestCancellation.ReleaseOwned(_searchCts, cts);
+        }, CancellationToken.None);
+    }
 
-        UseEffect(() =>
+    private async Task SavePaymentAsync()
+    {
+        var page = State.Page;
+        if (State.Saving || page is null) return;
+        var isCustomer = IsCustomer;
+        if (!State.SelectedPartyId.HasValue)
         {
-            if (!isCustomer) return;
-            var q = partySearch.Trim();
-            if (q.Length < 1)
-            {
-                RequestCancellation.CancelSlot(searchCtsRef);
-                setCustomerMatches([]);
-                return;
-            }
-            var cts = RequestCancellation.Replace(searchCtsRef, out var ct);
+            SetState(s => s.Error = isCustomer ? "Select a customer first." : "Select a supplier first.");
+            return;
+        }
 
-            _ = Task.Run(async () =>
+        var parsedAmount = decimal.TryParse(State.AmountText, NumberStyles.Any, CultureInfo.InvariantCulture, out var amtVal) && amtVal > 0 ? amtVal : 0m;
+        if (parsedAmount <= 0)
+        {
+            SetState(s => s.Error = "Enter a payment amount greater than 0.");
+            return;
+        }
+
+        var editingRow = State.EditingRow;
+        var selectedPartyId = State.SelectedPartyId.Value;
+        var selectedPartyName = State.SelectedPartyName;
+        var method = State.Method;
+        var selectedLocationId = State.SelectedLocationId;
+        var savedRef = string.IsNullOrWhiteSpace(State.Receipt) ? null : State.Receipt.Trim();
+        var savedNotes = State.Notes.Trim();
+        var prevBal = State.SelectedPartyBalance;
+        var afterBalance = prevBal - parsedAmount;
+        var activeMode = State.Mode;
+        var currency = Currency;
+
+        SetState(s =>
+        {
+            s.Saving = true;
+            s.Error = null;
+            s.Warnings = [];
+        });
+
+        var input = new MoneyEntryInput
+        {
+            RequestId = Guid.NewGuid(),
+            Id = editingRow?.Id,
+            Revision = editingRow?.Revision ?? 0,
+            PartyId = selectedPartyId,
+            StockLocationId = method == PaymentMethod.Cash ? (selectedLocationId ?? page.ResolvedCashLocationId ?? page.UserDefaultLocationId) : null,
+            Amount = parsedAmount,
+            Method = method,
+            Receipt = savedRef,
+            Notes = savedNotes
+        };
+        var workingDate = editingRow is not null ? page.Date : page.WorkingDate;
+        var res = await _moneyClient.SaveAsync(activeMode, new MoneyEntryCommand(Guid.NewGuid(), workingDate, [input])).ToResultAsync();
+        if (res.IsFailure)
+        {
+            if (_mounted)
             {
-                var res = await ResultTaskExtensions.TryAsync(async () =>
+                SetState(s =>
                 {
-                    if (!await RequestCancellation.DelayAsync(250, ct)) return;
-                    var found = await _moneyClient.SearchCustomersAsync(q, CancellationToken.None);
-                    if (!ct.IsCancellationRequested)
-                    {
-                        setCustomerMatches(found);
-                    }
-                }, ct);
-                _ = res.IsSuccess;
-                RequestCancellation.ReleaseOwned(searchCtsRef, cts);
-            }, CancellationToken.None);
-        }, [partySearch, mode]);
+                    if (!res.IsCanceled()) s.Error = res.UserMessage();
+                    s.Saving = false;
+                });
+            }
+            return;
+        }
+
+        CacheInvalidator.InvalidateParties(_cache);
+        _essentials.HapticClick();
+        if (_toaster is not null)
+        {
+            await _toaster.SuccessAsync(editingRow is not null
+                ? $"Payment updated · {UiHelpers.Money(parsedAmount, currency)}"
+                : $"Payment saved · {UiHelpers.Money(parsedAmount, currency)}");
+        }
+
+        if (_mounted)
+        {
+            SetState(s =>
+            {
+                s.LastReceipt = new PaymentReceiptCardData(
+                    PartyKind: isCustomer ? "Customer" : "Supplier",
+                    PartyName: selectedPartyName ?? $"#{selectedPartyId}",
+                    Amount: parsedAmount,
+                    Method: method,
+                    PreviousBalance: prevBal,
+                    NewBalance: afterBalance,
+                    Reference: savedRef,
+                    Notes: savedNotes,
+                    At: DateTimeOffset.Now);
+                s.Warnings = res.TryGetOk(out var savedRes) && savedRes?.Warnings is { } w ? w : [];
+                s.EditingRow = null;
+                s.AmountText = string.Empty;
+                s.Receipt = string.Empty;
+                s.Notes = string.Empty;
+                s.SelectedPartyBalance = afterBalance;
+                s.Saving = false;
+            });
+            await LoadAsync();
+        }
+    }
+
+    private async Task SaveAdjustmentAsync()
+    {
+        if (State.Saving || !CanManageParties) return;
+        var isCustomer = IsCustomer;
+        if (!State.SelectedPartyId.HasValue)
+        {
+            SetState(s => s.Error = isCustomer ? "Select a customer first." : "Select a supplier first.");
+            return;
+        }
+        if (!decimal.TryParse(State.AdjAmount, NumberStyles.Any, CultureInfo.InvariantCulture, out var amt) || (!State.AdjOpening && amt == 0))
+        {
+            SetState(s => s.Error = State.AdjOpening ? "Enter a valid opening balance." : "Enter a non-zero adjustment amount (+ or -).");
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(State.AdjReason))
+        {
+            SetState(s => s.Error = "Enter a reason for the balance adjustment.");
+            return;
+        }
+
+        var adjOpening = State.AdjOpening;
+        var partyId = State.SelectedPartyId.Value;
+        var reason = State.AdjReason.Trim();
+        var accountKind = AccountKind;
+
+        SetState(s =>
+        {
+            s.Saving = true;
+            s.Error = null;
+        });
+
+        var res = await _financeClient.AdjustPartyAccountAsync(accountKind, new BalanceAdjustmentInput
+        {
+            RequestId = Guid.NewGuid(),
+            PartyId = partyId,
+            Amount = amt,
+            Opening = adjOpening,
+            Reason = reason
+        }).ToResultAsync();
+        if (res.IsFailure)
+        {
+            if (_mounted)
+            {
+                SetState(s =>
+                {
+                    if (!res.IsCanceled()) s.Error = res.UserMessage();
+                    s.Saving = false;
+                });
+            }
+            return;
+        }
+
+        _essentials.HapticClick();
+        if (_toaster is not null) await _toaster.SuccessAsync(adjOpening ? "Opening balance updated." : "Balance adjustment saved.");
+        CacheInvalidator.InvalidateParties(_cache);
+        if (_mounted)
+        {
+            SetState(s =>
+            {
+                s.AdjAmount = string.Empty;
+                s.AdjReason = string.Empty;
+                s.Saving = false;
+            });
+            await LoadAsync();
+        }
+    }
+
+    private async Task DeleteRowAsync(MoneyEntryRow row)
+    {
+        if (!row.CanEdit) return;
+        var currency = Currency;
+        if (_dialogs is not null)
+        {
+            var ok = await _dialogs.Confirm(
+                "Delete Payment",
+                $"Delete payment of {UiHelpers.Money(row.Amount, currency)} for {row.Party}?",
+                "Delete",
+                "Cancel");
+            if (!ok) return;
+        }
+
+        var activeMode = State.Mode;
+        SetState(s =>
+        {
+            s.Saving = true;
+            s.Error = null;
+        });
+
+        var res = await _moneyClient.DeleteAsync(activeMode, row.Id).ToResultAsync();
+        if (res.IsFailure)
+        {
+            if (_mounted)
+            {
+                SetState(s =>
+                {
+                    if (!res.IsCanceled()) s.Error = res.UserMessage();
+                    s.Saving = false;
+                });
+            }
+            return;
+        }
+
+        CacheInvalidator.InvalidateParties(_cache);
+        _essentials.HapticClick();
+        if (_toaster is not null) await _toaster.InfoAsync("Payment deleted.");
+        if (_mounted)
+        {
+            SetState(s =>
+            {
+                s.SelectedRow = null;
+                if (s.EditingRow?.Id == row.Id) s.EditingRow = null;
+                s.Saving = false;
+            });
+            await LoadAsync();
+        }
+    }
+
+    private void StartEdit(MoneyEntryRow row)
+    {
+        var compact = Compact;
+        SetState(s =>
+        {
+            s.EditingRow = row;
+            s.SelectedPartyId = row.PartyId;
+            s.SelectedPartyName = row.Party;
+            s.AmountText = row.Amount.ToString("0.##", CultureInfo.InvariantCulture);
+            s.Method = row.Method;
+            s.Receipt = row.Receipt ?? string.Empty;
+            s.Notes = row.Notes;
+            if (compact) s.PhonePane = "record";
+        });
+    }
+
+    private void ShiftDate(int delta)
+    {
+        var next = ParseDate().AddDays(delta);
+        SetState(s =>
+        {
+            s.DateText = next.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            s.EditingRow = null;
+        });
+        _ = LoadAsync(next);
+    }
+
+    public override VisualNode Render()
+    {
+        var currency = Currency;
+        var canManageParties = CanManageParties;
+        var compact = Compact;
+        var pad = new Thickness(compact ? 14 : 20);
+        var today = Today;
+        var isCustomer = IsCustomer;
+        var page = State.Page;
+        var accountsPage = State.AccountsPage;
+        var saving = State.Saving;
+        var loading = State.Loading;
 
         var filteredParties = isCustomer
-            ? (string.IsNullOrWhiteSpace(partySearch)
+            ? (string.IsNullOrWhiteSpace(State.PartySearch)
                 ? (page?.Parties ?? []).Take(12).Select(p => new EntryParty(p.Id, p.Name, p.Balance) { Phone = p.Phone }).ToList()
-                : customerMatches.Take(12).Select(c => new EntryParty(c.Id, c.Name, c.Balance) { Phone = c.Phone }).ToList())
+                : State.CustomerMatches.Take(12).Select(c => new EntryParty(c.Id, c.Name, c.Balance) { Phone = c.Phone }).ToList())
             : (page?.Parties ?? [])
-                .Where(p => string.IsNullOrWhiteSpace(partySearch)
-                    || p.Name.Contains(partySearch.Trim(), StringComparison.OrdinalIgnoreCase)
-                    || (!string.IsNullOrWhiteSpace(p.Phone) && p.Phone.Contains(partySearch.Trim(), StringComparison.OrdinalIgnoreCase)))
+                .Where(p => string.IsNullOrWhiteSpace(State.PartySearch)
+                    || p.Name.Contains(State.PartySearch.Trim(), StringComparison.OrdinalIgnoreCase)
+                    || (!string.IsNullOrWhiteSpace(p.Phone) && p.Phone.Contains(State.PartySearch.Trim(), StringComparison.OrdinalIgnoreCase)))
                 .Take(12)
                 .ToList();
 
-        var parsedAmount = decimal.TryParse(amountText, NumberStyles.Any, CultureInfo.InvariantCulture, out var amtVal) && amtVal > 0 ? amtVal : 0m;
-        var afterBalance = selectedPartyBalance - parsedAmount;
-
-        async Task SavePaymentAsync()
-        {
-            if (saving || page is null) return;
-            if (!selectedPartyId.HasValue)
-            {
-                setError(isCustomer ? "Select a customer first." : "Select a supplier first.");
-                return;
-            }
-            if (parsedAmount <= 0)
-            {
-                setError("Enter a payment amount greater than 0.");
-                return;
-            }
-
-            setSaving(true);
-            setError(null);
-            setWarnings([]);
-            var input = new MoneyEntryInput
-            {
-                RequestId = Guid.NewGuid(),
-                Id = editingRow?.Id,
-                Revision = editingRow?.Revision ?? 0,
-                PartyId = selectedPartyId.Value,
-                StockLocationId = method == PaymentMethod.Cash ? (selectedLocationId ?? page.ResolvedCashLocationId ?? page.UserDefaultLocationId) : null,
-                Amount = parsedAmount,
-                Method = method,
-                Receipt = string.IsNullOrWhiteSpace(receipt) ? null : receipt.Trim(),
-                Notes = notes.Trim()
-            };
-            var workingDate = editingRow is not null ? page.Date : page.WorkingDate;
-            var res = await _moneyClient.SaveAsync(mode, new MoneyEntryCommand(Guid.NewGuid(), workingDate, [input])).ToResultAsync();
-            if (res.IsFailure)
-            {
-                if (!res.IsCanceled()) setError(res.UserMessage());
-                setSaving(false);
-                return;
-            }
-            CacheInvalidator.InvalidateParties(_cache);
-            _essentials.HapticClick();
-            if (_toaster is not null)
-            {
-                await _toaster.SuccessAsync(editingRow is not null
-                    ? $"Payment updated · {UiHelpers.Money(parsedAmount, currency)}"
-                    : $"Payment saved · {UiHelpers.Money(parsedAmount, currency)}");
-            }
-            var savedRef = string.IsNullOrWhiteSpace(receipt) ? null : receipt.Trim();
-            var savedNotes = notes.Trim();
-            var prevBal = selectedPartyBalance;
-            setLastReceipt(new PaymentReceiptCardData(
-                PartyKind: isCustomer ? "Customer" : "Supplier",
-                PartyName: selectedPartyName ?? $"#{selectedPartyId.Value}",
-                Amount: parsedAmount,
-                Method: method,
-                PreviousBalance: prevBal,
-                NewBalance: afterBalance,
-                Reference: savedRef,
-                Notes: savedNotes,
-                At: DateTimeOffset.Now));
-            setWarnings(res.TryGetOk(out var savedRes) && savedRes?.Warnings is { } w ? w : []);
-            setEditingRow(null);
-            setAmountText(string.Empty);
-            setReceipt(string.Empty);
-            setNotes(string.Empty);
-            setSelectedPartyBalance(afterBalance);
-            setSaving(false);
-            await LoadAsync();
-        }
-
-        async Task SaveAdjustmentAsync()
-        {
-            if (saving || !canManageParties) return;
-            if (!selectedPartyId.HasValue)
-            {
-                setError(isCustomer ? "Select a customer first." : "Select a supplier first.");
-                return;
-            }
-            if (!decimal.TryParse(adjAmount, NumberStyles.Any, CultureInfo.InvariantCulture, out var amt) || (!adjOpening && amt == 0))
-            {
-                setError(adjOpening ? "Enter a valid opening balance." : "Enter a non-zero adjustment amount (+ or -).");
-                return;
-            }
-            if (string.IsNullOrWhiteSpace(adjReason))
-            {
-                setError("Enter a reason for the balance adjustment.");
-                return;
-            }
-            setSaving(true); setError(null);
-            var res = await _financeClient.AdjustPartyAccountAsync(accountKind, new BalanceAdjustmentInput
-            {
-                RequestId = Guid.NewGuid(),
-                PartyId = selectedPartyId.Value,
-                Amount = amt,
-                Opening = adjOpening,
-                Reason = adjReason.Trim()
-            }).ToResultAsync();
-            if (res.IsFailure)
-            {
-                if (!res.IsCanceled()) setError(res.UserMessage());
-                setSaving(false);
-                return;
-            }
-            _essentials.HapticClick();
-            if (_toaster is not null) await _toaster.SuccessAsync(adjOpening ? "Opening balance updated." : "Balance adjustment saved.");
-            CacheInvalidator.InvalidateParties(_cache);
-            setAdjAmount(string.Empty); setAdjReason(string.Empty);
-            setSaving(false);
-            await LoadAsync();
-        }
-
-        async Task DeleteRowAsync(MoneyEntryRow row)
-        {
-            if (!row.CanEdit) return;
-            if (_dialogs is not null)
-            {
-                var ok = await _dialogs.Confirm(
-                    "Delete Payment",
-                    $"Delete payment of {UiHelpers.Money(row.Amount, currency)} for {row.Party}?",
-                    "Delete",
-                    "Cancel");
-                if (!ok) return;
-            }
-
-            setSaving(true); setError(null);
-            var res = await _moneyClient.DeleteAsync(mode, row.Id).ToResultAsync();
-            if (res.IsFailure)
-            {
-                if (!res.IsCanceled()) setError(res.UserMessage());
-                setSaving(false);
-                return;
-            }
-            CacheInvalidator.InvalidateParties(_cache);
-            _essentials.HapticClick();
-            if (_toaster is not null) await _toaster.InfoAsync("Payment deleted.");
-            setSelectedRow(null);
-            if (editingRow?.Id == row.Id) setEditingRow(null);
-            setSaving(false);
-            await LoadAsync();
-        }
-
-        void StartEdit(MoneyEntryRow row)
-        {
-            setEditingRow(row);
-            setSelectedPartyId(row.PartyId);
-            setSelectedPartyName(row.Party);
-            setAmountText(row.Amount.ToString("0.##", CultureInfo.InvariantCulture));
-            setMethod(row.Method);
-            setReceipt(row.Receipt ?? string.Empty);
-            setNotes(row.Notes);
-            if (compact) setPhonePane("record");
-        }
-
-        void ShiftDate(int delta)
-        {
-            var next = ParseDate().AddDays(delta);
-            setDateText(next.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
-            setEditingRow(null);
-            _ = LoadAsync(next);
-        }
+        var parsedAmount = decimal.TryParse(State.AmountText, NumberStyles.Any, CultureInfo.InvariantCulture, out var amtVal) && amtVal > 0 ? amtVal : 0m;
+        var afterBalance = State.SelectedPartyBalance - parsedAmount;
 
         var modeIndex = isCustomer ? 0 : 1;
-        var phonePaneIndex = phonePane == "today" ? 1 : 0;
+        var phonePaneIndex = State.PhonePane == "today" ? 1 : 0;
 
         VisualNode adjustmentCard = UiHelpers.Card(
             VStack(12,
@@ -430,100 +581,105 @@ public sealed partial class PartyPaymentsView : HookComponent
                     .TextColor(BrandTheme.TextPrimary).FontSize(15).FontAttributes(FontAttributes.Bold),
 
                 new ShinyFlexLayout([
-                    UiHelpers.Chip("Direct Adjustment (+ / -)", !adjOpening, () => setAdjOpening(false)),
-                    UiHelpers.Chip("Set Opening Balance", adjOpening, () => setAdjOpening(true))
+                    UiHelpers.Chip("Direct Adjustment (+ / -)", !State.AdjOpening, () => SetState(s => s.AdjOpening = false)),
+                    UiHelpers.Chip("Set Opening Balance", State.AdjOpening, () => SetState(s => s.AdjOpening = true))
                 ]).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(6),
 
                 new ShinyFlexLayout(
                     (accountsPage?.AllParties ?? accountsPage?.Parties ?? []).Take(24).Select(p => (VisualNode)UiHelpers.Chip(
                         $"{p.Name} ({UiHelpers.ShortMoney(p.Balance, currency)})",
-                        selectedPartyId == p.Id,
-                        () => { setSelectedPartyId(p.Id); setSelectedPartyName(p.Name); setSelectedPartyBalance(p.Balance); })).ToArray()
+                        State.SelectedPartyId == p.Id,
+                        () => SetState(s =>
+                        {
+                            s.SelectedPartyId = p.Id;
+                            s.SelectedPartyName = p.Name;
+                            s.SelectedPartyBalance = p.Balance;
+                        }))).ToArray()
                 ).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(6),
 
                 new ShinyTextEntry()
-                    .Placeholder(adjOpening ? "New opening balance" : "Adjustment amount (+ increase / - decrease)")
-                    .Text(adjAmount)
-                    .OnTextChanged((_, e) => setAdjAmount(e.NewTextValue ?? string.Empty))
+                    .Placeholder(State.AdjOpening ? "New opening balance" : "Adjustment amount (+ increase / - decrease)")
+                    .Text(State.AdjAmount)
+                    .OnTextChanged((_, e) => SetState(s => s.AdjAmount = e.NewTextValue ?? string.Empty))
                     .HeightRequest(42),
                 new ShinyTextEntry()
                     .Placeholder("Reason (required)")
-                    .Text(adjReason)
-                    .OnTextChanged((_, e) => setAdjReason(e.NewTextValue ?? string.Empty))
+                    .Text(State.AdjReason)
+                    .OnTextChanged((_, e) => SetState(s => s.AdjReason = e.NewTextValue ?? string.Empty))
                     .HeightRequest(42),
                 new ShinyButton()
-                    .Text(saving ? "Saving…" : (adjOpening ? "Update Opening Balance" : "Post Adjustment"))
+                    .Text(saving ? "Saving…" : (State.AdjOpening ? "Update Opening Balance" : "Post Adjustment"))
                     .Type(ButtonType.Primary)
                     .Appearance(ButtonAppearance.Filled)
                     .IsBusy(saving)
-                    .IsEnabled(selectedPartyId.HasValue && !saving)
+                    .IsEnabled(State.SelectedPartyId.HasValue && !saving)
                     .HeightRequest(42)
                     .OnClicked(SaveAdjustmentAsync)
             ),
             padding: 16);
 
-        VisualNode recordCard = subMode == "adjust"
+        VisualNode recordCard = State.SubMode == "adjust"
             ? adjustmentCard
             : UiHelpers.Card(
                 VStack(12,
                     new ShinyFlexLayout([
-                        Label(editingRow is not null
-                                ? $"Edit Payment (#{editingRow.Id})"
+                        Label(State.EditingRow is not null
+                                ? $"Edit Payment (#{State.EditingRow.Id})"
                                 : (isCustomer ? "Record Customer Payment" : "Record Supplier Payment"))
                             .TextColor(BrandTheme.TextPrimary)
                             .FontSize(15)
                             .FontAttributes(FontAttributes.Bold).VCenter(),
-                        editingRow is not null
+                        State.EditingRow is not null
                             ? new ShinyButton()
                                 .Text("Cancel Edit")
                                 .Type(ButtonType.Secondary)
                                 .Appearance(ButtonAppearance.Outlined)
                                 .HeightRequest(30)
-                                .OnClicked(() =>
+                                .OnClicked(() => SetState(s =>
                                 {
-                                    setEditingRow(null);
-                                    setAmountText(string.Empty);
-                                    setReceipt(string.Empty);
-                                    setNotes(string.Empty);
-                                })
+                                    s.EditingRow = null;
+                                    s.AmountText = string.Empty;
+                                    s.Receipt = string.Empty;
+                                    s.Notes = string.Empty;
+                                }))
                             : null
                     ]).Wrap(FlexWrap.Wrap).ColumnSpacing(8).RowSpacing(6),
 
-                    page is not null && !page.CanCreate && editingRow is null
+                    page is not null && !page.CanCreate && State.EditingRow is null
                         ? UiHelpers.EmptyState("Read-only access", "You do not have permission to record payments.")
                         : VStack(10,
                             new ShinyTextEntry()
                                 .Placeholder(isCustomer ? "Search customer name or phone…" : "Filter supplier name or phone…")
-                                .Text(partySearch)
-                                .OnTextChanged((_, e) => setPartySearch(e.NewTextValue ?? string.Empty))
+                                .Text(State.PartySearch)
+                                .OnTextChanged((_, e) => HandlePartySearchChanged(e.NewTextValue ?? string.Empty))
                                 .HeightRequest(42),
 
                             filteredParties.Count > 0
                                 ? new ShinyFlexLayout(
                                     filteredParties.Select(p => (VisualNode)UiHelpers.Chip(
                                         $"{p.Name} ({UiHelpers.ShortMoney(p.Balance, currency)})",
-                                        selectedPartyId == p.Id,
-                                        () =>
+                                        State.SelectedPartyId == p.Id,
+                                        () => SetState(s =>
                                         {
-                                            setSelectedPartyId(p.Id);
-                                            setSelectedPartyName(p.Name);
-                                            setSelectedPartyBalance(p.Balance);
-                                        })).ToArray()
+                                            s.SelectedPartyId = p.Id;
+                                            s.SelectedPartyName = p.Name;
+                                            s.SelectedPartyBalance = p.Balance;
+                                        }))).ToArray()
                                 ).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(6)
                                 : Label("No matching parties found.").TextColor(BrandTheme.TextMuted).FontSize(12),
 
-                            selectedPartyId.HasValue
+                            State.SelectedPartyId.HasValue
                                 ? Border(
                                     VStack(6,
-                                        Label(selectedPartyName ?? "Selected party")
+                                        Label(State.SelectedPartyName ?? "Selected party")
                                             .TextColor(BrandTheme.TextPrimary)
                                             .FontSize(13)
                                             .FontAttributes(FontAttributes.Bold),
                                         Grid("Auto", "*,Auto,*",
                                             VStack(1,
                                                 Label("Current").TextColor(BrandTheme.TextMuted).FontSize(10),
-                                                Label(UiHelpers.Money(selectedPartyBalance, currency))
-                                                    .TextColor(selectedPartyBalance > 0 ? BrandTheme.Warning : BrandTheme.Success)
+                                                Label(UiHelpers.Money(State.SelectedPartyBalance, currency))
+                                                    .TextColor(State.SelectedPartyBalance > 0 ? BrandTheme.Warning : BrandTheme.Success)
                                                     .FontSize(13)
                                                     .FontAttributes(FontAttributes.Bold)
                                             ).GridColumn(0),
@@ -536,12 +692,12 @@ public sealed partial class PartyPaymentsView : HookComponent
                                                     .FontAttributes(FontAttributes.Bold)
                                             ).GridColumn(2)
                                         ),
-                                        selectedPartyBalance > 0 && editingRow is null
+                                        State.SelectedPartyBalance > 0 && State.EditingRow is null
                                             ? new ShinyFlexLayout([
                                                 UiHelpers.Chip(
-                                                    $"Pay Full Balance ({UiHelpers.Money(selectedPartyBalance, currency)})",
-                                                    parsedAmount == selectedPartyBalance,
-                                                    () => setAmountText(selectedPartyBalance.ToString("0.00", CultureInfo.InvariantCulture)))
+                                                    $"Pay Full Balance ({UiHelpers.Money(State.SelectedPartyBalance, currency)})",
+                                                    parsedAmount == State.SelectedPartyBalance,
+                                                    () => SetState(s => s.AmountText = s.SelectedPartyBalance.ToString("0.00", CultureInfo.InvariantCulture)))
                                             ]).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(6)
                                             : null
                                     ).Padding(12)
@@ -554,60 +710,60 @@ public sealed partial class PartyPaymentsView : HookComponent
 
                             new ShinyTextEntry()
                                 .Placeholder("Payment amount")
-                                .Text(amountText)
-                                .OnTextChanged((_, e) => setAmountText(e.NewTextValue ?? string.Empty))
+                                .Text(State.AmountText)
+                                .OnTextChanged((_, e) => SetState(s => s.AmountText = e.NewTextValue ?? string.Empty))
                                 .HeightRequest(42),
 
                             new ShinyFlexLayout([
-                                UiHelpers.Chip("Cash", method == PaymentMethod.Cash, () => setMethod(PaymentMethod.Cash)),
-                                UiHelpers.Chip("Bank Transfer", method == PaymentMethod.BankTransfer, () => setMethod(PaymentMethod.BankTransfer)),
-                                UiHelpers.Chip("Card", method == PaymentMethod.Card, () => setMethod(PaymentMethod.Card)),
-                                UiHelpers.Chip("Mobile Wallet", method == PaymentMethod.MobileWallet, () => setMethod(PaymentMethod.MobileWallet))
+                                UiHelpers.Chip("Cash", State.Method == PaymentMethod.Cash, () => SetState(s => s.Method = PaymentMethod.Cash)),
+                                UiHelpers.Chip("Bank Transfer", State.Method == PaymentMethod.BankTransfer, () => SetState(s => s.Method = PaymentMethod.BankTransfer)),
+                                UiHelpers.Chip("Card", State.Method == PaymentMethod.Card, () => SetState(s => s.Method = PaymentMethod.Card)),
+                                UiHelpers.Chip("Mobile Wallet", State.Method == PaymentMethod.MobileWallet, () => SetState(s => s.Method = PaymentMethod.MobileWallet))
                             ]).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(6),
 
-                            method == PaymentMethod.Cash && page?.DrawerBalances.Count > 0
+                            State.Method == PaymentMethod.Cash && page?.DrawerBalances.Count > 0
                                 ? VStack(4,
                                     Label("Cash Drawer").TextColor(BrandTheme.TextSecondary).FontSize(11).FontAttributes(FontAttributes.Bold),
                                     new ShinyFlexLayout(
                                         page.DrawerBalances.Select(db => (VisualNode)UiHelpers.Chip(
                                             $"{db.LocationName}: {UiHelpers.ShortMoney(db.CashBalance, currency)}",
-                                            selectedLocationId == db.LocationId,
-                                            () => setSelectedLocationId(db.LocationId))).ToArray()
+                                            State.SelectedLocationId == db.LocationId,
+                                            () => SetState(s => s.SelectedLocationId = db.LocationId))).ToArray()
                                     ).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(6)
                                 )
                                 : null,
 
                             new ShinyTextEntry()
                                 .Placeholder("Receipt / TXN reference (optional)")
-                                .Text(receipt)
-                                .OnTextChanged((_, e) => setReceipt(e.NewTextValue ?? string.Empty))
+                                .Text(State.Receipt)
+                                .OnTextChanged((_, e) => SetState(s => s.Receipt = e.NewTextValue ?? string.Empty))
                                 .HeightRequest(40),
 
                             new ShinyTextEntry()
                                 .Placeholder("Notes / memo (optional)")
-                                .Text(notes)
-                                .OnTextChanged((_, e) => setNotes(e.NewTextValue ?? string.Empty))
+                                .Text(State.Notes)
+                                .OnTextChanged((_, e) => SetState(s => s.Notes = e.NewTextValue ?? string.Empty))
                                 .HeightRequest(40),
 
                             new ShinyButton()
-                                .Text(saving ? "Saving…" : editingRow is not null ? "Update Payment" : "Save Payment")
+                                .Text(saving ? "Saving…" : State.EditingRow is not null ? "Update Payment" : "Save Payment")
                                 .Type(ButtonType.Primary)
                                 .Appearance(ButtonAppearance.Filled)
                                 .IsBusy(saving)
-                                .IsEnabled(selectedPartyId.HasValue && parsedAmount > 0 && !saving)
+                                .IsEnabled(State.SelectedPartyId.HasValue && parsedAmount > 0 && !saving)
                                 .HeightRequest(44)
                                 .OnClicked(SavePaymentAsync)
                         )
                 ),
                 padding: 16);
 
-        VisualNode rightGrid = subMode == "adjust"
+        VisualNode rightGrid = State.SubMode == "adjust"
             ? Grid("Auto,*", "*",
                 Label($"Recent Account History ({accountsPage?.History.Count ?? 0})")
                     .TextColor(BrandTheme.TextPrimary).FontSize(14).FontAttributes(FontAttributes.Bold).GridRow(0),
                 new ShinyDataGrid<PartyEntry>()
                     .ItemsSource(accountsPage?.History ?? [])
-                    .Columns($"acct:{mode}:{currency}:{BrandTheme.IsDark}", () =>
+                    .Columns($"acct:{State.Mode}:{currency}:{BrandTheme.IsDark}", () =>
                     [
                         new DataGridColumn { Title = "Date", PropertyName = nameof(PartyEntry.At), Width = new GridLength(1.0, GridUnitType.Star), ValueGetter = x => ((PartyEntry)x).At.ToLocalTime().ToString("MMM d, HH:mm") },
                         new DataGridColumn { Title = "Kind", PropertyName = nameof(PartyEntry.Kind), Width = new GridLength(1.1, GridUnitType.Star), ValueGetter = x => ((PartyEntry)x).Kind },
@@ -624,7 +780,7 @@ public sealed partial class PartyPaymentsView : HookComponent
             ).RowSpacing(8)
             : Grid("Auto,*,Auto", "*",
                 Grid("Auto", "*,Auto",
-                    Label($"Payments on {page?.Date.ToString("MMM d, yyyy") ?? dateText} ({page?.Rows.Count ?? 0})")
+                    Label($"Payments on {page?.Date.ToString("MMM d, yyyy") ?? State.DateText} ({page?.Rows.Count ?? 0})")
                         .TextColor(BrandTheme.TextPrimary)
                         .FontSize(14)
                         .FontAttributes(FontAttributes.Bold)
@@ -640,7 +796,7 @@ public sealed partial class PartyPaymentsView : HookComponent
 
                 new ShinyDataGrid<MoneyEntryRow>()
                     .ItemsSource(page?.Rows ?? [])
-                    .Columns($"party:{mode}:{_tier}:{currency}:{BrandTheme.IsDark}", () => BuildPaymentColumns(currency, compact))
+                    .Columns($"party:{State.Mode}:{_tier}:{currency}:{BrandTheme.IsDark}", () => BuildPaymentColumns(currency, compact))
                     .SummaryRows(() => [BuildPaymentSummary()])
                     .SortMode(DataGridSortMode.Single)
                     .FilterMode(DataGridFilterMode.Menu)
@@ -650,10 +806,10 @@ public sealed partial class PartyPaymentsView : HookComponent
                     .Dense(compact)
                     .IsLoading(loading)
                     .EmptyText("No payments recorded on this date")
-                    .OnItemSelected(setSelectedRow)
+                    .OnItemSelected(row => SetState(s => s.SelectedRow = row))
                     .GridRow(1),
 
-                selectedRow is not null
+                State.SelectedRow is { } selectedRow
                     ? UiHelpers.Card(
                         Grid("Auto", "*,Auto,Auto",
                             VStack(1,
@@ -691,10 +847,10 @@ public sealed partial class PartyPaymentsView : HookComponent
                     : null
             ).RowSpacing(8);
 
-        var warningBanner = warnings.Count > 0
+        var warningBanner = State.Warnings.Count > 0
             ? Border(
                 VStack(2,
-                    warnings.Select(w => Label(w).TextColor(BrandTheme.WarningSoftFg).FontSize(12).LineBreakMode(LineBreakMode.WordWrap))
+                    State.Warnings.Select(w => Label(w).TextColor(BrandTheme.WarningSoftFg).FontSize(12).LineBreakMode(LineBreakMode.WordWrap))
                 ).Padding(10, 8)
             )
             .BackgroundColor(BrandTheme.WarningSoft)
@@ -715,24 +871,24 @@ public sealed partial class PartyPaymentsView : HookComponent
                 .OnSelectionChanged((_, e) =>
                 {
                     var next = e.SelectedIndex == 1 ? "supplier-payments" : "customer-payments";
-                    if (next != mode) setMode(next);
+                    if (next != State.Mode) ChangeModeOrSubMode(next, State.SubMode);
                 }),
                 canManageParties
-                    ? UiHelpers.Chip("Record Payment", subMode == "record", () => setSubMode("record"))
+                    ? UiHelpers.Chip("Record Payment", State.SubMode == "record", () => ChangeModeOrSubMode(State.Mode, "record"))
                     : null,
                 canManageParties
-                    ? UiHelpers.Chip("Opening / Adjust", subMode == "adjust", () => setSubMode("adjust"))
+                    ? UiHelpers.Chip("Opening / Adjust", State.SubMode == "adjust", () => ChangeModeOrSubMode(State.Mode, "adjust"))
                     : null
             ]).Wrap(FlexWrap.Wrap).ColumnSpacing(8).RowSpacing(6),
 
-            subMode == "record"
+            State.SubMode == "record"
                 ? new ShinyFlexLayout([
                     new ShinyButton().Text("‹").Type(ButtonType.Secondary).Appearance(ButtonAppearance.Outlined).HeightRequest(34).WidthRequest(38).OnClicked(() => ShiftDate(-1)),
-                    new ShinyTextEntry().Placeholder("YYYY-MM-DD").Text(dateText).OnTextChanged((_, e) => setDateText(e.NewTextValue ?? string.Empty)).WidthRequest(126).HeightRequest(40),
+                    new ShinyTextEntry().Placeholder("YYYY-MM-DD").Text(State.DateText).OnTextChanged((_, e) => SetState(s => s.DateText = e.NewTextValue ?? string.Empty)).WidthRequest(126).HeightRequest(40),
                     new ShinyButton().Text("›").Type(ButtonType.Secondary).Appearance(ButtonAppearance.Outlined).HeightRequest(34).WidthRequest(38).OnClicked(() => ShiftDate(1)),
                     new ShinyButton().Text("Today").Type(ButtonType.Secondary).Appearance(ButtonAppearance.Tonal).HeightRequest(34).OnClicked(() =>
                     {
-                        setDateText(today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+                        SetState(s => s.DateText = today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
                         _ = LoadAsync(today);
                     }),
                     new ShinyButton().Text(loading ? "Loading…" : "Refresh").Type(ButtonType.Primary).Appearance(ButtonAppearance.Outlined).IsBusy(loading).HeightRequest(34).OnClicked(() => _ = LoadAsync())
@@ -742,17 +898,17 @@ public sealed partial class PartyPaymentsView : HookComponent
             compact
                 ? new ButtonGroup(
                 [
-                    new ShinyButton().Text(subMode == "adjust" ? "Adjust" : "Record").HeightRequest(34),
+                    new ShinyButton().Text(State.SubMode == "adjust" ? "Adjust" : "Record").HeightRequest(34),
                     new ShinyButton().Text("History").HeightRequest(34)
                 ])
                 .SelectionMode(ButtonGroupSelectionMode.Single)
                 .SelectedIndex(phonePaneIndex)
-                .OnSelectionChanged((_, e) => setPhonePane(e.SelectedIndex == 1 ? "today" : "record"))
+                .OnSelectionChanged((_, e) => SetState(s => s.PhonePane = e.SelectedIndex == 1 ? "today" : "record"))
                 : null,
 
-            error is not null ? UiHelpers.ErrorBanner(error) : null,
+            State.Error is not null ? UiHelpers.ErrorBanner(State.Error) : null,
             warningBanner,
-            lastReceipt is not null
+            State.LastReceipt is { } lastReceipt
                 ? Border(
                     VStack(8,
                         Grid("Auto", "*,Auto",
@@ -795,7 +951,7 @@ public sealed partial class PartyPaymentsView : HookComponent
                                     .Type(ButtonType.Secondary)
                                     .Appearance(ButtonAppearance.Text)
                                     .HeightRequest(32)
-                                    .OnClicked(() => setLastReceipt(null))
+                                    .OnClicked(() => SetState(s => s.LastReceipt = null))
                             ]).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(4).VCenter().GridColumn(1)
                         )
                     ).Padding(12, 10)
@@ -810,7 +966,7 @@ public sealed partial class PartyPaymentsView : HookComponent
         return Grid("Auto,*", "*",
             headerControls.GridRow(0),
             compact
-                ? (phonePane == "today"
+                ? (State.PhonePane == "today"
                     ? rightGrid.GridRow(1)
                     : ScrollView(recordCard).GridRow(1))
                 : Grid("*", "1*,1.35*",

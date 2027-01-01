@@ -1,6 +1,5 @@
 using System.Globalization;
 using MauiReactor;
-using static MauiReactor.Component;
 using MauiReactor.Shapes;
 using Microsoft.Maui;
 using Microsoft.Maui.Graphics;
@@ -30,7 +29,35 @@ using LineBreakMode = Microsoft.Maui.LineBreakMode;
 
 namespace POSApp.Maui.Components;
 
-public sealed partial class CodDeliveryView : HookComponent
+public sealed class CodDeliveryViewState
+{
+    public DeliveryClearingPageData? Data { get; set; }
+    public DeliveryMarginReportDto? MarginReport { get; set; }
+    public int? LocationFilter { get; set; }
+    public string SubView { get; set; } = "transit";
+    public bool Loading { get; set; }
+    public bool Saving { get; set; }
+    public string? Error { get; set; }
+
+    // In-Transit order action state
+    public PendingDeliveryOrderDto? SelectedOrder { get; set; }
+    public bool SettleCodNow { get; set; }
+    public string DeliverRef { get; set; } = string.Empty;
+    public string DeliverNotes { get; set; } = string.Empty;
+    public bool ShowReturnForm { get; set; }
+    public string RefundText { get; set; } = "0";
+    public string CourierCostText { get; set; } = "0";
+    public string FineText { get; set; } = "0";
+    public string ReturnNotes { get; set; } = string.Empty;
+
+    // Unsettled COD batch payout state
+    public IReadOnlyList<ClearingSaleItemDto> SelectedCod { get; set; } = [];
+    public string CodNetInput { get; set; } = string.Empty;
+    public string CodReference { get; set; } = string.Empty;
+    public string CodNotes { get; set; } = string.Empty;
+}
+
+public sealed partial class CodDeliveryView : Component<CodDeliveryViewState>
 {
     [Inject] AppBrandConfig _brand;
     [Inject] SessionController _session;
@@ -41,6 +68,9 @@ public sealed partial class CodDeliveryView : HookComponent
     [Inject] IToaster? _toaster;
 
     private LayoutTier _tier = LayoutTier.Desktop;
+    private bool _mounted;
+    private bool _codNetDirty;
+    private readonly Ref<CancellationTokenSource?> _loadCts = new(null);
 
     public CodDeliveryView Tier(LayoutTier tier)
     {
@@ -48,279 +78,371 @@ public sealed partial class CodDeliveryView : HookComponent
         return this;
     }
 
-    public override VisualNode Render()
+    private string Currency => _session.CurrentSession?.CurrencyCode ?? _brand.Currency;
+    private bool Compact => _tier == LayoutTier.Phone;
+    private bool IsDesktop => _tier == LayoutTier.Desktop;
+
+    protected override void OnMounted()
     {
+        base.OnMounted();
+        _mounted = true;
 
-        var currency = _session.CurrentSession?.CurrencyCode ?? _brand.Currency;
-        var compact = _tier == LayoutTier.Phone;
-        var isDesktop = _tier == LayoutTier.Desktop;
-        var pad = new Thickness(compact ? 14 : 20);
-
-        var (data, setData) = UseState<DeliveryClearingPageData?>(_cache.Get<DeliveryClearingPageData>("money:cod"));
-        var (marginReport, setMarginReport) = UseState<DeliveryMarginReportDto?>(_cache.Get<DeliveryMarginReportDto>("money:cod:margin"));
-        var (locationFilter, setLocationFilter) = UseState<int?>(null);
-        var (subView, setSubView) = UseState("transit");
-        var (loading, setLoading) = UseState(false);
-        var (saving, setSaving) = UseState(false);
-        var (error, setError) = UseState<string?>(null);
-
-        // In-Transit order action state
-        var (selectedOrder, setSelectedOrder) = UseState<PendingDeliveryOrderDto?>(null);
-        var (settleCodNow, setSettleCodNow) = UseState(false);
-        var (deliverRef, setDeliverRef) = UseState(string.Empty);
-        var (deliverNotes, setDeliverNotes) = UseState(string.Empty);
-        var (showReturnForm, setShowReturnForm) = UseState(false);
-        var (refundText, setRefundText) = UseState("0");
-        var (courierCostText, setCourierCostText) = UseState("0");
-        var (fineText, setFineText) = UseState("0");
-        var (returnNotes, setReturnNotes) = UseState(string.Empty);
-
-        // Unsettled COD batch payout state
-        var (selectedCod, setSelectedCod) = UseState<IReadOnlyList<ClearingSaleItemDto>>([]);
-        var (codNetInput, setCodNetInput) = UseState(string.Empty);
-        var (codReference, setCodReference) = UseState(string.Empty);
-        var (codNotes, setCodNotes) = UseState(string.Empty);
-
-        var loadCtsRef = UseRef<CancellationTokenSource?>(null);
-        var codNetDirtyRef = UseRef(false);
-
-        async Task LoadAsync()
+        var cachedData = _cache.Get<DeliveryClearingPageData>("money:cod");
+        var cachedMargin = _cache.Get<DeliveryMarginReportDto>("money:cod:margin");
+        if (cachedData is not null || cachedMargin is not null)
         {
-            var cts = RequestCancellation.Replace(loadCtsRef, out var ct);
-
-            setLoading(true);
-            setError(null);
-            var res = await _client.ReadAsync(locationFilter, CancellationToken.None).ToResultAsync(ct);
-            if (!ct.IsCancellationRequested)
+            SetState(s =>
             {
-                if (res.IsFailure)
-                {
-                    if (!res.IsCanceled()) setError(res.UserMessage("Unable to load COD delivery data."));
-                    setLoading(false);
-                }
-                else if (res.TryGetOk(out var dataRes) && dataRes is not null)
-                {
-                    if (!locationFilter.HasValue) _cache.Set("money:cod", dataRes);
-                    setData(dataRes);
-                    setSelectedCod([]);
-                    codNetDirtyRef.Current = false;
-                    setCodNetInput(string.Empty);
-                    if (selectedOrder is not null)
-                    {
-                        var refreshed = dataRes.PendingDeliveries.FirstOrDefault(o => o.SaleId == selectedOrder.SaleId);
-                        setSelectedOrder(refreshed);
-                    }
+                if (cachedData is not null) s.Data = cachedData;
+                if (cachedMargin is not null) s.MarginReport = cachedMargin;
+            });
+        }
 
-                    if (subView == "margin")
+        _ = LoadAsync();
+    }
+
+    protected override void OnWillUnmount()
+    {
+        _mounted = false;
+        RequestCancellation.CancelSlot(_loadCts);
+        base.OnWillUnmount();
+    }
+
+    private async Task LoadAsync(int? overrideLocationFilter = null, bool hasLocationOverride = false, string? overrideSubView = null)
+    {
+        var cts = RequestCancellation.Replace(_loadCts, out var ct);
+        var locationFilter = hasLocationOverride ? overrideLocationFilter : State.LocationFilter;
+        var subView = overrideSubView ?? State.SubView;
+
+        SetState(s =>
+        {
+            s.Loading = true;
+            s.Error = null;
+        });
+
+        var res = await _client.ReadAsync(locationFilter, CancellationToken.None).ToResultAsync(ct);
+        if (_mounted && !ct.IsCancellationRequested)
+        {
+            if (res.IsFailure)
+            {
+                SetState(s =>
+                {
+                    if (!res.IsCanceled()) s.Error = res.UserMessage("Unable to load COD delivery data.");
+                    s.Loading = false;
+                });
+            }
+            else if (res.TryGetOk(out var dataRes) && dataRes is not null)
+            {
+                if (!locationFilter.HasValue) _cache.Set("money:cod", dataRes);
+                _codNetDirty = false;
+                SetState(s =>
+                {
+                    s.Data = dataRes;
+                    s.SelectedCod = [];
+                    s.CodNetInput = string.Empty;
+                    if (s.SelectedOrder is not null)
                     {
-                        var mRes = await _client.GetDeliveryMarginReportAsync(locationId: locationFilter, ct: CancellationToken.None).ToResultAsync(ct);
-                        if (!ct.IsCancellationRequested)
+                        s.SelectedOrder = dataRes.PendingDeliveries.FirstOrDefault(o => o.SaleId == s.SelectedOrder.SaleId);
+                    }
+                    if (subView != "margin")
+                    {
+                        s.Loading = false;
+                    }
+                });
+
+                if (subView == "margin")
+                {
+                    var mRes = await _client.GetDeliveryMarginReportAsync(locationId: locationFilter, ct: CancellationToken.None).ToResultAsync(ct);
+                    if (_mounted && !ct.IsCancellationRequested)
+                    {
+                        SetState(s =>
                         {
                             if (mRes.IsFailure && !mRes.IsCanceled())
                             {
-                                setError(mRes.UserMessage("Unable to load delivery margin report."));
+                                s.Error = mRes.UserMessage("Unable to load delivery margin report.");
                             }
                             else if (mRes.TryGetOk(out var m) && m is not null)
                             {
                                 if (!locationFilter.HasValue) _cache.Set("money:cod:margin", m);
-                                setMarginReport(m);
+                                s.MarginReport = m;
                             }
-                        }
+                            s.Loading = false;
+                        });
                     }
-                    if (!ct.IsCancellationRequested) setLoading(false);
                 }
-                else
+            }
+            else
+            {
+                SetState(s => s.Loading = false);
+            }
+        }
+
+        RequestCancellation.ReleaseOwned(_loadCts, cts);
+    }
+
+    private async Task MarkDeliveredAsync()
+    {
+        var selectedOrder = State.SelectedOrder;
+        var data = State.Data;
+        if (State.Saving || selectedOrder is null || data is null) return;
+        var settleCodNow = State.SettleCodNow;
+        var deliverRef = State.DeliverRef;
+        var deliverNotes = State.DeliverNotes;
+        var currency = Currency;
+
+        if (_dialogs is not null)
+        {
+            var msg = settleCodNow
+                ? $"Mark {selectedOrder.SaleNumber} delivered and settle {UiHelpers.Money(selectedOrder.PendingCodAmount, currency)} COD immediately?"
+                : $"Mark {selectedOrder.SaleNumber} as delivered?";
+            var ok = await _dialogs.Confirm("Mark Delivered", msg, "Confirm", "Cancel");
+            if (!ok) return;
+        }
+
+        SetState(s =>
+        {
+            s.Saving = true;
+            s.Error = null;
+        });
+
+        var res = await _client.MarkDeliveredAsync(new MarkDeliveredInput
+        {
+            SaleId = selectedOrder.SaleId,
+            DeliveryDate = data.WorkingDate,
+            SettleCodNow = settleCodNow,
+            CodNetAmount = settleCodNow ? selectedOrder.PendingCodAmount : null,
+            Reference = string.IsNullOrWhiteSpace(deliverRef) ? null : deliverRef.Trim(),
+            Notes = string.IsNullOrWhiteSpace(deliverNotes) ? null : deliverNotes.Trim()
+        }).ToResultAsync();
+
+        if (res.IsFailure)
+        {
+            if (_mounted)
+            {
+                SetState(s =>
                 {
-                    setLoading(false);
-                }
+                    if (!res.IsCanceled()) s.Error = res.UserMessage();
+                    s.Saving = false;
+                });
             }
-            RequestCancellation.ReleaseOwned(loadCtsRef, cts);
+            return;
         }
 
-        UseEffect(() =>
+        _essentials.HapticClick();
+        if (_toaster is not null) await _toaster.SuccessAsync($"{selectedOrder.SaleNumber} marked delivered.");
+        CacheInvalidator.InvalidateMoney(_cache);
+        if (_mounted)
         {
-            return () =>
+            SetState(s =>
             {
-                RequestCancellation.CancelSlot(loadCtsRef);
-            };
-        }, []);
-
-        UseEffect(() =>
-        {
-            _ = LoadAsync();
-        }, [locationFilter, subView]);
-
-        async Task MarkDeliveredAsync()
-        {
-            if (saving || selectedOrder is null || data is null) return;
-            if (_dialogs is not null)
-            {
-                var msg = settleCodNow
-                    ? $"Mark {selectedOrder.SaleNumber} delivered and settle {UiHelpers.Money(selectedOrder.PendingCodAmount, currency)} COD immediately?"
-                    : $"Mark {selectedOrder.SaleNumber} as delivered?";
-                var ok = await _dialogs.Confirm("Mark Delivered", msg, "Confirm", "Cancel");
-                if (!ok) return;
-            }
-
-            setSaving(true);
-            setError(null);
-            var res = await _client.MarkDeliveredAsync(new MarkDeliveredInput
-            {
-                SaleId = selectedOrder.SaleId,
-                DeliveryDate = data.WorkingDate,
-                SettleCodNow = settleCodNow,
-                CodNetAmount = settleCodNow ? selectedOrder.PendingCodAmount : null,
-                Reference = string.IsNullOrWhiteSpace(deliverRef) ? null : deliverRef.Trim(),
-                Notes = string.IsNullOrWhiteSpace(deliverNotes) ? null : deliverNotes.Trim()
-            }).ToResultAsync();
-            if (res.IsFailure)
-            {
-                if (!res.IsCanceled()) setError(res.UserMessage());
-                setSaving(false);
-                return;
-            }
-            _essentials.HapticClick();
-            if (_toaster is not null) await _toaster.SuccessAsync($"{selectedOrder.SaleNumber} marked delivered.");
-            CacheInvalidator.InvalidateMoney(_cache);
-            setSelectedOrder(null);
-            setSettleCodNow(false);
-            setDeliverRef(string.Empty);
-            setDeliverNotes(string.Empty);
-            setShowReturnForm(false);
-            setSaving(false);
+                s.SelectedOrder = null;
+                s.SettleCodNow = false;
+                s.DeliverRef = string.Empty;
+                s.DeliverNotes = string.Empty;
+                s.ShowReturnForm = false;
+                s.Saving = false;
+            });
             await LoadAsync();
         }
+    }
 
-        async Task RecordReturnAsync()
+    private async Task RecordReturnAsync()
+    {
+        var selectedOrder = State.SelectedOrder;
+        var data = State.Data;
+        if (State.Saving || selectedOrder is null || data is null) return;
+        if (!decimal.TryParse(State.RefundText, NumberStyles.Any, CultureInfo.InvariantCulture, out var refund) || refund < 0)
         {
-            if (saving || selectedOrder is null || data is null) return;
-            if (!decimal.TryParse(refundText, NumberStyles.Any, CultureInfo.InvariantCulture, out var refund) || refund < 0)
-            {
-                setError("Enter a valid refund amount.");
-                return;
-            }
-            if (!decimal.TryParse(courierCostText, NumberStyles.Any, CultureInfo.InvariantCulture, out var courierCost) || courierCost < 0)
-            {
-                setError("Enter a valid courier charge expense.");
-                return;
-            }
-            if (!decimal.TryParse(fineText, NumberStyles.Any, CultureInfo.InvariantCulture, out var fine) || fine < 0)
-            {
-                setError("Enter a valid customer fine amount.");
-                return;
-            }
+            SetState(s => s.Error = "Enter a valid refund amount.");
+            return;
+        }
+        if (!decimal.TryParse(State.CourierCostText, NumberStyles.Any, CultureInfo.InvariantCulture, out var courierCost) || courierCost < 0)
+        {
+            SetState(s => s.Error = "Enter a valid courier charge expense.");
+            return;
+        }
+        if (!decimal.TryParse(State.FineText, NumberStyles.Any, CultureInfo.InvariantCulture, out var fine) || fine < 0)
+        {
+            SetState(s => s.Error = "Enter a valid customer fine amount.");
+            return;
+        }
 
-            if (_dialogs is not null)
-            {
-                var ok = await _dialogs.Confirm(
-                    "Record Delivery Return",
-                    $"Return {selectedOrder.SaleNumber}?\nRefund: {UiHelpers.Money(refund, currency)}\nCourier Cost: {UiHelpers.Money(courierCost, currency)}\nFine: {UiHelpers.Money(fine, currency)}",
-                    "Record Return",
-                    "Cancel");
-                if (!ok) return;
-            }
+        var returnNotes = State.ReturnNotes.Trim();
+        var currency = Currency;
 
-            setSaving(true);
-            setError(null);
-            var res = await _client.ReturnDeliveryAsync(new ReturnDeliveryInput
+        if (_dialogs is not null)
+        {
+            var ok = await _dialogs.Confirm(
+                "Record Delivery Return",
+                $"Return {selectedOrder.SaleNumber}?\nRefund: {UiHelpers.Money(refund, currency)}\nCourier Cost: {UiHelpers.Money(courierCost, currency)}\nFine: {UiHelpers.Money(fine, currency)}",
+                "Record Return",
+                "Cancel");
+            if (!ok) return;
+        }
+
+        SetState(s =>
+        {
+            s.Saving = true;
+            s.Error = null;
+        });
+
+        var res = await _client.ReturnDeliveryAsync(new ReturnDeliveryInput
+        {
+            SaleId = selectedOrder.SaleId,
+            ReturnDate = data.WorkingDate,
+            RefundAmount = refund,
+            CourierChargeExpense = courierCost,
+            CustomerFineAmount = fine,
+            Notes = returnNotes
+        }).ToResultAsync();
+
+        if (res.IsFailure)
+        {
+            if (_mounted)
             {
-                SaleId = selectedOrder.SaleId,
-                ReturnDate = data.WorkingDate,
-                RefundAmount = refund,
-                CourierChargeExpense = courierCost,
-                CustomerFineAmount = fine,
-                Notes = returnNotes.Trim()
-            }).ToResultAsync();
-            if (res.IsFailure)
-            {
-                if (!res.IsCanceled()) setError(res.UserMessage());
-                setSaving(false);
-                return;
+                SetState(s =>
+                {
+                    if (!res.IsCanceled()) s.Error = res.UserMessage();
+                    s.Saving = false;
+                });
             }
-            _essentials.HapticClick();
-            if (_toaster is not null) await _toaster.SuccessAsync($"{selectedOrder.SaleNumber} returned.");
-            CacheInvalidator.InvalidateSale(_cache);
-            setSelectedOrder(null);
-            setShowReturnForm(false);
-            setRefundText("0");
-            setCourierCostText("0");
-            setFineText("0");
-            setReturnNotes(string.Empty);
-            setSaving(false);
+            return;
+        }
+
+        _essentials.HapticClick();
+        if (_toaster is not null) await _toaster.SuccessAsync($"{selectedOrder.SaleNumber} returned.");
+        CacheInvalidator.InvalidateSale(_cache);
+        if (_mounted)
+        {
+            SetState(s =>
+            {
+                s.SelectedOrder = null;
+                s.ShowReturnForm = false;
+                s.RefundText = "0";
+                s.CourierCostText = "0";
+                s.FineText = "0";
+                s.ReturnNotes = string.Empty;
+                s.Saving = false;
+            });
             await LoadAsync();
         }
+    }
 
-        void HandleCodSelectionChanged(IReadOnlyList<ClearingSaleItemDto> items)
+    private void HandleCodSelectionChanged(IReadOnlyList<ClearingSaleItemDto> items)
+    {
+        var gross = items.Sum(x => x.GrossAmount);
+        SetState(s =>
         {
-            setSelectedCod(items);
-            var gross = items.Sum(x => x.GrossAmount);
-            if (!codNetDirtyRef.Current || items.Count == 0)
+            s.SelectedCod = items;
+            if (!_codNetDirty || items.Count == 0)
             {
-                codNetDirtyRef.Current = false;
-                setCodNetInput(items.Count == 0 ? string.Empty : gross.ToString("0.00", CultureInfo.InvariantCulture));
+                _codNetDirty = false;
+                s.CodNetInput = items.Count == 0 ? string.Empty : gross.ToString("0.00", CultureInfo.InvariantCulture);
             }
+        });
+    }
+
+    private async Task SettleCodPayoutAsync()
+    {
+        var data = State.Data;
+        var selectedCod = State.SelectedCod;
+        if (State.Saving || data is null || !data.CanManagePayouts) return;
+
+        var codGross = selectedCod.Sum(x => x.GrossAmount);
+        var codMixedLocation = selectedCod.Select(x => x.StockLocationId).Distinct().Count() > 1;
+        var codHasValidNet = decimal.TryParse(State.CodNetInput, NumberStyles.Any, CultureInfo.InvariantCulture, out var codNet) && codNet >= 0 && codNet <= codGross;
+        var codFee = codHasValidNet ? Math.Max(0, codGross - codNet) : 0m;
+
+        if (selectedCod.Count == 0 || codMixedLocation || !codHasValidNet)
+        {
+            SetState(s => s.Error = "Select COD rows from a single location and enter a valid net received amount.");
+            return;
         }
 
-        var (codGross, codMixedLocation) = UseMemo(() =>
-            (selectedCod.Sum(x => x.GrossAmount), selectedCod.Select(x => x.StockLocationId).Distinct().Count() > 1),
-            selectedCod);
-        var codHasValidNet = decimal.TryParse(codNetInput, NumberStyles.Any, CultureInfo.InvariantCulture, out var codNet) && codNet >= 0 && codNet <= codGross;
+        var first = selectedCod[0];
+        var currency = Currency;
+        var codReference = State.CodReference;
+        var codNotes = State.CodNotes.Trim();
+
+        if (_dialogs is not null)
+        {
+            var ok = await _dialogs.Confirm(
+                "Settle COD Payout",
+                $"Settle {selectedCod.Count} COD entries at {first.StockLocationName}?\nGross: {UiHelpers.Money(codGross, currency)}\nNet: {UiHelpers.Money(codNet, currency)}\nFee: {UiHelpers.Money(codFee, currency)}",
+                "Settle COD",
+                "Cancel");
+            if (!ok) return;
+        }
+
+        SetState(s =>
+        {
+            s.Saving = true;
+            s.Error = null;
+        });
+
+        var res = await _client.RecordCodPayoutAsync(new RecordPayoutInput
+        {
+            StockLocationId = first.StockLocationId,
+            Method = PaymentMethod.CashOnDelivery,
+            ClearingEntryIds = selectedCod.Select(x => x.Id).ToList(),
+            GrossAmount = codGross,
+            NetAmount = codNet,
+            BankAccountId = 0,
+            BusinessDate = data.WorkingDate,
+            Reference = string.IsNullOrWhiteSpace(codReference) ? null : codReference.Trim(),
+            Notes = codNotes
+        }).ToResultAsync();
+
+        if (res.IsFailure)
+        {
+            if (_mounted)
+            {
+                SetState(s =>
+                {
+                    if (!res.IsCanceled()) s.Error = res.UserMessage();
+                    s.Saving = false;
+                });
+            }
+            return;
+        }
+
+        _essentials.HapticClick();
+        if (_toaster is not null) await _toaster.SuccessAsync($"COD payout settled · {UiHelpers.Money(codNet, currency)}");
+        CacheInvalidator.InvalidateMoney(_cache);
+        _codNetDirty = false;
+        if (_mounted)
+        {
+            SetState(s =>
+            {
+                s.SelectedCod = [];
+                s.CodNetInput = string.Empty;
+                s.CodReference = string.Empty;
+                s.CodNotes = string.Empty;
+                s.Saving = false;
+            });
+            await LoadAsync();
+        }
+    }
+
+    public override VisualNode Render()
+    {
+        var currency = Currency;
+        var compact = Compact;
+        var isDesktop = IsDesktop;
+        var pad = new Thickness(compact ? 14 : 20);
+        var data = State.Data;
+        var marginReport = State.MarginReport;
+        var loading = State.Loading;
+        var saving = State.Saving;
+        var selectedCod = State.SelectedCod;
+
+        var codGross = selectedCod.Sum(x => x.GrossAmount);
+        var codMixedLocation = selectedCod.Select(x => x.StockLocationId).Distinct().Count() > 1;
+        var codHasValidNet = decimal.TryParse(State.CodNetInput, NumberStyles.Any, CultureInfo.InvariantCulture, out var codNet) && codNet >= 0 && codNet <= codGross;
         var codFee = codHasValidNet ? Math.Max(0, codGross - codNet) : 0m;
         var codFeePct = codGross > 0 && codHasValidNet ? Math.Round(codFee / codGross * 100m, 2) : 0m;
 
-        async Task SettleCodPayoutAsync()
-        {
-            if (saving || data is null || !data.CanManagePayouts) return;
-            if (selectedCod.Count == 0 || codMixedLocation || !codHasValidNet)
-            {
-                setError("Select COD rows from a single location and enter a valid net received amount.");
-                return;
-            }
-
-            var first = selectedCod[0];
-            if (_dialogs is not null)
-            {
-                var ok = await _dialogs.Confirm(
-                    "Settle COD Payout",
-                    $"Settle {selectedCod.Count} COD entries at {first.StockLocationName}?\nGross: {UiHelpers.Money(codGross, currency)}\nNet: {UiHelpers.Money(codNet, currency)}\nFee: {UiHelpers.Money(codFee, currency)}",
-                    "Settle COD",
-                    "Cancel");
-                if (!ok) return;
-            }
-
-            setSaving(true);
-            setError(null);
-            var res = await _client.RecordCodPayoutAsync(new RecordPayoutInput
-            {
-                StockLocationId = first.StockLocationId,
-                Method = PaymentMethod.CashOnDelivery,
-                ClearingEntryIds = selectedCod.Select(x => x.Id).ToList(),
-                GrossAmount = codGross,
-                NetAmount = codNet,
-                BankAccountId = 0,
-                BusinessDate = data.WorkingDate,
-                Reference = string.IsNullOrWhiteSpace(codReference) ? null : codReference.Trim(),
-                Notes = codNotes.Trim()
-            }).ToResultAsync();
-            if (res.IsFailure)
-            {
-                if (!res.IsCanceled()) setError(res.UserMessage());
-                setSaving(false);
-                return;
-            }
-            _essentials.HapticClick();
-            if (_toaster is not null) await _toaster.SuccessAsync($"COD payout settled · {UiHelpers.Money(codNet, currency)}");
-            CacheInvalidator.InvalidateMoney(_cache);
-            setSelectedCod([]);
-            setCodNetInput(string.Empty);
-            setCodReference(string.Empty);
-            setCodNotes(string.Empty);
-            codNetDirtyRef.Current = false;
-            setSaving(false);
-            await LoadAsync();
-        }
-
-        var subViewIndex = subView switch
+        var subViewIndex = State.SubView switch
         {
             "unsettled" => 1,
             "returns" => 2,
@@ -349,9 +471,17 @@ public sealed partial class CodDeliveryView : HookComponent
             HScrollView(
                 HStack(6,
                     [
-                        UiHelpers.Chip("All Locations", !locationFilter.HasValue, () => setLocationFilter(null)),
+                        UiHelpers.Chip("All Locations", !State.LocationFilter.HasValue, () =>
+                        {
+                            SetState(s => s.LocationFilter = null);
+                            _ = LoadAsync(overrideLocationFilter: null, hasLocationOverride: true);
+                        }),
                         ..(data?.Locations ?? []).Select(loc =>
-                            UiHelpers.Chip(loc.Name, locationFilter == loc.Id, () => setLocationFilter(loc.Id)))
+                            UiHelpers.Chip(loc.Name, State.LocationFilter == loc.Id, () =>
+                            {
+                                SetState(s => s.LocationFilter = loc.Id);
+                                _ = LoadAsync(overrideLocationFilter: loc.Id, hasLocationOverride: true);
+                            }))
                     ]
                 )
             ),
@@ -375,7 +505,11 @@ public sealed partial class CodDeliveryView : HookComponent
                             3 => "margin",
                             _ => "transit"
                         };
-                        if (next != subView) setSubView(next);
+                        if (next != State.SubView)
+                        {
+                            SetState(s => s.SubView = next);
+                            _ = LoadAsync(overrideSubView: next);
+                        }
                     })
                 ).GridColumn(0),
                 compact
@@ -386,7 +520,7 @@ public sealed partial class CodDeliveryView : HookComponent
                         .Appearance(ButtonAppearance.Outlined)
                         .IsBusy(loading)
                         .HeightRequest(34)
-                        .OnClicked(LoadAsync)
+                        .OnClicked(() => LoadAsync())
                         .GridColumn(1)
             )
         );
@@ -402,36 +536,36 @@ public sealed partial class CodDeliveryView : HookComponent
             .Dense(compact)
             .IsLoading(loading)
             .EmptyText("No orders in transit")
-            .OnItemSelected(order =>
+            .OnItemSelected(order => SetState(s =>
             {
-                setSelectedOrder(order);
-                setShowReturnForm(false);
-                setSettleCodNow(false);
+                s.SelectedOrder = order;
+                s.ShowReturnForm = false;
+                s.SettleCodNow = false;
                 if (order is not null)
                 {
-                    setRefundText(order.AdvancePaid.ToString("0.00", CultureInfo.InvariantCulture));
+                    s.RefundText = order.AdvancePaid.ToString("0.00", CultureInfo.InvariantCulture);
                 }
-            });
+            }));
 
         VisualNode orderActionCard = RenderOrderActionCard(
-            selectedOrder,
+            State.SelectedOrder,
             currency,
-            settleCodNow,
-            setSettleCodNow,
-            deliverRef,
-            setDeliverRef,
-            deliverNotes,
-            setDeliverNotes,
-            showReturnForm,
-            setShowReturnForm,
-            refundText,
-            setRefundText,
-            courierCostText,
-            setCourierCostText,
-            fineText,
-            setFineText,
-            returnNotes,
-            setReturnNotes,
+            State.SettleCodNow,
+            v => SetState(s => s.SettleCodNow = v),
+            State.DeliverRef,
+            v => SetState(s => s.DeliverRef = v),
+            State.DeliverNotes,
+            v => SetState(s => s.DeliverNotes = v),
+            State.ShowReturnForm,
+            v => SetState(s => s.ShowReturnForm = v),
+            State.RefundText,
+            v => SetState(s => s.RefundText = v),
+            State.CourierCostText,
+            v => SetState(s => s.CourierCostText = v),
+            State.FineText,
+            v => SetState(s => s.FineText = v),
+            State.ReturnNotes,
+            v => SetState(s => s.ReturnNotes = v),
             saving,
             MarkDeliveredAsync,
             RecordReturnAsync,
@@ -456,24 +590,24 @@ public sealed partial class CodDeliveryView : HookComponent
             selectedCod.Count,
             codMixedLocation,
             codGross,
-            codNetInput,
+            State.CodNetInput,
             v =>
             {
-                codNetDirtyRef.Current = true;
-                setCodNetInput(v);
+                _codNetDirty = true;
+                SetState(s => s.CodNetInput = v);
             },
             codHasValidNet,
             codFee,
             codFeePct,
-            codReference,
-            setCodReference,
-            codNotes,
-            setCodNotes,
+            State.CodReference,
+            v => SetState(s => s.CodReference = v),
+            State.CodNotes,
+            v => SetState(s => s.CodNotes = v),
             currency,
             saving,
             SettleCodPayoutAsync);
 
-        VisualNode bodyContent = subView switch
+        VisualNode bodyContent = State.SubView switch
         {
             "unsettled" => compact
                 ? Grid("*,Auto", "*",
@@ -523,7 +657,7 @@ public sealed partial class CodDeliveryView : HookComponent
             _ => compact
                 ? Grid("*,Auto", "*",
                     transitView.GridRow(0),
-                    selectedOrder is not null ? ScrollView(orderActionCard).MaximumHeightRequest(320).GridRow(1) : null
+                    State.SelectedOrder is not null ? ScrollView(orderActionCard).MaximumHeightRequest(320).GridRow(1) : null
                 ).RowSpacing(10)
                 : Grid("*", "1.55*,1*",
                     transitView.GridColumn(0),
@@ -534,7 +668,7 @@ public sealed partial class CodDeliveryView : HookComponent
         return Grid("Auto,Auto,Auto,*", "*",
             kpiSection.GridRow(0),
             filterRow.GridRow(1),
-            error is not null ? UiHelpers.ErrorBanner(error).GridRow(2) : BoxView().HeightRequest(0).GridRow(2),
+            State.Error is not null ? UiHelpers.ErrorBanner(State.Error).GridRow(2) : BoxView().HeightRequest(0).GridRow(2),
             bodyContent.GridRow(3)
         )
         .RowSpacing(10)

@@ -1,6 +1,5 @@
 using System.Globalization;
 using MauiReactor;
-using static MauiReactor.Component;
 using Microsoft.Maui;
 using Microsoft.Maui.Layouts;
 using POSApp.Maui.Controls;
@@ -22,7 +21,38 @@ using FontAttributes = Microsoft.Maui.Controls.FontAttributes;
 
 namespace POSApp.Maui.Components;
 
-public sealed partial class PayrollView : HookComponent
+public sealed class PayrollViewState
+{
+    public string SubTab { get; set; } = "payouts";
+    public string MonthText { get; set; } = new DateOnly(DateTime.Today.Year, DateTime.Today.Month, 1).ToString("yyyy-MM", CultureInfo.InvariantCulture);
+    public int PageNum { get; set; } = 1;
+    public string SearchText { get; set; } = string.Empty;
+    public PayrollBoardData? Board { get; set; }
+    public bool Loading { get; set; }
+    public bool Saving { get; set; }
+    public int? EditingPayrollId { get; set; }
+    public string? Error { get; set; }
+
+    // Employee editor state
+    public int? EditEmpId { get; set; }
+    public string EmpName { get; set; } = string.Empty;
+    public string EmpPhone { get; set; } = string.Empty;
+    public string EmpSalary { get; set; } = string.Empty;
+
+    // Monthly salary override state
+    public int? SalaryEmpId { get; set; }
+    public string SalaryAmount { get; set; } = string.Empty;
+    public string SalaryNotes { get; set; } = string.Empty;
+
+    // Payout state
+    public int? PayEmpId { get; set; }
+    public PayrollKind PayKind { get; set; } = PayrollKind.Salary;
+    public PaymentMethod PayMethod { get; set; } = PaymentMethod.Cash;
+    public string PayAmount { get; set; } = string.Empty;
+    public string PayNotes { get; set; } = string.Empty;
+}
+
+public sealed partial class PayrollView : Component<PayrollViewState>
 {
     [Inject] AppBrandConfig _brand;
     [Inject] SessionController _session;
@@ -32,6 +62,8 @@ public sealed partial class PayrollView : HookComponent
     [Inject] IToaster? _toaster;
 
     private LayoutTier _tier = LayoutTier.Desktop;
+    private bool _mounted;
+    private readonly Ref<CancellationTokenSource?> _loadCts = new(null);
 
     public PayrollView Tier(LayoutTier tier)
     {
@@ -39,223 +71,283 @@ public sealed partial class PayrollView : HookComponent
         return this;
     }
 
-    public override VisualNode Render()
+    private string Currency => _session.CurrentSession?.CurrencyCode ?? _brand.Currency;
+    private bool Compact => _tier == LayoutTier.Phone;
+    private bool CanManageUsers => _session.CurrentSession?.HasPermission("ManageUsers") == true;
+    private static DateOnly DefaultMonth => new(DateTime.Today.Year, DateTime.Today.Month, 1);
+
+    private DateOnly ParseMonth() =>
+        DateOnly.TryParseExact(State.MonthText.Trim() + "-01", "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var m)
+            ? m
+            : DefaultMonth;
+
+    protected override void OnMounted()
     {
+        base.OnMounted();
+        _mounted = true;
 
-        var currency = _session.CurrentSession?.CurrencyCode ?? _brand.Currency;
-        var compact = _tier == LayoutTier.Phone;
-        var pad = new Thickness(compact ? 14 : 20);
-        var defaultMonth = new DateOnly(DateTime.Today.Year, DateTime.Today.Month, 1);
-
-        var (subTab, setSubTab) = UseState("payouts");
-        var (monthText, setMonthText) = UseState(defaultMonth.ToString("yyyy-MM", CultureInfo.InvariantCulture));
-        var (pageNum, setPageNum) = UseState(1);
-        var (searchText, setSearchText) = UseState(string.Empty);
-        var (board, setBoard) = UseState<PayrollBoardData?>(_cache.Get<PayrollBoardData>("money:payroll"));
-        var (loading, setLoading) = UseState(false);
-        var (saving, setSaving) = UseState(false);
-        var (editingPayrollId, setEditingPayrollId) = UseState<int?>(null);
-        var (error, setError) = UseState<string?>(null);
-        var canManageUsers = _session.CurrentSession?.HasPermission("ManageUsers") == true;
-
-        // Employee editor state
-        var (editEmpId, setEditEmpId) = UseState<int?>(null);
-        var (empName, setEmpName) = UseState(string.Empty);
-        var (empPhone, setEmpPhone) = UseState(string.Empty);
-        var (empSalary, setEmpSalary) = UseState(string.Empty);
-
-        // Monthly salary override state
-        var (salaryEmpId, setSalaryEmpId) = UseState<int?>(null);
-        var (salaryAmount, setSalaryAmount) = UseState(string.Empty);
-        var (salaryNotes, setSalaryNotes) = UseState(string.Empty);
-
-        // Payout state
-        var (payEmpId, setPayEmpId) = UseState<int?>(null);
-        var (payKind, setPayKind) = UseState(PayrollKind.Salary);
-        var (payMethod, setPayMethod) = UseState(PaymentMethod.Cash);
-        var (payAmount, setPayAmount) = UseState(string.Empty);
-        var (payNotes, setPayNotes) = UseState(string.Empty);
-
-        var loadCtsRef = UseRef<CancellationTokenSource?>(null);
-
-        DateOnly ParseMonth() =>
-            DateOnly.TryParseExact(monthText.Trim() + "-01", "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var m)
-                ? m
-                : defaultMonth;
-
-        async Task LoadAsync()
+        var cached = _cache.Get<PayrollBoardData>("money:payroll");
+        if (cached is not null)
         {
-            var cts = RequestCancellation.Replace(loadCtsRef, out var ct);
-            setLoading(true);
-            setError(null);
-            var month = ParseMonth();
-            var res = await _financeClient.GetPayrollBoardAsync(
-                period: "month",
-                month: month,
-                page: pageNum,
-                pageSize: 30,
-                search: string.IsNullOrWhiteSpace(searchText) ? null : searchText.Trim(),
-                ct: CancellationToken.None).ToResultAsync(ct);
-            if (!ct.IsCancellationRequested)
+            SetState(s => s.Board = cached);
+        }
+
+        _ = LoadAsync();
+    }
+
+    protected override void OnWillUnmount()
+    {
+        _mounted = false;
+        RequestCancellation.CancelSlot(_loadCts);
+        base.OnWillUnmount();
+    }
+
+    private async Task LoadAsync(int? overridePage = null)
+    {
+        var cts = RequestCancellation.Replace(_loadCts, out var ct);
+        var pageNum = overridePage ?? State.PageNum;
+        var searchText = State.SearchText;
+        var month = ParseMonth();
+
+        SetState(s =>
+        {
+            s.Loading = true;
+            s.Error = null;
+        });
+
+        var res = await _financeClient.GetPayrollBoardAsync(
+            period: "month",
+            month: month,
+            page: pageNum,
+            pageSize: 30,
+            search: string.IsNullOrWhiteSpace(searchText) ? null : searchText.Trim(),
+            ct: CancellationToken.None).ToResultAsync(ct);
+
+        if (_mounted && !ct.IsCancellationRequested)
+        {
+            SetState(s =>
             {
                 if (res.IsFailure)
                 {
-                    if (!res.IsCanceled()) setError(res.UserMessage("Unable to load payroll."));
+                    if (!res.IsCanceled()) s.Error = res.UserMessage("Unable to load payroll.");
                 }
                 else if (res.TryGetOk(out var data) && data is not null)
                 {
                     _cache.Set("money:payroll", data);
-                    setBoard(data);
+                    s.Board = data;
                     var allEmps = data.Setup.AllEmployees ?? data.Setup.Employees;
-                    if (!payEmpId.HasValue && allEmps.FirstOrDefault() is { } first)
+                    if (!s.PayEmpId.HasValue && allEmps.FirstOrDefault() is { } first)
                     {
-                        setPayEmpId(first.Id);
+                        s.PayEmpId = first.Id;
                     }
-                    if (!salaryEmpId.HasValue && allEmps.FirstOrDefault() is { } firstSal)
+                    if (!s.SalaryEmpId.HasValue && allEmps.FirstOrDefault() is { } firstSal)
                     {
-                        setSalaryEmpId(firstSal.Id);
+                        s.SalaryEmpId = firstSal.Id;
                     }
                 }
-                setLoading(false);
-            }
-            RequestCancellation.ReleaseOwned(loadCtsRef, cts);
+                s.Loading = false;
+            });
         }
 
-        UseEffect(() =>
-        {
-            return () =>
-            {
-                RequestCancellation.CancelSlot(loadCtsRef);
-            };
-        }, []);
+        RequestCancellation.ReleaseOwned(_loadCts, cts);
+    }
 
-        UseEffect(() =>
+    private async Task SaveEmployeeAsync()
+    {
+        if (State.Saving) return;
+        var name = State.EmpName.Trim();
+        if (string.IsNullOrWhiteSpace(name))
         {
-            _ = LoadAsync();
-        }, [pageNum]);
+            SetState(s => s.Error = "Enter an employee name.");
+            return;
+        }
+        if (!decimal.TryParse(State.EmpSalary, NumberStyles.Any, CultureInfo.InvariantCulture, out var monthly) || monthly < 0)
+        {
+            SetState(s => s.Error = "Enter a valid monthly salary (0 or greater).");
+            return;
+        }
 
-        async Task SaveEmployeeAsync()
+        var editEmpId = State.EditEmpId;
+        var phone = string.IsNullOrWhiteSpace(State.EmpPhone) ? null : State.EmpPhone.Trim();
+
+        SetState(s =>
         {
-            if (saving) return;
-            var name = empName.Trim();
-            if (string.IsNullOrWhiteSpace(name))
+            s.Saving = true;
+            s.Error = null;
+        });
+
+        var res = await _financeClient.SaveEmployeeAsync(new EmployeeInput
+        {
+            Id = editEmpId,
+            Name = name,
+            Phone = phone,
+            MonthlySalary = monthly
+        }).ToResultAsync();
+
+        if (res.IsFailure)
+        {
+            if (_mounted)
             {
-                setError("Enter an employee name.");
-                return;
+                SetState(s =>
+                {
+                    if (!res.IsCanceled()) s.Error = res.UserMessage();
+                    s.Saving = false;
+                });
             }
-            if (!decimal.TryParse(empSalary, NumberStyles.Any, CultureInfo.InvariantCulture, out var monthly) || monthly < 0)
+            return;
+        }
+
+        _essentials.HapticClick();
+        if (_toaster is not null) await _toaster.SuccessAsync(editEmpId.HasValue ? "Employee updated." : "Employee added.");
+        CacheInvalidator.InvalidateMoney(_cache);
+        if (_mounted)
+        {
+            SetState(s =>
             {
-                setError("Enter a valid monthly salary (0 or greater).");
-                return;
-            }
-            setSaving(true);
-            setError(null);
-            var res = await _financeClient.SaveEmployeeAsync(new EmployeeInput
-            {
-                Id = editEmpId,
-                Name = name,
-                Phone = string.IsNullOrWhiteSpace(empPhone) ? null : empPhone.Trim(),
-                MonthlySalary = monthly
-            }).ToResultAsync();
-            if (res.IsFailure)
-            {
-                if (!res.IsCanceled()) setError(res.UserMessage());
-                setSaving(false);
-                return;
-            }
-            _essentials.HapticClick();
-            if (_toaster is not null) await _toaster.SuccessAsync(editEmpId.HasValue ? "Employee updated." : "Employee added.");
-            CacheInvalidator.InvalidateMoney(_cache);
-            setEditEmpId(null);
-            setEmpName(string.Empty);
-            setEmpPhone(string.Empty);
-            setEmpSalary(string.Empty);
-            setSaving(false);
+                s.EditEmpId = null;
+                s.EmpName = string.Empty;
+                s.EmpPhone = string.Empty;
+                s.EmpSalary = string.Empty;
+                s.Saving = false;
+            });
             await LoadAsync();
         }
+    }
 
-        async Task SaveMonthlySalaryAsync()
+    private async Task SaveMonthlySalaryAsync()
+    {
+        if (State.Saving) return;
+        if (!State.SalaryEmpId.HasValue)
         {
-            if (saving) return;
-            if (!salaryEmpId.HasValue)
-            {
-                setError("Select an employee for the monthly salary setup.");
-                return;
-            }
-            if (!decimal.TryParse(salaryAmount, NumberStyles.Any, CultureInfo.InvariantCulture, out var amount) || amount <= 0)
-            {
-                setError("Enter a salary amount greater than 0.");
-                return;
-            }
-            setSaving(true);
-            setError(null);
-            var res = await _financeClient.CreateSalaryAsync(new SalaryInput
-            {
-                EmployeeId = salaryEmpId.Value,
-                Month = ParseMonth(),
-                Amount = amount,
-                Notes = salaryNotes.Trim()
-            }).ToResultAsync();
-            if (res.IsFailure)
-            {
-                if (!res.IsCanceled()) setError(res.UserMessage());
-                setSaving(false);
-                return;
-            }
-            _essentials.HapticClick();
-            if (_toaster is not null) await _toaster.SuccessAsync($"Monthly salary set · {UiHelpers.Money(amount, currency)}");
-            CacheInvalidator.InvalidateMoney(_cache);
-            setSalaryAmount(string.Empty);
-            setSalaryNotes(string.Empty);
-            setSaving(false);
-            await LoadAsync();
+            SetState(s => s.Error = "Select an employee for the monthly salary setup.");
+            return;
+        }
+        if (!decimal.TryParse(State.SalaryAmount, NumberStyles.Any, CultureInfo.InvariantCulture, out var amount) || amount <= 0)
+        {
+            SetState(s => s.Error = "Enter a salary amount greater than 0.");
+            return;
         }
 
-        async Task PostPayoutAsync()
+        var salaryEmpId = State.SalaryEmpId.Value;
+        var salaryNotes = State.SalaryNotes.Trim();
+        var month = ParseMonth();
+        var currency = Currency;
+
+        SetState(s =>
         {
-            if (saving) return;
-            if (!payEmpId.HasValue)
+            s.Saving = true;
+            s.Error = null;
+        });
+
+        var res = await _financeClient.CreateSalaryAsync(new SalaryInput
+        {
+            EmployeeId = salaryEmpId,
+            Month = month,
+            Amount = amount,
+            Notes = salaryNotes
+        }).ToResultAsync();
+
+        if (res.IsFailure)
+        {
+            if (_mounted)
             {
-                setError("Select an employee.");
-                return;
+                SetState(s =>
+                {
+                    if (!res.IsCanceled()) s.Error = res.UserMessage();
+                    s.Saving = false;
+                });
             }
-            if (!decimal.TryParse(payAmount, NumberStyles.Any, CultureInfo.InvariantCulture, out var amount) || amount <= 0)
-            {
-                setError("Enter a payout amount greater than 0.");
-                return;
-            }
-            setSaving(true);
-            setError(null);
-            var month = ParseMonth();
-            var today = DateOnly.FromDateTime(DateTime.Today);
-            var res = await _financeClient.AddPayrollAsync(new PayrollInput
-            {
-                RequestId = Guid.NewGuid(),
-                WorkingDate = today,
-                Date = today,
-                Month = month,
-                EmployeeId = payEmpId.Value,
-                Kind = payKind,
-                Amount = amount,
-                Method = payMethod,
-                Notes = payNotes.Trim()
-            }).ToResultAsync();
-            if (res.IsFailure)
-            {
-                if (!res.IsCanceled()) setError(res.UserMessage());
-                setSaving(false);
-                return;
-            }
-            _essentials.HapticClick();
-            if (_toaster is not null) await _toaster.SuccessAsync($"{payKind} payout recorded · {UiHelpers.Money(amount, currency)}");
-            CacheInvalidator.InvalidateMoney(_cache);
-            setPayAmount(string.Empty);
-            setPayNotes(string.Empty);
-            setSaving(false);
-            await LoadAsync();
+            return;
         }
 
-        IReadOnlyList<DataGridColumn> BuildPayrollColumns() =>
+        _essentials.HapticClick();
+        if (_toaster is not null) await _toaster.SuccessAsync($"Monthly salary set · {UiHelpers.Money(amount, currency)}");
+        CacheInvalidator.InvalidateMoney(_cache);
+        if (_mounted)
+        {
+            SetState(s =>
+            {
+                s.SalaryAmount = string.Empty;
+                s.SalaryNotes = string.Empty;
+                s.Saving = false;
+            });
+            await LoadAsync();
+        }
+    }
+
+    private async Task PostPayoutAsync()
+    {
+        if (State.Saving) return;
+        if (!State.PayEmpId.HasValue)
+        {
+            SetState(s => s.Error = "Select an employee.");
+            return;
+        }
+        if (!decimal.TryParse(State.PayAmount, NumberStyles.Any, CultureInfo.InvariantCulture, out var amount) || amount <= 0)
+        {
+            SetState(s => s.Error = "Enter a payout amount greater than 0.");
+            return;
+        }
+
+        var payEmpId = State.PayEmpId.Value;
+        var payKind = State.PayKind;
+        var payMethod = State.PayMethod;
+        var payNotes = State.PayNotes.Trim();
+        var month = ParseMonth();
+        var today = DateOnly.FromDateTime(DateTime.Today);
+        var currency = Currency;
+
+        SetState(s =>
+        {
+            s.Saving = true;
+            s.Error = null;
+        });
+
+        var res = await _financeClient.AddPayrollAsync(new PayrollInput
+        {
+            RequestId = Guid.NewGuid(),
+            WorkingDate = today,
+            Date = today,
+            Month = month,
+            EmployeeId = payEmpId,
+            Kind = payKind,
+            Amount = amount,
+            Method = payMethod,
+            Notes = payNotes
+        }).ToResultAsync();
+
+        if (res.IsFailure)
+        {
+            if (_mounted)
+            {
+                SetState(s =>
+                {
+                    if (!res.IsCanceled()) s.Error = res.UserMessage();
+                    s.Saving = false;
+                });
+            }
+            return;
+        }
+
+        _essentials.HapticClick();
+        if (_toaster is not null) await _toaster.SuccessAsync($"{payKind} payout recorded · {UiHelpers.Money(amount, currency)}");
+        CacheInvalidator.InvalidateMoney(_cache);
+        if (_mounted)
+        {
+            SetState(s =>
+            {
+                s.PayAmount = string.Empty;
+                s.PayNotes = string.Empty;
+                s.Saving = false;
+            });
+            await LoadAsync();
+        }
+    }
+
+    private IReadOnlyList<DataGridColumn> BuildPayrollColumns()
+    {
+        var currency = Currency;
+        return
         [
             new()
             {
@@ -304,8 +396,12 @@ public sealed partial class PayrollView : HookComponent
                 ValueGetter = x => ((PayrollRow)x).Method.ToString()
             }
         ];
+    }
 
-        IReadOnlyList<DataGridColumn> BuildEmployeeColumns() =>
+    private IReadOnlyList<DataGridColumn> BuildEmployeeColumns()
+    {
+        var currency = Currency;
+        return
         [
             new()
             {
@@ -357,35 +453,54 @@ public sealed partial class PayrollView : HookComponent
                     : null
             }
         ];
+    }
+
+    public override VisualNode Render()
+    {
+        var currency = Currency;
+        var compact = Compact;
+        var pad = new Thickness(compact ? 14 : 20);
+        var canManageUsers = CanManageUsers;
+        var board = State.Board;
+        var loading = State.Loading;
+        var saving = State.Saving;
 
         var employees = board?.Setup.Employees ?? [];
         var allEmployees = board?.Setup.AllEmployees ?? employees;
-        var pagination = subTab == "employees" ? board?.Setup.Pagination : board?.Finance.PayrollPagination;
+        var pagination = State.SubTab == "employees" ? board?.Setup.Pagination : board?.Finance.PayrollPagination;
 
-        if (editingPayrollId.HasValue)
+        if (State.EditingPayrollId is { } editingPayrollId)
         {
             return Grid("*", "*",
                 new RecordEditModal()
                     .Kind("payroll")
-                    .RecordId(editingPayrollId.Value)
+                    .RecordId(editingPayrollId)
                     .Tier(_tier)
-                    .OnClose(() => setEditingPayrollId(null))
+                    .OnClose(() => SetState(s => s.EditingPayrollId = null))
                     .OnChanged(_result => _ = LoadAsync())
-            ).Padding(pad).WithKey($"payroll:admin-edit:{editingPayrollId.Value}");
+            ).Padding(pad).WithKey($"payroll:admin-edit:{editingPayrollId}");
         }
 
         return Grid("Auto,Auto,Auto,*,Auto", "*",
             Grid(compact ? "Auto,Auto,Auto" : "Auto", compact ? "*" : "*,Auto,Auto,Auto",
                 UiHelpers.SegmentedTabs(
                     [("payouts", "Payouts & History"), ("employees", "Employees & Salaries")],
-                    subTab,
-                    key => { setSubTab(key); setPageNum(1); })
+                    State.SubTab,
+                    key =>
+                    {
+                        SetState(s =>
+                        {
+                            s.SubTab = key;
+                            s.PageNum = 1;
+                        });
+                        _ = LoadAsync(1);
+                    })
                 .GridRow(0)
                 .GridColumn(0),
                 new ShinyTextEntry()
                     .Placeholder("YYYY-MM")
-                    .Text(monthText)
-                    .OnTextChanged((_, e) => setMonthText(e.NewTextValue ?? string.Empty))
+                    .Text(State.MonthText)
+                    .OnTextChanged((_, e) => SetState(s => s.MonthText = e.NewTextValue ?? string.Empty))
                     .WidthRequest(110)
                     .HeightRequest(40)
                     .GridRow(compact ? 1 : 0)
@@ -396,7 +511,7 @@ public sealed partial class PayrollView : HookComponent
                     .Appearance(ButtonAppearance.Outlined)
                     .IsBusy(loading)
                     .HeightRequest(36)
-                    .OnClicked(LoadAsync)
+                    .OnClicked(() => LoadAsync())
                     .GridRow(compact ? 1 : 0)
                     .GridColumn(compact ? 0 : 2),
                 canManageUsers && board?.Finance.Payroll.FirstOrDefault() is { } latestPay
@@ -405,14 +520,14 @@ public sealed partial class PayrollView : HookComponent
                         .Type(ButtonType.Secondary)
                         .Appearance(ButtonAppearance.Tonal)
                         .HeightRequest(36)
-                        .OnClicked(() => setEditingPayrollId(latestPay.Id))
+                        .OnClicked(() => SetState(s => s.EditingPayrollId = latestPay.Id))
                         .GridRow(compact ? 2 : 0)
                         .GridColumn(compact ? 0 : 3)
                     : null
             ).ColumnSpacing(8).RowSpacing(8).GridRow(0),
 
             VStack(10,
-                error is not null ? UiHelpers.ErrorBanner(error) : null,
+                State.Error is not null ? UiHelpers.ErrorBanner(State.Error) : null,
                 board is not null
                     ? (compact
                         ? Grid("Auto,Auto", "*,*",
@@ -428,25 +543,31 @@ public sealed partial class PayrollView : HookComponent
                     : null
             ).GridRow(1),
 
-            subTab == "employees"
+            State.SubTab == "employees"
                 ? UiHelpers.Card(
                     VStack(10,
                         Grid("Auto", "*,Auto",
-                            Label(editEmpId.HasValue ? "Edit Employee" : "Add Employee")
+                            Label(State.EditEmpId.HasValue ? "Edit Employee" : "Add Employee")
                                 .TextColor(BrandTheme.TextPrimary).FontSize(14).FontAttributes(FontAttributes.Bold).VCenter().GridColumn(0),
-                            editEmpId.HasValue
+                            State.EditEmpId.HasValue
                                 ? new ShinyButton().Text("Cancel Edit").Type(ButtonType.Secondary).Appearance(ButtonAppearance.Outlined).HeightRequest(30)
-                                    .OnClicked(() => { setEditEmpId(null); setEmpName(string.Empty); setEmpPhone(string.Empty); setEmpSalary(string.Empty); })
+                                    .OnClicked(() => SetState(s =>
+                                    {
+                                        s.EditEmpId = null;
+                                        s.EmpName = string.Empty;
+                                        s.EmpPhone = string.Empty;
+                                        s.EmpSalary = string.Empty;
+                                    }))
                                     .GridColumn(1)
                                 : null
                         ),
                         Grid(compact ? "Auto,Auto,Auto" : "Auto", compact ? "*" : "*,*,*",
-                            new ShinyTextEntry().Placeholder("Employee name *").Text(empName).OnTextChanged((_, e) => setEmpName(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridRow(0).GridColumn(0),
-                            new ShinyTextEntry().Placeholder("Phone").Text(empPhone).OnTextChanged((_, e) => setEmpPhone(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridRow(compact ? 1 : 0).GridColumn(compact ? 0 : 1),
-                            new ShinyTextEntry().Placeholder("Monthly salary").Text(empSalary).OnTextChanged((_, e) => setEmpSalary(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridRow(compact ? 2 : 0).GridColumn(compact ? 0 : 2)
+                            new ShinyTextEntry().Placeholder("Employee name *").Text(State.EmpName).OnTextChanged((_, e) => SetState(s => s.EmpName = e.NewTextValue ?? string.Empty)).HeightRequest(40).GridRow(0).GridColumn(0),
+                            new ShinyTextEntry().Placeholder("Phone").Text(State.EmpPhone).OnTextChanged((_, e) => SetState(s => s.EmpPhone = e.NewTextValue ?? string.Empty)).HeightRequest(40).GridRow(compact ? 1 : 0).GridColumn(compact ? 0 : 1),
+                            new ShinyTextEntry().Placeholder("Monthly salary").Text(State.EmpSalary).OnTextChanged((_, e) => SetState(s => s.EmpSalary = e.NewTextValue ?? string.Empty)).HeightRequest(40).GridRow(compact ? 2 : 0).GridColumn(compact ? 0 : 2)
                         ).ColumnSpacing(8).RowSpacing(8),
                         new ShinyButton()
-                            .Text(saving ? "Saving…" : editEmpId.HasValue ? "Update Employee" : "Save Employee")
+                            .Text(saving ? "Saving…" : State.EditEmpId.HasValue ? "Update Employee" : "Save Employee")
                             .Type(ButtonType.Primary).Appearance(ButtonAppearance.Filled).IsBusy(saving).HeightRequest(38).HStart()
                             .OnClicked(SaveEmployeeAsync),
                         BoxView().HeightRequest(1).Color(BrandTheme.CardBorder).HFill(),
@@ -454,12 +575,12 @@ public sealed partial class PayrollView : HookComponent
                             .TextColor(BrandTheme.TextSecondary).FontSize(12).FontAttributes(FontAttributes.Bold),
                         allEmployees.Count > 0
                             ? new ShinyFlexLayout(
-                                allEmployees.Select(emp => (VisualNode)UiHelpers.Chip(emp.Name, salaryEmpId == emp.Id, () => setSalaryEmpId(emp.Id))).ToArray()
+                                allEmployees.Select(emp => (VisualNode)UiHelpers.Chip(emp.Name, State.SalaryEmpId == emp.Id, () => SetState(s => s.SalaryEmpId = emp.Id))).ToArray()
                             ).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(6)
                             : Label("Add an employee first.").TextColor(BrandTheme.TextMuted).FontSize(11),
                         Grid(compact ? "Auto,Auto,Auto" : "Auto", compact ? "*" : "1*,1.5*,Auto",
-                            new ShinyTextEntry().Placeholder("Salary amount").Text(salaryAmount).OnTextChanged((_, e) => setSalaryAmount(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridRow(0).GridColumn(0),
-                            new ShinyTextEntry().Placeholder("Notes (optional)").Text(salaryNotes).OnTextChanged((_, e) => setSalaryNotes(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridRow(compact ? 1 : 0).GridColumn(compact ? 0 : 1),
+                            new ShinyTextEntry().Placeholder("Salary amount").Text(State.SalaryAmount).OnTextChanged((_, e) => SetState(s => s.SalaryAmount = e.NewTextValue ?? string.Empty)).HeightRequest(40).GridRow(0).GridColumn(0),
+                            new ShinyTextEntry().Placeholder("Notes (optional)").Text(State.SalaryNotes).OnTextChanged((_, e) => SetState(s => s.SalaryNotes = e.NewTextValue ?? string.Empty)).HeightRequest(40).GridRow(compact ? 1 : 0).GridColumn(compact ? 0 : 1),
                             new ShinyButton().Text("Set Salary").Type(ButtonType.Primary).Appearance(ButtonAppearance.Tonal).IsBusy(saving).HeightRequest(40).OnClicked(SaveMonthlySalaryAsync).GridRow(compact ? 2 : 0).GridColumn(compact ? 0 : 2)
                         ).ColumnSpacing(8).RowSpacing(8)
                     ),
@@ -473,27 +594,27 @@ public sealed partial class PayrollView : HookComponent
                             ? new ShinyFlexLayout(
                                 allEmployees.Select(emp => (VisualNode)UiHelpers.Chip(
                                     $"{emp.Name} (rem {UiHelpers.ShortMoney(emp.Remaining, currency)})",
-                                    payEmpId == emp.Id,
-                                    () => setPayEmpId(emp.Id))).ToArray()
+                                    State.PayEmpId == emp.Id,
+                                    () => SetState(s => s.PayEmpId = emp.Id))).ToArray()
                             ).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(6)
                             : Label("No employees configured yet. Switch to Employees & Salaries to add staff.").TextColor(BrandTheme.TextMuted).FontSize(12),
                         new ShinyFlexLayout([
-                            UiHelpers.Chip("Salary", payKind == PayrollKind.Salary, () => setPayKind(PayrollKind.Salary)),
-                            UiHelpers.Chip("Advance", payKind == PayrollKind.Advance, () => setPayKind(PayrollKind.Advance)),
-                            UiHelpers.Chip("Bonus", payKind == PayrollKind.Bonus, () => setPayKind(PayrollKind.Bonus)),
-                            UiHelpers.Chip("Cash", payMethod == PaymentMethod.Cash, () => setPayMethod(PaymentMethod.Cash)),
-                            UiHelpers.Chip("Bank", payMethod == PaymentMethod.BankTransfer, () => setPayMethod(PaymentMethod.BankTransfer)),
-                            UiHelpers.Chip("Wallet", payMethod == PaymentMethod.MobileWallet, () => setPayMethod(PaymentMethod.MobileWallet))
+                            UiHelpers.Chip("Salary", State.PayKind == PayrollKind.Salary, () => SetState(s => s.PayKind = PayrollKind.Salary)),
+                            UiHelpers.Chip("Advance", State.PayKind == PayrollKind.Advance, () => SetState(s => s.PayKind = PayrollKind.Advance)),
+                            UiHelpers.Chip("Bonus", State.PayKind == PayrollKind.Bonus, () => SetState(s => s.PayKind = PayrollKind.Bonus)),
+                            UiHelpers.Chip("Cash", State.PayMethod == PaymentMethod.Cash, () => SetState(s => s.PayMethod = PaymentMethod.Cash)),
+                            UiHelpers.Chip("Bank", State.PayMethod == PaymentMethod.BankTransfer, () => SetState(s => s.PayMethod = PaymentMethod.BankTransfer)),
+                            UiHelpers.Chip("Wallet", State.PayMethod == PaymentMethod.MobileWallet, () => SetState(s => s.PayMethod = PaymentMethod.MobileWallet))
                         ]).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(6),
                         Grid(compact ? "Auto,Auto,Auto" : "Auto", compact ? "*" : "1*,1.6*,Auto",
-                            new ShinyTextEntry().Placeholder("Amount").Text(payAmount).OnTextChanged((_, e) => setPayAmount(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridRow(0).GridColumn(0),
-                            new ShinyTextEntry().Placeholder("Notes (optional)").Text(payNotes).OnTextChanged((_, e) => setPayNotes(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridRow(compact ? 1 : 0).GridColumn(compact ? 0 : 1),
+                            new ShinyTextEntry().Placeholder("Amount").Text(State.PayAmount).OnTextChanged((_, e) => SetState(s => s.PayAmount = e.NewTextValue ?? string.Empty)).HeightRequest(40).GridRow(0).GridColumn(0),
+                            new ShinyTextEntry().Placeholder("Notes (optional)").Text(State.PayNotes).OnTextChanged((_, e) => SetState(s => s.PayNotes = e.NewTextValue ?? string.Empty)).HeightRequest(40).GridRow(compact ? 1 : 0).GridColumn(compact ? 0 : 1),
                             new ShinyButton()
                                 .Text(saving ? "Posting…" : "Post Payout")
                                 .Type(ButtonType.Primary)
                                 .Appearance(ButtonAppearance.Filled)
                                 .IsBusy(saving)
-                                .IsEnabled(payEmpId.HasValue && !saving)
+                                .IsEnabled(State.PayEmpId.HasValue && !saving)
                                 .HeightRequest(40)
                                 .OnClicked(PostPayoutAsync)
                                 .GridRow(compact ? 2 : 0)
@@ -503,7 +624,7 @@ public sealed partial class PayrollView : HookComponent
                     padding: 14
                 ).GridRow(2),
 
-            subTab == "employees"
+            State.SubTab == "employees"
                 ? new ShinyDataGrid<EmployeeRow>()
                     .ItemsSource(employees)
                     .Columns($"emp:{currency}:{BrandTheme.IsDark}", BuildEmployeeColumns)
@@ -519,10 +640,13 @@ public sealed partial class PayrollView : HookComponent
                     {
                         if (row is not null)
                         {
-                            setEditEmpId(row.Id);
-                            setEmpName(row.Name);
-                            setEmpPhone(row.Phone ?? string.Empty);
-                            setEmpSalary(row.MonthlySalary.ToString("0.##", CultureInfo.InvariantCulture));
+                            SetState(s =>
+                            {
+                                s.EditEmpId = row.Id;
+                                s.EmpName = row.Name;
+                                s.EmpPhone = row.Phone ?? string.Empty;
+                                s.EmpSalary = row.MonthlySalary.ToString("0.##", CultureInfo.InvariantCulture);
+                            });
                         }
                     })
                     .GridRow(3)
@@ -541,9 +665,31 @@ public sealed partial class PayrollView : HookComponent
 
             pagination is not null && pagination.Pages > 1
                 ? HStack(8,
-                    new ShinyButton().Text("← Prev").Type(ButtonType.Secondary).Appearance(ButtonAppearance.Outlined).HeightRequest(34).IsEnabled(pageNum > 1).OnClicked(() => setPageNum(Math.Max(1, pageNum - 1))),
+                    new ShinyButton()
+                        .Text("← Prev")
+                        .Type(ButtonType.Secondary)
+                        .Appearance(ButtonAppearance.Outlined)
+                        .HeightRequest(34)
+                        .IsEnabled(State.PageNum > 1)
+                        .OnClicked(() =>
+                        {
+                            var next = Math.Max(1, State.PageNum - 1);
+                            SetState(s => s.PageNum = next);
+                            _ = LoadAsync(next);
+                        }),
                     Label($"Page {pagination.Number} of {pagination.Pages} ({pagination.Total} total)").TextColor(BrandTheme.TextSecondary).FontSize(12).VCenter(),
-                    new ShinyButton().Text("Next →").Type(ButtonType.Secondary).Appearance(ButtonAppearance.Outlined).HeightRequest(34).IsEnabled(pageNum < pagination.Pages).OnClicked(() => setPageNum(pageNum + 1))
+                    new ShinyButton()
+                        .Text("Next →")
+                        .Type(ButtonType.Secondary)
+                        .Appearance(ButtonAppearance.Outlined)
+                        .HeightRequest(34)
+                        .IsEnabled(State.PageNum < pagination.Pages)
+                        .OnClicked(() =>
+                        {
+                            var next = State.PageNum + 1;
+                            SetState(s => s.PageNum = next);
+                            _ = LoadAsync(next);
+                        })
                 ).HCenter().GridRow(4)
                 : BoxView().HeightRequest(0).GridRow(4)
         )

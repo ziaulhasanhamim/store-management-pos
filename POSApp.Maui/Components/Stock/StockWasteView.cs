@@ -1,6 +1,5 @@
 using System.Globalization;
 using MauiReactor;
-using static MauiReactor.Component;
 using MauiReactor.Shapes;
 using Microsoft.Maui;
 using Microsoft.Maui.Layouts;
@@ -27,10 +26,38 @@ using PillType = Shiny.Maui.Controls.PillType;
 
 namespace POSApp.Maui.Components;
 
+public sealed class StockWasteViewState
+{
+    public string Tab { get; set; } = "record"; // record | history
+    public IReadOnlyList<Lookup> Locations { get; set; } = [];
+    public int? LocationId { get; set; }
+    public string DateText { get; set; } = DateOnly.FromDateTime(DateTime.Today).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+    public StockAdjustmentReason DefaultReason { get; set; } = StockAdjustmentReason.Damaged;
+    public IReadOnlyList<StockAdjustmentProduct> SearchResults { get; set; } = [];
+    public bool Searching { get; set; }
+    public string SearchQuery { get; set; } = string.Empty;
+    public bool SearchFocused { get; set; }
+
+    internal List<StockWasteView.WasteLine> Lines { get; set; } = [];
+    public string Notes { get; set; } = string.Empty;
+    public bool Submitting { get; set; }
+
+    public IReadOnlyList<StockAdjustmentHistory> History { get; set; } = [];
+    public int HistoryPage { get; set; } = 1;
+    public string HistFromText { get; set; } = string.Empty;
+    public string HistToText { get; set; } = string.Empty;
+    public string? HistLocFilter { get; set; }
+    public StockAdjustmentReason? HistReasonFilter { get; set; }
+    public bool LoadingHist { get; set; }
+    public StockAdjustmentDetail? SelectedDetail { get; set; }
+    public bool LoadingDetail { get; set; }
+    public string? Error { get; set; }
+}
+
 /// <summary>
 /// Dedicated Damage &amp; Waste recording screen submitting negative-quantity StockAdjustmentCommand.
 /// </summary>
-public sealed partial class StockWasteView : HookComponent
+public sealed partial class StockWasteView : Component<StockWasteViewState>
 {
     [Inject] AppBrandConfig _brand;
     [Inject] SessionController _session;
@@ -42,7 +69,7 @@ public sealed partial class StockWasteView : HookComponent
     [Inject] IDialogService? _dialogs;
     [Inject] IToaster? _toaster;
 
-    private sealed record WasteLine(StockAdjustmentProduct Product, string QtyText, string CostText, StockAdjustmentReason Reason);
+    internal sealed record WasteLine(StockAdjustmentProduct Product, string QtyText, string CostText, StockAdjustmentReason Reason);
 
     private static readonly StockAdjustmentReason[] WasteReasons =
     [
@@ -54,12 +81,22 @@ public sealed partial class StockWasteView : HookComponent
     ];
 
     private LayoutTier _tier = LayoutTier.Desktop;
+    private bool _mounted;
+    private string _query = string.Empty;
+    private readonly Ref<CancellationTokenSource?> _searchCts = new(null);
+    private readonly Ref<CancellationTokenSource?> _detailCts = new(null);
+    private readonly Ref<CancellationTokenSource?> _blurCts = new(null);
 
     public StockWasteView Tier(LayoutTier tier)
     {
         _tier = tier;
         return this;
     }
+
+    private string Currency => _session.CurrentSession?.CurrencyCode ?? _brand.Currency;
+    private bool CanViewCost => _session.CurrentSession?.HasPermission("ViewCostPrice") == true;
+    private Lookup? SelectedLocation => State.Locations.FirstOrDefault(l => l.Id == State.LocationId);
+    private bool LocationLocked => State.Lines.Count > 0;
 
     private static decimal ParseNonNeg(string? text) =>
         decimal.TryParse(text, NumberStyles.Any, CultureInfo.InvariantCulture, out var val) && val >= 0m ? val : 0m;
@@ -74,218 +111,211 @@ public sealed partial class StockWasteView : HookComponent
         _ => reason.ToString()
     };
 
-    public override VisualNode Render()
+    private DateOnly ParseWorkingDate() =>
+        DateOnly.TryParseExact(State.DateText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d)
+            ? d
+            : DateOnly.FromDateTime(DateTime.Today);
+
+    protected override void OnMounted()
     {
-        var currency = _session.CurrentSession?.CurrencyCode ?? _brand.Currency;
-        var canViewCost = _session.CurrentSession?.HasPermission("ViewCostPrice") == true;
-        var pad = _tier == LayoutTier.Phone ? 12 : 18;
-        var sidebarWidth = _tier == LayoutTier.Tablet ? 310 : 340;
+        base.OnMounted();
+        _mounted = true;
+        _ = LoadOptionsAsync();
+    }
 
-        var (tab, setTab) = UseState("record"); // record | history
-        var (locations, setLocations) = UseState<IReadOnlyList<Lookup>>([]);
-        var (locationId, setLocationId) = UseState<int?>(null);
-        var (dateText, setDateText) = UseState(DateOnly.FromDateTime(DateTime.Today).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
-        var (defaultReason, setDefaultReason) = UseState(StockAdjustmentReason.Damaged);
-        var (searchResults, setSearchResults) = UseState<IReadOnlyList<StockAdjustmentProduct>>([]);
-        var (searching, setSearching) = UseState(false);
-        var (searchQuery, setSearchQuery) = UseState(string.Empty);
+    protected override void OnWillUnmount()
+    {
+        _mounted = false;
+        RequestCancellation.CancelSlot(_searchCts);
+        RequestCancellation.CancelSlot(_detailCts);
+        RequestCancellation.CancelSlot(_blurCts);
+        base.OnWillUnmount();
+    }
 
-        var (lines, setLines) = UseState<List<WasteLine>>([]);
-        var (notes, setNotes) = UseState(string.Empty);
-        var (submitting, setSubmitting) = UseState(false);
+    private void HandleSearchFocus()
+    {
+        RequestCancellation.CancelSlot(_blurCts);
+        SetState(s => s.SearchFocused = true);
+    }
 
-        var (history, setHistory) = UseState<IReadOnlyList<StockAdjustmentHistory>>([]);
-        var (historyPage, setHistoryPage) = UseState(1);
-        var (histFromText, setHistFromText) = UseState(string.Empty);
-        var (histToText, setHistToText) = UseState(string.Empty);
-        var (histLocFilter, setHistLocFilter) = UseState<string?>(null);
-        var (histReasonFilter, setHistReasonFilter) = UseState<StockAdjustmentReason?>(null);
-        var (loadingHist, setLoadingHist) = UseState(false);
-        var (selectedDetail, setSelectedDetail) = UseState<StockAdjustmentDetail?>(null);
-        var (loadingDetail, setLoadingDetail) = UseState(false);
-        var (error, setError) = UseState<string?>(null);
-
-        var mountedRef = UseRef(true);
-        var queryRef = UseRef(string.Empty);
-        var searchCtsRef = UseRef<CancellationTokenSource?>(null);
-        var detailCtsRef = UseRef<CancellationTokenSource?>(null);
-        var (searchFocused, setSearchFocused) = UseState(false);
-        var blurCtsRef = UseRef<CancellationTokenSource?>(null);
-        var locationLocked = lines.Count > 0;
-
-        void HandleSearchFocus()
+    private async Task HandleSearchUnfocusAsync()
+    {
+        var cts = RequestCancellation.Replace(_blurCts, out var token);
+        var completed = await RequestCancellation.DelayAsync(180, token);
+        RequestCancellation.ReleaseOwned(_blurCts, cts);
+        if (_mounted && completed && !token.IsCancellationRequested)
         {
-            RequestCancellation.CancelSlot(blurCtsRef);
-            setSearchFocused(true);
+            SetState(s => s.SearchFocused = false);
         }
+    }
 
-        async Task HandleSearchUnfocusAsync()
+    private async Task LoadHistoryAsync()
+    {
+        SetState(s => s.LoadingHist = true);
+        var res = await _adjClient.HistoryAsync(1, 50).ToResultAsync();
+        if (!_mounted) return;
+        SetState(s =>
         {
-            var cts = RequestCancellation.Replace(blurCtsRef, out var token);
-            var completed = await RequestCancellation.DelayAsync(180, token);
-            RequestCancellation.ReleaseOwned(blurCtsRef, cts);
-            if (completed && !token.IsCancellationRequested)
-            {
-                setSearchFocused(false);
-            }
-        }
-
-        DateOnly ParseWorkingDate() =>
-            DateOnly.TryParseExact(dateText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d)
-                ? d
-                : DateOnly.FromDateTime(DateTime.Today);
-
-        async Task LoadHistoryAsync()
-        {
-            setLoadingHist(true);
-            var res = await _adjClient.HistoryAsync(1, 50).ToResultAsync();
-            if (!mountedRef.Current) return;
-            setLoadingHist(false);
+            s.LoadingHist = false;
             if (res.IsFailure)
             {
-                if (!res.IsCanceled()) setError($"Unable to load history. {res.UserMessage()}");
+                if (!res.IsCanceled()) s.Error = $"Unable to load history. {res.UserMessage()}";
                 return;
             }
             if (res.TryGetOk(out var hist) && hist is not null)
             {
-                var wasteRows = hist.Items
+                s.History = hist.Items
                     .Where(h => h.Reason != StockAdjustmentReason.OpeningOrFound || h.Value < 0m)
                     .ToList();
-                setHistory(wasteRows);
             }
+        });
+    }
+
+    private async Task LoadOptionsAsync()
+    {
+        var locsTask = _catalogClient.GetLocationsAsync(CancellationToken.None).ToResultAsync();
+        var optsTask = _receivingClient.OptionsAsync().ToResultAsync();
+        await Task.WhenAll(locsTask, optsTask, LoadHistoryAsync());
+
+        var locRes = await locsTask;
+        if (!_mounted) return;
+        if (locRes.IsFailure)
+        {
+            if (!locRes.IsCanceled()) SetState(s => s.Error = $"Unable to load locations. {locRes.UserMessage()}");
+            return;
         }
 
-        async Task LoadOptionsAsync()
+        var recvRes = await optsTask;
+        int? searchLocId = null;
+        SetState(s =>
         {
-            var locsTask = _catalogClient.GetLocationsAsync(CancellationToken.None).ToResultAsync();
-            var optsTask = _receivingClient.OptionsAsync().ToResultAsync();
-            await Task.WhenAll(locsTask, optsTask, LoadHistoryAsync());
-
-            var locRes = await locsTask;
-            if (!mountedRef.Current) return;
-            if (locRes.IsFailure)
-            {
-                if (!locRes.IsCanceled()) setError($"Unable to load locations. {locRes.UserMessage()}");
-                return;
-            }
-
-            var recvRes = await optsTask;
             if (locRes.TryGetOk(out var locData) && locData is not null)
             {
-                setLocations(locData.Locations);
-                if (!locationId.HasValue)
+                s.Locations = locData.Locations;
+                if (!s.LocationId.HasValue)
                 {
-                    setLocationId(locData.SelectedLocationId ?? locData.Locations.FirstOrDefault()?.Id);
+                    var picked = locData.SelectedLocationId ?? locData.Locations.FirstOrDefault()?.Id;
+                    s.LocationId = picked;
+                    searchLocId = picked;
                 }
             }
             if (recvRes.TryGetOk(out var recvData) && recvData?.WorkingDate is { } wd)
             {
-                setDateText(wd.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+                s.DateText = wd.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
             }
-            setError(null);
-        }
+            s.Error = null;
+        });
 
-        async Task SearchProductsAsync(int locId, string q, CancellationToken ct)
+        if (searchLocId.HasValue)
         {
-            setSearching(true);
-            var res = await _adjClient.SearchAsync(locId, q.Trim(), ct).ToResultAsync(ct);
-            if (!mountedRef.Current || ct.IsCancellationRequested) return;
-            if (res.IsFailure)
+            _ = DebouncedSearchAsync(searchLocId.Value, _query);
+        }
+    }
+
+    private async Task SearchProductsAsync(int locId, string q, CancellationToken ct)
+    {
+        SetState(s => s.Searching = true);
+        var res = await _adjClient.SearchAsync(locId, q.Trim(), ct).ToResultAsync(ct);
+        if (!_mounted || ct.IsCancellationRequested) return;
+        if (res.IsFailure)
+        {
+            if (!res.IsCanceled())
             {
-                if (!res.IsCanceled())
+                SetState(s =>
                 {
-                    setSearching(false);
-                    setError(res.UserMessage());
-                }
-                return;
+                    s.Searching = false;
+                    s.Error = res.UserMessage();
+                });
             }
-            setSearching(false);
+            return;
+        }
+        SetState(s =>
+        {
+            s.Searching = false;
             if (res.TryGetOk(out var results) && results is not null)
             {
-                setSearchResults(results);
+                s.SearchResults = results;
             }
-        }
+        });
+    }
 
-        async Task DebouncedSearchAsync(int locId, string q)
+    private async Task DebouncedSearchAsync(int locId, string q)
+    {
+        var cts = RequestCancellation.Replace(_searchCts, out var ct);
+        _ = await ResultTaskExtensions.TryAsync(async () =>
         {
-            var cts = RequestCancellation.Replace(searchCtsRef, out var ct);
-            _ = await ResultTaskExtensions.TryAsync(async () =>
-            {
-                if (!await RequestCancellation.DelayAsync(220, ct)) return;
-                await SearchProductsAsync(locId, q, ct);
-            }, ct);
-            RequestCancellation.ReleaseOwned(searchCtsRef, cts);
-        }
+            if (!await RequestCancellation.DelayAsync(220, ct)) return;
+            await SearchProductsAsync(locId, q, ct);
+        }, ct);
+        RequestCancellation.ReleaseOwned(_searchCts, cts);
+    }
 
-        async Task LoadDetailAsync(int id)
+    private async Task LoadDetailAsync(int id)
+    {
+        var cts = RequestCancellation.Replace(_detailCts, out var token);
+        SetState(s =>
         {
-            var cts = RequestCancellation.Replace(detailCtsRef, out var token);
-            setLoadingDetail(true);
-            setError(null);
-            var res = await _adjClient.ReadAsync(id, token).ToResultAsync(token);
-            RequestCancellation.ReleaseOwned(detailCtsRef, cts);
-            if (!mountedRef.Current || token.IsCancellationRequested) return;
-            if (res.IsFailure)
+            s.LoadingDetail = true;
+            s.Error = null;
+        });
+        var res = await _adjClient.ReadAsync(id, token).ToResultAsync(token);
+        RequestCancellation.ReleaseOwned(_detailCts, cts);
+        if (!_mounted || token.IsCancellationRequested) return;
+        if (res.IsFailure)
+        {
+            if (!res.IsCanceled())
             {
-                if (!res.IsCanceled())
+                SetState(s =>
                 {
-                    setLoadingDetail(false);
-                    setError(res.UserMessage());
-                }
-                return;
+                    s.LoadingDetail = false;
+                    s.Error = res.UserMessage();
+                });
             }
-            setLoadingDetail(false);
+            return;
+        }
+        SetState(s =>
+        {
+            s.LoadingDetail = false;
             if (res.TryGetOk(out var detail))
             {
-                setSelectedDetail(detail);
+                s.SelectedDetail = detail;
             }
+        });
+    }
+
+    private void WarnLocationLocked()
+    {
+        if (_toaster is not null)
+        {
+            _ = _toaster.WarningAsync("Remove or post existing write-off lines before changing stock location.");
         }
+    }
 
-        UseEffect(() =>
+    private void TrySelectLocation(int? nextId)
+    {
+        if (LocationLocked && nextId != State.LocationId)
         {
-            mountedRef.Current = true;
-            _ = LoadOptionsAsync();
-            return () =>
-            {
-                mountedRef.Current = false;
-                RequestCancellation.CancelSlot(searchCtsRef);
-                RequestCancellation.CancelSlot(detailCtsRef);
-                RequestCancellation.CancelSlot(blurCtsRef);
-            };
-        }, []);
-
-        UseEffect(() =>
-        {
-            if (!locationId.HasValue) return;
-            _ = DebouncedSearchAsync(locationId.Value, queryRef.Current);
-        }, [locationId ?? 0]);
-
-        var selectedLocation = locations.FirstOrDefault(l => l.Id == locationId);
-
-        void WarnLocationLocked()
-        {
-            if (_toaster is not null)
-            {
-                _ = _toaster.WarningAsync("Remove or post existing write-off lines before changing stock location.");
-            }
+            WarnLocationLocked();
+            return;
         }
-
-        void TrySelectLocation(int? nextId)
+        _query = string.Empty;
+        SetState(s =>
         {
-            if (locationLocked && nextId != locationId)
-            {
-                WarnLocationLocked();
-                return;
-            }
-            setLocationId(nextId);
-            setSearchQuery(string.Empty);
-            queryRef.Current = string.Empty;
+            s.LocationId = nextId;
+            s.SearchQuery = string.Empty;
+        });
+        if (nextId.HasValue)
+        {
+            _ = DebouncedSearchAsync(nextId.Value, string.Empty);
         }
+    }
 
-        void AddLine(StockAdjustmentProduct product)
+    private void AddLine(StockAdjustmentProduct product)
+    {
+        SetState(s =>
         {
-            setError(null);
-            var next = new List<WasteLine>(lines);
+            s.Error = null;
+            var next = new List<WasteLine>(s.Lines);
             var idx = next.FindIndex(l => l.Product.Id == product.Id);
             if (idx >= 0)
             {
@@ -298,101 +328,135 @@ public sealed partial class StockWasteView : HookComponent
                     product,
                     "1",
                     product.Cost.ToString("0.##", CultureInfo.InvariantCulture),
-                    defaultReason));
+                    s.DefaultReason));
             }
-            setLines(next);
-            _essentials.HapticClick();
-        }
+            s.Lines = next;
+        });
+        _essentials.HapticClick();
+    }
 
-        void StepLineQty(int productId, decimal delta)
+    private void StepLineQty(int productId, decimal delta)
+    {
+        SetState(s =>
         {
-            var next = new List<WasteLine>(lines);
+            var next = new List<WasteLine>(s.Lines);
             var idx = next.FindIndex(l => l.Product.Id == productId);
             if (idx < 0) return;
             var cur = ParseNonNeg(next[idx].QtyText) + delta;
             if (cur <= 0m) next.RemoveAt(idx);
             else next[idx] = next[idx] with { QtyText = cur.ToString("0.##", CultureInfo.InvariantCulture) };
-            setLines(next);
+            s.Lines = next;
+        });
+    }
+
+    private async Task SubmitWasteAsync()
+    {
+        var locationId = State.LocationId;
+        var lines = State.Lines;
+        if (State.Submitting || !locationId.HasValue) return;
+        if (lines.Count == 0 || lines.Any(l => ParseNonNeg(l.QtyText) <= 0m))
+        {
+            SetState(s => s.Error = "Add at least one item with a quantity greater than 0.");
+            return;
+        }
+        if (!DateOnly.TryParseExact(State.DateText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var chosenDate))
+        {
+            if (_toaster is not null) await _toaster.WarningAsync("Enter a valid date (YYYY-MM-DD).");
+            return;
         }
 
         var totalUnits = lines.Sum(l => ParseNonNeg(l.QtyText));
         var totalLoss = lines.Sum(l => ParseNonNeg(l.QtyText) * ParseNonNeg(l.CostText));
+        var currency = Currency;
+        var canViewCost = CanViewCost;
+        var locName = SelectedLocation?.Name ?? "Location";
+        var notes = State.Notes.Trim();
 
-        async Task SubmitWasteAsync()
+        if (_dialogs is not null)
         {
-            if (submitting || !locationId.HasValue) return;
-            if (lines.Count == 0 || lines.Any(l => ParseNonNeg(l.QtyText) <= 0m))
-            {
-                setError("Add at least one item with a quantity greater than 0.");
-                return;
-            }
-            if (!DateOnly.TryParseExact(dateText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var chosenDate))
-            {
-                if (_toaster is not null) await _toaster.WarningAsync("Enter a valid date (YYYY-MM-DD).");
-                return;
-            }
-            var locName = selectedLocation?.Name ?? "Location";
-            if (_dialogs is not null)
-            {
-                var lossLine = canViewCost ? $"\nEstimated Loss: {UiHelpers.Money(totalLoss, currency)}" : "";
-                var ok = await _dialogs.Confirm(
-                    "Record Damage & Waste?",
-                    $"Write off {totalUnits:0.##} unit(s) across {lines.Count} line(s) at {locName} on {chosenDate:yyyy-MM-dd}?{lossLine}",
-                    "Record Waste",
-                    "Cancel");
-                if (!ok) return;
-            }
-
-            setSubmitting(true); setError(null);
-            var res = await ResultTaskExtensions.TryAsync(async () =>
-            {
-                var dominantReason = lines
-                    .GroupBy(l => l.Reason)
-                    .OrderByDescending(g => g.Sum(x => ParseNonNeg(x.QtyText) * ParseNonNeg(x.CostText)))
-                    .First().Key;
-                var entries = lines.Select(l => new StockAdjustmentEntry(
-                    l.Product.Id,
-                    -ParseNonNeg(l.QtyText),
-                    ParseNonNeg(l.CostText))
-                {
-                    Reason = l.Reason
-                }).ToList();
-
-                var cmd = new StockAdjustmentCommand(
-                    RequestId: Guid.NewGuid(),
-                    LocationId: locationId.Value,
-                    Date: chosenDate,
-                    Notes: notes.Trim(),
-                    Items: entries)
-                {
-                    Reason = dominantReason
-                };
-
-                return await _adjClient.CreateAsync(cmd);
-            });
-            if (!mountedRef.Current) return;
-            if (res.IsFailure)
-            {
-                setSubmitting(false);
-                if (!res.IsCanceled()) setError($"Unable to record waste. {res.UserMessage()}");
-                return;
-            }
-            CacheInvalidator.InvalidateStock(_cache);
-            _essentials.HapticLongPress();
-            setLines([]);
-            setNotes(string.Empty);
-            await LoadHistoryAsync();
-            setSubmitting(false);
-            if (_toaster is not null && res.TryGetOk(out var created) && created is not null)
-            {
-                await _toaster.SuccessAsync($"Waste recorded (#{created.Id}, {created.ItemCount} item(s))");
-            }
+            var lossLine = canViewCost ? $"\nEstimated Loss: {UiHelpers.Money(totalLoss, currency)}" : "";
+            var ok = await _dialogs.Confirm(
+                "Record Damage & Waste?",
+                $"Write off {totalUnits:0.##} unit(s) across {lines.Count} line(s) at {locName} on {chosenDate:yyyy-MM-dd}?{lossLine}",
+                "Record Waste",
+                "Cancel");
+            if (!ok) return;
         }
+
+        SetState(s =>
+        {
+            s.Submitting = true;
+            s.Error = null;
+        });
+
+        var res = await ResultTaskExtensions.TryAsync(async () =>
+        {
+            var dominantReason = lines
+                .GroupBy(l => l.Reason)
+                .OrderByDescending(g => g.Sum(x => ParseNonNeg(x.QtyText) * ParseNonNeg(x.CostText)))
+                .First().Key;
+            var entries = lines.Select(l => new StockAdjustmentEntry(
+                l.Product.Id,
+                -ParseNonNeg(l.QtyText),
+                ParseNonNeg(l.CostText))
+            {
+                Reason = l.Reason
+            }).ToList();
+
+            var cmd = new StockAdjustmentCommand(
+                RequestId: Guid.NewGuid(),
+                LocationId: locationId.Value,
+                Date: chosenDate,
+                Notes: notes,
+                Items: entries)
+            {
+                Reason = dominantReason
+            };
+
+            return await _adjClient.CreateAsync(cmd);
+        });
+        if (!_mounted) return;
+        if (res.IsFailure)
+        {
+            SetState(s =>
+            {
+                s.Submitting = false;
+                if (!res.IsCanceled()) s.Error = $"Unable to record waste. {res.UserMessage()}";
+            });
+            return;
+        }
+        CacheInvalidator.InvalidateStock(_cache);
+        _essentials.HapticLongPress();
+        SetState(s =>
+        {
+            s.Lines = [];
+            s.Notes = string.Empty;
+        });
+        await LoadHistoryAsync();
+        if (!_mounted) return;
+        SetState(s => s.Submitting = false);
+        if (_toaster is not null && res.TryGetOk(out var created) && created is not null)
+        {
+            await _toaster.SuccessAsync($"Waste recorded (#{created.Id}, {created.ItemCount} item(s))");
+        }
+    }
+
+    public override VisualNode Render()
+    {
+        var currency = Currency;
+        var canViewCost = CanViewCost;
+        var pad = _tier == LayoutTier.Phone ? 12 : 18;
+        var sidebarWidth = _tier == LayoutTier.Tablet ? 310 : 340;
+        var lines = State.Lines;
+        var locationLocked = LocationLocked;
+        var selectedLocation = SelectedLocation;
+        var totalUnits = lines.Sum(l => ParseNonNeg(l.QtyText));
+        var totalLoss = lines.Sum(l => ParseNonNeg(l.QtyText) * ParseNonNeg(l.CostText));
 
         VisualNode RenderMatchList()
         {
-            var visible = searchResults.Take(30).ToList();
-            if (searching && visible.Count == 0)
+            var visible = State.SearchResults.Take(30).ToList();
+            if (State.Searching && visible.Count == 0)
             {
                 return Border(
                     Label("Searching products…")
@@ -409,7 +473,7 @@ public sealed partial class StockWasteView : HookComponent
             if (visible.Count == 0)
             {
                 return Border(
-                    Label(string.IsNullOrWhiteSpace(searchQuery) ? "Type to search products to write off" : "No matching products")
+                    Label(string.IsNullOrWhiteSpace(State.SearchQuery) ? "Type to search products to write off" : "No matching products")
                         .TextColor(BrandTheme.TextMuted)
                         .FontSize(12)
                         .Padding(10, 8)
@@ -479,26 +543,30 @@ public sealed partial class StockWasteView : HookComponent
                             .FontAttributes(FontAttributes.Bold),
                         new ShinyTextEntry()
                             .Placeholder("Type product name or scan barcode…")
-                            .Text(searchQuery)
+                            .Text(State.SearchQuery)
                             .OnFocused(HandleSearchFocus)
                             .OnUnfocused(() => _ = HandleSearchUnfocusAsync())
                             .OnTextChanged((_, e) =>
                             {
                                 var q = e.NewTextValue ?? string.Empty;
-                                var changed = q != queryRef.Current;
-                                queryRef.Current = q;
-                                setSearchQuery(q);
-                                if (changed && !string.IsNullOrEmpty(q))
+                                var changed = q != _query;
+                                _query = q;
+                                SetState(s =>
                                 {
-                                    HandleSearchFocus();
-                                }
-                                if (locationId.HasValue)
+                                    s.SearchQuery = q;
+                                    if (changed && !string.IsNullOrEmpty(q))
+                                    {
+                                        RequestCancellation.CancelSlot(_blurCts);
+                                        s.SearchFocused = true;
+                                    }
+                                });
+                                if (State.LocationId.HasValue)
                                 {
-                                    _ = DebouncedSearchAsync(locationId.Value, q);
+                                    _ = DebouncedSearchAsync(State.LocationId.Value, q);
                                 }
                             })
                             .HeightRequest(40),
-                        searchFocused ? RenderMatchList() : null
+                        State.SearchFocused ? RenderMatchList() : null
                     ),
                     padding: 12),
 
@@ -519,7 +587,7 @@ public sealed partial class StockWasteView : HookComponent
                                     .Appearance(ButtonAppearance.Outlined)
                                     .HeightRequest(28)
                                     .FontSize(10)
-                                    .OnClicked(() => setLines([]))
+                                    .OnClicked(() => SetState(s => s.Lines = []))
                                     .GridColumn(1)
                                 : null
                         ),
@@ -562,7 +630,7 @@ public sealed partial class StockWasteView : HookComponent
                                             new ShinyFlexLayout([
                                                 ..WasteReasons.Select(r =>
                                                     UiHelpers.Chip(ReasonLabel(r), line.Reason == r, () =>
-                                                        setLines(lines.Select(l => l.Product.Id == line.Product.Id ? l with { Reason = r } : l).ToList())))
+                                                        SetState(s => s.Lines = s.Lines.Select(l => l.Product.Id == line.Product.Id ? l with { Reason = r } : l).ToList())))
                                             ])
                                             .Wrap(FlexWrap.Wrap)
                                             .ColumnSpacing(4)
@@ -578,7 +646,7 @@ public sealed partial class StockWasteView : HookComponent
                                                 new ShinyTextEntry()
                                                     .Placeholder($"Qty ({line.Product.Unit})")
                                                     .Text(line.QtyText)
-                                                    .OnTextChanged((_, e) => setLines(lines.Select(l => l.Product.Id == line.Product.Id ? l with { QtyText = e.NewTextValue ?? string.Empty } : l).ToList()))
+                                                    .OnTextChanged((_, e) => SetState(s => s.Lines = s.Lines.Select(l => l.Product.Id == line.Product.Id ? l with { QtyText = e.NewTextValue ?? string.Empty } : l).ToList()))
                                                     .HeightRequest(40)
                                                     .Margin(4, 0)
                                                     .GridColumn(1),
@@ -593,12 +661,12 @@ public sealed partial class StockWasteView : HookComponent
                                                     ? new ShinyTextEntry()
                                                         .Placeholder($"Unit Cost ({currency})")
                                                         .Text(line.CostText)
-                                                        .OnTextChanged((_, e) => setLines(lines.Select(l => l.Product.Id == line.Product.Id ? l with { CostText = e.NewTextValue ?? string.Empty } : l).ToList()))
+                                                        .OnTextChanged((_, e) => SetState(s => s.Lines = s.Lines.Select(l => l.Product.Id == line.Product.Id ? l with { CostText = e.NewTextValue ?? string.Empty } : l).ToList()))
                                                         .HeightRequest(40)
                                                         .Margin(8, 0, 4, 0)
                                                         .GridColumn(3)
                                                     : null,
-                                                Button("×", () => setLines(lines.Where(l => l.Product.Id != line.Product.Id).ToList()))
+                                                Button("×", () => SetState(s => s.Lines = s.Lines.Where(l => l.Product.Id != line.Product.Id).ToList()))
                                                     .BackgroundColor(BrandTheme.DangerSoft)
                                                     .TextColor(BrandTheme.DangerSoftFg)
                                                     .WidthRequest(30)
@@ -677,10 +745,10 @@ public sealed partial class StockWasteView : HookComponent
                             .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ControlRadius))
                             .OnTapped(WarnLocationLocked)
                             : new SearchablePicker<Lookup>()
-                                .Items(locations)
+                                .Items(State.Locations)
                                 .IdSelector(l => l.Id)
                                 .LabelSelector(l => l.Name)
-                                .SelectedId(locationId)
+                                .SelectedId(State.LocationId)
                                 .Placeholder("Select Location *")
                                 .SearchPlaceholder("Search locations…")
                                 .OnSelectedId(TrySelectLocation)
@@ -694,14 +762,14 @@ public sealed partial class StockWasteView : HookComponent
                             .FontAttributes(FontAttributes.Bold),
                         new ShinyTextEntry()
                             .Placeholder("YYYY-MM-DD")
-                            .Text(dateText)
-                            .OnTextChanged((_, e) => setDateText(e.NewTextValue ?? string.Empty))
+                            .Text(State.DateText)
+                            .OnTextChanged((_, e) => SetState(s => s.DateText = e.NewTextValue ?? string.Empty))
                             .HeightRequest(40),
                         new ShinyFlexLayout([
                             UiHelpers.Chip("Today", ParseWorkingDate() == DateOnly.FromDateTime(DateTime.Today), () =>
-                                setDateText(DateOnly.FromDateTime(DateTime.Today).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture))),
+                                SetState(s => s.DateText = DateOnly.FromDateTime(DateTime.Today).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture))),
                             UiHelpers.Chip("Yesterday", ParseWorkingDate() == DateOnly.FromDateTime(DateTime.Today.AddDays(-1)), () =>
-                                setDateText(DateOnly.FromDateTime(DateTime.Today.AddDays(-1)).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)))
+                                SetState(s => s.DateText = DateOnly.FromDateTime(DateTime.Today.AddDays(-1)).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)))
                         ])
                         .Wrap(FlexWrap.Wrap)
                         .ColumnSpacing(6)
@@ -716,7 +784,7 @@ public sealed partial class StockWasteView : HookComponent
                             .FontAttributes(FontAttributes.Bold),
                         new ShinyFlexLayout([
                             ..WasteReasons.Select(r =>
-                                UiHelpers.Chip(ReasonLabel(r), defaultReason == r, () => setDefaultReason(r)))
+                                UiHelpers.Chip(ReasonLabel(r), State.DefaultReason == r, () => SetState(s => s.DefaultReason = r)))
                         ])
                         .Wrap(FlexWrap.Wrap)
                         .ColumnSpacing(6)
@@ -731,8 +799,8 @@ public sealed partial class StockWasteView : HookComponent
                             .FontAttributes(FontAttributes.Bold),
                         new ShinyTextEntry()
                             .Placeholder("e.g. Broken in storage, batch expired…")
-                            .Text(notes)
-                            .OnTextChanged((_, e) => setNotes(e.NewTextValue ?? string.Empty))
+                            .Text(State.Notes)
+                            .OnTextChanged((_, e) => SetState(s => s.Notes = e.NewTextValue ?? string.Empty))
                             .HeightRequest(40)
                     ),
 
@@ -777,11 +845,11 @@ public sealed partial class StockWasteView : HookComponent
                     .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ControlRadius)),
 
                     new ShinyButton()
-                        .Text(submitting ? "Recording…" : "Record Waste")
+                        .Text(State.Submitting ? "Recording…" : "Record Waste")
                         .Type(ButtonType.Critical)
                         .Appearance(ButtonAppearance.Filled)
-                        .IsBusy(submitting)
-                        .IsEnabled(lines.Count > 0 && locationId.HasValue && !submitting)
+                        .IsBusy(State.Submitting)
+                        .IsEnabled(lines.Count > 0 && State.LocationId.HasValue && !State.Submitting)
                         .HeightRequest(44)
                         .HFill()
                         .OnClicked(SubmitWasteAsync)
@@ -824,7 +892,7 @@ public sealed partial class StockWasteView : HookComponent
                                 .Appearance(ButtonAppearance.Outlined)
                                 .HeightRequest(34)
                                 .FontSize(12)
-                                .OnClicked(() => setSelectedDetail(null))
+                                .OnClicked(() => SetState(s => s.SelectedDetail = null))
                                 .GridColumn(0),
                             VStack(1,
                                 Label($"Waste Write-Off #{d.Id}")
@@ -910,7 +978,7 @@ public sealed partial class StockWasteView : HookComponent
 
         VisualNode RenderHistoryTab()
         {
-            if (loadingDetail)
+            if (State.LoadingDetail)
             {
                 return UiHelpers.Card(
                     new SkeletonView(UiHelpers.EmptyState("Loading details…", "Fetching write-off line items."))
@@ -921,25 +989,25 @@ public sealed partial class StockWasteView : HookComponent
                     .WithKey("waste:history:loading");
             }
 
-            if (selectedDetail is not null)
+            if (State.SelectedDetail is { } selectedDetail)
             {
                 return RenderDetailView(selectedDetail)
                     .WithKey($"waste:history:detail:{selectedDetail.Id}");
             }
 
-            var hasFrom = DateOnly.TryParseExact(histFromText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var fromD);
-            var hasTo = DateOnly.TryParseExact(histToText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var toD);
-            var filteredHist = history.Where(h =>
+            var hasFrom = DateOnly.TryParseExact(State.HistFromText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var fromD);
+            var hasTo = DateOnly.TryParseExact(State.HistToText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var toD);
+            var filteredHist = State.History.Where(h =>
             {
                 if (hasFrom && h.Date < fromD) return false;
                 if (hasTo && h.Date > toD) return false;
-                if (!string.IsNullOrWhiteSpace(histLocFilter) && !string.Equals(h.Location, histLocFilter, StringComparison.OrdinalIgnoreCase)) return false;
-                if (histReasonFilter.HasValue && h.Reason != histReasonFilter.Value) return false;
+                if (!string.IsNullOrWhiteSpace(State.HistLocFilter) && !string.Equals(h.Location, State.HistLocFilter, StringComparison.OrdinalIgnoreCase)) return false;
+                if (State.HistReasonFilter.HasValue && h.Reason != State.HistReasonFilter.Value) return false;
                 return true;
             }).ToList();
             const int histPageSize = 25;
             var totalHistPages = Math.Max(1, (int)Math.Ceiling(filteredHist.Count / (double)histPageSize));
-            var safeHistPage = Math.Clamp(historyPage, 1, totalHistPages);
+            var safeHistPage = Math.Clamp(State.HistoryPage, 1, totalHistPages);
             var pageSlice = filteredHist.Skip((safeHistPage - 1) * histPageSize).Take(histPageSize).ToList();
 
             var totalHistLoss = filteredHist.Sum(h => h.Value);
@@ -955,10 +1023,10 @@ public sealed partial class StockWasteView : HookComponent
                             .FontSize(11)
                     ).VCenter().GridColumn(0),
                     new ShinyButton()
-                        .Text(loadingHist ? "…" : "Refresh")
+                        .Text(State.LoadingHist ? "…" : "Refresh")
                         .Type(ButtonType.Secondary)
                         .Appearance(ButtonAppearance.Outlined)
-                        .IsBusy(loadingHist)
+                        .IsBusy(State.LoadingHist)
                         .HeightRequest(34)
                         .OnClicked(() => _ = LoadHistoryAsync())
                         .GridColumn(1)
@@ -967,12 +1035,12 @@ public sealed partial class StockWasteView : HookComponent
                 .GridRow(0),
 
                 new ShinyFlexLayout([
-                    new ShinyTextEntry().Placeholder("From YYYY-MM-DD").Text(histFromText).OnTextChanged((_, e) => { setHistFromText(e.NewTextValue ?? string.Empty); setHistoryPage(1); }).WidthRequest(132).HeightRequest(40),
-                    new ShinyTextEntry().Placeholder("To YYYY-MM-DD").Text(histToText).OnTextChanged((_, e) => { setHistToText(e.NewTextValue ?? string.Empty); setHistoryPage(1); }).WidthRequest(132).HeightRequest(40),
-                    UiHelpers.Chip("All Locations", histLocFilter is null, () => { setHistLocFilter(null); setHistoryPage(1); }),
-                    ..history.Select(h => h.Location).Distinct().OrderBy(n => n).Select(loc => UiHelpers.Chip(loc, histLocFilter == loc, () => { setHistLocFilter(loc); setHistoryPage(1); })),
-                    UiHelpers.Chip("All Reasons", !histReasonFilter.HasValue, () => { setHistReasonFilter(null); setHistoryPage(1); }),
-                    ..WasteReasons.Select(r => UiHelpers.Chip(ReasonLabel(r), histReasonFilter == r, () => { setHistReasonFilter(r); setHistoryPage(1); }))
+                    new ShinyTextEntry().Placeholder("From YYYY-MM-DD").Text(State.HistFromText).OnTextChanged((_, e) => SetState(s => { s.HistFromText = e.NewTextValue ?? string.Empty; s.HistoryPage = 1; })).WidthRequest(132).HeightRequest(40),
+                    new ShinyTextEntry().Placeholder("To YYYY-MM-DD").Text(State.HistToText).OnTextChanged((_, e) => SetState(s => { s.HistToText = e.NewTextValue ?? string.Empty; s.HistoryPage = 1; })).WidthRequest(132).HeightRequest(40),
+                    UiHelpers.Chip("All Locations", State.HistLocFilter is null, () => SetState(s => { s.HistLocFilter = null; s.HistoryPage = 1; })),
+                    ..State.History.Select(h => h.Location).Distinct().OrderBy(n => n).Select(loc => UiHelpers.Chip(loc, State.HistLocFilter == loc, () => SetState(s => { s.HistLocFilter = loc; s.HistoryPage = 1; }))),
+                    UiHelpers.Chip("All Reasons", !State.HistReasonFilter.HasValue, () => SetState(s => { s.HistReasonFilter = null; s.HistoryPage = 1; })),
+                    ..WasteReasons.Select(r => UiHelpers.Chip(ReasonLabel(r), State.HistReasonFilter == r, () => SetState(s => { s.HistReasonFilter = r; s.HistoryPage = 1; })))
                 ]).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(4).Margin(0, 0, 0, 8).GridRow(1),
 
                 Grid("Auto", canViewCost ? "*,*" : "*",
@@ -1016,7 +1084,7 @@ public sealed partial class StockWasteView : HookComponent
                     .Striped(true)
                     .Bordered(true)
                     .Dense(_tier == LayoutTier.Phone)
-                    .IsLoading(loadingHist)
+                    .IsLoading(State.LoadingHist)
                     .EmptyText("No damage or waste recorded yet")
                     .OnItemSelected(row =>
                     {
@@ -1025,9 +1093,9 @@ public sealed partial class StockWasteView : HookComponent
                     .GridRow(3),
                 totalHistPages > 1
                     ? Grid("Auto", "Auto,*,Auto",
-                        new ShinyButton().Text("← Prev").Type(ButtonType.Secondary).Appearance(ButtonAppearance.Outlined).HeightRequest(32).IsEnabled(safeHistPage > 1).OnClicked(() => setHistoryPage(safeHistPage - 1)).GridColumn(0),
+                        new ShinyButton().Text("← Prev").Type(ButtonType.Secondary).Appearance(ButtonAppearance.Outlined).HeightRequest(32).IsEnabled(safeHistPage > 1).OnClicked(() => SetState(s => s.HistoryPage = safeHistPage - 1)).GridColumn(0),
                         Label($"Page {safeHistPage} of {totalHistPages}").TextColor(BrandTheme.TextMuted).FontSize(11).HorizontalTextAlignment(TextAlignment.Center).VCenter().GridColumn(1),
-                        new ShinyButton().Text("Next →").Type(ButtonType.Secondary).Appearance(ButtonAppearance.Outlined).HeightRequest(32).IsEnabled(safeHistPage < totalHistPages).OnClicked(() => setHistoryPage(safeHistPage + 1)).GridColumn(2)
+                        new ShinyButton().Text("Next →").Type(ButtonType.Secondary).Appearance(ButtonAppearance.Outlined).HeightRequest(32).IsEnabled(safeHistPage < totalHistPages).OnClicked(() => SetState(s => s.HistoryPage = safeHistPage + 1)).GridColumn(2)
                     ).Margin(0, 8, 0, 0).GridRow(4)
                     : BoxView().HeightRequest(0).GridRow(4)
             )
@@ -1041,21 +1109,21 @@ public sealed partial class StockWasteView : HookComponent
                 new ShinyButton().Text("Recent Write-Offs").HeightRequest(38).FontSize(12)
             ])
             .SelectionMode(ButtonGroupSelectionMode.Single)
-            .SelectedIndex(tab == "history" ? 1 : 0)
+            .SelectedIndex(State.Tab == "history" ? 1 : 0)
             .SelectedAppearance(ButtonAppearance.Filled)
             .UnselectedAppearance(ButtonAppearance.Outlined)
             .CornerRadius(10)
             .HFill()
-            .OnSelectionChanged((_, e) => setTab(e.SelectedIndex == 1 ? "history" : "record"))
+            .OnSelectionChanged((_, e) => SetState(s => s.Tab = e.SelectedIndex == 1 ? "history" : "record"))
             .GridRow(0),
 
-            error is not null
-                ? UiHelpers.ErrorBanner(error).Margin(0, 8, 0, 0).GridRow(1)
+            State.Error is not null
+                ? UiHelpers.ErrorBanner(State.Error).Margin(0, 8, 0, 0).GridRow(1)
                 : BoxView().WidthRequest(0).HeightRequest(0).GridRow(1),
 
             Grid("*", "*",
-                (tab == "history" ? RenderHistoryTab() : RenderRecordTab())
-                    .WithKey($"waste:{tab}")
+                (State.Tab == "history" ? RenderHistoryTab() : RenderRecordTab())
+                    .WithKey($"waste:{State.Tab}")
             )
             .Margin(0, 10, 0, 0)
             .GridRow(2)
