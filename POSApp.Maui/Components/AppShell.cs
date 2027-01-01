@@ -401,7 +401,7 @@ public sealed partial class AppShell : HookComponent
                     ? RenderDesktopLayout(_brand, _session, visibleNavItems, activeKey, Navigate, activeItem, ToggleTheme, () => _ = ConfirmSignOutAsync(), isOnline, connLabel, () => setShowPalette(true), RenderBody())
                     : isTablet
                         ? RenderTabletRailLayout(_brand, currency, visibleNavItems, activeKey, Navigate, activeItem, ToggleTheme, () => _ = ConfirmSignOutAsync(), isOnline, connLabel, () => setShowPalette(true), RenderBody())
-                        : RenderPhoneLayout(_brand, activeKey, setActiveKey, setMoreSection, Navigate, activeItem, ToggleTheme, isOnline, connLabel, RenderBody())),
+                        : RenderPhoneLayout(_brand, activeKey, setActiveKey, setMoreSection, Navigate, activeItem, ToggleTheme, isOnline, connLabel, () => setShowPalette(true), RenderBody())),
                 showPalette
                     ? new CommandPaletteModal()
                         .OnNavigate(Navigate)
@@ -858,7 +858,7 @@ public sealed partial class AppShell : HookComponent
                         .GridColumn(0),
                     HStack(8,
                         Border(
-                            Label("⌘K")
+                            Label((OperatingSystem.IsAndroid() || OperatingSystem.IsIOS()) ? "Search" : "⌘K")
                                 .TextColor(BrandTheme.TextMuted)
                                 .FontSize(11)
                                 .FontAttributes(FontAttributes.Bold)
@@ -908,15 +908,17 @@ public sealed partial class AppShell : HookComponent
         Action toggleTheme,
         bool isOnline,
         string connLabel,
+        Action openPalette,
         VisualNode body)
     {
+        var isMobileOs = OperatingSystem.IsAndroid() || OperatingSystem.IsIOS();
         var activeTab = activeKey is "receiving" or "stock" or "customers" or "suppliers" or "reports" or "admin" or "account" or "more"
             ? "more"
             : activeKey;
 
         return Grid("56,Auto,1,*,1,Auto", "*",
-            // Compact 56px Top Bar (no 4-sided border)
-            Grid("*", "Auto,*,Auto,Auto",
+            // Compact 56px Top Bar (no desktop menu bar, no 4-sided border)
+            Grid("*", "Auto,*,Auto,Auto,Auto",
                 Border(
                     Image("app_logo.png")
                         .Aspect(Aspect.AspectFill)
@@ -946,19 +948,29 @@ public sealed partial class AppShell : HookComponent
                 .GridColumn(1),
 
                 RenderConnectivityPill(isOnline, connLabel)
-                    .Margin(0, 0, 8, 0)
+                    .Margin(0, 0, 6, 0)
                     .GridColumn(2),
 
-                Button(BrandTheme.IsDark ? "Light" : "Dark", toggleTheme)
+                Button("⌕", openPalette)
                     .BackgroundColor(BrandTheme.SurfaceSubtle)
                     .TextColor(BrandTheme.TextPrimary)
-                    .FontSize(11)
+                    .FontSize(18)
                     .CornerRadius(10)
-                    .Padding(12, 0)
+                    .WidthRequest(44)
                     .HeightRequest(44)
-                    .MinimumWidthRequest(44)
+                    .Margin(0, 0, 6, 0)
                     .VCenter()
-                    .GridColumn(3)
+                    .GridColumn(3),
+
+                Button(BrandTheme.IsDark ? "☀" : "☾", toggleTheme)
+                    .BackgroundColor(BrandTheme.SurfaceSubtle)
+                    .TextColor(BrandTheme.TextPrimary)
+                    .FontSize(14)
+                    .CornerRadius(10)
+                    .WidthRequest(44)
+                    .HeightRequest(44)
+                    .VCenter()
+                    .GridColumn(4)
             )
             .Padding(14, 0)
             .BackgroundColor(BrandTheme.CardSurface)
@@ -1034,7 +1046,7 @@ public sealed partial class AppShell : HookComponent
                     });
                 })
             )
-            .Padding(4, 4, 4, 10)
+            .Padding(4, 4, 4, isMobileOs ? 16 : 10)
             .BackgroundColor(BrandTheme.CardSurface)
             .GridRow(5)
         );

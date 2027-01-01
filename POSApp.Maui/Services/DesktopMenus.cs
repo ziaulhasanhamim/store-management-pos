@@ -25,6 +25,9 @@ public static class DesktopMenus
 {
     public static T WithContextMenu<T>(this T node, params ContextMenuAction[] actions) where T : VisualNode
     {
+#if ANDROID || IOS
+        return node;
+#else
         if (actions.Length == 0)
         {
             return node;
@@ -33,10 +36,14 @@ public static class DesktopMenus
         var flyout = BuildFlyout(actions);
         node.SetProperty(FlyoutBase.ContextFlyoutProperty, flyout);
         return node;
+#endif
     }
 
     public static void AttachContextMenu(BindableObject target, params ContextMenuAction[] actions)
     {
+#if ANDROID || IOS
+        return;
+#else
         if (actions.Length == 0)
         {
             FlyoutBase.SetContextFlyout(target, null);
@@ -44,6 +51,7 @@ public static class DesktopMenus
         }
 
         FlyoutBase.SetContextFlyout(target, BuildFlyout(actions));
+#endif
     }
 
     public static MenuFlyout BuildFlyout(IReadOnlyList<ContextMenuAction> actions)
@@ -112,6 +120,11 @@ public static class DesktopMenus
         Action showShortcuts)
     {
         page.MenuBarItems.Clear();
+
+#if ANDROID || IOS
+        // Never display a desktop menu bar on mobile / tablet OSes.
+        return;
+#endif
 
         if (!isAuthenticated)
         {
