@@ -92,17 +92,13 @@ public sealed partial class MoneyView : HookComponent
         var (showDenomGrid, setShowDenomGrid) = UseState(false);
         var (denomCounts, setDenomCounts) = UseState<Dictionary<int, int>>([]);
         var (printingShift, setPrintingShift) = UseState(false);
-        var (closeAmount, setCloseAmount) = UseState(string.Empty);
-        var (closeNotes, setCloseNotes) = UseState(string.Empty);
         var (assignLocByDrawer, setAssignLocByDrawer) = UseState<Dictionary<int, int>>([]);
         var (countsPage, setCountsPage) = UseState(1);
-        var (sessionPage, setSessionPage) = UseState(1);
         var (countsFromText, setCountsFromText) = UseState(string.Empty);
         var (countsToText, setCountsToText) = UseState(string.Empty);
 
-        // Drawer extra ops state (open / transfer / adjust / expected-at)
+        // Drawer extra ops state (transfer / adjust / expected-at)
         var (drawerOp, setDrawerOp) = UseState("count");
-        var (openAmount, setOpenAmount) = UseState(string.Empty);
         var (expectedAsOfText, setExpectedAsOfText) = UseState(DateTime.Now.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture));
         var (expectedLookupValue, setExpectedLookupValue) = UseState<decimal?>(null);
         var (expectedLookupBusy, setExpectedLookupBusy) = UseState(false);
@@ -142,7 +138,7 @@ public sealed partial class MoneyView : HookComponent
                 ? d
                 : today;
 
-        async Task LoadAsync(DateOnly? overrideExpenseDate = null, int? overrideSessionPage = null)
+        async Task LoadAsync(DateOnly? overrideExpenseDate = null)
         {
             var cts = RequestCancellation.Replace(loadCtsRef, out var ct);
 
@@ -190,8 +186,7 @@ public sealed partial class MoneyView : HookComponent
             }
             else
             {
-                var targetSessionPage = overrideSessionPage ?? sessionPage;
-                var pageRes = await _drawerClient.GetCashDrawerAsync(sessionPage: targetSessionPage, pageSize: 30, ct: ct).ToResultAsync(ct);
+                var pageRes = await _drawerClient.GetCashDrawerAsync(sessionPage: 1, pageSize: 30, ct: ct).ToResultAsync(ct);
                 if (mountedRef.Current && !ct.IsCancellationRequested)
                 {
                     if (pageRes.IsFailure)
@@ -270,33 +265,6 @@ public sealed partial class MoneyView : HookComponent
                 return;
             }
             if (res.TryGetOk(out var val)) setExpectedLookupValue(val);
-        }
-
-        async Task OpenDrawerAsync()
-        {
-            if (saving || drawer is null) return;
-            if (!decimal.TryParse(openAmount, NumberStyles.Any, CultureInfo.InvariantCulture, out var amount) || amount < 0)
-            {
-                setError("Enter a valid opening cash amount (0 or greater).");
-                return;
-            }
-            var locId = selectedLoc?.Id ?? drawer.SelectedLocationId ?? drawer.Locations.FirstOrDefault()?.Id;
-            setSaving(true); setError(null);
-            var res = await _drawerClient.OpenAsync(new OpenCashInput
-            {
-                RequestId = Guid.NewGuid(),
-                StockLocationId = locId,
-                OpeningCash = amount
-            }).ToResultAsync();
-            setSaving(false);
-            if (res.IsFailure)
-            {
-                if (!res.IsCanceled()) setError(res.UserMessage());
-                return;
-            }
-            setOpenAmount(string.Empty);
-            if (_toaster is not null) await _toaster.SuccessAsync($"Drawer opened · {UiHelpers.Money(amount, currency)}");
-            await LoadAsync();
         }
 
         async Task TransferCashAsync()
@@ -503,50 +471,6 @@ public sealed partial class MoneyView : HookComponent
             CacheInvalidator.InvalidateMoney(_cache);
             setCountAmount(string.Empty); setCountNotes(string.Empty); setCountBackdate(false);
             if (_toaster is not null) await _toaster.SuccessAsync("Cash count submitted.");
-            await LoadAsync();
-        }
-
-        async Task CloseDrawerAsync()
-        {
-            if (saving || drawer is null) return;
-            var sessId = selectedLoc?.SessionId ?? drawer.Current?.Id ?? 0;
-            if (sessId <= 0)
-            {
-                setError("No open drawer session found to close for this location.");
-                return;
-            }
-            if (!decimal.TryParse(closeAmount, NumberStyles.Any, CultureInfo.InvariantCulture, out var actual) || actual < 0)
-            {
-                setError("Enter a valid actual closing cash amount.");
-                return;
-            }
-            if (_dialogs is not null)
-            {
-                var ok = await _dialogs.Confirm(
-                    "Close Cash Drawer Shift?",
-                    $"Close shift #{sessId} with actual cash {UiHelpers.Money(actual, currency)} (expected {UiHelpers.Money(bookCash, currency)})?",
-                    "Close Shift",
-                    "Cancel");
-                if (!ok) return;
-            }
-            setSaving(true); setError(null);
-            var res = await _drawerClient.CloseAsync(new CloseCashInput
-            {
-                SessionId = sessId,
-                ActualCash = actual,
-                ExpectedCash = bookCash,
-                Notes = string.IsNullOrWhiteSpace(closeNotes) ? null : closeNotes.Trim(),
-                Confirmed = true
-            }).ToResultAsync();
-            setSaving(false);
-            if (res.IsFailure)
-            {
-                setError(res.UserMessage("Unable to close drawer shift."));
-                return;
-            }
-            CacheInvalidator.InvalidateMoney(_cache);
-            setCloseAmount(string.Empty); setCloseNotes(string.Empty);
-            if (_toaster is not null) await _toaster.SuccessAsync($"Drawer shift #{sessId} closed.");
             await LoadAsync();
         }
 
@@ -824,8 +748,6 @@ public sealed partial class MoneyView : HookComponent
                         setCountAmount,
                         countNotes,
                         setCountNotes,
-                        openAmount,
-                        setOpenAmount,
                         xferSourceId,
                         setXferSourceId,
                         xferDestId,
@@ -842,7 +764,6 @@ public sealed partial class MoneyView : HookComponent
                         setAdjNotes,
                         saving,
                         SubmitCountAsync,
-                        OpenDrawerAsync,
                         TransferCashAsync,
                         AdjustCashAsync,
                         AcceptVarianceAsync,
@@ -856,11 +777,6 @@ public sealed partial class MoneyView : HookComponent
                         setCountBackdate,
                         countAtText,
                         setCountAtText,
-                        closeAmount,
-                        setCloseAmount,
-                        closeNotes,
-                        setCloseNotes,
-                        CloseDrawerAsync,
                         assignLocByDrawer,
                         setAssignLocByDrawer,
                         AssignLegacyDrawerAsync,
@@ -870,9 +786,6 @@ public sealed partial class MoneyView : HookComponent
                         setCountsFromText,
                         countsToText,
                         setCountsToText,
-                        sessionPage,
-                        p => { setSessionPage(p); _ = LoadAsync(overrideSessionPage: p); },
-                        () => _navState.NavigateTo("admin"),
                         showDenomGrid,
                         setShowDenomGrid,
                         denomCounts,
@@ -946,8 +859,6 @@ public sealed partial class MoneyView : HookComponent
         Action<string> setCountAmount,
         string countNotes,
         Action<string> setCountNotes,
-        string openAmount,
-        Action<string> setOpenAmount,
         int? xferSourceId,
         Action<int?> setXferSourceId,
         int? xferDestId,
@@ -964,7 +875,6 @@ public sealed partial class MoneyView : HookComponent
         Action<string> setAdjNotes,
         bool saving,
         Func<Task> onCount,
-        Func<Task> onOpen,
         Func<Task> onTransfer,
         Func<Task> onAdjust,
         Func<CashCountRow, Task> onAcceptVariance,
@@ -978,11 +888,6 @@ public sealed partial class MoneyView : HookComponent
         Action<bool> setCountBackdate,
         string countAtText,
         Action<string> setCountAtText,
-        string closeAmount,
-        Action<string> setCloseAmount,
-        string closeNotes,
-        Action<string> setCloseNotes,
-        Func<Task> onCloseDrawer,
         Dictionary<int, int> assignLocByDrawer,
         Action<Dictionary<int, int>> setAssignLocByDrawer,
         Func<int, int, Task> onAssignDrawer,
@@ -992,9 +897,6 @@ public sealed partial class MoneyView : HookComponent
         Action<string> setCountsFromText,
         string countsToText,
         Action<string> setCountsToText,
-        int sessionPage,
-        Action<int> onSessionPageChanged,
-        Action onOpenAdminReopen,
         bool showDenomGrid,
         Action<bool> setShowDenomGrid,
         Dictionary<int, int> denomCounts,
@@ -1125,8 +1027,6 @@ public sealed partial class MoneyView : HookComponent
                     VStack(10,
                         new ShinyFlexLayout([
                             UiHelpers.Chip("Physical Count", drawerOp == "count", () => setDrawerOp("count")),
-                            UiHelpers.Chip("Open Drawer", drawerOp == "open", () => setDrawerOp("open")),
-                            UiHelpers.Chip("Close Shift", drawerOp == "close", () => setDrawerOp("close")),
                             UiHelpers.Chip("Manual Adjust", drawerOp == "adjust", () => setDrawerOp("adjust")),
                             canTransfer ? UiHelpers.Chip("Transfer Cash", drawerOp == "transfer", () => setDrawerOp("transfer")) : null,
                             UiHelpers.Chip("Expected At Time", drawerOp == "expected", () => setDrawerOp("expected"))
@@ -1134,48 +1034,6 @@ public sealed partial class MoneyView : HookComponent
 
                         drawerOp switch
                         {
-                            "open" => VStack(8,
-                                Label($"Open drawer for {selectedLoc?.Name ?? "selected location"}")
-                                    .TextColor(BrandTheme.TextPrimary).FontSize(14).FontAttributes(FontAttributes.Bold),
-                                new ShinyTextEntry()
-                                    .Placeholder("Opening cash amount")
-                                    .Text(openAmount)
-                                    .OnTextChanged((_, e) => setOpenAmount(e.NewTextValue ?? string.Empty))
-                                    .HeightRequest(42),
-                                new ShinyButton()
-                                    .Text(saving ? "Opening…" : "Open Drawer")
-                                    .Type(ButtonType.Primary)
-                                    .Appearance(ButtonAppearance.Filled)
-                                    .IsBusy(saving)
-                                    .HeightRequest(42)
-                                    .OnClicked(onOpen)),
-
-                            "close" => VStack(8,
-                                Label($"Close open shift for {selectedLoc?.Name ?? "selected location"}")
-                                    .TextColor(BrandTheme.TextPrimary).FontSize(14).FontAttributes(FontAttributes.Bold),
-                                (selectedLoc?.SessionId ?? drawer.Current?.Id) is { } openSessId && openSessId > 0
-                                    ? VStack(8,
-                                        Label($"Active Shift #{openSessId} · Expected book cash {UiHelpers.Money(bookCash, currency)}")
-                                            .TextColor(BrandTheme.TextSecondary).FontSize(12),
-                                        new ShinyTextEntry()
-                                            .Placeholder($"Actual closing cash ({bookCash:0.##})")
-                                            .Text(closeAmount)
-                                            .OnTextChanged((_, e) => setCloseAmount(e.NewTextValue ?? string.Empty))
-                                            .HeightRequest(42),
-                                        new ShinyTextEntry()
-                                            .Placeholder("Closing notes (optional)")
-                                            .Text(closeNotes)
-                                            .OnTextChanged((_, e) => setCloseNotes(e.NewTextValue ?? string.Empty))
-                                            .HeightRequest(42),
-                                        new ShinyButton()
-                                            .Text(saving ? "Closing…" : $"Close Shift #{openSessId}")
-                                            .Type(ButtonType.Critical)
-                                            .Appearance(ButtonAppearance.Filled)
-                                            .IsBusy(saving)
-                                            .HeightRequest(42)
-                                            .OnClicked(onCloseDrawer))
-                                    : UiHelpers.EmptyState("No open shift", "Open a drawer shift first or switch to another location.")),
-
                             "transfer" => VStack(8,
                                 Label("Inter-location Cash Transfer")
                                     .TextColor(BrandTheme.TextPrimary).FontSize(14).FontAttributes(FontAttributes.Bold),
@@ -1298,9 +1156,8 @@ public sealed partial class MoneyView : HookComponent
                                     .HeightRequest(42),
                                 new ShinyFlexLayout([
                                     UiHelpers.Chip(showDenomGrid ? "Hide BDT Denominations" : "BDT Denomination Counter", showDenomGrid, () => setShowDenomGrid(!showDenomGrid)),
-                                    UiHelpers.Chip("X-Report (80mm)", false, () => { if (!printingShift) _ = onPrintShiftReport("Shift X-Report", true); }),
-                                    UiHelpers.Chip("X-Report (A4)", false, () => { if (!printingShift) _ = onPrintShiftReport("Shift X-Report", false); }),
-                                    UiHelpers.Chip("Z-Report (80mm)", false, () => { if (!printingShift) _ = onPrintShiftReport("Shift Z-Report", true); })
+                                    UiHelpers.Chip("Cash Report (80mm)", false, () => { if (!printingShift) _ = onPrintShiftReport("Cash Summary Report", true); }),
+                                    UiHelpers.Chip("Cash Report (A4)", false, () => { if (!printingShift) _ = onPrintShiftReport("Cash Summary Report", false); })
                                 ]).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(4),
                                 showDenomGrid
                                     ? Border(
@@ -1528,59 +1385,6 @@ public sealed partial class MoneyView : HookComponent
                                 : null
                         ]).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(6),
                         BuildFilteredCountsView(drawer.CountHistory, countsFromText, countsToText, countsPage, setCountsPage, currency)
-                    ),
-                    padding: 16)
-                : null,
-
-            drawer.Recent.Count > 0
-                ? UiHelpers.Card(
-                    VStack(8,
-                        [
-                            Grid("Auto", "*,Auto",
-                                Label($"Shift Session History ({drawer.Recent.Count})")
-                                    .TextColor(BrandTheme.TextPrimary).FontSize(14).FontAttributes(FontAttributes.Bold).VCenter().GridColumn(0),
-                                canManageDrawer
-                                    ? new ShinyButton()
-                                        .Text("Reopen Closed Shift →")
-                                        .Type(ButtonType.Secondary)
-                                        .Appearance(ButtonAppearance.Tonal)
-                                        .HeightRequest(30)
-                                        .OnClicked(onOpenAdminReopen)
-                                        .GridColumn(1)
-                                    : null
-                            ),
-                            ..drawer.Recent.Select(s =>
-                                Border(
-                                    Grid("Auto", "*,Auto,Auto",
-                                        VStack(1,
-                                            Label($"#{s.Id} · {s.Location} · {s.Cashier}")
-                                                .TextColor(BrandTheme.TextPrimary).FontSize(12).FontAttributes(FontAttributes.Bold),
-                                            Label($"{s.BusinessDate:MMM d, yyyy} · Open {UiHelpers.ShortMoney(s.Opening, currency)} · Exp {UiHelpers.ShortMoney(s.Expected, currency)}{(s.Actual.HasValue ? $" · Act {UiHelpers.ShortMoney(s.Actual.Value, currency)}" : "")}")
-                                                .TextColor(BrandTheme.TextMuted).FontSize(11).LineBreakMode(LineBreakMode.TailTruncation)
-                                        ).GridColumn(0),
-                                        new PillView()
-                                            .Text(s.ClosedAt.HasValue ? "CLOSED" : "OPEN")
-                                            .Type(s.ClosedAt.HasValue ? PillType.Info : PillType.Success)
-                                            .FontSize(9).VCenter().Margin(8, 0).GridColumn(1),
-                                        s.ClosedAt.HasValue && canManageDrawer
-                                            ? new ShinyButton()
-                                                .Text("Reopen")
-                                                .Type(ButtonType.Secondary)
-                                                .Appearance(ButtonAppearance.Outlined)
-                                                .HeightRequest(28)
-                                                .OnClicked(onOpenAdminReopen)
-                                                .VCenter().GridColumn(2)
-                                            : null
-                                    ).Padding(10, 7)
-                                ).BackgroundColor(BrandTheme.CardElevated).Stroke(BrandTheme.CardBorder).StrokeThickness(1).StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ChipRadius))),
-                            drawer.SessionPagination is { } sp && sp.Pages > 1
-                                ? Grid("Auto", "Auto,*,Auto",
-                                    new ShinyButton().Text("← Prev").Type(ButtonType.Secondary).Appearance(ButtonAppearance.Outlined).HeightRequest(32).IsEnabled(sessionPage > 1).OnClicked(() => onSessionPageChanged(sessionPage - 1)).GridColumn(0),
-                                    Label($"Page {sessionPage} of {sp.Pages}").TextColor(BrandTheme.TextMuted).FontSize(11).HorizontalTextAlignment(TextAlignment.Center).VCenter().GridColumn(1),
-                                    new ShinyButton().Text("Next →").Type(ButtonType.Secondary).Appearance(ButtonAppearance.Outlined).HeightRequest(32).IsEnabled(sessionPage < sp.Pages).OnClicked(() => onSessionPageChanged(sessionPage + 1)).GridColumn(2)
-                                )
-                                : null
-                        ]
                     ),
                     padding: 16)
                 : null,

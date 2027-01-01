@@ -46,7 +46,6 @@ public sealed partial class EodChecklistModal : HookComponent
         var currency = _session.CurrentSession?.CurrencyCode ?? _brand.Currency;
         var (loading, setLoading) = UseState(true);
         var (printing, setPrinting) = UseState(false);
-        var (openDrawerCount, setOpenDrawerCount) = UseState(0);
         var (uncountedDrawerCount, setUncountedDrawerCount) = UseState(0);
         var (parkedCartCount, setParkedCartCount) = UseState(0);
         var (pendingClearingCount, setPendingClearingCount) = UseState(0);
@@ -83,9 +82,7 @@ public sealed partial class EodChecklistModal : HookComponent
 
             if (drawerTask.Result.TryGetOk(out var drw) && drw is not null)
             {
-                var openCount = drw.Locations.Count(l => l.SessionId.HasValue && l.SessionId.Value > 0);
                 var uncounted = drw.Locations.Count(l => !l.LastCountedAt.HasValue || DateOnly.FromDateTime(l.LastCountedAt.Value.ToLocalTime().DateTime) < today);
-                setOpenDrawerCount(openCount);
                 setUncountedDrawerCount(uncounted);
             }
 
@@ -233,11 +230,13 @@ public sealed partial class EodChecklistModal : HookComponent
                         ? UiHelpers.EmptyState("Checking store status…", "Scanning drawers, parked carts, clearing batches, and daily profit.")
                         : VStack(8,
                             CheckRow(
-                                "Cash Drawers",
-                                $"{openDrawerCount} open shift(s) · {uncountedDrawerCount} uncounted today",
-                                openDrawerCount == 0 && uncountedDrawerCount == 0,
+                                "Cash Drawers Counted Today",
+                                uncountedDrawerCount == 0
+                                    ? "All continuous drawers counted today"
+                                    : $"{uncountedDrawerCount} drawer(s) uncounted today",
+                                uncountedDrawerCount == 0,
                                 "money",
-                                "Open Drawer"),
+                                "Count Cash"),
                             CheckRow(
                                 "Parked POS Carts",
                                 parkedCartCount == 0 ? "No active parked carts" : $"{parkedCartCount} parked cart(s) waiting",
