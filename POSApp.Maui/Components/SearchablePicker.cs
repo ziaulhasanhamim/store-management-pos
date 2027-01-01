@@ -147,12 +147,13 @@ public sealed class SearchablePicker<T> : HookComponent
 
         return VStack(4,
             Border(
-                Grid("Auto", "*,Auto,Auto",
+                Grid("*", "*,Auto,Auto",
                     Label(displayLabel)
-                        .TextColor(hasSelected ? BrandTheme.TextPrimary : BrandTheme.TextSecondary)
-                        .FontSize(12)
-                        .FontAttributes(hasSelected ? FontAttributes.Bold : FontAttributes.None)
+                        .TextColor(hasSelected ? BrandTheme.TextPrimary : BrandTheme.TextMuted)
+                        .FontSize(13)
+                        .FontAttributes(FontAttributes.None)
                         .LineBreakMode(LineBreakMode.TailTruncation)
+                        .MaxLines(1)
                         .VCenter()
                         .GridColumn(0),
 
@@ -160,16 +161,16 @@ public sealed class SearchablePicker<T> : HookComponent
                         ? Border(
                             Label("×")
                                 .TextColor(BrandTheme.TextMuted)
-                                .FontSize(14)
+                                .FontSize(13)
                                 .FontAttributes(FontAttributes.Bold)
                                 .HCenter()
                                 .VCenter()
                         )
-                        .WidthRequest(26)
-                        .HeightRequest(26)
+                        .WidthRequest(24)
+                        .HeightRequest(24)
                         .StrokeThickness(0)
                         .BackgroundColor(BrandTheme.SurfaceSubtle)
-                        .StrokeShape(RoundRectangle().CornerRadius(13))
+                        .StrokeShape(RoundRectangle().CornerRadius(12))
                         .Margin(4, 0)
                         .VCenter()
                         .OnTapped(() => Select(null, default))
@@ -177,19 +178,19 @@ public sealed class SearchablePicker<T> : HookComponent
                         : null,
 
                     Label(expanded ? "▴" : "▾")
-                        .TextColor(BrandTheme.TextMuted)
-                        .FontSize(13)
+                        .TextColor(expanded ? BrandTheme.Primary : BrandTheme.TextMuted)
+                        .FontSize(12)
                         .Margin(6, 0, 0, 0)
                         .VCenter()
                         .GridColumn(2)
                 )
-                .Padding(12, 8)
+                .Padding(12, 0)
             )
             .BackgroundColor(expanded ? BrandTheme.CardElevated : BrandTheme.CardSurface)
             .Stroke(expanded ? BrandTheme.Primary : BrandTheme.CardBorder)
-            .StrokeThickness(1)
+            .StrokeThickness(expanded ? 1.5 : 1)
             .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ControlRadius))
-            .MinimumHeightRequest(40)
+            .HeightRequest(42)
             .OnTapped(() => setExpanded(!expanded)),
 
             expanded
