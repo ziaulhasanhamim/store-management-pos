@@ -27,7 +27,47 @@ partial class PillView { }
 partial class Avatar { }
 
 [Scaffold(typeof(Shiny.Maui.Controls.ButtonGroup))]
-partial class ButtonGroup { }
+partial class ButtonGroup
+{
+    protected override void OnAddChild(VisualNode widget, Microsoft.Maui.Controls.BindableObject childControl)
+    {
+        base.OnAddChild(widget, childControl);
+        ReapplySelectionVisuals();
+    }
+
+    protected override void OnUpdate()
+    {
+        base.OnUpdate();
+        ReapplySelectionVisuals();
+    }
+
+    private void ReapplySelectionVisuals()
+    {
+        if (NativeControl is not { } bg
+            || bg.SelectionMode != Shiny.Maui.Controls.ButtonGroupSelectionMode.Single)
+        {
+            return;
+        }
+
+        var target = bg.SelectedIndex;
+        if (target < 0 || bg.Segments.Count == 0)
+        {
+            return;
+        }
+
+        for (var i = 0; i < bg.Segments.Count; i++)
+        {
+            if (bg.Segments[i] is Shiny.Maui.Controls.ShinyButton btn)
+            {
+                var desired = i == target ? bg.SelectedAppearance : bg.UnselectedAppearance;
+                if (btn.Appearance != desired)
+                {
+                    btn.Appearance = desired;
+                }
+            }
+        }
+    }
+}
 
 [Scaffold(typeof(Shiny.Maui.Controls.Gauge))]
 partial class Gauge { }
