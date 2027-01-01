@@ -64,7 +64,7 @@ jobs:
           if [ -n "$NATIVE_SERVER_URL" ]; then
             SERVER_ARG="-p:NativeServerUrl=$NATIVE_SERVER_URL"
           fi
-          dotnet build "$PROJECT" -c Release -p:NativeTargetFrameworks=net11.0-ios -p:RuntimeIdentifier=iossimulator-arm64 -p:EnableCodeSigning=false -p:ValidateXcodeVersion=false $SERVER_ARG --nologo
+          dotnet build "$PROJECT" -c Release -p:NativeTargetFrameworks=net11.0-ios -p:RuntimeIdentifier=iossimulator-arm64 -p:EnableCodeSigning=false -p:ValidateXcodeVersion=false -p:MtouchLink=SdkOnly -p:Registrar=dynamic $SERVER_ARG --nologo
       - name: Zip iOS simulator app
         run: |
           mkdir -p dist
