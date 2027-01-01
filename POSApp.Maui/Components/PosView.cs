@@ -1866,9 +1866,9 @@ public sealed partial class PosView : HookComponent
                     // Row 2: Search / scan bar + Quick Add
                     RenderSearchBarRow("Quick Add").GridRow(2),
 
-                    // Row 3: Scrollable Sale Items + Search Results directly below cart lines
-                    ScrollView(
-                        VStack(12,
+                    // Row 3: Sale Items + floating Search Results modal anchored directly under Search Bar
+                    Grid("*", "*",
+                        ScrollView(
                             Border(
                                 VStack(10,
                                     Grid("Auto", "*,Auto",
@@ -1911,11 +1911,17 @@ public sealed partial class PosView : HookComponent
                             .BackgroundColor(BrandTheme.CardSurface)
                             .Stroke(BrandTheme.CardBorder)
                             .StrokeThickness(1)
-                            .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.TileRadius)),
+                            .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.TileRadius))
+                            .Margin(0, 0, 0, 8)
+                        ),
 
-                            showSearchResults
-                                ? Border(
-                                    VStack(8,
+                        showSearchResults
+                            ? Grid("*", "*",
+                                BoxView()
+                                    .Color(Colors.Black.WithAlpha(0.18f))
+                                    .OnTapped(() => setSearchFocused(false)),
+                                Border(
+                                    Grid("Auto,*", "*",
                                         Grid("Auto", "*,Auto",
                                             HStack(6,
                                                 Label("Search Results")
@@ -1930,40 +1936,56 @@ public sealed partial class PosView : HookComponent
                                                     .VCenter()
                                             )
                                             .GridColumn(0),
-                                            Label("Tap item to add")
-                                                .TextColor(BrandTheme.TextMuted)
-                                                .FontSize(11)
-                                                .VCenter()
-                                                .GridColumn(1)
-                                        ),
-                                        searching && products.Count == 0
-                                            ? Label("Searching catalog…")
-                                                .TextColor(BrandTheme.TextMuted)
-                                                .FontSize(12)
-                                                .Padding(8, 6)
-                                            : products.Count == 0
-                                                ? Label("No matching products.")
+                                            HStack(8,
+                                                Label("Tap item to add")
+                                                    .TextColor(BrandTheme.TextMuted)
+                                                    .FontSize(11)
+                                                    .VCenter(),
+                                                Button("×", () => setSearchFocused(false))
+                                                    .BackgroundColor(BrandTheme.SurfaceSubtle)
+                                                    .TextColor(BrandTheme.TextSecondary)
+                                                    .WidthRequest(26)
+                                                    .HeightRequest(26)
+                                                    .CornerRadius(6)
+                                            )
+                                            .GridColumn(1)
+                                        )
+                                        .Padding(12, 10, 12, 8)
+                                        .GridRow(0),
+
+                                        ScrollView(
+                                            searching && products.Count == 0
+                                                ? Label("Searching catalog…")
                                                     .TextColor(BrandTheme.TextMuted)
                                                     .FontSize(12)
-                                                    .Padding(8, 6)
-                                                : VStack(6,
-                                                    products.Select(p =>
-                                                        BuildProductCard(p)
-                                                            .OnTapped(() =>
-                                                            {
-                                                                _essentials.HapticClick();
-                                                                AddToCart(p);
-                                                            })))
+                                                    .Padding(12, 10)
+                                                : products.Count == 0
+                                                    ? Label("No matching products.")
+                                                        .TextColor(BrandTheme.TextMuted)
+                                                        .FontSize(12)
+                                                        .Padding(12, 10)
+                                                    : VStack(6,
+                                                        products.Select(p =>
+                                                            BuildProductCard(p)
+                                                                .OnTapped(() =>
+                                                                {
+                                                                    _essentials.HapticClick();
+                                                                    AddToCart(p);
+                                                                })))
+                                                        .Padding(12, 0, 12, 12)
+                                        )
+                                        .MaximumHeightRequest(320)
+                                        .GridRow(1)
                                     )
-                                    .Padding(12)
                                 )
+                                .VStart()
+                                .Margin(0, 2, 0, 0)
                                 .BackgroundColor(BrandTheme.CardElevated)
-                                .Stroke(BrandTheme.CardBorder)
-                                .StrokeThickness(1)
+                                .Stroke(BrandTheme.Primary)
+                                .StrokeThickness(1.2)
                                 .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.TileRadius))
-                                : null
-                        )
-                        .Padding(0, 0, 0, 8)
+                            )
+                            : null
                     )
                     .GridRow(3)
                 )
