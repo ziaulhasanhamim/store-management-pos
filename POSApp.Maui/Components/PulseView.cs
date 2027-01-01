@@ -16,7 +16,19 @@ using PillType = Shiny.Maui.Controls.PillType;
 
 namespace POSApp.Maui.Components;
 
-public sealed partial class PulseView : HookComponent
+public sealed class PulseViewState
+{
+    public DashboardData? Data { get; set; }
+    public DayOverview? Overview { get; set; }
+    public DashboardMonthPaceResult? Pace { get; set; }
+    public bool Loading { get; set; }
+    public bool PaceLoading { get; set; }
+    public string? Error { get; set; }
+    public string FeedTab { get; set; } = "sales";
+    public int? ViewingSaleId { get; set; }
+}
+
+public sealed partial class PulseView : Component<PulseViewState>
 {
     [Inject] AppBrandConfig _brand;
     [Inject] SessionController _session;
@@ -27,6 +39,8 @@ public sealed partial class PulseView : HookComponent
 
     private LayoutTier _tier = LayoutTier.Desktop;
     private Action<string>? _onNavigate;
+    private bool _mounted;
+    private readonly Ref<CancellationTokenSource?> _loadCts = new(null);
 
     public PulseView Tier(LayoutTier tier)
     {
@@ -40,20 +54,125 @@ public sealed partial class PulseView : HookComponent
         return this;
     }
 
+    protected override void OnMounted()
+    {
+        base.OnMounted();
+        _mounted = true;
+        var cachedDash = _cache.Get<DashboardData>("dashboard");
+        SetState(s =>
+        {
+            s.Data = cachedDash;
+            s.Overview = _cache.Get<DayOverview>("money:overview");
+            s.Pace = _cache.Get<DashboardMonthPaceResult>("month_pace");
+            s.Loading = cachedDash is null;
+        });
+        _ = LoadAsync();
+    }
+
+    protected override void OnWillUnmount()
+    {
+        _mounted = false;
+        RequestCancellation.CancelSlot(_loadCts);
+        base.OnWillUnmount();
+    }
+
+    private async Task LoadAsync()
+    {
+        var currentSession = _session.CurrentSession;
+        var canManageDrawer = currentSession?.HasPermission("ManageDrawer") == true;
+        var canViewFinancialReports = currentSession?.HasPermission("ViewFinancialReports") == true;
+        var canSeePace = canViewFinancialReports;
+
+        var cts = RequestCancellation.Replace(_loadCts, out var ct);
+
+        SetState(s =>
+        {
+            s.Loading = true;
+            s.Error = null;
+        });
+
+        async Task LoadDashboardAsync()
+        {
+            var res = await _dashboardClient.GetDashboardAsync(ct).ToResultAsync(ct);
+            if (!_mounted || ct.IsCancellationRequested) return;
+            if (res.IsFailure)
+            {
+                if (!res.IsCanceled())
+                {
+                    SetState(s =>
+                    {
+                        s.Loading = false;
+                        s.Error = res.UserMessage();
+                    });
+                }
+                return;
+            }
+            if (res.TryGetOk(out var dash) && dash is not null)
+            {
+                _cache.Set("dashboard", dash);
+                SetState(s =>
+                {
+                    s.Data = dash;
+                    s.Loading = false;
+                });
+            }
+            else
+            {
+                SetState(s => s.Loading = false);
+            }
+        }
+
+        async Task LoadPaceAsync()
+        {
+            if (!canSeePace)
+            {
+                return;
+            }
+
+            SetState(s => s.PaceLoading = true);
+            var res = await _dashboardClient.GetMonthPaceAsync(ct).ToResultAsync(ct);
+            if (!_mounted || ct.IsCancellationRequested) return;
+            if (res.TryGetOk(out var paceData) && paceData is not null)
+            {
+                _cache.Set("month_pace", paceData);
+                SetState(s =>
+                {
+                    s.Pace = paceData;
+                    s.PaceLoading = false;
+                });
+            }
+            else
+            {
+                SetState(s => s.PaceLoading = false);
+            }
+        }
+
+        async Task LoadOverviewAsync()
+        {
+            if (!canManageDrawer && !canViewFinancialReports) return;
+            var res = await _financeClient.GetOverviewAsync(ct).ToResultAsync(ct);
+            if (!_mounted || ct.IsCancellationRequested) return;
+            if (res.TryGetOk(out var ov) && ov is not null)
+            {
+                _cache.Set("money:overview", ov);
+                SetState(s => s.Overview = ov);
+            }
+        }
+
+        _ = await ResultTaskExtensions.TryAsync(() => Task.WhenAll(LoadDashboardAsync(), LoadPaceAsync(), LoadOverviewAsync()), ct);
+        RequestCancellation.ReleaseOwned(_loadCts, cts);
+    }
+
     public override VisualNode Render()
     {
-
-        var (data, setData) = UseState<DashboardData?>(_cache.Get<DashboardData>("dashboard"));
-        var (overview, setOverview) = UseState<DayOverview?>(_cache.Get<DayOverview>("money:overview"));
-        var (pace, setPace) = UseState<DashboardMonthPaceResult?>(_cache.Get<DashboardMonthPaceResult>("month_pace"));
-        var (loading, setLoading) = UseState(_cache.Get<DashboardData>("dashboard") is null);
-        var (paceLoading, setPaceLoading) = UseState(false);
-        var (error, setError) = UseState<string?>(null);
-        var (feedTab, setFeedTab) = UseState("sales");
-        var (viewingSaleId, setViewingSaleId) = UseState<int?>(null);
-
-        var mountedRef = UseRef(true);
-        var loadCtsRef = UseRef<CancellationTokenSource?>(null);
+        var data = State.Data;
+        var overview = State.Overview;
+        var pace = State.Pace;
+        var loading = State.Loading;
+        var paceLoading = State.PaceLoading;
+        var error = State.Error;
+        var feedTab = State.FeedTab;
+        var viewingSaleId = State.ViewingSaleId;
 
         var currentSession = _session.CurrentSession;
         var canMakeSales = currentSession?.HasPermission("MakeSales") == true;
@@ -61,79 +180,6 @@ public sealed partial class PulseView : HookComponent
         var canManageDrawer = currentSession?.HasPermission("ManageDrawer") == true;
         var canViewFinancialReports = currentSession?.HasPermission("ViewFinancialReports") == true;
         var canSeePace = canViewFinancialReports;
-
-        async Task LoadAsync()
-        {
-            var cts = RequestCancellation.Replace(loadCtsRef, out var ct);
-
-            setLoading(true);
-            setError(null);
-            async Task LoadDashboardAsync()
-            {
-                var res = await _dashboardClient.GetDashboardAsync(ct).ToResultAsync(ct);
-                if (!mountedRef.Current || ct.IsCancellationRequested) return;
-                if (res.IsFailure)
-                {
-                    if (!res.IsCanceled())
-                    {
-                        setLoading(false);
-                        setError(res.UserMessage());
-                    }
-                    return;
-                }
-                if (res.TryGetOk(out var dash) && dash is not null)
-                {
-                    _cache.Set("dashboard", dash);
-                    setData(dash);
-                }
-                setLoading(false);
-            }
-
-            async Task LoadPaceAsync()
-            {
-                if (!canSeePace)
-                {
-                    return;
-                }
-
-                setPaceLoading(true);
-                var res = await _dashboardClient.GetMonthPaceAsync(ct).ToResultAsync(ct);
-                if (!mountedRef.Current || ct.IsCancellationRequested) return;
-                if (res.TryGetOk(out var paceData) && paceData is not null)
-                {
-                    _cache.Set("month_pace", paceData);
-                    setPace(paceData);
-                }
-                setPaceLoading(false);
-            }
-
-            async Task LoadOverviewAsync()
-            {
-                if (!canManageDrawer && !canViewFinancialReports) return;
-                var res = await _financeClient.GetOverviewAsync(ct).ToResultAsync(ct);
-                if (!mountedRef.Current || ct.IsCancellationRequested) return;
-                if (res.TryGetOk(out var ov) && ov is not null)
-                {
-                    _cache.Set("money:overview", ov);
-                    setOverview(ov);
-                }
-            }
-
-            _ = await ResultTaskExtensions.TryAsync(() => Task.WhenAll(LoadDashboardAsync(), LoadPaceAsync(), LoadOverviewAsync()), ct);
-            RequestCancellation.ReleaseOwned(loadCtsRef, cts);
-        }
-
-        UseEffect(() =>
-        {
-            mountedRef.Current = true;
-            _ = LoadAsync();
-
-            return () =>
-            {
-                mountedRef.Current = false;
-                RequestCancellation.CancelSlot(loadCtsRef);
-            };
-        }, []);
 
         var compact = _tier == LayoutTier.Phone;
         var wide = _tier == LayoutTier.Desktop;
@@ -146,7 +192,7 @@ public sealed partial class PulseView : HookComponent
                 new SaleBillPanel()
                     .SaleId(viewingSaleId.Value)
                     .Tier(_tier)
-                    .OnClose(() => setViewingSaleId(null))
+                    .OnClose(() => SetState(s => s.ViewingSaleId = null))
                     .OnVoided(_bill => _ = LoadAsync())
             )
             .Padding(compact ? 14 : 24)
@@ -355,7 +401,7 @@ public sealed partial class PulseView : HookComponent
                                     };
                                     if (next != feedTab)
                                     {
-                                        setFeedTab(next);
+                                        SetState(s => s.FeedTab = next);
                                     }
                                 })
                             )
@@ -390,7 +436,7 @@ public sealed partial class PulseView : HookComponent
                                 };
                                 if (next != feedTab)
                                 {
-                                    setFeedTab(next);
+                                    SetState(s => s.FeedTab = next);
                                 }
                             })
                             .GridRow(0)
@@ -404,7 +450,7 @@ public sealed partial class PulseView : HookComponent
                             "deliveries" => RenderRecentDeliveriesFeed(data?.Receipts ?? [], currency),
                             "stock" => RenderStockAlertsFeed(data?.StockAlerts ?? []),
                             "alerts" => RenderBusinessAlertsFeed(alerts, _onNavigate),
-                            _ => RenderRecentSalesFeed(data?.RecentSales ?? [], currency, id => setViewingSaleId(id))
+                            _ => RenderRecentSalesFeed(data?.RecentSales ?? [], currency, id => SetState(s => s.ViewingSaleId = id))
                         }).WithKey($"pulse:feed:{feedTab}")
                     ])
                     .IsBusy(loading && data is null)
