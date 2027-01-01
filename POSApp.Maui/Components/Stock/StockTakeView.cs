@@ -241,9 +241,27 @@ public sealed partial class StockTakeView : HookComponent
             if (!activeTakeId.HasValue || activePage is null || !activePage.CanEdit || counts.Count == 0 || busyAction) return;
             setBusyAction(true);
             setError(null);
+
+            // Server SaveAsync replaces the full included item list, so merge updates into all existing items
+            // to keep untouched/uncounted products included and preserve previously saved counts.
+            var merged = activePage.Items.ToDictionary(
+                item => item.ProductId,
+                item => new StockTakeCount(item.ProductId, item.Counted) { Snapshot = item });
+            foreach (var update in counts)
+            {
+                if (update.Snapshot is null && merged.TryGetValue(update.ProductId, out var existing))
+                {
+                    merged[update.ProductId] = update with { Snapshot = existing.Snapshot };
+                }
+                else
+                {
+                    merged[update.ProductId] = update;
+                }
+            }
+
             var res = await _stockTakeClient.SaveAsync(
                 activeTakeId.Value,
-                new StockTakeSave(activePage.Revision, activePage.Reason, counts)).ToResultAsync();
+                new StockTakeSave(activePage.Revision, activePage.Reason, merged.Values.ToArray())).ToResultAsync();
             if (res.IsError)
             {
                 setBusyAction(false);
