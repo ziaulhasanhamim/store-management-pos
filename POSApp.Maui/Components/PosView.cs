@@ -1918,7 +1918,7 @@ public sealed partial class PosView : HookComponent
                         showSearchResults
                             ? Grid("*", "*",
                                 BoxView()
-                                    .Color(Colors.Black.WithAlpha(0.18f))
+                                    .Color(Colors.Transparent)
                                     .OnTapped(() => setSearchFocused(false)),
                                 Border(
                                     Grid("Auto,*", "*",
