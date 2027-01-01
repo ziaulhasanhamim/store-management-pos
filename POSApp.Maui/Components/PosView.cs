@@ -113,12 +113,34 @@ public sealed partial class PosView : HookComponent
         var (viewingBillId, setViewingBillId) = UseState<int?>(null);
         var (backdateEnabled, setBackdateEnabled) = UseState(false);
         var (backdateText, setBackdateText) = UseState(string.Empty);
+        var (searchFocused, setSearchFocused) = UseState(false);
+        var (prefTick, setPrefTick) = UseState(0);
+        _ = prefTick;
 
         var queryRef = UseRef(string.Empty);
         var customerQueryRef = UseRef(string.Empty);
         var mountedRef = UseRef(true);
+        var prefTickRef = UseRef(0);
         var searchCtsRef = UseRef<CancellationTokenSource?>(null);
         var customerCtsRef = UseRef<CancellationTokenSource?>(null);
+        var blurCtsRef = UseRef<CancellationTokenSource?>(null);
+
+        void HandleSearchFocus()
+        {
+            RequestCancellation.CancelSlot(blurCtsRef);
+            setSearchFocused(true);
+        }
+
+        async Task HandleSearchUnfocusAsync()
+        {
+            var cts = RequestCancellation.Replace(blurCtsRef, out var token);
+            var ok = await RequestCancellation.DelayAsync(180, token);
+            RequestCancellation.ReleaseOwned(blurCtsRef, cts);
+            if (ok && !token.IsCancellationRequested)
+            {
+                setSearchFocused(false);
+            }
+        }
 
         void ResetEditor()
         {
@@ -759,6 +781,18 @@ public sealed partial class PosView : HookComponent
         UseEffect(() =>
         {
             mountedRef.Current = true;
+            void OnPosPrefsChanged()
+            {
+                if (!mountedRef.Current) return;
+                UiHelpers.OnMainThread(() =>
+                {
+                    if (mountedRef.Current)
+                    {
+                        setPrefTick(++prefTickRef.Current);
+                    }
+                });
+            }
+            _posPrefs.Changed += OnPosPrefsChanged;
             _ = LoadOptionsAsync();
 
             var shortcutHandles = new List<IDisposable>();
@@ -804,8 +838,10 @@ public sealed partial class PosView : HookComponent
             return () =>
             {
                 mountedRef.Current = false;
+                _posPrefs.Changed -= OnPosPrefsChanged;
                 RequestCancellation.CancelSlot(searchCtsRef);
                 RequestCancellation.CancelSlot(customerCtsRef);
+                RequestCancellation.CancelSlot(blurCtsRef);
                 foreach (var handle in shortcutHandles)
                 {
                     try { handle.Dispose(); } catch { }
@@ -971,6 +1007,381 @@ public sealed partial class PosView : HookComponent
             .StrokeThickness(1)
             .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ControlRadius));
 
+        VisualNode RenderLocationChipsRow() =>
+            new ShinyFlexLayout([
+                ..(options?.Locations ?? []).Select(loc =>
+                    (VisualNode)UiHelpers.Chip(loc.Name, locationId == loc.Id, () =>
+                    {
+                        if (locationId == loc.Id) return;
+                        if (cart.Count > 0)
+                        {
+                            _ = _toaster?.WarningAsync("Clear or complete the current sale before switching locations.");
+                            return;
+                        }
+                        setLocationId(loc.Id);
+                    })),
+                cart.Count > 0
+                    ? new PillView().Text("Location locked").Type(PillType.Warning).FontSize(9).VCenter()
+                    : null,
+                lastSaleId.HasValue
+                    ? new ShinyButton()
+                        .Text($"Last Bill #{lastSaleId.Value}")
+                        .Type(ButtonType.Primary)
+                        .Appearance(ButtonAppearance.Tonal)
+                        .HeightRequest(32)
+                        .OnClicked(() => setViewingBillId(lastSaleId.Value))
+                    : null,
+                UiHelpers.Chip(showReturnLookup ? "Hide Return" : "Return / Receipt", showReturnLookup, () => setShowReturnLookup(!showReturnLookup))
+            ])
+            .Wrap(FlexWrap.Wrap)
+            .ColumnSpacing(6)
+            .RowSpacing(6);
+
+        VisualNode RenderStatusBadgesBar() =>
+            options is not null
+                ? Border(
+                    new ShinyFlexLayout([
+                        new PillView()
+                            .Text(_posPrefs.IsExpressMode ? "Mode: Express" : "Mode: Web Standard")
+                            .Type(PillType.Info)
+                            .FontSize(10)
+                            .VCenter(),
+                        options.WorkingDate.HasValue
+                            ? new PillView()
+                                .Text($"Working Date: {options.WorkingDate.Value:yyyy-MM-dd}")
+                                .Type(backdateEnabled ? PillType.Warning : PillType.Info)
+                                .FontSize(10)
+                                .VCenter()
+                            : null,
+                        new PillView()
+                            .Text($"{options.OpenLocationIds.Length} drawer(s) open")
+                            .Type(options.OpenLocationIds.Length > 0 ? PillType.Success : PillType.Warning)
+                            .FontSize(10)
+                            .VCenter(),
+                        options.CanBackdate
+                            ? UiHelpers.Chip(backdateEnabled ? "Backdating ON" : "Backdate", backdateEnabled, () =>
+                            {
+                                var next = !backdateEnabled;
+                                setBackdateEnabled(next);
+                                if (next && string.IsNullOrWhiteSpace(backdateText) && options.WorkingDate.HasValue)
+                                {
+                                    setBackdateText(options.WorkingDate.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+                                }
+                            })
+                            : null,
+                        options.CanBackdate && backdateEnabled
+                            ? new ShinyTextEntry()
+                                .Placeholder("YYYY-MM-DD")
+                                .Text(backdateText)
+                                .OnTextChanged((_, e) => setBackdateText(e.NewTextValue ?? string.Empty))
+                                .WidthRequest(128)
+                                .HeightRequest(32)
+                            : null
+                    ])
+                    .Wrap(FlexWrap.Wrap)
+                    .ColumnSpacing(8)
+                    .RowSpacing(6)
+                    .Padding(8, 6)
+                )
+                .BackgroundColor(BrandTheme.CardElevated)
+                .Stroke(BrandTheme.CardBorder)
+                .StrokeThickness(1)
+                .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ChipRadius))
+                : BoxView().HeightRequest(0);
+
+        VisualNode RenderSearchBarRow(string addButtonText = "Add Code") =>
+            Grid("Auto", "*,Auto",
+                new ShinyTextEntry()
+                    .Placeholder("Search product or scan barcode…")
+                    .Text(queryRef.Current)
+                    .OnFocused(HandleSearchFocus)
+                    .OnUnfocused(() => _ = HandleSearchUnfocusAsync())
+                    .OnTextChanged((_, e) =>
+                    {
+                        var q = e.NewTextValue ?? string.Empty;
+                        queryRef.Current = q;
+                        if (!string.IsNullOrEmpty(q))
+                        {
+                            HandleSearchFocus();
+                        }
+                        if (locationId.HasValue)
+                        {
+                            _ = DebouncedProductSearchAsync(locationId.Value, q);
+                        }
+                    })
+                    .HeightRequest(46)
+                    .GridColumn(0),
+                new ShinyButton()
+                    .Text(addButtonText)
+                    .Type(ButtonType.Secondary)
+                    .Appearance(ButtonAppearance.Tonal)
+                    .HeightRequest(46)
+                    .Margin(8, 0, 0, 0)
+                    .OnClicked(QuickBarcodeAddAsync)
+                    .GridColumn(1)
+            );
+
+        VisualNode? RenderBannersSection() =>
+            showReturnLookup || lastReceipt is not null || error is not null
+                ? VStack(8,
+                    showReturnLookup ? RenderReturnLookupCard() : null,
+                    lastReceipt is not null ? RenderReceiptCard(lastReceipt) : null,
+                    error is not null ? UiHelpers.ErrorBanner(error) : null
+                )
+                : null;
+
+        Border BuildProductCard(SalesProduct p)
+        {
+            var meta = string.IsNullOrWhiteSpace(p.Barcode) ? p.Unit : $"{p.Barcode} · {p.Unit}";
+            var salesAttrs = p.Attributes.Where(a => a.ShowInSales && !string.IsNullOrWhiteSpace(a.Value)).Take(3).ToArray();
+            var (pillBg, pillBorder, pillFg) = p.IsNonStocked
+                ? (BrandTheme.SkySoft, BrandTheme.SkySoftBorder, BrandTheme.SkySoftFg)
+                : p.Available <= 0
+                    ? (BrandTheme.DangerSoft, BrandTheme.DangerSoftBorder, BrandTheme.DangerSoftFg)
+                    : p.Available <= 5
+                        ? (BrandTheme.WarningSoft, BrandTheme.WarningSoftBorder, BrandTheme.WarningSoftFg)
+                        : (BrandTheme.SuccessSoft, BrandTheme.SuccessSoftBorder, BrandTheme.SuccessSoftFg);
+
+            return Border(
+                VStack(5,
+                    Grid("Auto", "*,Auto",
+                        Label(p.Name)
+                            .TextColor(BrandTheme.TextPrimary)
+                            .FontSize(13)
+                            .FontAttributes(FontAttributes.Bold)
+                            .LineBreakMode(LineBreakMode.TailTruncation)
+                            .MaxLines(1)
+                            .VCenter()
+                            .GridColumn(0),
+                        Label(UiHelpers.Money(p.Price, currency))
+                            .TextColor(BrandTheme.PrimaryText)
+                            .FontSize(13)
+                            .FontAttributes(FontAttributes.Bold)
+                            .HorizontalTextAlignment(TextAlignment.End)
+                            .VCenter()
+                            .GridColumn(1)
+                    ).ColumnSpacing(8),
+                    Grid("Auto", "*,Auto,Auto",
+                        Label(meta)
+                            .TextColor(BrandTheme.TextMuted)
+                            .FontSize(11)
+                            .LineBreakMode(LineBreakMode.TailTruncation)
+                            .MaxLines(1)
+                            .VCenter()
+                            .GridColumn(0),
+                        Border(
+                            Label(UiHelpers.StockLabel(p.Available, p.Unit, p.IsNonStocked))
+                                .TextColor(pillFg)
+                                .FontSize(10)
+                                .FontAttributes(FontAttributes.Bold)
+                        )
+                        .Padding(7, 2)
+                        .BackgroundColor(pillBg)
+                        .Stroke(pillBorder)
+                        .StrokeThickness(1)
+                        .StrokeShape(RoundRectangle().CornerRadius(99))
+                        .VCenter()
+                        .GridColumn(1),
+                        Label("+ Add")
+                            .TextColor(BrandTheme.Success)
+                            .FontSize(11)
+                            .FontAttributes(FontAttributes.Bold)
+                            .HorizontalTextAlignment(TextAlignment.End)
+                            .VCenter()
+                            .GridColumn(2)
+                    ).ColumnSpacing(8),
+                    salesAttrs.Length > 0
+                        ? new ShinyFlexLayout([
+                            ..salesAttrs.Select(a =>
+                                Border(
+                                    Label($"{a.DisplayName}: {a.Value}")
+                                        .TextColor(BrandTheme.TextSecondary)
+                                        .FontSize(9)
+                                        .Padding(5, 1)
+                                )
+                                .BackgroundColor(BrandTheme.SurfaceSubtle)
+                                .Stroke(BrandTheme.CardBorder)
+                                .StrokeThickness(1)
+                                .StrokeShape(RoundRectangle().CornerRadius(4)))
+                        ])
+                        .Wrap(FlexWrap.Wrap)
+                        .ColumnSpacing(4)
+                        .RowSpacing(3)
+                        : null
+                )
+                .Padding(12, 10)
+            )
+            .BackgroundColor(BrandTheme.CardSurface)
+            .WithContextMenu(
+                new ContextMenuAction("Add to Cart", () => { _essentials.HapticClick(); AddToCart(p); }),
+                new ContextMenuAction("Add 5 to Cart", () => { _essentials.HapticClick(); for (var k = 0; k < 5; k++) AddToCart(p); }),
+                new ContextMenuAction(
+                    string.IsNullOrWhiteSpace(p.Barcode) ? "Copy SKU / Name" : $"Copy Barcode ({p.Barcode})",
+                    () => _ = _essentials.CopyTextAsync(string.IsNullOrWhiteSpace(p.Barcode) ? p.Name : p.Barcode),
+                    IsSeparatorBefore: true),
+                new ContextMenuAction("Copy Product Name", () => _ = _essentials.CopyTextAsync(p.Name))
+            )
+            .Stroke(BrandTheme.CardBorder)
+            .StrokeThickness(1)
+            .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.TileRadius));
+        }
+
+        VisualNode RenderCartLineCard(CartItem item, int idx)
+        {
+            var isReturnLine = item.Quantity < 0m;
+            var overStock = !isReturnLine && !item.Product.IsNonStocked && item.Quantity > item.Product.Available;
+            return Border(
+                VStack(6,
+                    Grid("Auto", "*,Auto",
+                        HStack(6,
+                            isReturnLine
+                                ? Border(
+                                    Label("RET")
+                                        .TextColor(BrandTheme.DangerSoftFg)
+                                        .FontSize(9)
+                                        .FontAttributes(FontAttributes.Bold)
+                                        .Padding(5, 2))
+                                    .BackgroundColor(BrandTheme.DangerSoft)
+                                    .Stroke(BrandTheme.DangerSoftBorder)
+                                    .StrokeThickness(1)
+                                    .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ChipRadius))
+                                : null,
+                            Label(item.Product.Name)
+                                .TextColor(BrandTheme.TextPrimary)
+                                .FontSize(13)
+                                .FontAttributes(FontAttributes.Bold)
+                                .LineBreakMode(LineBreakMode.TailTruncation)
+                                .VCenter(),
+                            overStock
+                                ? new PillView()
+                                    .Text($"Stock {item.Product.Available:0.##}!")
+                                    .Type(PillType.Critical)
+                                    .FontSize(9)
+                                    .VCenter()
+                                : null
+                        )
+                        .GridColumn(0),
+                        Label(UiHelpers.Money(item.Quantity * item.UnitPrice, currency))
+                            .TextColor(isReturnLine ? BrandTheme.DangerSoftFg : BrandTheme.TextPrimary)
+                            .FontSize(13)
+                            .FontAttributes(FontAttributes.Bold)
+                            .VCenter()
+                            .GridColumn(1)
+                    ),
+                    Grid("Auto", "Auto,Auto,Auto,Auto,*,Auto",
+                        StepperBtn("-", () => UpdateQty(idx, -1)).GridColumn(0),
+                        Label($"{item.Quantity:0.##}")
+                            .TextColor(isReturnLine ? BrandTheme.DangerSoftFg : BrandTheme.TextPrimary)
+                            .FontSize(12)
+                            .FontAttributes(FontAttributes.Bold)
+                            .WidthRequest(30)
+                            .HorizontalTextAlignment(TextAlignment.Center)
+                            .VCenter()
+                            .GridColumn(1),
+                        StepperBtn("+", () => UpdateQty(idx, 1)).GridColumn(2),
+                        Label("@")
+                            .TextColor(BrandTheme.TextMuted)
+                            .FontSize(11)
+                            .Margin(4, 0, 0, 0)
+                            .VCenter()
+                            .GridColumn(3),
+                        new ShinyTextEntry()
+                            .Placeholder("Unit price")
+                            .Text(item.PriceText)
+                            .OnTextChanged((_, e) => UpdateUnitPrice(idx, e.NewTextValue ?? string.Empty))
+                            .HeightRequest(40)
+                            .VCenter()
+                            .GridColumn(4),
+                        Button("×", () => RemoveLineAt(idx))
+                            .BackgroundColor(BrandTheme.DangerSoft)
+                            .TextColor(BrandTheme.DangerSoftFg)
+                            .FontSize(14)
+                            .CornerRadius(8)
+                            .WidthRequest(32)
+                            .HeightRequest(40)
+                            .VCenter()
+                            .GridColumn(5)
+                    )
+                    .ColumnSpacing(4)
+                )
+                .Padding(10, 8)
+            )
+            .BackgroundColor(isReturnLine ? BrandTheme.DangerSoft : BrandTheme.CardElevated)
+            .Stroke(isReturnLine ? BrandTheme.DangerSoftBorder : BrandTheme.CardBorder)
+            .StrokeThickness(1)
+            .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ControlRadius));
+        }
+
+        VisualNode RenderCartLinesList(string emptyTitle, string emptySubtitle) =>
+            cart.Count == 0
+                ? UiHelpers.EmptyState(emptyTitle, emptySubtitle)
+                : VStack(6, cart.Select((item, idx) => RenderCartLineCard(item, idx)));
+
+        VisualNode RenderCheckoutSummaryBox() =>
+            Border(
+                VStack(5,
+                    SummaryRow("Subtotal", UiHelpers.Money(subtotal, currency), BrandTheme.TextSecondary),
+                    discount > 0 ? SummaryRow("Discount", $"-{UiHelpers.Money(discount, currency)}", BrandTheme.WarningSoftFg) : null,
+                    requiresDelivery && deliveryCharge > 0 ? SummaryRow("Delivery", UiHelpers.Money(deliveryCharge, currency), BrandTheme.SkySoftFg) : null,
+                    SummaryRow(grandTotal < 0m ? "Refund Total" : "Invoice Total", UiHelpers.Money(grandTotal, currency), BrandTheme.TextPrimary, bold: true, size: 15),
+                    selectedCustomer is not null && selectedCustomer.Balance != 0m
+                        ? SummaryRow(
+                            selectedCustomer.Balance > 0m ? "Previous Due" : "Previous Credit",
+                            UiHelpers.Money(selectedCustomer.Balance, currency),
+                            selectedCustomer.Balance > 0m ? BrandTheme.WarningSoftFg : BrandTheme.Info)
+                        : null,
+                    selectedCustomer is not null && selectedCustomer.Balance != 0m
+                        ? SummaryRow(
+                            "Grand Total",
+                            UiHelpers.Money(grandTotal + selectedCustomer.Balance, currency),
+                            BrandTheme.PrimaryText, bold: true, size: 16)
+                        : null
+                )
+                .Padding(12)
+            )
+            .BackgroundColor(BrandTheme.SurfaceSubtle)
+            .StrokeThickness(0)
+            .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ControlRadius));
+
+        VisualNode RenderPaymentControls() =>
+            VStack(10,
+                new ShinyTextEntry()
+                    .Placeholder("Discount")
+                    .Text(discountText)
+                    .OnTextChanged((_, e) => setDiscountText(e.NewTextValue ?? string.Empty))
+                    .HeightRequest(40),
+
+                PosPaymentPanel.Render(
+                    currency: currency,
+                    grandTotal: grandTotal,
+                    isSplit: isSplitPayment,
+                    onSetSplit: setIsSplitPayment,
+                    paymentMethod: paymentMethod,
+                    onSetPaymentMethod: setPaymentMethod,
+                    paymentText: paymentText,
+                    onSetPaymentText: setPaymentText,
+                    splitRows: splitRows,
+                    onSetSplitRows: setSplitRows,
+                    onlineDeliveryEnabled: options?.OnlineDeliveryEnabled ?? false,
+                    requiresDelivery: requiresDelivery,
+                    onToggleDelivery: enable =>
+                    {
+                        setRequiresDelivery(enable);
+                        if (enable && string.IsNullOrWhiteSpace(deliveryChargeText) && (options?.DefaultDeliveryCharge ?? 0m) > 0m)
+                        {
+                            setDeliveryChargeText(options!.DefaultDeliveryCharge.ToString("0.##", CultureInfo.InvariantCulture));
+                        }
+                    },
+                    deliveryChargeText: deliveryChargeText,
+                    onSetDeliveryChargeText: setDeliveryChargeText,
+                    deliveryCourier: deliveryCourier,
+                    onSetDeliveryCourier: setDeliveryCourier,
+                    trackingNumber: trackingNumber,
+                    onSetTrackingNumber: setTrackingNumber),
+
+                RenderCheckoutSummaryBox()
+            );
+
         VisualNode RenderCatalogPane(Thickness padding)
         {
             if (showParked)
@@ -989,121 +1400,16 @@ public sealed partial class PosView : HookComponent
 
             return Grid("Auto,Auto,Auto,Auto,*", "*",
                 // Row 0: Location selector chips + Return / Receipt + Last Bill
-                new ShinyFlexLayout([
-                    ..(options?.Locations ?? []).Select(loc =>
-                        (VisualNode)UiHelpers.Chip(loc.Name, locationId == loc.Id, () =>
-                        {
-                            if (locationId == loc.Id) return;
-                            if (cart.Count > 0)
-                            {
-                                _ = _toaster?.WarningAsync("Clear or complete the current sale before switching locations.");
-                                return;
-                            }
-                            setLocationId(loc.Id);
-                        })),
-                    cart.Count > 0
-                        ? new PillView().Text("Location locked").Type(PillType.Warning).FontSize(9).VCenter()
-                        : null,
-                    lastSaleId.HasValue
-                        ? new ShinyButton()
-                            .Text($"Last Bill #{lastSaleId.Value}")
-                            .Type(ButtonType.Primary)
-                            .Appearance(ButtonAppearance.Tonal)
-                            .HeightRequest(32)
-                            .OnClicked(() => setViewingBillId(lastSaleId.Value))
-                        : null,
-                    UiHelpers.Chip(showReturnLookup ? "Hide Return" : "Return / Receipt", showReturnLookup, () => setShowReturnLookup(!showReturnLookup))
-                ])
-                .Wrap(FlexWrap.Wrap)
-                .ColumnSpacing(6)
-                .RowSpacing(6)
-                .GridRow(0),
+                RenderLocationChipsRow().GridRow(0),
 
                 // Row 1: Working date, open drawers badge & admin backdating bar
-                options is not null
-                    ? Border(
-                        HStack(8,
-                            new PillView()
-                                .Text(_posPrefs.IsExpressMode ? "Mode: Express" : "Mode: Web Standard")
-                                .Type(PillType.Info)
-                                .FontSize(10)
-                                .VCenter(),
-                            options.WorkingDate.HasValue
-                                ? new PillView()
-                                    .Text($"Working Date: {options.WorkingDate.Value:yyyy-MM-dd}")
-                                    .Type(backdateEnabled ? PillType.Warning : PillType.Info)
-                                    .FontSize(10)
-                                    .VCenter()
-                                : null,
-                            new PillView()
-                                .Text($"{options.OpenLocationIds.Length} drawer(s) open")
-                                .Type(options.OpenLocationIds.Length > 0 ? PillType.Success : PillType.Warning)
-                                .FontSize(10)
-                                .VCenter(),
-                            options.CanBackdate
-                                ? UiHelpers.Chip(backdateEnabled ? "Backdating ON" : "Backdate", backdateEnabled, () =>
-                                {
-                                    var next = !backdateEnabled;
-                                    setBackdateEnabled(next);
-                                    if (next && string.IsNullOrWhiteSpace(backdateText) && options.WorkingDate.HasValue)
-                                    {
-                                        setBackdateText(options.WorkingDate.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
-                                    }
-                                })
-                                : null,
-                            options.CanBackdate && backdateEnabled
-                                ? new ShinyTextEntry()
-                                    .Placeholder("YYYY-MM-DD")
-                                    .Text(backdateText)
-                                    .OnTextChanged((_, e) => setBackdateText(e.NewTextValue ?? string.Empty))
-                                    .WidthRequest(128)
-                                    .HeightRequest(32)
-                                : null
-                        )
-                        .Padding(8, 6)
-                    )
-                    .BackgroundColor(BrandTheme.CardElevated)
-                    .Stroke(BrandTheme.CardBorder)
-                    .StrokeThickness(1)
-                    .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ChipRadius))
-                    .GridRow(1)
-                    : BoxView().HeightRequest(0).GridRow(1),
+                RenderStatusBadgesBar().GridRow(1),
 
                 // Row 2: Search & Barcode Quick-Add row
-                Grid("Auto", "*,Auto",
-                    new ShinyTextEntry()
-                        .Placeholder("Search product or scan barcode…")
-                        .Text(queryRef.Current)
-                        .OnTextChanged((_, e) =>
-                        {
-                            queryRef.Current = e.NewTextValue ?? string.Empty;
-                            if (locationId.HasValue)
-                            {
-                                _ = DebouncedProductSearchAsync(locationId.Value, queryRef.Current);
-                            }
-                        })
-                        .HeightRequest(46)
-                        .GridColumn(0),
-                    new ShinyButton()
-                        .Text("Add Code")
-                        .Type(ButtonType.Secondary)
-                        .Appearance(ButtonAppearance.Tonal)
-                        .HeightRequest(46)
-                        .Margin(8, 0, 0, 0)
-                        .OnClicked(QuickBarcodeAddAsync)
-                        .GridColumn(1)
-                )
-                .GridRow(2),
+                RenderSearchBarRow("Add Code").GridRow(2),
 
                 // Row 3: Banners (return lookup / receipt / error)
-                showReturnLookup || lastReceipt is not null || error is not null
-                    ? VStack(8,
-                        showReturnLookup ? RenderReturnLookupCard() : null,
-                        lastReceipt is not null ? RenderReceiptCard(lastReceipt) : null,
-                        error is not null ? UiHelpers.ErrorBanner(error) : null
-                    )
-                    .GridRow(3)
-                    : null,
+                RenderBannersSection()?.GridRow(3),
 
                 // Row 4: Virtualized product catalog (NO .Take cap, bounded '*' height)
                 new ShinyVirtualizedGrid<SalesProduct>()
@@ -1112,101 +1418,7 @@ public sealed partial class PosView : HookComponent
                     .ItemSpacing(8)
                     .CellPadding(new Thickness(0))
                     .EmptyText(searching ? "Searching catalog…" : "No matching items")
-                    .RenderItem(p =>
-                    {
-                        var meta = string.IsNullOrWhiteSpace(p.Barcode) ? p.Unit : $"{p.Barcode} · {p.Unit}";
-                        var salesAttrs = p.Attributes.Where(a => a.ShowInSales && !string.IsNullOrWhiteSpace(a.Value)).Take(3).ToArray();
-                        var (pillBg, pillBorder, pillFg) = p.IsNonStocked
-                            ? (BrandTheme.SkySoft, BrandTheme.SkySoftBorder, BrandTheme.SkySoftFg)
-                            : p.Available <= 0
-                                ? (BrandTheme.DangerSoft, BrandTheme.DangerSoftBorder, BrandTheme.DangerSoftFg)
-                                : p.Available <= 5
-                                    ? (BrandTheme.WarningSoft, BrandTheme.WarningSoftBorder, BrandTheme.WarningSoftFg)
-                                    : (BrandTheme.SuccessSoft, BrandTheme.SuccessSoftBorder, BrandTheme.SuccessSoftFg);
-
-                        return Border(
-                            VStack(5,
-                                Grid("Auto", "*,Auto",
-                                    Label(p.Name)
-                                        .TextColor(BrandTheme.TextPrimary)
-                                        .FontSize(13)
-                                        .FontAttributes(FontAttributes.Bold)
-                                        .LineBreakMode(LineBreakMode.TailTruncation)
-                                        .MaxLines(1)
-                                        .VCenter()
-                                        .GridColumn(0),
-                                    Label(UiHelpers.Money(p.Price, currency))
-                                        .TextColor(BrandTheme.PrimaryText)
-                                        .FontSize(13)
-                                        .FontAttributes(FontAttributes.Bold)
-                                        .HorizontalTextAlignment(TextAlignment.End)
-                                        .VCenter()
-                                        .GridColumn(1)
-                                ).ColumnSpacing(8),
-                                Grid("Auto", "*,Auto,Auto",
-                                    Label(meta)
-                                        .TextColor(BrandTheme.TextMuted)
-                                        .FontSize(11)
-                                        .LineBreakMode(LineBreakMode.TailTruncation)
-                                        .MaxLines(1)
-                                        .VCenter()
-                                        .GridColumn(0),
-                                    Border(
-                                        Label(UiHelpers.StockLabel(p.Available, p.Unit, p.IsNonStocked))
-                                            .TextColor(pillFg)
-                                            .FontSize(10)
-                                            .FontAttributes(FontAttributes.Bold)
-                                    )
-                                    .Padding(7, 2)
-                                    .BackgroundColor(pillBg)
-                                    .Stroke(pillBorder)
-                                    .StrokeThickness(1)
-                                    .StrokeShape(RoundRectangle().CornerRadius(99))
-                                    .VCenter()
-                                    .GridColumn(1),
-                                    Label("+ Add")
-                                        .TextColor(BrandTheme.Success)
-                                        .FontSize(11)
-                                        .FontAttributes(FontAttributes.Bold)
-                                        .HorizontalTextAlignment(TextAlignment.End)
-                                        .VCenter()
-                                        .GridColumn(2)
-                                ).ColumnSpacing(8),
-                                salesAttrs.Length > 0
-                                    ? new ShinyFlexLayout([
-                                        ..salesAttrs.Select(a =>
-                                            Border(
-                                                Label($"{a.DisplayName}: {a.Value}")
-                                                    .TextColor(BrandTheme.TextSecondary)
-                                                    .FontSize(9)
-                                                    .Padding(5, 1)
-                                            )
-                                            .BackgroundColor(BrandTheme.SurfaceSubtle)
-                                            .Stroke(BrandTheme.CardBorder)
-                                            .StrokeThickness(1)
-                                            .StrokeShape(RoundRectangle().CornerRadius(4)))
-                                    ])
-                                    .Wrap(FlexWrap.Wrap)
-                                    .ColumnSpacing(4)
-                                    .RowSpacing(3)
-                                    : null
-                            )
-                            .Padding(12, 10)
-                        )
-                        .BackgroundColor(BrandTheme.CardSurface)
-                        .WithContextMenu(
-                            new ContextMenuAction("Add to Cart", () => { _essentials.HapticClick(); AddToCart(p); }),
-                            new ContextMenuAction("Add 5 to Cart", () => { _essentials.HapticClick(); for (var k = 0; k < 5; k++) AddToCart(p); }),
-                            new ContextMenuAction(
-                                string.IsNullOrWhiteSpace(p.Barcode) ? "Copy SKU / Name" : $"Copy Barcode ({p.Barcode})",
-                                () => _ = _essentials.CopyTextAsync(string.IsNullOrWhiteSpace(p.Barcode) ? p.Name : p.Barcode),
-                                IsSeparatorBefore: true),
-                            new ContextMenuAction("Copy Product Name", () => _ = _essentials.CopyTextAsync(p.Name))
-                        )
-                        .Stroke(BrandTheme.CardBorder)
-                        .StrokeThickness(1)
-                        .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.TileRadius));
-                    }, renderKey: $"{currency}:{_tier}:{_posPrefs.IsExpressMode}")
+                    .RenderItem(BuildProductCard, renderKey: $"{currency}:{_tier}:{_posPrefs.IsExpressMode}")
                     .OnItemSelected(product =>
                     {
                         _essentials.HapticClick();
@@ -1428,66 +1640,7 @@ public sealed partial class PosView : HookComponent
                         .GridRow(0),
 
                         ScrollView(
-                            VStack(10,
-                                new ShinyTextEntry()
-                                    .Placeholder("Discount")
-                                    .Text(discountText)
-                                    .OnTextChanged((_, e) => setDiscountText(e.NewTextValue ?? string.Empty))
-                                    .HeightRequest(40),
-
-                                PosPaymentPanel.Render(
-                                    currency: currency,
-                                    grandTotal: grandTotal,
-                                    isSplit: isSplitPayment,
-                                    onSetSplit: setIsSplitPayment,
-                                    paymentMethod: paymentMethod,
-                                    onSetPaymentMethod: setPaymentMethod,
-                                    paymentText: paymentText,
-                                    onSetPaymentText: setPaymentText,
-                                    splitRows: splitRows,
-                                    onSetSplitRows: setSplitRows,
-                                    onlineDeliveryEnabled: options?.OnlineDeliveryEnabled ?? false,
-                                    requiresDelivery: requiresDelivery,
-                                    onToggleDelivery: enable =>
-                                    {
-                                        setRequiresDelivery(enable);
-                                        if (enable && string.IsNullOrWhiteSpace(deliveryChargeText) && (options?.DefaultDeliveryCharge ?? 0m) > 0m)
-                                        {
-                                            setDeliveryChargeText(options!.DefaultDeliveryCharge.ToString("0.##", CultureInfo.InvariantCulture));
-                                        }
-                                    },
-                                    deliveryChargeText: deliveryChargeText,
-                                    onSetDeliveryChargeText: setDeliveryChargeText,
-                                    deliveryCourier: deliveryCourier,
-                                    onSetDeliveryCourier: setDeliveryCourier,
-                                    trackingNumber: trackingNumber,
-                                    onSetTrackingNumber: setTrackingNumber),
-
-                                Border(
-                                    VStack(5,
-                                        SummaryRow("Subtotal", UiHelpers.Money(subtotal, currency), BrandTheme.TextSecondary),
-                                        discount > 0 ? SummaryRow("Discount", $"-{UiHelpers.Money(discount, currency)}", BrandTheme.WarningSoftFg) : null,
-                                        requiresDelivery && deliveryCharge > 0 ? SummaryRow("Delivery", UiHelpers.Money(deliveryCharge, currency), BrandTheme.SkySoftFg) : null,
-                                        SummaryRow(grandTotal < 0m ? "Refund Total" : "Invoice Total", UiHelpers.Money(grandTotal, currency), BrandTheme.TextPrimary, bold: true, size: 15),
-                                        selectedCustomer is not null && selectedCustomer.Balance != 0m
-                                            ? SummaryRow(
-                                                selectedCustomer.Balance > 0m ? "Previous Due" : "Previous Credit",
-                                                UiHelpers.Money(selectedCustomer.Balance, currency),
-                                                selectedCustomer.Balance > 0m ? BrandTheme.WarningSoftFg : BrandTheme.Info)
-                                            : null,
-                                        selectedCustomer is not null && selectedCustomer.Balance != 0m
-                                            ? SummaryRow(
-                                                "Grand Total",
-                                                UiHelpers.Money(grandTotal + selectedCustomer.Balance, currency),
-                                                BrandTheme.PrimaryText, bold: true, size: 16)
-                                            : null
-                                    )
-                                    .Padding(12)
-                                )
-                                .BackgroundColor(BrandTheme.SurfaceSubtle)
-                                .StrokeThickness(0)
-                                .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ControlRadius))
-                            )
+                            RenderPaymentControls()
                         )
                         .GridRow(1),
 
@@ -1600,95 +1753,7 @@ public sealed partial class PosView : HookComponent
 
                     // Spacious scrollable cart lines
                     ScrollView(
-                        cart.Count == 0
-                            ? UiHelpers.EmptyState("Cart is empty", "Tap any product from the catalog or scan a barcode.")
-                            : VStack(6,
-                                cart.Select((item, idx) =>
-                                {
-                                    var isReturnLine = item.Quantity < 0m;
-                                    var overStock = !isReturnLine && !item.Product.IsNonStocked && item.Quantity > item.Product.Available;
-                                    return Border(
-                                        VStack(6,
-                                            Grid("Auto", "*,Auto",
-                                                HStack(6,
-                                                    isReturnLine
-                                                        ? Border(
-                                                            Label("RET")
-                                                                .TextColor(BrandTheme.DangerSoftFg)
-                                                                .FontSize(9)
-                                                                .FontAttributes(FontAttributes.Bold)
-                                                                .Padding(5, 2))
-                                                            .BackgroundColor(BrandTheme.DangerSoft)
-                                                            .Stroke(BrandTheme.DangerSoftBorder)
-                                                            .StrokeThickness(1)
-                                                            .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ChipRadius))
-                                                        : null,
-                                                    Label(item.Product.Name)
-                                                        .TextColor(BrandTheme.TextPrimary)
-                                                        .FontSize(13)
-                                                        .FontAttributes(FontAttributes.Bold)
-                                                        .LineBreakMode(LineBreakMode.TailTruncation)
-                                                        .VCenter(),
-                                                    overStock
-                                                        ? new PillView()
-                                                            .Text($"Stock {item.Product.Available:0.##}!")
-                                                            .Type(PillType.Critical)
-                                                            .FontSize(9)
-                                                            .VCenter()
-                                                        : null
-                                                )
-                                                .GridColumn(0),
-                                                Label(UiHelpers.Money(item.Quantity * item.UnitPrice, currency))
-                                                    .TextColor(isReturnLine ? BrandTheme.DangerSoftFg : BrandTheme.TextPrimary)
-                                                    .FontSize(13)
-                                                    .FontAttributes(FontAttributes.Bold)
-                                                    .VCenter()
-                                                    .GridColumn(1)
-                                            ),
-                                            Grid("Auto", "Auto,Auto,Auto,Auto,*,Auto",
-                                                StepperBtn("-", () => UpdateQty(idx, -1)).GridColumn(0),
-                                                Label($"{item.Quantity:0.##}")
-                                                    .TextColor(isReturnLine ? BrandTheme.DangerSoftFg : BrandTheme.TextPrimary)
-                                                    .FontSize(12)
-                                                    .FontAttributes(FontAttributes.Bold)
-                                                    .WidthRequest(30)
-                                                    .HorizontalTextAlignment(TextAlignment.Center)
-                                                    .VCenter()
-                                                    .GridColumn(1),
-                                                StepperBtn("+", () => UpdateQty(idx, 1)).GridColumn(2),
-                                                Label("@")
-                                                    .TextColor(BrandTheme.TextMuted)
-                                                    .FontSize(11)
-                                                    .Margin(4, 0, 0, 0)
-                                                    .VCenter()
-                                                    .GridColumn(3),
-                                                new ShinyTextEntry()
-                                                    .Placeholder("Unit price")
-                                                    .Text(item.PriceText)
-                                                    .OnTextChanged((_, e) => UpdateUnitPrice(idx, e.NewTextValue ?? string.Empty))
-                                                    .HeightRequest(40)
-                                                    .VCenter()
-                                                    .GridColumn(4),
-                                                Button("×", () => RemoveLineAt(idx))
-                                                    .BackgroundColor(BrandTheme.DangerSoft)
-                                                    .TextColor(BrandTheme.DangerSoftFg)
-                                                    .FontSize(14)
-                                                    .CornerRadius(8)
-                                                    .WidthRequest(32)
-                                                    .HeightRequest(40)
-                                                    .VCenter()
-                                                    .GridColumn(5)
-                                            )
-                                            .ColumnSpacing(4)
-                                        )
-                                        .Padding(10, 8)
-                                    )
-                                    .BackgroundColor(isReturnLine ? BrandTheme.DangerSoft : BrandTheme.CardElevated)
-                                    .Stroke(isReturnLine ? BrandTheme.DangerSoftBorder : BrandTheme.CardBorder)
-                                    .StrokeThickness(1)
-                                    .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ControlRadius));
-                                })
-                            )
+                        RenderCartLinesList("Cart is empty", "Tap any product from the catalog or scan a barcode.")
                     )
                     .GridRow(1),
 
@@ -1770,6 +1835,237 @@ public sealed partial class PosView : HookComponent
                 padding: 14);
         }
 
+        VisualNode RenderWebStandardMode()
+        {
+            var sidebarWidth = _tier == LayoutTier.Desktop ? 380 : 336;
+            var showSearchResults = searchFocused
+                && (searching || products.Count > 0 || !string.IsNullOrWhiteSpace(queryRef.Current));
+
+            VisualNode leftPane = showParked
+                ? Grid("*", "*",
+                    PosParkedDraftsSheet.Render(
+                        options?.Drafts ?? [],
+                        currency,
+                        draftBusy,
+                        onClose: () => setShowParked(false),
+                        onResume: row => _ = ResumeDraftAsync(row),
+                        onDiscard: row => _ = DiscardDraftAsync(row))
+                )
+                .Padding(new Thickness(20, 20, 8, 20))
+                : Grid("Auto,Auto,Auto,*", "*",
+                    // Row 0: Location chips + Last Bill + Return / Receipt + Status badges
+                    VStack(8,
+                        RenderLocationChipsRow(),
+                        RenderStatusBadgesBar()
+                    )
+                    .GridRow(0),
+
+                    // Row 1: Optional return lookup / receipt / error banners
+                    RenderBannersSection()?.GridRow(1),
+
+                    // Row 2: Search / scan bar + Quick Add
+                    RenderSearchBarRow("Quick Add").GridRow(2),
+
+                    // Row 3: Scrollable Sale Items + Search Results directly below cart lines
+                    ScrollView(
+                        VStack(12,
+                            Border(
+                                VStack(10,
+                                    Grid("Auto", "*,Auto",
+                                        HStack(6,
+                                            Label($"Sale Items ({cart.Count})")
+                                                .TextColor(BrandTheme.TextPrimary)
+                                                .FontSize(15)
+                                                .FontAttributes(FontAttributes.Bold)
+                                                .VCenter(),
+                                            cart.Count > 0
+                                                ? new PillView()
+                                                    .Text($"{totalUnits:0.##} qty")
+                                                    .Type(PillType.Info)
+                                                    .FontSize(10)
+                                                    .VCenter()
+                                                : null,
+                                            originalSaleId.HasValue
+                                                ? new PillView()
+                                                    .Text("Return")
+                                                    .Type(PillType.Warning)
+                                                    .FontSize(9)
+                                                    .VCenter()
+                                                : null
+                                        )
+                                        .GridColumn(0),
+                                        cart.Count > 0
+                                            ? Label("Clear")
+                                                .TextColor(BrandTheme.Danger)
+                                                .FontSize(11)
+                                                .FontAttributes(FontAttributes.Bold)
+                                                .VCenter()
+                                                .OnTapped(() => _ = ConfirmClearCartAsync())
+                                                .GridColumn(1)
+                                            : null
+                                    ),
+                                    RenderCartLinesList("No items added", "Search or scan a product above to add items.")
+                                )
+                                .Padding(12)
+                            )
+                            .BackgroundColor(BrandTheme.CardSurface)
+                            .Stroke(BrandTheme.CardBorder)
+                            .StrokeThickness(1)
+                            .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.TileRadius)),
+
+                            showSearchResults
+                                ? Border(
+                                    VStack(8,
+                                        Grid("Auto", "*,Auto",
+                                            HStack(6,
+                                                Label("Search Results")
+                                                    .TextColor(BrandTheme.TextPrimary)
+                                                    .FontSize(13)
+                                                    .FontAttributes(FontAttributes.Bold)
+                                                    .VCenter(),
+                                                new PillView()
+                                                    .Text(searching ? "Searching…" : $"{products.Count} found")
+                                                    .Type(PillType.Info)
+                                                    .FontSize(10)
+                                                    .VCenter()
+                                            )
+                                            .GridColumn(0),
+                                            Label("Tap item to add")
+                                                .TextColor(BrandTheme.TextMuted)
+                                                .FontSize(11)
+                                                .VCenter()
+                                                .GridColumn(1)
+                                        ),
+                                        searching && products.Count == 0
+                                            ? Label("Searching catalog…")
+                                                .TextColor(BrandTheme.TextMuted)
+                                                .FontSize(12)
+                                                .Padding(8, 6)
+                                            : products.Count == 0
+                                                ? Label("No matching products.")
+                                                    .TextColor(BrandTheme.TextMuted)
+                                                    .FontSize(12)
+                                                    .Padding(8, 6)
+                                                : VStack(6,
+                                                    products.Select(p =>
+                                                        BuildProductCard(p)
+                                                            .OnTapped(() =>
+                                                            {
+                                                                _essentials.HapticClick();
+                                                                AddToCart(p);
+                                                            })))
+                                    )
+                                    .Padding(12)
+                                )
+                                .BackgroundColor(BrandTheme.CardElevated)
+                                .Stroke(BrandTheme.CardBorder)
+                                .StrokeThickness(1)
+                                .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.TileRadius))
+                                : null
+                        )
+                        .Padding(0, 0, 0, 8)
+                    )
+                    .GridRow(3)
+                )
+                .RowSpacing(8)
+                .Padding(new Thickness(20, 20, 8, 20));
+
+            var rightSidebar = UiHelpers.Card(
+                Grid("Auto,*,Auto", "*",
+                    // Header: Checkout + Park / Parked (N) / Clear
+                    VStack(6,
+                        Grid("Auto", "*,Auto",
+                            HStack(6,
+                                Label("Checkout")
+                                    .TextColor(BrandTheme.TextPrimary)
+                                    .FontSize(15)
+                                    .FontAttributes(FontAttributes.Bold)
+                                    .VCenter(),
+                                originalSaleId.HasValue
+                                    ? new PillView().Text("Return").Type(PillType.Warning).FontSize(9).VCenter()
+                                    : null
+                            )
+                            .GridColumn(0),
+
+                            HStack(6,
+                                new ShinyButton()
+                                    .Text(parking ? "…" : "Park")
+                                    .Type(ButtonType.Secondary)
+                                    .Appearance(ButtonAppearance.Tonal)
+                                    .HeightRequest(30)
+                                    .IsBusy(parking)
+                                    .IsEnabled(cart.Count > 0)
+                                    .OnClicked(ParkCartAsync),
+
+                                new ShinyButton()
+                                    .Text(parkedCount > 0 ? $"Parked ({parkedCount})" : "Parked")
+                                    .Type(showParked ? ButtonType.Primary : ButtonType.Secondary)
+                                    .Appearance(showParked ? ButtonAppearance.Filled : ButtonAppearance.Outlined)
+                                    .HeightRequest(30)
+                                    .OnClicked(() => setShowParked(!showParked)),
+
+                                cart.Count > 0
+                                    ? Label("Clear")
+                                        .TextColor(BrandTheme.Danger)
+                                        .FontSize(11)
+                                        .FontAttributes(FontAttributes.Bold)
+                                        .VCenter()
+                                        .OnTapped(() => _ = ConfirmClearCartAsync())
+                                    : null
+                            )
+                            .VCenter()
+                            .GridColumn(1)
+                        ),
+                        activeDraftRequestId.HasValue
+                            ? HStack(6,
+                                new PillView()
+                                    .Text($"Editing Draft · Rev {draftRevision}")
+                                    .Type(PillType.Info)
+                                    .FontSize(10)
+                            )
+                            : null
+                    )
+                    .Margin(0, 0, 0, 8)
+                    .GridRow(0),
+
+                    // Scrollable Customer + Discount + Payment Panel + Summary
+                    ScrollView(
+                        VStack(12,
+                            RenderCustomerSection(),
+                            RenderPaymentControls()
+                        )
+                    )
+                    .GridRow(1),
+
+                    // Pinned Complete Sale CTA
+                    VStack(8,
+                        BoxView().HeightRequest(1).Color(BrandTheme.CardBorder),
+                        new ShinyButton()
+                            .Text(checkingOut
+                                ? "Completing…"
+                                : grandTotal < 0m
+                                    ? $"Complete Return · {UiHelpers.Money(Math.Abs(grandTotal), currency)}"
+                                    : $"Complete Sale · {UiHelpers.Money(grandTotal, currency)}")
+                            .Type(grandTotal < 0m ? ButtonType.Critical : ButtonType.Primary)
+                            .Appearance(ButtonAppearance.Filled)
+                            .IsBusy(checkingOut)
+                            .HeightRequest(48)
+                            .HFill()
+                            .OnClicked(CheckoutAsync)
+                    )
+                    .Margin(0, 8, 0, 0)
+                    .GridRow(2)
+                ),
+                padding: 14);
+
+            return Grid("*", $"*,{sidebarWidth}",
+                leftPane.GridColumn(0),
+                rightSidebar
+                    .Margin(8, 20, 20, 20)
+                    .GridColumn(1)
+            );
+        }
+
         if (viewingBillId.HasValue)
         {
             return Grid("*", "*",
@@ -1788,6 +2084,11 @@ public sealed partial class PosView : HookComponent
 
         if (splitLayout)
         {
+            if (!_posPrefs.IsExpressMode)
+            {
+                return RenderWebStandardMode().WithKey("pos:standard");
+            }
+
             var cartWidth = _tier == LayoutTier.Desktop ? 388 : 336;
             return Grid("*", $"*,{cartWidth}",
                 RenderCatalogPane(new Thickness(20, 20, 8, 20))
@@ -1796,7 +2097,7 @@ public sealed partial class PosView : HookComponent
                 RenderCartPane()
                     .Margin(8, 20, 20, 20)
                     .GridColumn(1)
-            );
+            ).WithKey("pos:express");
         }
 
         // Phone layout: pinned segmented tabs (Cart wrapped in Shiny BadgeView) + active pane + sticky checkout bar
