@@ -1,6 +1,5 @@
 using System.Globalization;
 using MauiReactor;
-using static MauiReactor.Component;
 using MauiReactor.Shapes;
 using Microsoft.Maui;
 using Microsoft.Maui.Graphics;
@@ -21,7 +20,61 @@ using PillType = Shiny.Maui.Controls.PillType;
 
 namespace POSApp.Maui.Components;
 
-public sealed partial class MoneyView : HookComponent
+public sealed class MoneyViewState
+{
+    public string Tab { get; set; } = "drawer";
+    public CashDrawerPage? Drawer { get; set; }
+    public MoneyEntryPage? Expenses { get; set; }
+    public IReadOnlyList<ExpenseCategoryOption> Categories { get; set; } = [];
+    public bool Loading { get; set; }
+    public bool Saving { get; set; }
+    public string? Error { get; set; }
+
+    // Drawer state
+    public int? SelectedLocationId { get; set; }
+    public string CountAmount { get; set; } = string.Empty;
+    public string CountNotes { get; set; } = string.Empty;
+    public bool CountBackdate { get; set; }
+    public string CountAtText { get; set; } = DateTime.Now.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+    public bool ShowDenomGrid { get; set; }
+    public Dictionary<int, int> DenomCounts { get; set; } = [];
+    public bool PrintingShift { get; set; }
+    public Dictionary<int, int> AssignLocByDrawer { get; set; } = [];
+    public int CountsPage { get; set; } = 1;
+    public string CountsFromText { get; set; } = string.Empty;
+    public string CountsToText { get; set; } = string.Empty;
+
+    // Drawer extra ops state (transfer / adjust / expected-at)
+    public string DrawerOp { get; set; } = "count";
+    public string ExpectedAsOfText { get; set; } = DateTime.Now.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+    public decimal? ExpectedLookupValue { get; set; }
+    public bool ExpectedLookupBusy { get; set; }
+    public int? XferSourceId { get; set; }
+    public int? XferDestId { get; set; }
+    public string XferAmount { get; set; } = string.Empty;
+    public string XferNotes { get; set; } = string.Empty;
+    public bool AdjIsPayout { get; set; }
+    public string AdjAmount { get; set; } = string.Empty;
+    public string AdjNotes { get; set; } = string.Empty;
+
+    // Expense state
+    public string ExpenseDateText { get; set; } = DateOnly.FromDateTime(DateTime.Today).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+    public MoneyEntryRow? EditingExpense { get; set; }
+    public int? ExpCategoryId { get; set; }
+    public string ExpAmount { get; set; } = string.Empty;
+    public PaymentMethod ExpMethod { get; set; } = PaymentMethod.Cash;
+    public string ExpNotes { get; set; } = string.Empty;
+    public int? ExpLocationId { get; set; }
+    public bool BatchMode { get; set; }
+    public List<MoneyView.BatchExpenseLine> BatchLines { get; set; } = [];
+
+    // Expense categories manager state
+    public bool ShowCatManager { get; set; }
+    public int? EditCatId { get; set; }
+    public string CatNameInput { get; set; } = string.Empty;
+}
+
+public sealed partial class MoneyView : Component<MoneyViewState>
 {
     [Inject] AppBrandConfig _brand;
     [Inject] SessionController _session;
@@ -55,9 +108,12 @@ public sealed partial class MoneyView : HookComponent
         "Cleaning"
     ];
 
-    private sealed record BatchExpenseLine(Guid Id, int CategoryId, string AmountText, PaymentMethod Method, string Notes);
+    public sealed record BatchExpenseLine(Guid Id, int CategoryId, string AmountText, PaymentMethod Method, string Notes);
 
     private LayoutTier _tier = LayoutTier.Desktop;
+    private bool _mounted;
+    private readonly Ref<CancellationTokenSource?> _loadCts = new(null);
+    private int? _selectedLocationId;
 
     public MoneyView Tier(LayoutTier tier)
     {
@@ -65,591 +121,811 @@ public sealed partial class MoneyView : HookComponent
         return this;
     }
 
-    public override VisualNode Render()
-    {
+    private string Currency => _session.CurrentSession?.CurrencyCode ?? _brand.Currency;
+    private bool Compact => _tier == LayoutTier.Phone;
+    private static DateOnly Today => DateOnly.FromDateTime(DateTime.Today);
+    private bool CanRecordExpense => _session.CurrentSession?.HasPermission("RecordExpense") == true;
+    private bool CanManageDrawer => _session.CurrentSession?.HasPermission("ManageDrawer") == true;
 
-        var currency = _session.CurrentSession?.CurrencyCode ?? _brand.Currency;
-        var compact = _tier == LayoutTier.Phone;
-        var today = DateOnly.FromDateTime(DateTime.Today);
+    private CashLocationRow? SelectedLoc =>
+        State.Drawer?.Locations.FirstOrDefault(l => l.Id == State.SelectedLocationId)
+        ?? State.Drawer?.Locations.FirstOrDefault();
+
+    private decimal BookCash =>
+        SelectedLoc is not null && SelectedLoc.Id != State.Drawer?.SelectedLocationId
+            ? SelectedLoc.Balance
+            : State.Drawer?.CurrentCash ?? SelectedLoc?.Balance ?? 0m;
+
+    private DateOnly ParseExpenseDate() =>
+        DateOnly.TryParseExact(State.ExpenseDateText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d)
+            ? d
+            : Today;
+
+    protected override void OnMounted()
+    {
+        base.OnMounted();
+        _mounted = true;
 
         var cachedDrawer = _cache.Get<CashDrawerPage>("money:drawer");
         var cachedExpenses = _cache.Get<MoneyEntryPage>("money:expenses");
-
-        var (tab, setTab) = UseState("drawer");
-        var (drawer, setDrawer) = UseState<CashDrawerPage?>(cachedDrawer);
-        var (expenses, setExpenses) = UseState<MoneyEntryPage?>(cachedExpenses);
-        var (categories, setCategories) = UseState<IReadOnlyList<ExpenseCategoryOption>>(cachedExpenses?.Categories ?? []);
-        var (loading, setLoading) = UseState(false);
-        var (saving, setSaving) = UseState(false);
-        var (error, setError) = UseState<string?>(null);
-
-        // Drawer state
-        var (selectedLocationId, setSelectedLocationId) = UseState<int?>(cachedDrawer?.SelectedLocationId ?? cachedDrawer?.Locations.FirstOrDefault()?.Id);
-        var (countAmount, setCountAmount) = UseState(string.Empty);
-        var (countNotes, setCountNotes) = UseState(string.Empty);
-        var (countBackdate, setCountBackdate) = UseState(false);
-        var (countAtText, setCountAtText) = UseState(DateTime.Now.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture));
-        var (showDenomGrid, setShowDenomGrid) = UseState(false);
-        var (denomCounts, setDenomCounts) = UseState<Dictionary<int, int>>([]);
-        var (printingShift, setPrintingShift) = UseState(false);
-        var (assignLocByDrawer, setAssignLocByDrawer) = UseState<Dictionary<int, int>>([]);
-        var (countsPage, setCountsPage) = UseState(1);
-        var (countsFromText, setCountsFromText) = UseState(string.Empty);
-        var (countsToText, setCountsToText) = UseState(string.Empty);
-
-        // Drawer extra ops state (transfer / adjust / expected-at)
-        var (drawerOp, setDrawerOp) = UseState("count");
-        var (expectedAsOfText, setExpectedAsOfText) = UseState(DateTime.Now.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture));
-        var (expectedLookupValue, setExpectedLookupValue) = UseState<decimal?>(null);
-        var (expectedLookupBusy, setExpectedLookupBusy) = UseState(false);
-        var (xferSourceId, setXferSourceId) = UseState<int?>(cachedDrawer?.Locations.FirstOrDefault()?.Id);
-        var (xferDestId, setXferDestId) = UseState<int?>(cachedDrawer?.Locations.Skip(1).FirstOrDefault()?.Id);
-        var (xferAmount, setXferAmount) = UseState(string.Empty);
-        var (xferNotes, setXferNotes) = UseState(string.Empty);
-        var (adjIsPayout, setAdjIsPayout) = UseState(false);
-        var (adjAmount, setAdjAmount) = UseState(string.Empty);
-        var (adjNotes, setAdjNotes) = UseState(string.Empty);
-
-        // Expense state
-        var (expenseDateText, setExpenseDateText) = UseState(today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
-        var (editingExpense, setEditingExpense) = UseState<MoneyEntryRow?>(null);
-        var (expCategoryId, setExpCategoryId) = UseState<int?>(cachedExpenses?.Categories.FirstOrDefault(c => !c.IsArchived)?.Id);
-        var (expAmount, setExpAmount) = UseState(string.Empty);
-        var (expMethod, setExpMethod) = UseState(PaymentMethod.Cash);
-        var (expNotes, setExpNotes) = UseState(string.Empty);
-        var (expLocationId, setExpLocationId) = UseState<int?>(cachedExpenses?.ResolvedCashLocationId ?? cachedExpenses?.UserDefaultLocationId);
-        var (batchMode, setBatchMode) = UseState(false);
-        var (batchLines, setBatchLines) = UseState<List<BatchExpenseLine>>([]);
-
-        // Expense categories manager state
-        var (showCatManager, setShowCatManager) = UseState(false);
-        var (editCatId, setEditCatId) = UseState<int?>(null);
-        var (catNameInput, setCatNameInput) = UseState(string.Empty);
-
-        var mountedRef = UseRef(true);
-        var loadCtsRef = UseRef<CancellationTokenSource?>(null);
-        var selectedLocationIdRef = UseRef<int?>(null);
-        selectedLocationIdRef.Current = selectedLocationId;
-
-        var canRecordExpense = _session.CurrentSession?.HasPermission("RecordExpense") == true;
-
-        DateOnly ParseExpenseDate() =>
-            DateOnly.TryParseExact(expenseDateText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d)
-                ? d
-                : today;
-
-        async Task LoadAsync(DateOnly? overrideExpenseDate = null)
+        if (cachedDrawer is not null || cachedExpenses is not null)
         {
-            var cts = RequestCancellation.Replace(loadCtsRef, out var ct);
-
-            setLoading(true);
-            setError(null);
-            if (tab == "expenses")
+            SetState(s =>
             {
-                var targetDate = overrideExpenseDate ?? ParseExpenseDate();
-                var pageRes = await _moneyClient.ReadAsync("expenses", date: targetDate, page: 1, pageSize: 50).ToResultAsync(ct);
-                if (mountedRef.Current && !ct.IsCancellationRequested)
+                if (cachedDrawer is not null)
                 {
-                    if (pageRes.IsFailure)
-                    {
-                        if (!pageRes.IsCanceled()) setError(pageRes.UserMessage("Unable to load money data."));
-                    }
-                    else if (pageRes.TryGetOk(out var page) && page is not null)
-                    {
-                        if (targetDate == today) _cache.Set("money:expenses", page);
+                    s.Drawer = cachedDrawer;
+                    var fallbackLoc = cachedDrawer.SelectedLocationId ?? cachedDrawer.Locations.FirstOrDefault()?.Id;
+                    s.SelectedLocationId = fallbackLoc;
+                    _selectedLocationId = fallbackLoc;
+                    s.XferSourceId = cachedDrawer.Locations.FirstOrDefault()?.Id;
+                    s.XferDestId = cachedDrawer.Locations.Skip(1).FirstOrDefault()?.Id;
+                }
+                if (cachedExpenses is not null)
+                {
+                    s.Expenses = cachedExpenses;
+                    s.Categories = cachedExpenses.Categories;
+                    s.ExpCategoryId = cachedExpenses.Categories.FirstOrDefault(c => !c.IsArchived)?.Id;
+                    s.ExpLocationId = cachedExpenses.ResolvedCashLocationId ?? cachedExpenses.UserDefaultLocationId;
+                }
+            });
+        }
 
-                        IReadOnlyList<ExpenseCategoryOption> catList = page.Categories;
-                        var catRes = await _moneyClient.GetCategoriesAsync(ct).ToResultAsync(ct);
-                        if (!mountedRef.Current || ct.IsCancellationRequested || catRes.IsCanceled())
-                        {
-                            RequestCancellation.ReleaseOwned(loadCtsRef, cts);
-                            return;
-                        }
-                        if (catRes.TryGetOk(out var fetchedCats) && fetchedCats is { Count: > 0 })
-                        {
-                            catList = fetchedCats;
-                        }
+        _ = LoadAsync();
+    }
 
-                        setExpenses(page);
-                        setCategories(catList);
-                        if (!expLocationId.HasValue)
-                        {
-                            setExpLocationId(page.ResolvedCashLocationId ?? page.UserDefaultLocationId ?? page.Locations.FirstOrDefault()?.Id);
-                        }
-                        if (!expCategoryId.HasValue && catList.FirstOrDefault(c => !c.IsArchived) is { } firstCat)
-                        {
-                            setExpCategoryId(firstCat.Id);
-                        }
+    protected override void OnWillUnmount()
+    {
+        _mounted = false;
+        RequestCancellation.CancelSlot(_loadCts);
+        base.OnWillUnmount();
+    }
+
+    private async Task LoadAsync(DateOnly? overrideExpenseDate = null)
+    {
+        var cts = RequestCancellation.Replace(_loadCts, out var ct);
+        var activeTab = State.Tab;
+        var today = Today;
+
+        SetState(s =>
+        {
+            s.Loading = true;
+            s.Error = null;
+        });
+
+        if (activeTab == "expenses")
+        {
+            var targetDate = overrideExpenseDate ?? ParseExpenseDate();
+            var pageRes = await _moneyClient.ReadAsync("expenses", date: targetDate, page: 1, pageSize: 50).ToResultAsync(ct);
+            if (_mounted && !ct.IsCancellationRequested)
+            {
+                if (pageRes.IsFailure)
+                {
+                    SetState(s =>
+                    {
+                        if (!pageRes.IsCanceled()) s.Error = pageRes.UserMessage("Unable to load money data.");
+                        s.Loading = false;
+                    });
+                }
+                else if (pageRes.TryGetOk(out var page) && page is not null)
+                {
+                    if (targetDate == today) _cache.Set("money:expenses", page);
+
+                    IReadOnlyList<ExpenseCategoryOption> catList = page.Categories;
+                    var catRes = await _moneyClient.GetCategoriesAsync(ct).ToResultAsync(ct);
+                    if (!_mounted || ct.IsCancellationRequested || catRes.IsCanceled())
+                    {
+                        RequestCancellation.ReleaseOwned(_loadCts, cts);
+                        return;
                     }
-                    setLoading(false);
+                    if (catRes.TryGetOk(out var fetchedCats) && fetchedCats is { Count: > 0 })
+                    {
+                        catList = fetchedCats;
+                    }
+
+                    SetState(s =>
+                    {
+                        s.Expenses = page;
+                        s.Categories = catList;
+                        if (!s.ExpLocationId.HasValue)
+                        {
+                            s.ExpLocationId = page.ResolvedCashLocationId ?? page.UserDefaultLocationId ?? page.Locations.FirstOrDefault()?.Id;
+                        }
+                        if (!s.ExpCategoryId.HasValue && catList.FirstOrDefault(c => !c.IsArchived) is { } firstCat)
+                        {
+                            s.ExpCategoryId = firstCat.Id;
+                        }
+                        s.Loading = false;
+                    });
+                }
+                else
+                {
+                    SetState(s => s.Loading = false);
                 }
             }
-            else
+        }
+        else
+        {
+            var pageRes = await _drawerClient.GetCashDrawerAsync(sessionPage: 1, pageSize: 30, ct: ct).ToResultAsync(ct);
+            if (_mounted && !ct.IsCancellationRequested)
             {
-                var pageRes = await _drawerClient.GetCashDrawerAsync(sessionPage: 1, pageSize: 30, ct: ct).ToResultAsync(ct);
-                if (mountedRef.Current && !ct.IsCancellationRequested)
+                if (pageRes.IsFailure)
                 {
-                    if (pageRes.IsFailure)
+                    SetState(s =>
                     {
-                        if (!pageRes.IsCanceled()) setError(pageRes.UserMessage("Unable to load money data."));
-                    }
-                    else if (pageRes.TryGetOk(out var page) && page is not null)
+                        if (!pageRes.IsCanceled()) s.Error = pageRes.UserMessage("Unable to load money data.");
+                        s.Loading = false;
+                    });
+                }
+                else if (pageRes.TryGetOk(out var page) && page is not null)
+                {
+                    _cache.Set("money:drawer", page);
+                    SetState(s =>
                     {
-                        _cache.Set("money:drawer", page);
-                        setDrawer(page);
-                        var currentLoc = selectedLocationIdRef.Current;
+                        s.Drawer = page;
+                        var currentLoc = _selectedLocationId;
                         if (!currentLoc.HasValue || !page.Locations.Any(l => l.Id == currentLoc.Value))
                         {
                             var fallbackLoc = page.SelectedLocationId ?? page.Locations.FirstOrDefault()?.Id;
-                            selectedLocationIdRef.Current = fallbackLoc;
-                            setSelectedLocationId(fallbackLoc);
+                            _selectedLocationId = fallbackLoc;
+                            s.SelectedLocationId = fallbackLoc;
                         }
-                        if (!xferSourceId.HasValue && page.Locations.Count > 0)
+                        if (!s.XferSourceId.HasValue && page.Locations.Count > 0)
                         {
-                            setXferSourceId(page.Locations[0].Id);
+                            s.XferSourceId = page.Locations[0].Id;
                         }
-                        if (!xferDestId.HasValue && page.Locations.Count > 1)
+                        if (!s.XferDestId.HasValue && page.Locations.Count > 1)
                         {
-                            setXferDestId(page.Locations[1].Id);
+                            s.XferDestId = page.Locations[1].Id;
                         }
-                    }
-                    setLoading(false);
+                        s.Loading = false;
+                    });
+                }
+                else
+                {
+                    SetState(s => s.Loading = false);
                 }
             }
-            RequestCancellation.ReleaseOwned(loadCtsRef, cts);
+        }
+        RequestCancellation.ReleaseOwned(_loadCts, cts);
+    }
+
+    private async Task LookupExpectedAtAsync()
+    {
+        var drawer = State.Drawer;
+        if (State.ExpectedLookupBusy || drawer is null) return;
+        var locId = SelectedLoc?.Id ?? drawer.SelectedLocationId ?? drawer.Locations.FirstOrDefault()?.Id ?? 0;
+        if (locId <= 0)
+        {
+            SetState(s => s.Error = "Select a location first.");
+            return;
+        }
+        if (!DateTime.TryParseExact(State.ExpectedAsOfText.Trim(), ["yyyy-MM-dd HH:mm", "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd"], CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out var localDt))
+        {
+            SetState(s => s.Error = "Enter a valid timestamp in YYYY-MM-DD HH:mm format.");
+            return;
+        }
+        SetState(s =>
+        {
+            s.ExpectedLookupBusy = true;
+            s.Error = null;
+        });
+        var asOf = new DateTimeOffset(localDt, TimeZoneInfo.Local.GetUtcOffset(localDt));
+        var res = await _drawerClient.GetExpectedAtAsync(locId, asOf, CancellationToken.None).ToResultAsync();
+        if (!_mounted) return;
+        if (res.IsFailure)
+        {
+            SetState(s =>
+            {
+                s.ExpectedLookupBusy = false;
+                if (!res.IsCanceled()) s.Error = $"Unable to look up expected cash. {res.UserMessage()}";
+            });
+            return;
+        }
+        SetState(s =>
+        {
+            s.ExpectedLookupBusy = false;
+            if (res.TryGetOk(out var val)) s.ExpectedLookupValue = val;
+        });
+    }
+
+    private async Task TransferCashAsync()
+    {
+        var drawer = State.Drawer;
+        if (State.Saving || drawer is null) return;
+        var xferSourceId = State.XferSourceId;
+        var xferDestId = State.XferDestId;
+        var xferAmount = State.XferAmount;
+        var xferNotes = State.XferNotes;
+        if (!xferSourceId.HasValue || !xferDestId.HasValue || xferSourceId == xferDestId)
+        {
+            SetState(s => s.Error = "Select two different locations for the transfer.");
+            return;
+        }
+        if (!decimal.TryParse(xferAmount, NumberStyles.Any, CultureInfo.InvariantCulture, out var amount) || amount <= 0)
+        {
+            SetState(s => s.Error = "Enter a transfer amount greater than 0.");
+            return;
+        }
+        var currency = Currency;
+        var srcName = drawer.Locations.FirstOrDefault(l => l.Id == xferSourceId.Value)?.Name ?? "Source";
+        var dstName = drawer.Locations.FirstOrDefault(l => l.Id == xferDestId.Value)?.Name ?? "Destination";
+        if (_dialogs is not null)
+        {
+            var ok = await _dialogs.Confirm(
+                "Confirm Cash Transfer",
+                $"Transfer {UiHelpers.Money(amount, currency)} from {srcName} to {dstName}?",
+                "Transfer",
+                "Cancel");
+            if (!ok) return;
+        }
+        SetState(s =>
+        {
+            s.Saving = true;
+            s.Error = null;
+        });
+        var res = await _drawerClient.TransferAsync(new CashTransferInput
+        {
+            RequestId = Guid.NewGuid(),
+            SourceLocationId = xferSourceId.Value,
+            DestinationLocationId = xferDestId.Value,
+            Amount = amount,
+            Notes = xferNotes.Trim()
+        }).ToResultAsync();
+        if (!_mounted) return;
+        if (res.IsFailure)
+        {
+            SetState(s =>
+            {
+                s.Saving = false;
+                if (!res.IsCanceled()) s.Error = res.UserMessage();
+            });
+            return;
+        }
+        CacheInvalidator.InvalidateMoney(_cache);
+        SetState(s =>
+        {
+            s.Saving = false;
+            s.XferAmount = string.Empty;
+            s.XferNotes = string.Empty;
+        });
+        if (_toaster is not null) await _toaster.SuccessAsync($"Cash transferred · {UiHelpers.Money(amount, currency)}");
+        await LoadAsync();
+    }
+
+    private async Task AdjustCashAsync()
+    {
+        var drawer = State.Drawer;
+        if (State.Saving || drawer is null) return;
+        var adjAmount = State.AdjAmount;
+        var adjNotes = State.AdjNotes;
+        var adjIsPayout = State.AdjIsPayout;
+        if (!decimal.TryParse(adjAmount, NumberStyles.Any, CultureInfo.InvariantCulture, out var amount) || amount <= 0)
+        {
+            SetState(s => s.Error = "Enter an adjustment amount greater than 0.");
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(adjNotes))
+        {
+            SetState(s => s.Error = "Enter a reason note for this manual cash adjustment.");
+            return;
+        }
+        var selectedLoc = SelectedLoc;
+        var locId = selectedLoc?.Id ?? drawer.SelectedLocationId ?? drawer.Locations.FirstOrDefault()?.Id;
+        var currency = Currency;
+        if (_dialogs is not null)
+        {
+            var action = adjIsPayout ? "Cash Payout" : "Cash Addition";
+            var ok = await _dialogs.Confirm(
+                $"Confirm {action}",
+                $"Record manual {action.ToLowerInvariant()} of {UiHelpers.Money(amount, currency)}?\nReason: {adjNotes.Trim()}",
+                "Confirm",
+                "Cancel");
+            if (!ok) return;
+        }
+        SetState(s =>
+        {
+            s.Saving = true;
+            s.Error = null;
+        });
+        var res = await _drawerClient.AdjustAsync(new CashAdjustmentInput
+        {
+            RequestId = Guid.NewGuid(),
+            SessionId = selectedLoc?.SessionId ?? drawer.Current?.Id,
+            LocationId = locId,
+            Payout = adjIsPayout,
+            Amount = amount,
+            Notes = adjNotes.Trim()
+        }).ToResultAsync();
+        if (!_mounted) return;
+        if (res.IsFailure)
+        {
+            SetState(s =>
+            {
+                s.Saving = false;
+                if (!res.IsCanceled()) s.Error = res.UserMessage();
+            });
+            return;
+        }
+        CacheInvalidator.InvalidateMoney(_cache);
+        SetState(s =>
+        {
+            s.Saving = false;
+            s.AdjAmount = string.Empty;
+            s.AdjNotes = string.Empty;
+        });
+        if (_toaster is not null) await _toaster.SuccessAsync($"{(adjIsPayout ? "Cash payout" : "Cash added")} · {UiHelpers.Money(amount, currency)}");
+        await LoadAsync();
+    }
+
+    private async Task AcceptVarianceAsync(CashCountRow pending)
+    {
+        if (State.Saving) return;
+        var currency = Currency;
+        if (_dialogs is not null)
+        {
+            var ok = await _dialogs.Confirm(
+                "Accept Cash Variance",
+                $"Accept variance of {UiHelpers.Money(pending.Variance, currency)} counted by {pending.CountedBy}?",
+                "Accept",
+                "Cancel");
+            if (!ok) return;
+        }
+        SetState(s =>
+        {
+            s.Saving = true;
+            s.Error = null;
+        });
+        var res = await _drawerClient.AcceptVarianceAsync(new AcceptVarianceInput
+        {
+            CountId = pending.Id,
+            Confirmed = true,
+            Notes = pending.Notes
+        }).ToResultAsync();
+        if (!_mounted) return;
+        if (res.IsFailure)
+        {
+            SetState(s =>
+            {
+                s.Saving = false;
+                if (!res.IsCanceled()) s.Error = res.UserMessage();
+            });
+            return;
+        }
+        SetState(s => s.Saving = false);
+        if (_toaster is not null) await _toaster.SuccessAsync("Cash variance accepted.");
+        await LoadAsync();
+    }
+
+    private async Task DeleteCountAsync(CashCountRow pending)
+    {
+        if (State.Saving) return;
+        var currency = Currency;
+        if (_dialogs is not null)
+        {
+            var ok = await _dialogs.Confirm(
+                "Delete Pending Count",
+                $"Delete the pending cash count of {UiHelpers.Money(pending.CountedCash, currency)}?",
+                "Delete",
+                "Cancel");
+            if (!ok) return;
+        }
+        SetState(s =>
+        {
+            s.Saving = true;
+            s.Error = null;
+        });
+        var res = await _drawerClient.DeleteCountAsync(pending.Id).ToResultAsync();
+        if (!_mounted) return;
+        if (res.IsFailure)
+        {
+            SetState(s =>
+            {
+                s.Saving = false;
+                if (!res.IsCanceled()) s.Error = res.UserMessage();
+            });
+            return;
+        }
+        SetState(s => s.Saving = false);
+        if (_toaster is not null) await _toaster.InfoAsync("Pending cash count deleted.");
+        await LoadAsync();
+    }
+
+    private async Task SubmitCountAsync()
+    {
+        var drawer = State.Drawer;
+        if (State.Saving || drawer is null) return;
+        var countAmount = State.CountAmount;
+        var countNotes = State.CountNotes;
+        var countBackdate = State.CountBackdate;
+        var countAtText = State.CountAtText;
+        var bookCash = BookCash;
+        var selectedLoc = SelectedLoc;
+
+        if (!decimal.TryParse(countAmount, NumberStyles.Any, CultureInfo.InvariantCulture, out var amount) || amount < 0)
+        {
+            SetState(s => s.Error = "Enter a valid counted cash amount.");
+            return;
+        }
+        var variance = decimal.Round(amount - bookCash, 2, MidpointRounding.AwayFromZero);
+        if (variance != 0m && string.IsNullOrWhiteSpace(countNotes))
+        {
+            SetState(s => s.Error = "Add a note explaining the cash shortage or overage.");
+            return;
+        }
+        var locId = selectedLoc?.Id ?? drawer.SelectedLocationId ?? drawer.Locations.FirstOrDefault()?.Id ?? 0;
+        if (locId <= 0)
+        {
+            SetState(s => s.Error = "No selling location selected for cash count.");
+            return;
         }
 
-        UseEffect(() =>
+        // Resolve CashDrawerId matching the selected location instead of blindly using Current?.DrawerId.
+        var resolvedDrawerId = drawer.Current?.LocationId == locId && drawer.Current.DrawerId > 0
+            ? drawer.Current.DrawerId
+            : drawer.Viewed?.LocationId == locId && drawer.Viewed.DrawerId > 0
+                ? drawer.Viewed.DrawerId
+                : drawer.Recent.FirstOrDefault(r => r.LocationId == locId && r.DrawerId > 0)?.DrawerId ?? 0;
+
+        DateTimeOffset? countedAt = null;
+        if (countBackdate)
         {
-            mountedRef.Current = true;
-            return () =>
+            if (!DateTime.TryParseExact(countAtText.Trim(), ["yyyy-MM-dd HH:mm", "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd"], CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out var localDt))
             {
-                mountedRef.Current = false;
-                RequestCancellation.CancelSlot(loadCtsRef);
+                SetState(s => s.Error = "Enter a valid backdated count timestamp (YYYY-MM-DD HH:mm).");
+                return;
+            }
+            countedAt = new DateTimeOffset(localDt, TimeZoneInfo.Local.GetUtcOffset(localDt));
+        }
+
+        SetState(s =>
+        {
+            s.Saving = true;
+            s.Error = null;
+        });
+        var res = await _drawerClient.SubmitCountAsync(new CashCountInput
+        {
+            RequestId = Guid.NewGuid(),
+            LocationId = locId,
+            CashDrawerId = resolvedDrawerId,
+            CountedCash = amount,
+            ExpectedCash = bookCash,
+            Notes = string.IsNullOrWhiteSpace(countNotes) ? null : countNotes.Trim(),
+            IsBackdate = countBackdate,
+            CountedAt = countedAt
+        }).ToResultAsync();
+        if (!_mounted) return;
+        if (res.IsFailure)
+        {
+            SetState(s =>
+            {
+                s.Saving = false;
+                if (!res.IsCanceled()) s.Error = res.UserMessage();
+            });
+            return;
+        }
+        CacheInvalidator.InvalidateMoney(_cache);
+        SetState(s =>
+        {
+            s.Saving = false;
+            s.CountAmount = string.Empty;
+            s.CountNotes = string.Empty;
+            s.CountBackdate = false;
+        });
+        if (_toaster is not null) await _toaster.SuccessAsync("Cash count submitted.");
+        await LoadAsync();
+    }
+
+    private async Task AssignLegacyDrawerAsync(int drawerId, int locationId)
+    {
+        if (State.Saving || locationId <= 0) return;
+        SetState(s =>
+        {
+            s.Saving = true;
+            s.Error = null;
+        });
+        var res = await _drawerClient.AssignAsync(new AssignCashDrawerInput
+        {
+            DrawerId = drawerId,
+            LocationId = locationId
+        }).ToResultAsync();
+        if (!_mounted) return;
+        if (res.IsFailure)
+        {
+            SetState(s =>
+            {
+                s.Saving = false;
+                s.Error = res.UserMessage("Unable to assign drawer.");
+            });
+            return;
+        }
+        SetState(s => s.Saving = false);
+        if (_toaster is not null) await _toaster.SuccessAsync($"Assigned drawer #{drawerId}.");
+        await LoadAsync();
+    }
+
+    private async Task SaveExpenseAsync()
+    {
+        var expenses = State.Expenses;
+        if (State.Saving || expenses is null) return;
+        if (!CanRecordExpense)
+        {
+            SetState(s => s.Error = "You do not have permission to record expenses.");
+            return;
+        }
+        var expCategoryId = State.ExpCategoryId;
+        var expAmount = State.ExpAmount;
+        var expMethod = State.ExpMethod;
+        var expNotes = State.ExpNotes;
+        var expLocationId = State.ExpLocationId;
+        var editingExpense = State.EditingExpense;
+        if (!expCategoryId.HasValue)
+        {
+            SetState(s => s.Error = "Select an expense category.");
+            return;
+        }
+        if (!decimal.TryParse(expAmount, NumberStyles.Any, CultureInfo.InvariantCulture, out var amount) || amount <= 0)
+        {
+            SetState(s => s.Error = "Enter a valid expense amount greater than 0.");
+            return;
+        }
+
+        SetState(s =>
+        {
+            s.Saving = true;
+            s.Error = null;
+        });
+        var input = new MoneyEntryInput
+        {
+            RequestId = Guid.NewGuid(),
+            Id = editingExpense?.Id,
+            Revision = editingExpense?.Revision ?? 0,
+            CategoryId = expCategoryId.Value,
+            PartyId = editingExpense?.PartyId ?? expenses.Parties.FirstOrDefault()?.Id ?? 0,
+            StockLocationId = editingExpense?.StockLocationId ?? expLocationId ?? expenses.ResolvedCashLocationId ?? expenses.UserDefaultLocationId,
+            Amount = amount,
+            Method = expMethod,
+            Notes = expNotes.Trim()
+        };
+        var workingDate = editingExpense is not null ? expenses.Date : expenses.WorkingDate;
+        var res = await _moneyClient.SaveAsync("expenses", new MoneyEntryCommand(Guid.NewGuid(), workingDate, [input])).ToResultAsync();
+        if (!_mounted) return;
+        if (res.IsFailure)
+        {
+            SetState(s =>
+            {
+                s.Saving = false;
+                if (!res.IsCanceled()) s.Error = res.UserMessage();
+            });
+            return;
+        }
+        CacheInvalidator.InvalidateMoney(_cache);
+        var wasEdit = editingExpense is not null;
+        SetState(s =>
+        {
+            s.Saving = false;
+            s.EditingExpense = null;
+            s.ExpAmount = string.Empty;
+            s.ExpNotes = string.Empty;
+        });
+        if (_toaster is not null)
+        {
+            await _toaster.SuccessAsync(wasEdit
+                ? $"Expense updated · {UiHelpers.Money(amount, Currency)}"
+                : $"Expense logged · {UiHelpers.Money(amount, Currency)}");
+        }
+        await LoadAsync();
+    }
+
+    private async Task SaveBatchExpensesAsync()
+    {
+        var expenses = State.Expenses;
+        if (State.Saving || expenses is null || !CanRecordExpense) return;
+        var entries = new List<MoneyEntryInput>();
+        var partyFallback = expenses.Parties.FirstOrDefault()?.Id ?? 0;
+        var locFallback = State.ExpLocationId ?? expenses.ResolvedCashLocationId ?? expenses.UserDefaultLocationId;
+        foreach (var row in State.BatchLines)
+        {
+            if (!decimal.TryParse(row.AmountText, NumberStyles.Any, CultureInfo.InvariantCulture, out var amt) || amt <= 0m)
+                continue;
+            entries.Add(new MoneyEntryInput
+            {
+                RequestId = Guid.NewGuid(),
+                CategoryId = row.CategoryId,
+                PartyId = partyFallback,
+                StockLocationId = locFallback,
+                Amount = amt,
+                Method = row.Method,
+                Notes = row.Notes.Trim()
+            });
+        }
+        if (entries.Count == 0)
+        {
+            SetState(s => s.Error = "Add at least one expense line with an amount greater than 0.");
+            return;
+        }
+        SetState(s =>
+        {
+            s.Saving = true;
+            s.Error = null;
+        });
+        var res = await _moneyClient.SaveAsync("expenses", new MoneyEntryCommand(Guid.NewGuid(), expenses.WorkingDate, entries)).ToResultAsync();
+        if (!_mounted) return;
+        if (res.IsFailure)
+        {
+            SetState(s =>
+            {
+                s.Saving = false;
+                s.Error = res.UserMessage("Batch expense save failed.");
+            });
+            return;
+        }
+        CacheInvalidator.InvalidateMoney(_cache);
+        SetState(s =>
+        {
+            s.Saving = false;
+            s.BatchLines = [];
+            s.BatchMode = false;
+        });
+        if (_toaster is not null) await _toaster.SuccessAsync($"Saved {entries.Count} expense line(s).");
+        await LoadAsync();
+    }
+
+    private async Task SaveCategoryAsync(int? id, string name, bool isArchived)
+    {
+        var expenses = State.Expenses;
+        if (State.Saving || expenses is null || !expenses.CanManageCategories) return;
+        var trimmed = name.Trim();
+        if (string.IsNullOrWhiteSpace(trimmed))
+        {
+            SetState(s => s.Error = "Enter a category name.");
+            return;
+        }
+
+        SetState(s =>
+        {
+            s.Saving = true;
+            s.Error = null;
+        });
+        var res = await _moneyClient.SaveCategoryAsync(new ExpenseCategoryInput(id, trimmed, isArchived)).ToResultAsync();
+        if (!_mounted) return;
+        if (res.IsFailure)
+        {
+            SetState(s =>
+            {
+                s.Saving = false;
+                if (!res.IsCanceled()) s.Error = res.UserMessage();
+            });
+            return;
+        }
+        SetState(s =>
+        {
+            s.Saving = false;
+            if (!isArchived && res.TryGetOk(out var savedId)) s.ExpCategoryId = savedId;
+            s.CatNameInput = string.Empty;
+            s.EditCatId = null;
+        });
+        if (_toaster is not null) await _toaster.SuccessAsync(id.HasValue ? $"Category \"{trimmed}\" updated." : $"Category \"{trimmed}\" added.");
+        await LoadAsync();
+    }
+
+    private async Task DeleteExpenseAsync(MoneyEntryRow row)
+    {
+        if (State.Saving || !row.CanEdit) return;
+        if (_dialogs is not null)
+        {
+            var ok = await _dialogs.Confirm(
+                "Delete Expense",
+                $"Delete {row.Category} expense of {UiHelpers.Money(row.Amount, Currency)}?",
+                "Delete",
+                "Cancel");
+            if (!ok) return;
+        }
+
+        SetState(s =>
+        {
+            s.Saving = true;
+            s.Error = null;
+        });
+        var res = await _moneyClient.DeleteAsync("expenses", row.Id).ToResultAsync();
+        if (!_mounted) return;
+        if (res.IsFailure)
+        {
+            SetState(s =>
+            {
+                s.Saving = false;
+                if (!res.IsCanceled()) s.Error = res.UserMessage();
+            });
+            return;
+        }
+        CacheInvalidator.InvalidateMoney(_cache);
+        if (_toaster is not null) await _toaster.InfoAsync("Expense deleted.");
+        SetState(s =>
+        {
+            s.Saving = false;
+            if (s.EditingExpense?.Id == row.Id)
+            {
+                s.EditingExpense = null;
+                s.ExpAmount = string.Empty;
+                s.ExpNotes = string.Empty;
+            }
+        });
+        await LoadAsync();
+    }
+
+    private void ShiftExpenseDate(int deltaDays)
+    {
+        var next = ParseExpenseDate().AddDays(deltaDays);
+        SetState(s =>
+        {
+            s.ExpenseDateText = next.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            s.EditingExpense = null;
+        });
+        _ = LoadAsync(next);
+    }
+
+    private async Task PrintShiftReportAsync(string reportType, bool thermal)
+    {
+        var drawer = State.Drawer;
+        if (drawer is null || State.PrintingShift) return;
+        var selectedLoc = SelectedLoc;
+        var bookCash = BookCash;
+        var countAmount = State.CountAmount;
+        var expensesTotal = State.Expenses?.Total ?? 0m;
+        var currency = Currency;
+        SetState(s => s.PrintingShift = true);
+        var res = await ResultTaskExtensions.TryAsync(async () =>
+        {
+            var locName = selectedLoc?.Name ?? "All Drawers";
+            var openAmt = drawer.Current?.Opening ?? 0m;
+            var counted = decimal.TryParse(countAmount, NumberStyles.Any, CultureInfo.InvariantCulture, out var cv) ? (decimal?)cv : null;
+            var cashIn = Math.Max(0m, bookCash - openAmt);
+            var cashOut = expensesTotal;
+            var breakdown = new List<(string Label, decimal Amount)>
+            {
+                ("Expenses Today", expensesTotal),
+                ("Current Drawer Book", bookCash)
             };
-        }, []);
-
-        UseEffect(() =>
+            var pdf = InvoicePdfRenderer.RenderShiftReportPdf(
+                reportType,
+                _brand.StoreName,
+                locName,
+                _session.CurrentSession?.Username ?? "Cashier",
+                DateTimeOffset.Now,
+                openAmt,
+                cashIn,
+                cashOut,
+                bookCash,
+                counted,
+                counted.HasValue ? counted.Value - bookCash : null,
+                breakdown,
+                currency,
+                thermal80mm: thermal);
+            var fn = $"{(reportType ?? "Shift_Report").Replace(" ", "_")}_{(thermal ? "80mm" : "A4")}_{DateTime.Now:yyyyMMdd_HHmm}.pdf";
+            return await _printer.PrintPdfAsync(pdf, fn, reportType ?? "Shift Report");
+        });
+        if (_mounted) SetState(s => s.PrintingShift = false);
+        if (res.IsFailure && _toaster is not null)
         {
-            _ = LoadAsync();
-        }, [tab]);
-
-        var canManageDrawer = _session.CurrentSession?.HasPermission("ManageDrawer") == true;
-        var selectedLoc = drawer?.Locations.FirstOrDefault(l => l.Id == selectedLocationId)
-            ?? drawer?.Locations.FirstOrDefault();
-        var bookCash = selectedLoc is not null && selectedLoc.Id != drawer?.SelectedLocationId
-            ? selectedLoc.Balance
-            : drawer?.CurrentCash ?? selectedLoc?.Balance ?? 0m;
-
-        async Task LookupExpectedAtAsync()
-        {
-            if (expectedLookupBusy || drawer is null) return;
-            var locId = selectedLoc?.Id ?? drawer.SelectedLocationId ?? drawer.Locations.FirstOrDefault()?.Id ?? 0;
-            if (locId <= 0)
-            {
-                setError("Select a location first.");
-                return;
-            }
-            if (!DateTime.TryParseExact(expectedAsOfText.Trim(), ["yyyy-MM-dd HH:mm", "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd"], CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out var localDt))
-            {
-                setError("Enter a valid timestamp in YYYY-MM-DD HH:mm format.");
-                return;
-            }
-            setExpectedLookupBusy(true); setError(null);
-            var asOf = new DateTimeOffset(localDt, TimeZoneInfo.Local.GetUtcOffset(localDt));
-            var res = await _drawerClient.GetExpectedAtAsync(locId, asOf, CancellationToken.None).ToResultAsync();
-            setExpectedLookupBusy(false);
-            if (res.IsFailure)
-            {
-                if (!res.IsCanceled()) setError($"Unable to look up expected cash. {res.UserMessage()}");
-                return;
-            }
-            if (res.TryGetOk(out var val)) setExpectedLookupValue(val);
+            await _toaster.DangerAsync($"Print failed: {res.UserMessage()}");
         }
+    }
 
-        async Task TransferCashAsync()
-        {
-            if (saving || drawer is null) return;
-            if (!xferSourceId.HasValue || !xferDestId.HasValue || xferSourceId == xferDestId)
-            {
-                setError("Select two different locations for the transfer.");
-                return;
-            }
-            if (!decimal.TryParse(xferAmount, NumberStyles.Any, CultureInfo.InvariantCulture, out var amount) || amount <= 0)
-            {
-                setError("Enter a transfer amount greater than 0.");
-                return;
-            }
-            var srcName = drawer.Locations.FirstOrDefault(l => l.Id == xferSourceId.Value)?.Name ?? "Source";
-            var dstName = drawer.Locations.FirstOrDefault(l => l.Id == xferDestId.Value)?.Name ?? "Destination";
-            if (_dialogs is not null)
-            {
-                var ok = await _dialogs.Confirm(
-                    "Confirm Cash Transfer",
-                    $"Transfer {UiHelpers.Money(amount, currency)} from {srcName} to {dstName}?",
-                    "Transfer",
-                    "Cancel");
-                if (!ok) return;
-            }
-            setSaving(true); setError(null);
-            var res = await _drawerClient.TransferAsync(new CashTransferInput
-            {
-                RequestId = Guid.NewGuid(),
-                SourceLocationId = xferSourceId.Value,
-                DestinationLocationId = xferDestId.Value,
-                Amount = amount,
-                Notes = xferNotes.Trim()
-            }).ToResultAsync();
-            setSaving(false);
-            if (res.IsFailure)
-            {
-                if (!res.IsCanceled()) setError(res.UserMessage());
-                return;
-            }
-            CacheInvalidator.InvalidateMoney(_cache);
-            setXferAmount(string.Empty); setXferNotes(string.Empty);
-            if (_toaster is not null) await _toaster.SuccessAsync($"Cash transferred · {UiHelpers.Money(amount, currency)}");
-            await LoadAsync();
-        }
-
-        async Task AdjustCashAsync()
-        {
-            if (saving || drawer is null) return;
-            if (!decimal.TryParse(adjAmount, NumberStyles.Any, CultureInfo.InvariantCulture, out var amount) || amount <= 0)
-            {
-                setError("Enter an adjustment amount greater than 0.");
-                return;
-            }
-            if (string.IsNullOrWhiteSpace(adjNotes))
-            {
-                setError("Enter a reason note for this manual cash adjustment.");
-                return;
-            }
-            var locId = selectedLoc?.Id ?? drawer.SelectedLocationId ?? drawer.Locations.FirstOrDefault()?.Id;
-            if (_dialogs is not null)
-            {
-                var action = adjIsPayout ? "Cash Payout" : "Cash Addition";
-                var ok = await _dialogs.Confirm(
-                    $"Confirm {action}",
-                    $"Record manual {action.ToLowerInvariant()} of {UiHelpers.Money(amount, currency)}?\nReason: {adjNotes.Trim()}",
-                    "Confirm",
-                    "Cancel");
-                if (!ok) return;
-            }
-            setSaving(true); setError(null);
-            var res = await _drawerClient.AdjustAsync(new CashAdjustmentInput
-            {
-                RequestId = Guid.NewGuid(),
-                SessionId = selectedLoc?.SessionId ?? drawer.Current?.Id,
-                LocationId = locId,
-                Payout = adjIsPayout,
-                Amount = amount,
-                Notes = adjNotes.Trim()
-            }).ToResultAsync();
-            setSaving(false);
-            if (res.IsFailure)
-            {
-                if (!res.IsCanceled()) setError(res.UserMessage());
-                return;
-            }
-            CacheInvalidator.InvalidateMoney(_cache);
-            setAdjAmount(string.Empty); setAdjNotes(string.Empty);
-            if (_toaster is not null) await _toaster.SuccessAsync($"{(adjIsPayout ? "Cash payout" : "Cash added")} · {UiHelpers.Money(amount, currency)}");
-            await LoadAsync();
-        }
-
-        async Task AcceptVarianceAsync(CashCountRow pending)
-        {
-            if (saving) return;
-            if (_dialogs is not null)
-            {
-                var ok = await _dialogs.Confirm(
-                    "Accept Cash Variance",
-                    $"Accept variance of {UiHelpers.Money(pending.Variance, currency)} counted by {pending.CountedBy}?",
-                    "Accept",
-                    "Cancel");
-                if (!ok) return;
-            }
-            setSaving(true); setError(null);
-            var res = await _drawerClient.AcceptVarianceAsync(new AcceptVarianceInput
-            {
-                CountId = pending.Id,
-                Confirmed = true,
-                Notes = pending.Notes
-            }).ToResultAsync();
-            setSaving(false);
-            if (res.IsFailure)
-            {
-                if (!res.IsCanceled()) setError(res.UserMessage());
-                return;
-            }
-            if (_toaster is not null) await _toaster.SuccessAsync("Cash variance accepted.");
-            await LoadAsync();
-        }
-
-        async Task DeleteCountAsync(CashCountRow pending)
-        {
-            if (saving) return;
-            if (_dialogs is not null)
-            {
-                var ok = await _dialogs.Confirm(
-                    "Delete Pending Count",
-                    $"Delete the pending cash count of {UiHelpers.Money(pending.CountedCash, currency)}?",
-                    "Delete",
-                    "Cancel");
-                if (!ok) return;
-            }
-            setSaving(true); setError(null);
-            var res = await _drawerClient.DeleteCountAsync(pending.Id).ToResultAsync();
-            setSaving(false);
-            if (res.IsFailure)
-            {
-                if (!res.IsCanceled()) setError(res.UserMessage());
-                return;
-            }
-            if (_toaster is not null) await _toaster.InfoAsync("Pending cash count deleted.");
-            await LoadAsync();
-        }
-
-        async Task SubmitCountAsync()
-        {
-            if (saving || drawer is null) return;
-            if (!decimal.TryParse(countAmount, NumberStyles.Any, CultureInfo.InvariantCulture, out var amount) || amount < 0)
-            {
-                setError("Enter a valid counted cash amount.");
-                return;
-            }
-            var variance = decimal.Round(amount - bookCash, 2, MidpointRounding.AwayFromZero);
-            if (variance != 0m && string.IsNullOrWhiteSpace(countNotes))
-            {
-                setError("Add a note explaining the cash shortage or overage.");
-                return;
-            }
-            var locId = selectedLoc?.Id ?? drawer.SelectedLocationId ?? drawer.Locations.FirstOrDefault()?.Id ?? 0;
-            if (locId <= 0)
-            {
-                setError("No selling location selected for cash count.");
-                return;
-            }
-
-            // Resolve CashDrawerId matching the selected location instead of blindly using Current?.DrawerId.
-            var resolvedDrawerId = drawer.Current?.LocationId == locId && drawer.Current.DrawerId > 0
-                ? drawer.Current.DrawerId
-                : drawer.Viewed?.LocationId == locId && drawer.Viewed.DrawerId > 0
-                    ? drawer.Viewed.DrawerId
-                    : drawer.Recent.FirstOrDefault(r => r.LocationId == locId && r.DrawerId > 0)?.DrawerId ?? 0;
-
-            DateTimeOffset? countedAt = null;
-            if (countBackdate)
-            {
-                if (!DateTime.TryParseExact(countAtText.Trim(), ["yyyy-MM-dd HH:mm", "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd"], CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out var localDt))
-                {
-                    setError("Enter a valid backdated count timestamp (YYYY-MM-DD HH:mm).");
-                    return;
-                }
-                countedAt = new DateTimeOffset(localDt, TimeZoneInfo.Local.GetUtcOffset(localDt));
-            }
-
-            setSaving(true); setError(null);
-            var res = await _drawerClient.SubmitCountAsync(new CashCountInput
-            {
-                RequestId = Guid.NewGuid(),
-                LocationId = locId,
-                CashDrawerId = resolvedDrawerId,
-                CountedCash = amount,
-                ExpectedCash = bookCash,
-                Notes = string.IsNullOrWhiteSpace(countNotes) ? null : countNotes.Trim(),
-                IsBackdate = countBackdate,
-                CountedAt = countedAt
-            }).ToResultAsync();
-            setSaving(false);
-            if (res.IsFailure)
-            {
-                if (!res.IsCanceled()) setError(res.UserMessage());
-                return;
-            }
-            CacheInvalidator.InvalidateMoney(_cache);
-            setCountAmount(string.Empty); setCountNotes(string.Empty); setCountBackdate(false);
-            if (_toaster is not null) await _toaster.SuccessAsync("Cash count submitted.");
-            await LoadAsync();
-        }
-
-        async Task AssignLegacyDrawerAsync(int drawerId, int locationId)
-        {
-            if (saving || locationId <= 0) return;
-            setSaving(true); setError(null);
-            var res = await _drawerClient.AssignAsync(new AssignCashDrawerInput
-            {
-                DrawerId = drawerId,
-                LocationId = locationId
-            }).ToResultAsync();
-            setSaving(false);
-            if (res.IsFailure)
-            {
-                setError(res.UserMessage("Unable to assign drawer."));
-                return;
-            }
-            if (_toaster is not null) await _toaster.SuccessAsync($"Assigned drawer #{drawerId}.");
-            await LoadAsync();
-        }
-
-        async Task SaveExpenseAsync()
-        {
-            if (saving || expenses is null) return;
-            if (!canRecordExpense)
-            {
-                setError("You do not have permission to record expenses.");
-                return;
-            }
-            if (!expCategoryId.HasValue)
-            {
-                setError("Select an expense category.");
-                return;
-            }
-            if (!decimal.TryParse(expAmount, NumberStyles.Any, CultureInfo.InvariantCulture, out var amount) || amount <= 0)
-            {
-                setError("Enter a valid expense amount greater than 0.");
-                return;
-            }
-
-            setSaving(true); setError(null);
-            var input = new MoneyEntryInput
-            {
-                RequestId = Guid.NewGuid(),
-                Id = editingExpense?.Id,
-                Revision = editingExpense?.Revision ?? 0,
-                CategoryId = expCategoryId.Value,
-                PartyId = editingExpense?.PartyId ?? expenses.Parties.FirstOrDefault()?.Id ?? 0,
-                StockLocationId = editingExpense?.StockLocationId ?? expLocationId ?? expenses.ResolvedCashLocationId ?? expenses.UserDefaultLocationId,
-                Amount = amount,
-                Method = expMethod,
-                Notes = expNotes.Trim()
-            };
-            var workingDate = editingExpense is not null ? expenses.Date : expenses.WorkingDate;
-            var res = await _moneyClient.SaveAsync("expenses", new MoneyEntryCommand(Guid.NewGuid(), workingDate, [input])).ToResultAsync();
-            setSaving(false);
-            if (res.IsFailure)
-            {
-                if (!res.IsCanceled()) setError(res.UserMessage());
-                return;
-            }
-            CacheInvalidator.InvalidateMoney(_cache);
-            var wasEdit = editingExpense is not null;
-            setEditingExpense(null);
-            setExpAmount(string.Empty);
-            setExpNotes(string.Empty);
-            if (_toaster is not null)
-            {
-                await _toaster.SuccessAsync(wasEdit
-                    ? $"Expense updated · {UiHelpers.Money(amount, currency)}"
-                    : $"Expense logged · {UiHelpers.Money(amount, currency)}");
-            }
-            await LoadAsync();
-        }
-
-        async Task SaveBatchExpensesAsync()
-        {
-            if (saving || expenses is null || !canRecordExpense) return;
-            var entries = new List<MoneyEntryInput>();
-            var partyFallback = expenses.Parties.FirstOrDefault()?.Id ?? 0;
-            var locFallback = expLocationId ?? expenses.ResolvedCashLocationId ?? expenses.UserDefaultLocationId;
-            foreach (var row in batchLines)
-            {
-                if (!decimal.TryParse(row.AmountText, NumberStyles.Any, CultureInfo.InvariantCulture, out var amt) || amt <= 0m)
-                    continue;
-                entries.Add(new MoneyEntryInput
-                {
-                    RequestId = Guid.NewGuid(),
-                    CategoryId = row.CategoryId,
-                    PartyId = partyFallback,
-                    StockLocationId = locFallback,
-                    Amount = amt,
-                    Method = row.Method,
-                    Notes = row.Notes.Trim()
-                });
-            }
-            if (entries.Count == 0)
-            {
-                setError("Add at least one expense line with an amount greater than 0.");
-                return;
-            }
-            setSaving(true); setError(null);
-            var res = await _moneyClient.SaveAsync("expenses", new MoneyEntryCommand(Guid.NewGuid(), expenses.WorkingDate, entries)).ToResultAsync();
-            setSaving(false);
-            if (res.IsFailure)
-            {
-                setError(res.UserMessage("Batch expense save failed."));
-                return;
-            }
-            CacheInvalidator.InvalidateMoney(_cache);
-            setBatchLines([]);
-            setBatchMode(false);
-            if (_toaster is not null) await _toaster.SuccessAsync($"Saved {entries.Count} expense line(s).");
-            await LoadAsync();
-        }
-
-        async Task SaveCategoryAsync(int? id, string name, bool isArchived)
-        {
-            if (saving || expenses is null || !expenses.CanManageCategories) return;
-            var trimmed = name.Trim();
-            if (string.IsNullOrWhiteSpace(trimmed))
-            {
-                setError("Enter a category name.");
-                return;
-            }
-
-            setSaving(true); setError(null);
-            var res = await _moneyClient.SaveCategoryAsync(new ExpenseCategoryInput(id, trimmed, isArchived)).ToResultAsync();
-            setSaving(false);
-            if (res.IsFailure)
-            {
-                if (!res.IsCanceled()) setError(res.UserMessage());
-                return;
-            }
-            if (!isArchived && res.TryGetOk(out var savedId)) setExpCategoryId(savedId);
-            setCatNameInput(string.Empty);
-            setEditCatId(null);
-            if (_toaster is not null) await _toaster.SuccessAsync(id.HasValue ? $"Category \"{trimmed}\" updated." : $"Category \"{trimmed}\" added.");
-            await LoadAsync();
-        }
-
-        async Task DeleteExpenseAsync(MoneyEntryRow row)
-        {
-            if (saving || !row.CanEdit) return;
-            if (_dialogs is not null)
-            {
-                var ok = await _dialogs.Confirm(
-                    "Delete Expense",
-                    $"Delete {row.Category} expense of {UiHelpers.Money(row.Amount, currency)}?",
-                    "Delete",
-                    "Cancel");
-                if (!ok) return;
-            }
-
-            setSaving(true); setError(null);
-            var res = await _moneyClient.DeleteAsync("expenses", row.Id).ToResultAsync();
-            setSaving(false);
-            if (res.IsFailure)
-            {
-                if (!res.IsCanceled()) setError(res.UserMessage());
-                return;
-            }
-            CacheInvalidator.InvalidateMoney(_cache);
-            if (_toaster is not null) await _toaster.InfoAsync("Expense deleted.");
-            if (editingExpense?.Id == row.Id)
-            {
-                setEditingExpense(null); setExpAmount(string.Empty); setExpNotes(string.Empty);
-            }
-            await LoadAsync();
-        }
-
-        void ShiftExpenseDate(int deltaDays)
-        {
-            var next = ParseExpenseDate().AddDays(deltaDays);
-            setExpenseDateText(next.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
-            setEditingExpense(null);
-            _ = LoadAsync(next);
-        }
+    public override VisualNode Render()
+    {
+        var currency = Currency;
+        var compact = Compact;
+        var today = Today;
+        var tab = State.Tab;
+        var loading = State.Loading;
+        var saving = State.Saving;
+        var error = State.Error;
+        var drawer = State.Drawer;
+        var expenses = State.Expenses;
+        var categories = State.Categories;
+        var selectedLoc = SelectedLoc;
+        var bookCash = BookCash;
+        var canManageDrawer = CanManageDrawer;
 
         return ScrollView(
             VStack(16,
@@ -657,7 +933,14 @@ public sealed partial class MoneyView : HookComponent
                     UiHelpers.SegmentedTabs(
                         [("drawer", "Cash Drawer"), ("expenses", "Expenses")],
                         tab,
-                        setTab)
+                        next =>
+                        {
+                            if (next != State.Tab)
+                            {
+                                SetState(s => s.Tab = next);
+                                _ = LoadAsync();
+                            }
+                        })
                     .GridColumn(0),
 
                     new ShinyButton()
@@ -679,53 +962,56 @@ public sealed partial class MoneyView : HookComponent
                         expenses,
                         categories,
                         currency,
-                        expenseDateText,
-                        setExpenseDateText,
+                        State.ExpenseDateText,
+                        val => SetState(s => s.ExpenseDateText = val),
                         ShiftExpenseDate,
                         () =>
                         {
-                            setExpenseDateText(today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
-                            setEditingExpense(null);
+                            SetState(s =>
+                            {
+                                s.ExpenseDateText = today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+                                s.EditingExpense = null;
+                            });
                             _ = LoadAsync(today);
                         },
                         () => _ = LoadAsync(ParseExpenseDate()),
-                        editingExpense,
-                        row =>
+                        State.EditingExpense,
+                        row => SetState(s =>
                         {
-                            setEditingExpense(row);
-                            setExpCategoryId(row.CategoryId);
-                            setExpAmount(row.Amount.ToString("0.##", CultureInfo.InvariantCulture));
-                            setExpMethod(row.Method);
-                            setExpNotes(row.Notes);
-                            setError(null);
-                        },
-                        () =>
+                            s.EditingExpense = row;
+                            s.ExpCategoryId = row.CategoryId;
+                            s.ExpAmount = row.Amount.ToString("0.##", CultureInfo.InvariantCulture);
+                            s.ExpMethod = row.Method;
+                            s.ExpNotes = row.Notes;
+                            s.Error = null;
+                        }),
+                        () => SetState(s =>
                         {
-                            setEditingExpense(null);
-                            setExpAmount(string.Empty);
-                            setExpNotes(string.Empty);
-                        },
-                        expCategoryId,
-                        setExpCategoryId,
-                        expAmount,
-                        setExpAmount,
-                        expMethod,
-                        setExpMethod,
-                        expNotes,
-                        setExpNotes,
-                        expLocationId,
-                        setExpLocationId,
-                        batchMode,
-                        setBatchMode,
-                        batchLines,
-                        setBatchLines,
+                            s.EditingExpense = null;
+                            s.ExpAmount = string.Empty;
+                            s.ExpNotes = string.Empty;
+                        }),
+                        State.ExpCategoryId,
+                        val => SetState(s => s.ExpCategoryId = val),
+                        State.ExpAmount,
+                        val => SetState(s => s.ExpAmount = val),
+                        State.ExpMethod,
+                        val => SetState(s => s.ExpMethod = val),
+                        State.ExpNotes,
+                        val => SetState(s => s.ExpNotes = val),
+                        State.ExpLocationId,
+                        val => SetState(s => s.ExpLocationId = val),
+                        State.BatchMode,
+                        val => SetState(s => s.BatchMode = val),
+                        State.BatchLines,
+                        val => SetState(s => s.BatchLines = val),
                         SaveBatchExpensesAsync,
-                        showCatManager,
-                        setShowCatManager,
-                        editCatId,
-                        setEditCatId,
-                        catNameInput,
-                        setCatNameInput,
+                        State.ShowCatManager,
+                        val => SetState(s => s.ShowCatManager = val),
+                        State.EditCatId,
+                        val => SetState(s => s.EditCatId = val),
+                        State.CatNameInput,
+                        val => SetState(s => s.CatNameInput = val),
                         saving,
                         SaveExpenseAsync,
                         SaveCategoryAsync,
@@ -739,98 +1025,63 @@ public sealed partial class MoneyView : HookComponent
                         bookCash,
                         id =>
                         {
-                            setSelectedLocationId(id);
-                            setError(null);
+                            _selectedLocationId = id;
+                            SetState(s =>
+                            {
+                                s.SelectedLocationId = id;
+                                s.Error = null;
+                            });
                         },
-                        drawerOp,
-                        setDrawerOp,
-                        countAmount,
-                        setCountAmount,
-                        countNotes,
-                        setCountNotes,
-                        xferSourceId,
-                        setXferSourceId,
-                        xferDestId,
-                        setXferDestId,
-                        xferAmount,
-                        setXferAmount,
-                        xferNotes,
-                        setXferNotes,
-                        adjIsPayout,
-                        setAdjIsPayout,
-                        adjAmount,
-                        setAdjAmount,
-                        adjNotes,
-                        setAdjNotes,
+                        State.DrawerOp,
+                        val => SetState(s => s.DrawerOp = val),
+                        State.CountAmount,
+                        val => SetState(s => s.CountAmount = val),
+                        State.CountNotes,
+                        val => SetState(s => s.CountNotes = val),
+                        State.XferSourceId,
+                        val => SetState(s => s.XferSourceId = val),
+                        State.XferDestId,
+                        val => SetState(s => s.XferDestId = val),
+                        State.XferAmount,
+                        val => SetState(s => s.XferAmount = val),
+                        State.XferNotes,
+                        val => SetState(s => s.XferNotes = val),
+                        State.AdjIsPayout,
+                        val => SetState(s => s.AdjIsPayout = val),
+                        State.AdjAmount,
+                        val => SetState(s => s.AdjAmount = val),
+                        State.AdjNotes,
+                        val => SetState(s => s.AdjNotes = val),
                         saving,
                         SubmitCountAsync,
                         TransferCashAsync,
                         AdjustCashAsync,
                         AcceptVarianceAsync,
                         DeleteCountAsync,
-                        expectedAsOfText,
-                        setExpectedAsOfText,
-                        expectedLookupValue,
-                        expectedLookupBusy,
+                        State.ExpectedAsOfText,
+                        val => SetState(s => s.ExpectedAsOfText = val),
+                        State.ExpectedLookupValue,
+                        State.ExpectedLookupBusy,
                         LookupExpectedAtAsync,
-                        countBackdate,
-                        setCountBackdate,
-                        countAtText,
-                        setCountAtText,
-                        assignLocByDrawer,
-                        setAssignLocByDrawer,
+                        State.CountBackdate,
+                        val => SetState(s => s.CountBackdate = val),
+                        State.CountAtText,
+                        val => SetState(s => s.CountAtText = val),
+                        State.AssignLocByDrawer,
+                        val => SetState(s => s.AssignLocByDrawer = val),
                         AssignLegacyDrawerAsync,
-                        countsPage,
-                        setCountsPage,
-                        countsFromText,
-                        setCountsFromText,
-                        countsToText,
-                        setCountsToText,
-                        showDenomGrid,
-                        setShowDenomGrid,
-                        denomCounts,
-                        setDenomCounts,
-                        printingShift,
-                        async (reportType, thermal) =>
-                        {
-                            if (drawer is null || printingShift) return;
-                            setPrintingShift(true);
-                            var res = await ResultTaskExtensions.TryAsync(async () =>
-                            {
-                                var locName = selectedLoc?.Name ?? "All Drawers";
-                                var openAmt = drawer.Current?.Opening ?? 0m;
-                                var counted = decimal.TryParse(countAmount, NumberStyles.Any, CultureInfo.InvariantCulture, out var cv) ? (decimal?)cv : null;
-                                var cashIn = Math.Max(0m, bookCash - openAmt);
-                                var cashOut = expenses?.Total ?? 0m;
-                                var breakdown = new List<(string Label, decimal Amount)>
-                                {
-                                    ("Expenses Today", expenses?.Total ?? 0m),
-                                    ("Current Drawer Book", bookCash)
-                                };
-                                var pdf = InvoicePdfRenderer.RenderShiftReportPdf(
-                                    reportType,
-                                    _brand.StoreName,
-                                    locName,
-                                    _session.CurrentSession?.Username ?? "Cashier",
-                                    DateTimeOffset.Now,
-                                    openAmt,
-                                    cashIn,
-                                    cashOut,
-                                    bookCash,
-                                    counted,
-                                    counted.HasValue ? counted.Value - bookCash : null,
-                                    breakdown,
-                                    currency,
-                                    thermal80mm: thermal);
-                                var fn = $"{(reportType ?? "Shift_Report").Replace(" ", "_")}_{(thermal ? "80mm" : "A4")}_{DateTime.Now:yyyyMMdd_HHmm}.pdf";
-                                return await _printer.PrintPdfAsync(pdf, fn, reportType ?? "Shift Report");
-                            });
-                            setPrintingShift(false);
-                            if (res.IsFailure && _toaster is not null)
-                            {
-                                await _toaster.DangerAsync($"Print failed: {res.UserMessage()}");
-                            }
-                        })).WithKey("money:drawer-tab")
+                        State.CountsPage,
+                        val => SetState(s => s.CountsPage = val),
+                        State.CountsFromText,
+                        val => SetState(s => s.CountsFromText = val),
+                        State.CountsToText,
+                        val => SetState(s => s.CountsToText = val),
+                        State.ShowDenomGrid,
+                        val => SetState(s => s.ShowDenomGrid = val),
+                        State.DenomCounts,
+                        val => SetState(s => s.DenomCounts = val),
+                        State.PrintingShift,
+                        PrintShiftReportAsync)).WithKey("money:drawer-tab")
             )
             .Padding(compact ? 14 : 20)
         );
