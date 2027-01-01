@@ -47,6 +47,7 @@ public sealed partial class CustomersView : HookComponent
     {
 
         var currency = _session.CurrentSession?.CurrencyCode ?? _brand.Currency;
+        var canManageUsers = _session.CurrentSession?.HasPermission("ManageUsers") == true;
         var compact = _tier == LayoutTier.Phone;
 
         var (directory, setDirectory) = UseState<CustomerDirectory?>(_cache.Get<CustomerDirectory>("more:customers"));
@@ -382,20 +383,24 @@ public sealed partial class CustomersView : HookComponent
                                         setEditName(selected.Customer.Name);
                                         setEditPhone(selected.Customer.Phone ?? string.Empty);
                                     }),
-                                new ShinyButton()
-                                    .Text("Archive")
-                                    .Type(ButtonType.Critical)
-                                    .Appearance(ButtonAppearance.Outlined)
-                                    .HeightRequest(34)
-                                    .IsEnabled(!saving)
-                                    .OnClicked(() => ArchiveActionAsync(selected.Customer, "archive")),
-                                new ShinyButton()
-                                    .Text("Restore")
-                                    .Type(ButtonType.Secondary)
-                                    .Appearance(ButtonAppearance.Outlined)
-                                    .HeightRequest(34)
-                                    .IsEnabled(!saving)
-                                    .OnClicked(() => ArchiveActionAsync(selected.Customer, "restore")),
+                                canManageUsers
+                                    ? new ShinyButton()
+                                        .Text("Archive")
+                                        .Type(ButtonType.Critical)
+                                        .Appearance(ButtonAppearance.Outlined)
+                                        .HeightRequest(34)
+                                        .IsEnabled(!saving)
+                                        .OnClicked(() => ArchiveActionAsync(selected.Customer, "archive"))
+                                    : null,
+                                canManageUsers
+                                    ? new ShinyButton()
+                                        .Text("Restore")
+                                        .Type(ButtonType.Secondary)
+                                        .Appearance(ButtonAppearance.Outlined)
+                                        .HeightRequest(34)
+                                        .IsEnabled(!saving)
+                                        .OnClicked(() => ArchiveActionAsync(selected.Customer, "restore"))
+                                    : null,
                                 !string.IsNullOrWhiteSpace(selected.Customer.Phone)
                                     ? new ShinyButton()
                                         .Text("Copy Phone")

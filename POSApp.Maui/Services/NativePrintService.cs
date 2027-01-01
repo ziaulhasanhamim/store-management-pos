@@ -9,6 +9,8 @@ namespace POSApp.Maui.Services;
 /// </summary>
 public sealed class NativePrintService(DeviceEssentials essentials)
 {
+    private static readonly TimeSpan TempRetention = TimeSpan.FromHours(24);
+
     public async Task<bool> PrintPdfAsync(byte[] pdfBytes, string fileName, string jobTitle = "Print Document")
     {
         if (pdfBytes.Length == 0)
@@ -23,10 +25,14 @@ public sealed class NativePrintService(DeviceEssentials essentials)
         {
             var tempDir = Path.Combine(Path.GetTempPath(), "RetailPOS_Print");
             Directory.CreateDirectory(tempDir);
-            var fullPath = Path.Combine(tempDir, safeName);
+            PruneOldTempPdfs(tempDir);
+
+            var stem = Path.GetFileNameWithoutExtension(safeName);
+            var uniqueName = $"{stem}_{DateTime.UtcNow:yyyyMMdd_HHmmss}_{Guid.NewGuid().ToString("N")[..6]}.pdf";
+            var fullPath = Path.Combine(tempDir, uniqueName);
             await File.WriteAllBytesAsync(fullPath, pdfBytes);
 
-            var tcs = new TaskCompletionSource<bool>();
+            var tcs = new TaskCompletionSource<(bool Printed, bool Failed)>();
             UiHelpers.OnMainThread(() =>
             {
                 try
@@ -35,7 +41,7 @@ public sealed class NativePrintService(DeviceEssentials essentials)
                     using var pdfDoc = new PdfKit.PdfDocument(url);
                     if (pdfDoc.PageCount == 0)
                     {
-                        tcs.TrySetResult(false);
+                        tcs.TrySetResult((false, true));
                         return;
                     }
 
@@ -73,29 +79,30 @@ public sealed class NativePrintService(DeviceEssentials essentials)
                     using var printOp = pdfDoc.GetPrintOperation(printInfo, scalingMode, !isNarrowThermal);
                     if (printOp is null)
                     {
-                        tcs.TrySetResult(false);
+                        tcs.TrySetResult((false, true));
                         return;
                     }
 
                     printOp.JobTitle = jobTitle;
                     printOp.ShowsPrintPanel = true;
                     printOp.ShowsProgressPanel = true;
+                    // RunOperation() returns false when the user cancels the print dialog — do NOT launch Preview!
                     var ok = printOp.RunOperation();
-                    tcs.TrySetResult(ok);
+                    tcs.TrySetResult((ok, false));
                 }
                 catch
                 {
-                    tcs.TrySetResult(false);
+                    tcs.TrySetResult((false, true));
                 }
             });
 
-            var printed = await tcs.Task;
-            if (printed)
+            var (printed, failed) = await tcs.Task;
+            if (!failed)
             {
-                return true;
+                return printed;
             }
 
-            // Fallback: open in macOS Preview if direct NSPrintOperation could not run
+            // Fallback ONLY when NSPrintOperation itself failed (never when user clicked Cancel)
             try
             {
                 var psi = new ProcessStartInfo("open")
@@ -131,6 +138,32 @@ public sealed class NativePrintService(DeviceEssentials essentials)
 
         var safeName = SanitizePdfFileName(fileName);
         return essentials.SaveAndShareFileAsync(safeName, pdfBytes, title ?? safeName);
+    }
+
+    private static void PruneOldTempPdfs(string tempDir)
+    {
+        try
+        {
+            var cutoff = DateTime.UtcNow - TempRetention;
+            foreach (var file in Directory.EnumerateFiles(tempDir, "*.pdf"))
+            {
+                try
+                {
+                    if (File.GetLastWriteTimeUtc(file) < cutoff)
+                    {
+                        File.Delete(file);
+                    }
+                }
+                catch
+                {
+                    // Ignore locked temp files.
+                }
+            }
+        }
+        catch
+        {
+            // Best-effort cleanup.
+        }
     }
 
     private static string SanitizePdfFileName(string fileName)

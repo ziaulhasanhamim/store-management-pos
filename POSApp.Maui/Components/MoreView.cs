@@ -118,8 +118,7 @@ public sealed partial class MoreView : HookComponent
             setSavingPwd(true); setError(null);
             try
             {
-                await _authClient.ChangePasswordAsync(new ChangePasswordRequest(currentPwd, newPwd));
-                await _session.ValidateSessionAsync();
+                await _session.ChangePasswordAsync(currentPwd, newPwd);
                 _essentials.HapticClick();
                 setCurrentPwd(string.Empty);
                 setNewPwd(string.Empty);

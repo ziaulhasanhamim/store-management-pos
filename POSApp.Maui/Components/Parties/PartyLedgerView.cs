@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using MauiReactor;
@@ -65,7 +66,9 @@ public sealed partial class PartyLedgerView : HookComponent
         var (printing, setPrinting) = UseState(false);
         var (error, setError) = UseState<string?>(null);
 
+        var mountedRef = UseRef(true);
         var loadCtsRef = UseRef<CancellationTokenSource?>(null);
+        var profileCtsRef = UseRef<CancellationTokenSource?>(null);
         var printActiveRef = UseRef<Func<Task>>(() => Task.CompletedTask);
 
         async Task LoadAsync(string targetPeriod, bool withVoided)
@@ -75,9 +78,9 @@ public sealed partial class PartyLedgerView : HookComponent
             try
             {
                 var res = _isSupplier
-                    ? await _supplierClient.GetLedgerAsync(_partyId, period: targetPeriod, includeVoided: withVoided, ct: CancellationToken.None)
-                    : await _customerClient.GetLedgerAsync(_partyId, period: targetPeriod, includeVoided: withVoided, ct: CancellationToken.None);
-                if (!ct.IsCancellationRequested)
+                    ? await _supplierClient.GetLedgerAsync(_partyId, period: targetPeriod, includeVoided: withVoided, ct: ct)
+                    : await _customerClient.GetLedgerAsync(_partyId, period: targetPeriod, includeVoided: withVoided, ct: ct);
+                if (mountedRef.Current && !ct.IsCancellationRequested)
                 {
                     setReport(res);
                 }
@@ -86,11 +89,11 @@ public sealed partial class PartyLedgerView : HookComponent
             catch (ObjectDisposedException) { }
             catch (Exception ex)
             {
-                if (!ct.IsCancellationRequested) setError($"Unable to load ledger. {ex.Message}");
+                if (mountedRef.Current && !ct.IsCancellationRequested) setError($"Unable to load ledger. {ex.Message}");
             }
             finally
             {
-                if (!ct.IsCancellationRequested) setLoading(false);
+                if (mountedRef.Current && !ct.IsCancellationRequested) setLoading(false);
                 RequestCancellation.ReleaseOwned(loadCtsRef, cts);
             }
         }
@@ -140,7 +143,10 @@ public sealed partial class PartyLedgerView : HookComponent
             sb.AppendLine("Date,Subject,Reference,Debit,Credit,Balance,Remarks,IsVoided");
             foreach (var r in report.Entries)
             {
-                sb.AppendLine($"{Csv(r.Date.ToLocalTime().ToString("yyyy-MM-dd HH:mm"))},{Csv(r.Subject)},{Csv(r.Reference)},{r.Debit?.ToString("0.00") ?? ""},{r.Credit?.ToString("0.00") ?? ""},{r.Balance:0.00},{Csv(r.Remarks)},{(r.IsVoided ? "true" : "false")}");
+                var debitStr = r.Debit?.ToString("0.00", CultureInfo.InvariantCulture) ?? "";
+                var creditStr = r.Credit?.ToString("0.00", CultureInfo.InvariantCulture) ?? "";
+                var balStr = r.Balance.ToString("0.00", CultureInfo.InvariantCulture);
+                sb.AppendLine($"{Csv(r.Date.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture))},{Csv(r.Subject)},{Csv(r.Reference)},{debitStr},{creditStr},{balStr},{Csv(r.Remarks)},{(r.IsVoided ? "true" : "false")}");
             }
             var fileName = $"Ledger_{(_isSupplier ? "Supplier" : "Customer")}_{_partyId}_{report.Start:yyyyMMdd}.csv";
             var bytes = Encoding.UTF8.GetBytes(sb.ToString());
@@ -151,7 +157,7 @@ public sealed partial class PartyLedgerView : HookComponent
         async Task ExportJsonAsync()
         {
             if (report is null) return;
-            var json = JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true });
+            var json = JsonSerializer.Serialize(report, IndentedExportJsonContext.Default.PartyLedgerReport);
             var fileName = $"Ledger_{(_isSupplier ? "Supplier" : "Customer")}_{_partyId}_{report.Start:yyyyMMdd}.json";
             var bytes = Encoding.UTF8.GetBytes(json);
             var shared = await _essentials.SaveAndShareFileAsync(fileName, bytes, fileName);
@@ -162,24 +168,34 @@ public sealed partial class PartyLedgerView : HookComponent
 
         UseEffect(() =>
         {
+            mountedRef.Current = true;
             _ = LoadProfileAsync();
             var reg = _printCoordinator.Register(() => printActiveRef.Current(), "Party Ledger Statement");
             return () =>
             {
+                mountedRef.Current = false;
                 reg.Dispose();
                 RequestCancellation.CancelSlot(loadCtsRef);
+                RequestCancellation.CancelSlot(profileCtsRef);
             };
         }, []);
 
         async Task LoadProfileAsync()
         {
+            if (profile is not null) return;
+            var cts = RequestCancellation.Replace(profileCtsRef, out var ct);
             try
             {
-                var loaded = await _salesClient.GetStoreProfileAsync(CancellationToken.None);
+                var loaded = await _salesClient.GetStoreProfileAsync(ct);
+                if (!mountedRef.Current || ct.IsCancellationRequested) return;
                 _cache.Set("store:profile", loaded);
                 setProfile(loaded);
             }
             catch { }
+            finally
+            {
+                RequestCancellation.ReleaseOwned(profileCtsRef, cts);
+            }
         }
 
         UseEffect(() =>

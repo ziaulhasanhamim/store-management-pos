@@ -166,6 +166,7 @@ public sealed partial class PayrollView : HookComponent
                 });
                 _essentials.HapticClick();
                 if (_toaster is not null) await _toaster.SuccessAsync(editEmpId.HasValue ? "Employee updated." : "Employee added.");
+                CacheInvalidator.InvalidateMoney(_cache);
                 setEditEmpId(null);
                 setEmpName(string.Empty);
                 setEmpPhone(string.Empty);
@@ -208,6 +209,7 @@ public sealed partial class PayrollView : HookComponent
                 });
                 _essentials.HapticClick();
                 if (_toaster is not null) await _toaster.SuccessAsync($"Monthly salary set · {UiHelpers.Money(amount, currency)}");
+                CacheInvalidator.InvalidateMoney(_cache);
                 setSalaryAmount(string.Empty);
                 setSalaryNotes(string.Empty);
                 await LoadAsync();
@@ -255,6 +257,7 @@ public sealed partial class PayrollView : HookComponent
                 });
                 _essentials.HapticClick();
                 if (_toaster is not null) await _toaster.SuccessAsync($"{payKind} payout recorded · {UiHelpers.Money(amount, currency)}");
+                CacheInvalidator.InvalidateMoney(_cache);
                 setPayAmount(string.Empty);
                 setPayNotes(string.Empty);
                 await LoadAsync();

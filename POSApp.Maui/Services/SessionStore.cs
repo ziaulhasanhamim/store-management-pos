@@ -22,7 +22,6 @@ public sealed record PersistedSessionEnvelope(
 public sealed class SessionStore
 {
     private const string StorageKey = "native.session.v1";
-    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     private readonly object _gate = new();
     private readonly string _fallbackPath;
@@ -77,7 +76,7 @@ public sealed class SessionStore
                     c.Domain ?? string.Empty,
                     c.Secure,
                     c.HttpOnly,
-                    c.Expires == DateTime.MinValue ? null : new DateTimeOffset(DateTime.SpecifyKind(c.Expires, DateTimeKind.Utc))))
+                    c.Expires == DateTime.MinValue ? null : c.Expires.ToUniversalTime()))
                 .ToList();
 
             _cached = new PersistedSessionEnvelope(BuildConfig.ServerUrl, _cached?.Session, list);
@@ -142,6 +141,20 @@ public sealed class SessionStore
             raw = null;
         }
 
+#if ANDROID || IOS
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            try
+            {
+                raw = SecureStorage.Default.GetAsync(StorageKey).GetAwaiter().GetResult();
+            }
+            catch
+            {
+                raw = null;
+            }
+        }
+#endif
+
         if (string.IsNullOrWhiteSpace(raw))
         {
             _cached = new PersistedSessionEnvelope(BuildConfig.ServerUrl, null, []);
@@ -150,7 +163,7 @@ public sealed class SessionStore
 
         try
         {
-            var envelope = JsonSerializer.Deserialize<PersistedSessionEnvelope>(raw, JsonOptions);
+            var envelope = JsonSerializer.Deserialize(raw, SessionJsonContext.Default.PersistedSessionEnvelope);
             if (envelope is null || !string.Equals(envelope.ServerUrl, BuildConfig.ServerUrl, StringComparison.OrdinalIgnoreCase))
             {
                 _cached = new PersistedSessionEnvelope(BuildConfig.ServerUrl, null, []);
@@ -167,7 +180,7 @@ public sealed class SessionStore
 
     private void PersistLocked(PersistedSessionEnvelope envelope)
     {
-        var json = JsonSerializer.Serialize(envelope, JsonOptions);
+        var json = JsonSerializer.Serialize(envelope, SessionJsonContext.Default.PersistedSessionEnvelope);
 
         try
         {

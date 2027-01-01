@@ -39,11 +39,10 @@ public sealed partial class StockTakeView : HookComponent
     [Inject] IStockTakeClient _stockTakeClient;
     [Inject] IReceivingClient _receivingClient;
     [Inject] IDraftClient _draftClient;
+    [Inject] AppDataCache _cache;
     [Inject] DeviceEssentials _essentials;
     [Inject] IDialogService? _dialogs;
     [Inject] IToaster? _toaster;
-
-    private static readonly JsonSerializerOptions DraftJsonOptions = new(JsonSerializerDefaults.Web);
 
     private static readonly (string Key, string Label)[] BlindStatusTabs =
     [
@@ -101,6 +100,7 @@ public sealed partial class StockTakeView : HookComponent
     public override VisualNode Render()
     {
         var currency = _session.CurrentSession?.CurrencyCode ?? _brand.Currency;
+        var canViewCost = _session.CurrentSession?.HasPermission("ViewCostPrice") == true;
         var pad = _tier == LayoutTier.Phone ? 12 : 18;
         var isPhone = _tier == LayoutTier.Phone;
         const int browsePageSize = 50;
@@ -132,6 +132,7 @@ public sealed partial class StockTakeView : HookComponent
         var (padQtyText, setPadQtyText) = UseState(string.Empty);
         var (error, setError) = UseState<string?>(null);
 
+        var mountedRef = UseRef(true);
         var searchCtsRef = UseRef<CancellationTokenSource?>(null);
 
         async Task LoadHistoryAsync()
@@ -139,24 +140,29 @@ public sealed partial class StockTakeView : HookComponent
             setLoadingHistory(true);
             setError(null);
             var res = await _stockTakeClient.HistoryAsync(1, 50).ToResultAsync();
+            if (!mountedRef.Current) return;
             setLoadingHistory(false);
-            if (res.IsError)
+            if (res.IsFailure)
             {
                 if (!res.IsCanceled()) setError($"Unable to load stock takes. {res.UserMessage()}");
                 return;
             }
-            setHistory(res.Value.Items);
+            if (res.TryGetOk(out var hist) && hist is not null)
+            {
+                setHistory(hist.Items);
+            }
         }
 
         async Task LoadLocationsAsync()
         {
             var res = await _receivingClient.OptionsAsync().ToResultAsync();
-            if (!res.IsError)
+            if (!mountedRef.Current) return;
+            if (res.TryGetOk(out var opts) && opts is not null)
             {
-                setLocations(res.Value.Locations);
-                if (!startLocId.HasValue && res.Value.Locations.Count > 0)
+                setLocations(opts.Locations);
+                if (!startLocId.HasValue && opts.Locations.Count > 0)
                 {
-                    setStartLocId(res.Value.Locations[0].Id);
+                    setStartLocId(opts.Locations[0].Id);
                 }
             }
         }
@@ -164,17 +170,21 @@ public sealed partial class StockTakeView : HookComponent
         async Task BrowseAsync(int takeId, string? q, string status, int? catId, int targetPage, CancellationToken ct)
         {
             var apiStatus = status == "all" ? "" : status;
-            var res = await _stockTakeClient.BrowseAsync(takeId, q, apiStatus, catId, "name", targetPage, browsePageSize, CancellationToken.None).ToResultAsync(ct);
-            if (res.IsError)
+            var res = await _stockTakeClient.BrowseAsync(takeId, q, apiStatus, catId, "name", targetPage, browsePageSize, ct).ToResultAsync(ct);
+            if (!mountedRef.Current || ct.IsCancellationRequested) return;
+            if (res.IsFailure)
             {
-                if (!res.IsCanceled() && !ct.IsCancellationRequested)
+                if (!res.IsCanceled())
                 {
                     setError(res.UserMessage());
                 }
                 return;
             }
-            setBrowsePage(targetPage);
-            setListData(res.Value);
+            if (res.TryGetOk(out var list))
+            {
+                setBrowsePage(targetPage);
+                setListData(list);
+            }
         }
 
         async Task OpenTakeAsync(int takeId)
@@ -191,20 +201,24 @@ public sealed partial class StockTakeView : HookComponent
             setStatusFilter("all");
             setSearchText(string.Empty);
             setError(null);
-            var res = await ErrorOrTaskExtensions.TryAsync(async () =>
+            var res = await ResultTaskExtensions.TryAsync(async () =>
             {
                 var pg = await _stockTakeClient.ReadAsync(takeId);
                 var list = await _stockTakeClient.BrowseAsync(takeId, string.Empty, "", null, "name", 1, browsePageSize);
                 return (Page: pg, List: list);
             });
+            if (!mountedRef.Current) return;
             setLoadingActive(false);
-            if (res.IsError)
+            if (res.IsFailure)
             {
                 if (!res.IsCanceled()) setError($"Unable to open stock take #{takeId}. {res.UserMessage()}");
                 return;
             }
-            setActivePage(res.Value.Page);
-            setListData(res.Value.List);
+            if (res.TryGetOk(out var data))
+            {
+                setActivePage(data.Page);
+                setListData(data.List);
+            }
         }
 
         async Task StartNewTakeAsync()
@@ -213,22 +227,26 @@ public sealed partial class StockTakeView : HookComponent
             setStarting(true);
             setError(null);
             var res = await _stockTakeClient.StartAsync(new StockTakeStartInput { RequestId = Guid.NewGuid(), LocationId = locId }).ToResultAsync();
-            if (res.IsError)
+            if (!mountedRef.Current) return;
+            if (res.IsFailure)
             {
                 setStarting(false);
                 if (!res.IsCanceled()) setError($"Unable to start stock take. {res.UserMessage()}");
                 return;
             }
-            _essentials.HapticClick();
-            if (_toaster is not null) await _toaster.SuccessAsync($"Started stock take #{res.Value}");
-            await OpenTakeAsync(res.Value);
-            setStarting(false);
+            if (res.TryGetOk(out var takeId))
+            {
+                _essentials.HapticClick();
+                if (_toaster is not null) await _toaster.SuccessAsync($"Started stock take #{takeId}");
+                await OpenTakeAsync(takeId);
+            }
+            if (mountedRef.Current) setStarting(false);
         }
 
         async Task DebouncedBrowseAsync(int takeId, string q, string status, int? catId = null, int targetPage = 1)
         {
             var cts = RequestCancellation.Replace(searchCtsRef, out var ct);
-            await ErrorOrTaskExtensions.TryAsync(async () =>
+            _ = await ResultTaskExtensions.TryAsync(async () =>
             {
                 if (!await RequestCancellation.DelayAsync(200, ct)) return;
                 await BrowseAsync(takeId, q, status, catId ?? categoryFilterId, targetPage, ct);
@@ -262,23 +280,30 @@ public sealed partial class StockTakeView : HookComponent
             var res = await _stockTakeClient.SaveAsync(
                 activeTakeId.Value,
                 new StockTakeSave(activePage.Revision, activePage.Reason, merged.Values.ToArray())).ToResultAsync();
-            if (res.IsError)
+            if (!mountedRef.Current) return;
+            if (res.IsFailure)
             {
                 setBusyAction(false);
                 if (!res.IsCanceled()) setError($"Save failed. {res.UserMessage()}");
                 return;
             }
 
-            var updated = res.Value;
+            if (!res.TryGetOk(out var updated) || updated is null)
+            {
+                setBusyAction(false);
+                return;
+            }
             setActivePage(updated);
             await BrowseAsync(activeTakeId.Value, searchText, statusFilter, categoryFilterId, browsePage, CancellationToken.None);
+            if (!mountedRef.Current) return;
             setBusyAction(false);
 
-            // Best-effort draft sync
+            // Best-effort draft sync (AOT-safe source-generated JSON)
             var takeId = activeTakeId.Value;
-            _ = Task.Run(() => ErrorOrTaskExtensions.TryAsync(async () =>
+            var draftPayload = new StockTakeDraftPayload(updated.Revision, counts.Count);
+            _ = Task.Run(() => ResultTaskExtensions.TryAsync(async () =>
             {
-                var payload = JsonSerializer.Serialize(new { Revision = updated.Revision, Count = counts.Count }, DraftJsonOptions);
+                var payload = JsonSerializer.Serialize(draftPayload, SessionJsonContext.Default.StockTakeDraftPayload);
                 await _draftClient.SaveAsync($"stock-take:{takeId}", new EditorDraftInput(updated.Revision, payload, Guid.NewGuid()));
             }));
 
@@ -309,14 +334,18 @@ public sealed partial class StockTakeView : HookComponent
             if (match is null)
             {
                 var searchRes = await _stockTakeClient.SearchAsync(activeTakeId.Value, code).ToResultAsync();
-                if (searchRes.IsError)
+                if (!mountedRef.Current) return;
+                if (searchRes.IsFailure)
                 {
                     if (!searchRes.IsCanceled()) setError(searchRes.UserMessage());
                     return;
                 }
-                match = searchRes.Value.FirstOrDefault(i =>
-                    string.Equals(i.Barcode, code, StringComparison.OrdinalIgnoreCase))
-                    ?? (searchRes.Value.Count == 1 ? searchRes.Value[0] : null);
+                if (searchRes.TryGetOk(out var matches) && matches is not null)
+                {
+                    match = matches.FirstOrDefault(i =>
+                        string.Equals(i.Barcode, code, StringComparison.OrdinalIgnoreCase))
+                        ?? (matches.Count == 1 ? matches[0] : null);
+                }
             }
 
             if (match is null)
@@ -338,14 +367,19 @@ public sealed partial class StockTakeView : HookComponent
             setBusyAction(true);
             setError(null);
             var res = await _stockTakeClient.RefreshAsync(activeTakeId.Value, new StockTakeRefresh(activePage.Revision)).ToResultAsync();
-            if (res.IsError)
+            if (!mountedRef.Current) return;
+            if (res.IsFailure)
             {
                 setBusyAction(false);
                 if (!res.IsCanceled()) setError($"Refresh failed. {res.UserMessage()}");
                 return;
             }
-            setActivePage(res.Value);
+            if (res.TryGetOk(out var refreshed))
+            {
+                setActivePage(refreshed);
+            }
             await BrowseAsync(activeTakeId.Value, searchText, statusFilter, categoryFilterId, browsePage, CancellationToken.None);
+            if (!mountedRef.Current) return;
             setBusyAction(false);
             if (_toaster is not null) await _toaster.InfoAsync("Expected quantities refreshed");
         }
@@ -366,9 +400,10 @@ public sealed partial class StockTakeView : HookComponent
                 if (asZero)
                 {
                     var loss = targets.Sum(i => decimal.Round(i.Expected * i.UnitCost, 2, MidpointRounding.AwayFromZero));
+                    var lossText = canViewCost ? $", creating an estimated shortage impact of {UiHelpers.Money(-loss, currency)}" : "";
                     var ok = await _dialogs.Confirm(
                         "Set remaining uncounted to 0?",
-                        $"This will set {targets.Count} uncounted items to 0, creating an estimated shortage impact of {UiHelpers.Money(-loss, currency)}.",
+                        $"This will set {targets.Count} uncounted items to 0{lossText}.",
                         $"Set {targets.Count} to 0",
                         "Cancel");
                     if (!ok) return;
@@ -405,12 +440,14 @@ public sealed partial class StockTakeView : HookComponent
             setMoreActionsOpen(false);
             setError(null);
             var res = await _stockTakeClient.DiscardDraftAsync(id).ToResultAsync();
-            if (res.IsError)
+            if (!mountedRef.Current) return;
+            if (res.IsFailure)
             {
                 setBusyAction(false);
                 if (!res.IsCanceled()) setError($"Delete failed. {res.UserMessage()}");
                 return;
             }
+            CacheInvalidator.InvalidateStock(_cache);
             if (returnToDirectory)
             {
                 setActiveTakeId(null);
@@ -420,7 +457,7 @@ public sealed partial class StockTakeView : HookComponent
                 setReviewMode(false);
             }
             await LoadHistoryAsync();
-            setBusyAction(false);
+            if (mountedRef.Current) setBusyAction(false);
             if (_toaster is not null) await _toaster.InfoAsync($"Stock take #{id} deleted");
         }
 
@@ -435,7 +472,8 @@ public sealed partial class StockTakeView : HookComponent
 
             if (_dialogs is not null)
             {
-                var msg = $"Counted: {counted} / {totalScoped}\nShortages: {shortages} · Extras: {extras}\nNet Value Impact: {UiHelpers.Money(netVariance, currency)}\n\nApply adjustments to inventory?";
+                var varianceLine = canViewCost ? $"\nNet Value Impact: {UiHelpers.Money(netVariance, currency)}" : "";
+                var msg = $"Counted: {counted} / {totalScoped}\nShortages: {shortages} · Extras: {extras}{varianceLine}\n\nApply adjustments to inventory?";
                 var ok = await _dialogs.Confirm("Review & Apply Stock Take", msg, "Apply Stock Take", "Cancel");
                 if (!ok) return;
             }
@@ -445,26 +483,37 @@ public sealed partial class StockTakeView : HookComponent
             var res = await _stockTakeClient.ApplyAsync(
                 activeTakeId.Value,
                 new StockTakeApply(Guid.NewGuid(), activePage.Revision, Confirmed: true)).ToResultAsync();
-            if (res.IsError)
+            if (!mountedRef.Current) return;
+            if (res.IsFailure)
             {
                 setBusyAction(false);
                 if (!res.IsCanceled()) setError($"Apply failed. {res.UserMessage()}");
                 return;
             }
+            CacheInvalidator.InvalidateStock(_cache);
             _essentials.HapticLongPress();
-            setActivePage(res.Value);
-            setReviewMode(false);
-            await BrowseAsync(activeTakeId.Value, searchText, statusFilter, categoryFilterId, browsePage, CancellationToken.None);
-            setBusyAction(false);
-            if (_toaster is not null) await _toaster.SuccessAsync($"Stock take #{res.Value.Id} applied");
+            if (res.TryGetOk(out var applied) && applied is not null)
+            {
+                setActivePage(applied);
+                setReviewMode(false);
+                await BrowseAsync(activeTakeId.Value, searchText, statusFilter, categoryFilterId, browsePage, CancellationToken.None);
+                if (mountedRef.Current) setBusyAction(false);
+                if (_toaster is not null) await _toaster.SuccessAsync($"Stock take #{applied.Id} applied");
+            }
+            else
+            {
+                setBusyAction(false);
+            }
         }
 
         UseEffect(() =>
         {
+            mountedRef.Current = true;
             _ = LoadHistoryAsync();
             _ = LoadLocationsAsync();
             return () =>
             {
+                mountedRef.Current = false;
                 RequestCancellation.CancelSlot(searchCtsRef);
             };
         }, []);
@@ -485,9 +534,11 @@ public sealed partial class StockTakeView : HookComponent
                     : draft.VarianceValue > 0m
                         ? BrandTheme.SuccessSoftFg
                         : BrandTheme.TextMuted;
-                var varText = draft.VarianceValue == 0m
-                    ? "No variance"
-                    : $"{(draft.VarianceValue > 0m ? "+" : "")}{UiHelpers.Money(draft.VarianceValue, currency)}";
+                var varText = !canViewCost
+                    ? string.Empty
+                    : draft.VarianceValue == 0m
+                        ? "No variance"
+                        : $"{(draft.VarianceValue > 0m ? "+" : "")}{UiHelpers.Money(draft.VarianceValue, currency)}";
 
                 return UiHelpers.Card(
                     VStack(12,
@@ -723,8 +774,9 @@ public sealed partial class StockTakeView : HookComponent
                                             ValueGetter = _ => "Applied",
                                             CellStyle = _ => new DataGridCellStyle { TextColor = BrandTheme.SuccessSoftFg, FontAttributes = FontAttributes.Bold }
                                         },
-                                        new DataGridColumn { Title = "Counted items", PropertyName = "Progress", Width = new GridLength(0.95, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => $"{((StockTakeRow)x).Counted} / {((StockTakeRow)x).Items}" },
-                                        new DataGridColumn
+                                    new DataGridColumn { Title = "Counted items", PropertyName = "Progress", Width = new GridLength(0.95, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => $"{((StockTakeRow)x).Counted} / {((StockTakeRow)x).Items}" },
+                                    canViewCost
+                                        ? new DataGridColumn
                                         {
                                             Title = "Net value change",
                                             PropertyName = nameof(StockTakeRow.VarianceValue),
@@ -742,6 +794,7 @@ public sealed partial class StockTakeView : HookComponent
                                                         : new DataGridCellStyle { TextColor = BrandTheme.TextSecondary };
                                             }
                                         }
+                                        : new DataGridColumn { Title = "Shortages / Extras", PropertyName = nameof(StockTakeRow.VarianceValue), Width = new GridLength(1.0, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = _ => "—" }
                                     ])
                                     .SortMode(DataGridSortMode.Single)
                                     .FilterMode(DataGridFilterMode.Menu)
@@ -978,10 +1031,12 @@ public sealed partial class StockTakeView : HookComponent
                                         .TextColor(BrandTheme.SuccessSoftFg)
                                         .FontSize(11)
                                         .FontAttributes(FontAttributes.Bold),
-                                    Label($"Net: {(netVariance > 0m ? "+" : "")}{UiHelpers.Money(netVariance, currency)}")
-                                        .TextColor(BrandTheme.TextPrimary)
-                                        .FontSize(11)
-                                        .FontAttributes(FontAttributes.Bold)
+                                    canViewCost
+                                        ? Label($"Net: {(netVariance > 0m ? "+" : "")}{UiHelpers.Money(netVariance, currency)}")
+                                            .TextColor(BrandTheme.TextPrimary)
+                                            .FontSize(11)
+                                            .FontAttributes(FontAttributes.Bold)
+                                        : null
                                 )
                                 : Label("Blind count active — expected stock & variances hidden until Review")
                                     .TextColor(BrandTheme.SkySoftFg)
@@ -1072,16 +1127,19 @@ public sealed partial class StockTakeView : HookComponent
                         }
                         : null
                 });
-                cols.Add(new()
+                if (canViewCost)
                 {
-                    Title = "Value Impact",
-                    PropertyName = "ValueImpact",
-                    Width = new GridLength(1.1, GridUnitType.Star),
-                    Alignment = DataGridCellAlignment.End,
-                    NullText = "—",
-                    ValueGetter = x => ((StockTakeListRow)x).Item.Value,
-                    TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—"
-                });
+                    cols.Add(new()
+                    {
+                        Title = "Value Impact",
+                        PropertyName = "ValueImpact",
+                        Width = new GridLength(1.1, GridUnitType.Star),
+                        Alignment = DataGridCellAlignment.End,
+                        NullText = "—",
+                        ValueGetter = x => ((StockTakeListRow)x).Item.Value,
+                        TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—"
+                    });
+                }
             }
 
             return cols;
@@ -1089,7 +1147,7 @@ public sealed partial class StockTakeView : HookComponent
 
         IReadOnlyList<DataGridSummaryRow> BuildSummaryRows()
         {
-            if (blindMode) return [];
+            if (blindMode || !canViewCost) return [];
             var row = new DataGridSummaryRow { Scope = DataGridSummaryScope.Grid };
             row.Cells.Add(new DataGridSummaryCell { Column = nameof(StockTakeLine.Name), Text = "Total Impact", Bold = true });
             row.Cells.Add(new DataGridSummaryCell
@@ -1220,8 +1278,10 @@ public sealed partial class StockTakeView : HookComponent
                 .OrderBy(i => i.Value ?? 0m)
                 .ToList();
 
-            IReadOnlyList<DataGridColumn> BuildReviewCols() =>
-            [
+            IReadOnlyList<DataGridColumn> BuildReviewCols()
+            {
+                List<DataGridColumn> cols =
+                [
                 new() { Title = "Product", PropertyName = nameof(StockTakeLine.Name), Width = new GridLength(2.0, GridUnitType.Star), ValueGetter = x => ((StockTakeLine)x).Name },
                 new() { Title = "Expected", PropertyName = nameof(StockTakeLine.Expected), Width = new GridLength(0.9, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((StockTakeLine)x).Expected, TextFormatter = v => v is decimal d ? $"{d:0.###}" : "—" },
                 new() { Title = "Counted", PropertyName = nameof(StockTakeLine.Counted), Width = new GridLength(0.9, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((StockTakeLine)x).Counted, TextFormatter = v => v is decimal d ? $"{d:0.###}" : "—" },
@@ -1236,8 +1296,11 @@ public sealed partial class StockTakeView : HookComponent
                     CellStyle = x => x is StockTakeLine l
                         ? new DataGridCellStyle { TextColor = (l.Difference ?? 0m) < 0m ? BrandTheme.DangerSoftFg : BrandTheme.SuccessSoftFg, FontAttributes = FontAttributes.Bold }
                         : null
-                },
-                new()
+                }
+            ];
+            if (canViewCost)
+            {
+                cols.Add(new()
                 {
                     Title = "Impact",
                     PropertyName = nameof(StockTakeLine.Value),
@@ -1245,8 +1308,10 @@ public sealed partial class StockTakeView : HookComponent
                     Alignment = DataGridCellAlignment.End,
                     ValueGetter = x => ((StockTakeLine)x).Value,
                     TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—"
-                }
-            ];
+                });
+            }
+            return cols;
+        }
 
             return Grid("Auto,Auto,*", "*",
                 RenderHeaderStepperCard().Margin(0, 0, 0, 10).GridRow(0),
@@ -1288,7 +1353,7 @@ public sealed partial class StockTakeView : HookComponent
                                     Label($"{extrasCount}").TextColor(BrandTheme.SuccessSoftFg).FontSize(15).FontAttributes(FontAttributes.Bold)
                                 ), padding: 8).GridColumn(3)
                                 : BoxView().WidthRequest(0).HeightRequest(0).GridColumn(0),
-                            !isPhone
+                            !isPhone && canViewCost
                                 ? Tile(VStack(1,
                                     Label("NET").TextColor(BrandTheme.TextMuted).FontSize(9).FontAttributes(FontAttributes.Bold),
                                     Label($"{(netVariance > 0m ? "+" : "")}{UiHelpers.Money(netVariance, currency)}")

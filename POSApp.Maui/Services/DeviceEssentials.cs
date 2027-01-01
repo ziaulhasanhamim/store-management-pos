@@ -162,7 +162,7 @@ public sealed class DeviceEssentials(IServiceProvider services)
         }
         if (handlers is null) return;
 
-        var online = e.NetworkAccess is NetworkAccess.Internet or NetworkAccess.ConstrainedInternet;
+        var online = e.NetworkAccess is NetworkAccess.Internet or NetworkAccess.ConstrainedInternet or NetworkAccess.Unknown;
         var label = e.NetworkAccess switch
         {
             NetworkAccess.Internet => "Online",

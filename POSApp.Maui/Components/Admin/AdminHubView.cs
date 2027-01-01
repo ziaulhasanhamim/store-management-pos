@@ -33,6 +33,7 @@ public sealed partial class AdminHubView : HookComponent
 
     public override VisualNode Render()
     {
+        var (activeSubTab, setActiveSubTab) = UseState("settings");
         var canAdmin = _session.CurrentSession?.HasPermission("ManageUsers") == true;
         var padH = _tier == LayoutTier.Phone ? 14 : 20;
 
@@ -46,7 +47,6 @@ public sealed partial class AdminHubView : HookComponent
             .Padding(padH);
         }
 
-        var (activeSubTab, setActiveSubTab) = UseState("settings");
         var selectedIndex = Math.Max(0, Array.FindIndex(Tabs, t => t.Key == activeSubTab));
 
         VisualNode RenderContent() => activeSubTab switch

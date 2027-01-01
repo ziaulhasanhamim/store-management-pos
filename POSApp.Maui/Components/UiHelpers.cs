@@ -53,15 +53,23 @@ internal static class UiHelpers
         }
     }
 
+    public static string CurrencySymbol(string? currency) =>
+        string.Equals(currency?.Trim(), "BDT", StringComparison.OrdinalIgnoreCase)
+            ? "৳"
+            : (string.IsNullOrWhiteSpace(currency) ? "৳" : currency.Trim());
+
     public static string Money(decimal value, string currency = "BDT") =>
-        $"{value:N2} {currency}";
+        string.Equals(currency?.Trim(), "BDT", StringComparison.OrdinalIgnoreCase)
+            ? $"৳{value:N2}"
+            : $"{value:N2} {currency}";
 
     public static string ShortMoney(decimal value, string currency = "BDT")
     {
+        var isBdt = string.Equals(currency?.Trim(), "BDT", StringComparison.OrdinalIgnoreCase);
         var abs = Math.Abs(value);
-        if (abs >= 1_000_000m) return $"{value / 1_000_000m:0.##}M {currency}";
-        if (abs >= 1_000m) return $"{value / 1_000m:0.#}K {currency}";
-        return $"{value:N0} {currency}";
+        if (abs >= 1_000_000m) return isBdt ? $"৳{value / 1_000_000m:0.##}M" : $"{value / 1_000_000m:0.##}M {currency}";
+        if (abs >= 1_000m) return isBdt ? $"৳{value / 1_000m:0.#}K" : $"{value / 1_000m:0.#}K {currency}";
+        return isBdt ? $"৳{value:N0}" : $"{value:N0} {currency}";
     }
 
     public static string GreetingForNow()

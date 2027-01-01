@@ -48,7 +48,15 @@ public sealed partial class PulseView : HookComponent
         var (error, setError) = UseState<string?>(null);
         var (feedTab, setFeedTab) = UseState("sales");
 
+        var mountedRef = UseRef(true);
         var loadCtsRef = UseRef<CancellationTokenSource?>(null);
+
+        var currentSession = _session.CurrentSession;
+        var canMakeSales = currentSession?.HasPermission("MakeSales") == true;
+        var canManageInventory = currentSession?.HasPermission("ManageInventory") == true;
+        var canManageDrawer = currentSession?.HasPermission("ManageDrawer") == true;
+        var canViewFinancialReports = currentSession?.HasPermission("ViewFinancialReports") == true;
+        var canSeePace = canViewFinancialReports;
 
         async Task LoadAsync()
         {
@@ -58,46 +66,55 @@ public sealed partial class PulseView : HookComponent
             setError(null);
             async Task LoadDashboardAsync()
             {
-                var res = await _dashboardClient.GetDashboardAsync(CancellationToken.None).ToResultAsync(ct);
-                if (res.IsError)
+                var res = await _dashboardClient.GetDashboardAsync(ct).ToResultAsync(ct);
+                if (!mountedRef.Current || ct.IsCancellationRequested) return;
+                if (res.IsFailure)
                 {
-                    if (!res.IsCanceled() && !ct.IsCancellationRequested)
+                    if (!res.IsCanceled())
                     {
                         setLoading(false);
                         setError(res.UserMessage());
                     }
                     return;
                 }
-                _cache.Set("dashboard", res.Value);
-                setData(res.Value);
+                if (res.TryGetOk(out var dash) && dash is not null)
+                {
+                    _cache.Set("dashboard", dash);
+                    setData(dash);
+                }
                 setLoading(false);
             }
 
             async Task LoadPaceAsync()
             {
-                setPaceLoading(true);
-                var res = await _dashboardClient.GetMonthPaceAsync(CancellationToken.None).ToResultAsync(ct);
-                if (!ct.IsCancellationRequested)
+                if (!canSeePace)
                 {
-                    if (!res.IsError)
-                    {
-                        _cache.Set("month_pace", res.Value);
-                        setPace(res.Value);
-                    }
-                    setPaceLoading(false);
+                    return;
                 }
+
+                setPaceLoading(true);
+                var res = await _dashboardClient.GetMonthPaceAsync(ct).ToResultAsync(ct);
+                if (!mountedRef.Current || ct.IsCancellationRequested) return;
+                if (res.TryGetOk(out var paceData) && paceData is not null)
+                {
+                    _cache.Set("month_pace", paceData);
+                    setPace(paceData);
+                }
+                setPaceLoading(false);
             }
 
-            await ErrorOrTaskExtensions.TryAsync(() => Task.WhenAll(LoadDashboardAsync(), LoadPaceAsync()), ct);
+            _ = await ResultTaskExtensions.TryAsync(() => Task.WhenAll(LoadDashboardAsync(), LoadPaceAsync()), ct);
             RequestCancellation.ReleaseOwned(loadCtsRef, cts);
         }
 
         UseEffect(() =>
         {
+            mountedRef.Current = true;
             _ = LoadAsync();
 
             return () =>
             {
+                mountedRef.Current = false;
                 RequestCancellation.CancelSlot(loadCtsRef);
             };
         }, []);
@@ -182,12 +199,14 @@ public sealed partial class PulseView : HookComponent
                             .IsBusy(loading)
                             .HeightRequest(38)
                             .OnClicked(LoadAsync),
-                        new ShinyButton()
-                            .Text("New Sale")
-                            .Type(ButtonType.Primary)
-                            .Appearance(ButtonAppearance.Filled)
-                            .HeightRequest(38)
-                            .OnClicked(() => _onNavigate?.Invoke("pos"))
+                        canMakeSales
+                            ? new ShinyButton()
+                                .Text("New Sale")
+                                .Type(ButtonType.Primary)
+                                .Appearance(ButtonAppearance.Filled)
+                                .HeightRequest(38)
+                                .OnClicked(() => _onNavigate?.Invoke("pos"))
+                            : null
                     )
                     .VCenter()
                     .Margin(compact ? 0 : 12, compact ? 12 : 0, 0, 0)
@@ -198,44 +217,22 @@ public sealed partial class PulseView : HookComponent
 
             error is not null ? UiHelpers.ErrorBanner(error) : null,
 
-            // Live KPI Strip (4-across on wide, 2x2 on compact/tablet)
-            wide
-                ? Grid("Auto", "*,*,*,*",
-                    UiHelpers.KpiTile("Today's Sales", data is null ? "—" : UiHelpers.ShortMoney(data.TodaySales, currency), data is null ? "Loading…" : $"{data.TodayOrdersCount} orders completed", BrandTheme.Primary).GridColumn(0),
-                    UiHelpers.KpiTile("Office Cash", data is null ? "—" : UiHelpers.ShortMoney(data.OfficeCash, currency), data?.BankBalance is { } bank ? $"Bank: {UiHelpers.ShortMoney(bank, currency)}" : "Cash drawer balance", BrandTheme.Success).GridColumn(1),
-                    UiHelpers.KpiTile("Stock Alerts", data is null ? "—" : $"{data.OutOfStock} out", data is null ? "Checking levels…" : $"{data.StockAlertsCount} items need restock", data?.OutOfStock > 0 ? BrandTheme.Danger : BrandTheme.Warning).GridColumn(2),
-                    UiHelpers.KpiTile(data?.StockValue is not null ? "Stock Value" : "Supplier Due",
-                        data is null ? "—"
-                            : data.StockValue is { } sv ? UiHelpers.ShortMoney(sv, currency)
-                            : data.SupplierDue is { } sd ? UiHelpers.ShortMoney(sd, currency)
-                            : $"{data.Items} SKUs",
-                        data is null ? "Loading…" : $"{data.Items} items · {data.Stock:0.##} units",
-                        BrandTheme.Info).GridColumn(3)
-                )
-                .ColumnSpacing(12)
-                : Grid("Auto,Auto", "*,*",
-                    UiHelpers.KpiTile("Today's Sales", data is null ? "—" : UiHelpers.ShortMoney(data.TodaySales, currency), data is null ? "Loading…" : $"{data.TodayOrdersCount} orders", BrandTheme.Primary, compact).GridRow(0).GridColumn(0),
-                    UiHelpers.KpiTile("Office Cash", data is null ? "—" : UiHelpers.ShortMoney(data.OfficeCash, currency), data?.BankBalance is { } bank2 ? $"Bank {UiHelpers.ShortMoney(bank2, currency)}" : "Cash on hand", BrandTheme.Success, compact).GridRow(0).GridColumn(1),
-                    UiHelpers.KpiTile("Stock Alerts", data is null ? "—" : $"{data.OutOfStock} out", data is null ? "Checking…" : $"{data.StockAlertsCount} low stock", data?.OutOfStock > 0 ? BrandTheme.Danger : BrandTheme.Warning, compact).GridRow(1).GridColumn(0),
-                    UiHelpers.KpiTile(data?.StockValue is not null ? "Stock Value" : "Catalog",
-                        data is null ? "—" : data.StockValue is { } sv2 ? UiHelpers.ShortMoney(sv2, currency) : $"{data.Items} SKUs",
-                        data is null ? "Loading…" : $"{data.Stock:0.##} units",
-                        BrandTheme.Info, compact).GridRow(1).GridColumn(1)
-                )
-                .RowSpacing(10)
-                .ColumnSpacing(10),
+            // Live KPI Strip (permission-gated)
+            BuildKpiStrip(data, currency, compact, wide, canMakeSales, canManageInventory, canManageDrawer, canViewFinancialReports),
 
             // Lazy Month Pace Card + Quick Actions Launchpad
-            wide
-                ? Grid("Auto", "1.3*,1*",
-                    RenderMonthPaceCard(pace?.MonthPace, paceLoading, currency).GridColumn(0),
-                    RenderQuickActions(compact).GridColumn(1)
-                )
-                .ColumnSpacing(14)
-                : VStack(14,
-                    RenderMonthPaceCard(pace?.MonthPace, paceLoading, currency),
-                    RenderQuickActions(compact)
-                ),
+            canSeePace
+                ? (wide
+                    ? Grid("Auto", "1.3*,1*",
+                        RenderMonthPaceCard(pace?.MonthPace, paceLoading, currency).GridColumn(0),
+                        RenderQuickActions(compact, canMakeSales, canManageInventory, canManageDrawer, canViewFinancialReports).GridColumn(1)
+                    )
+                    .ColumnSpacing(14)
+                    : VStack(14,
+                        RenderMonthPaceCard(pace?.MonthPace, paceLoading, currency),
+                        RenderQuickActions(compact, canMakeSales, canManageInventory, canManageDrawer, canViewFinancialReports)
+                    ))
+                : RenderQuickActions(compact, canMakeSales, canManageInventory, canManageDrawer, canViewFinancialReports),
 
             // Segmented Feed Card (Recent Sales | Stock Alerts | Alerts)
             UiHelpers.Card(
@@ -429,17 +426,79 @@ public sealed partial class PulseView : HookComponent
             padding: 18);
     }
 
-    private VisualNode RenderQuickActions(bool compact)
+    private static VisualNode? BuildKpiStrip(
+        DashboardData? data,
+        string currency,
+        bool compact,
+        bool wide,
+        bool canMakeSales,
+        bool canManageInventory,
+        bool canManageDrawer,
+        bool canViewFinancialReports)
     {
-        var actions = new (string Key, string Title, string Hint, Color Accent)[]
+        var tiles = new List<VisualNode>();
+        if (canMakeSales || canViewFinancialReports)
         {
-            ("pos", "Express POS", "Barcode & checkout", BrandTheme.Primary),
-            ("catalog", "Catalog & Items", "Inventory inspector", BrandTheme.Success),
-            ("money", "Cash Drawer", "Count & expenses", BrandTheme.Warning),
-            ("customers", "Customers", "Dues & ledgers", BrandTheme.Info),
-            ("suppliers", "Suppliers", "Payables & accounts", BrandTheme.Primary),
-            ("reports", "Reports", "Sales & loss stats", BrandTheme.Success)
-        };
+            tiles.Add(UiHelpers.KpiTile("Today's Sales", data is null ? "—" : UiHelpers.ShortMoney(data.TodaySales, currency), data is null ? "Loading…" : $"{data.TodayOrdersCount} orders completed", BrandTheme.Primary, compact));
+        }
+        if (canManageDrawer || canViewFinancialReports)
+        {
+            tiles.Add(UiHelpers.KpiTile("Office Cash", data is null ? "—" : UiHelpers.ShortMoney(data.OfficeCash, currency), data?.BankBalance is { } bank ? $"Bank: {UiHelpers.ShortMoney(bank, currency)}" : "Cash drawer balance", BrandTheme.Success, compact));
+        }
+        if (canManageInventory || canMakeSales)
+        {
+            tiles.Add(UiHelpers.KpiTile("Stock Alerts", data is null ? "—" : $"{data.OutOfStock} out", data is null ? "Checking levels…" : $"{data.StockAlertsCount} items need restock", data?.OutOfStock > 0 ? BrandTheme.Danger : BrandTheme.Warning, compact));
+        }
+        if (canManageInventory || canViewFinancialReports)
+        {
+            tiles.Add(UiHelpers.KpiTile(data?.StockValue is not null ? "Stock Value" : "Supplier Due",
+                data is null ? "—"
+                    : data.StockValue is { } sv ? UiHelpers.ShortMoney(sv, currency)
+                    : data.SupplierDue is { } sd ? UiHelpers.ShortMoney(sd, currency)
+                    : $"{data.Items} SKUs",
+                data is null ? "Loading…" : $"{data.Items} items · {data.Stock:0.##} units",
+                BrandTheme.Info, compact));
+        }
+
+        if (tiles.Count == 0)
+        {
+            return null;
+        }
+
+        if (wide)
+        {
+            var cols = string.Join(",", Enumerable.Repeat("*", tiles.Count));
+            return Grid("Auto", cols, tiles.Select((t, i) => t.GridColumn(i)).ToArray())
+                .ColumnSpacing(12);
+        }
+
+        var rows = (tiles.Count + 1) / 2;
+        var rowDefs = string.Join(",", Enumerable.Repeat("Auto", rows));
+        return Grid(rowDefs, "*,*",
+            tiles.Select((t, i) => t.GridRow(i / 2).GridColumn(i % 2)).ToArray())
+            .RowSpacing(10)
+            .ColumnSpacing(10);
+    }
+
+    private VisualNode RenderQuickActions(bool compact, bool canMakeSales, bool canManageInventory, bool canManageDrawer, bool canViewFinancialReports)
+    {
+        var actions = new List<(string Key, string Title, string Hint, Color Accent)>();
+        if (canMakeSales) actions.Add(("pos", "Express POS", "Barcode & checkout", BrandTheme.Primary));
+        if (canManageInventory || canMakeSales) actions.Add(("catalog", "Catalog & Items", "Inventory inspector", BrandTheme.Success));
+        if (canManageDrawer || canViewFinancialReports) actions.Add(("money", "Cash Drawer", "Count & expenses", BrandTheme.Warning));
+        if (canMakeSales) actions.Add(("customers", "Customers", "Dues & ledgers", BrandTheme.Info));
+        if (canManageInventory) actions.Add(("suppliers", "Suppliers", "Payables & accounts", BrandTheme.Primary));
+        if (canMakeSales || canManageInventory || canViewFinancialReports) actions.Add(("reports", "Reports", "Sales & loss stats", BrandTheme.Success));
+
+        if (actions.Count == 0)
+        {
+            return UiHelpers.Card(
+                UiHelpers.EmptyState("No quick actions", "Ask an administrator to grant module permissions."),
+                padding: 18);
+        }
+
+        var rowCount = (actions.Count + 1) / 2;
+        var rowDefs = string.Join(",", Enumerable.Repeat("Auto", rowCount));
 
         return UiHelpers.Card(
             VStack(12,
@@ -448,7 +507,7 @@ public sealed partial class PulseView : HookComponent
                     .FontSize(15)
                     .FontAttributes(FontAttributes.Bold),
 
-                Grid("Auto,Auto,Auto", "*,*",
+                Grid(rowDefs, "*,*",
                     actions.Select((a, idx) =>
                         Border(
                             HStack(10,

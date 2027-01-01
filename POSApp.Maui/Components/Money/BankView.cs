@@ -145,6 +145,7 @@ public sealed partial class BankView : HookComponent
                     };
                     await _toaster.SuccessAsync($"{label} · {UiHelpers.Money(amount, currency)}");
                 }
+                CacheInvalidator.InvalidateMoney(_cache);
                 setAmountText(string.Empty);
                 setNotes(string.Empty);
                 await LoadAsync();

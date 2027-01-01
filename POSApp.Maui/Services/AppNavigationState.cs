@@ -40,4 +40,10 @@ public sealed class AppNavigationState
         PendingMoneyTab = null;
         return value;
     }
+
+    public void Clear()
+    {
+        PendingReceivingPrefill = null;
+        PendingMoneyTab = null;
+    }
 }

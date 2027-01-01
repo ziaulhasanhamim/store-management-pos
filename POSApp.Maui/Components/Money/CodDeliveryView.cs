@@ -170,6 +170,7 @@ public sealed partial class CodDeliveryView : HookComponent
                 });
                 _essentials.HapticClick();
                 if (_toaster is not null) await _toaster.SuccessAsync($"{selectedOrder.SaleNumber} marked delivered.");
+                CacheInvalidator.InvalidateMoney(_cache);
                 setSelectedOrder(null);
                 setSettleCodNow(false);
                 setDeliverRef(string.Empty);
@@ -231,6 +232,7 @@ public sealed partial class CodDeliveryView : HookComponent
                 });
                 _essentials.HapticClick();
                 if (_toaster is not null) await _toaster.SuccessAsync($"{selectedOrder.SaleNumber} returned.");
+                CacheInvalidator.InvalidateSale(_cache);
                 setSelectedOrder(null);
                 setShowReturnForm(false);
                 setRefundText("0");
@@ -305,6 +307,7 @@ public sealed partial class CodDeliveryView : HookComponent
                 });
                 _essentials.HapticClick();
                 if (_toaster is not null) await _toaster.SuccessAsync($"COD payout settled · {UiHelpers.Money(codNet, currency)}");
+                CacheInvalidator.InvalidateMoney(_cache);
                 setSelectedCod([]);
                 setCodNetInput(string.Empty);
                 setCodReference(string.Empty);

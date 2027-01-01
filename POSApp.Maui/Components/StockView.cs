@@ -174,6 +174,8 @@ public sealed partial class StockView : HookComponent
         var pagePad = _tier == LayoutTier.Phone ? 12 : 18;
         var canViewCost = _session.CurrentSession?.HasPermission("ViewCostPrice") == true;
         var canManageInventory = _session.CurrentSession?.HasPermission("ManageInventory") == true;
+        var canManageUsers = _session.CurrentSession?.HasPermission("ManageUsers") == true;
+        var mountedRef = UseRef(true);
 
         var cachedCats = _cache.Get<IReadOnlyList<Lookup>>("stock:categories") ?? [];
         var cachedPage = _cache.Get<CatalogPageDto>("stock:page1");
@@ -270,28 +272,29 @@ public sealed partial class StockView : HookComponent
             setPrintingLabels(true);
             setError(null);
             var fileName = $"Labels_{preset.WidthMm}x{preset.HeightMm}_{DateTime.Now:yyyyMMdd_HHmm}.pdf";
-            var res = await ErrorOrTaskExtensions.TryAsync(async () =>
+            var res = await ResultTaskExtensions.TryAsync(async () =>
             {
                 var pdf = InvoicePdfRenderer.RenderBarcodeLabelsPdf(items, preset.WidthMm, preset.HeightMm, _brand.StoreName, currency);
                 return saveOnly
                     ? await _printer.SaveOrSharePdfAsync(pdf, fileName, jobTitle)
                     : await _printer.PrintPdfAsync(pdf, fileName, jobTitle);
             });
+            if (!mountedRef.Current) return;
             setPrintingLabels(false);
-            if (res.IsError)
+            if (res.IsFailure)
             {
                 if (!res.IsCanceled()) setError($"Unable to render label PDF. {res.UserMessage()}");
                 return;
             }
-            if (_toaster is not null)
+            if (_toaster is not null && res.TryGetOk(out var ok))
             {
                 if (saveOnly)
                 {
-                    await _toaster.InfoAsync(res.Value ? $"Saved/shared {fileName}" : $"Could not share {fileName}");
+                    await _toaster.InfoAsync(ok ? $"Saved/shared {fileName}" : $"Could not share {fileName}");
                 }
                 else
                 {
-                    if (res.Value) await _toaster.SuccessAsync($"Opened print dialog ({preset.Label})");
+                    if (ok) await _toaster.SuccessAsync($"Opened print dialog ({preset.Label})");
                     else await _toaster.InfoAsync("Print cancelled or unavailable");
                 }
             }
@@ -312,36 +315,38 @@ public sealed partial class StockView : HookComponent
         async Task LoadMetadataAsync()
         {
             var cts = RequestCancellation.Replace(metaCtsRef, out var ct);
-            var catsTask = _catalogClient.GetCategoriesAsync(CancellationToken.None).ToResultAsync(ct);
-            var locsTask = _catalogClient.GetLocationsAsync(CancellationToken.None).ToResultAsync(ct);
-            var attrsTask = _attrClient.ReadAsync(CancellationToken.None).ToResultAsync(ct);
-            var optsTask = _receivingClient.OptionsAsync().ToResultAsync(ct);
+            var catsTask = _catalogClient.GetCategoriesAsync(ct).ToResultAsync(ct);
+            var locsTask = _catalogClient.GetLocationsAsync(ct).ToResultAsync(ct);
+            var attrsTask = _attrClient.ReadAsync(ct).ToResultAsync(ct);
+            var optsTask = canManageInventory
+                ? _receivingClient.OptionsAsync().ToResultAsync(ct)
+                : Task.FromResult<BetterErrors.Result<ReceivingOptions>>(AppErrors.Canceled("Inventory permission not granted."));
 
             await Task.WhenAll(catsTask, locsTask, attrsTask, optsTask);
             RequestCancellation.ReleaseOwned(metaCtsRef, cts);
-            if (ct.IsCancellationRequested) return;
+            if (!mountedRef.Current || ct.IsCancellationRequested) return;
 
             var catsRes = await catsTask;
             var locsRes = await locsTask;
             var defsRes = await attrsTask;
             var optsRes = await optsTask;
 
-            if (!catsRes.IsError)
+            if (catsRes.TryGetOk(out var cats) && cats is not null)
             {
-                _cache.Set("stock:categories", catsRes.Value);
-                setCategories(catsRes.Value);
+                _cache.Set("stock:categories", cats);
+                setCategories(cats);
             }
-            if (!locsRes.IsError)
+            if (locsRes.TryGetOk(out var locs) && locs is not null)
             {
-                setLocations(locsRes.Value.Locations);
+                setLocations(locs.Locations);
             }
-            if (!defsRes.IsError)
+            if (defsRes.TryGetOk(out var defs) && defs is not null)
             {
-                setAttrDefs(defsRes.Value);
+                setAttrDefs(defs);
             }
-            if (!optsRes.IsError && optsRes.Value is not null)
+            if (optsRes.TryGetOk(out var opts) && opts is not null)
             {
-                setSuppliers(optsRes.Value.Suppliers);
+                setSuppliers(opts.Suppliers);
             }
         }
 
@@ -377,31 +382,37 @@ public sealed partial class StockView : HookComponent
                 outOfStockOnly: targetStockFilter == "out",
                 minStock: effMin,
                 maxStock: effMax,
-                ct: CancellationToken.None).ToResultAsync(ct);
-            if (res.IsError)
+                ct: ct).ToResultAsync(ct);
+            if (!mountedRef.Current || ct.IsCancellationRequested) return;
+            if (res.IsFailure)
             {
-                if (!res.IsCanceled() && !ct.IsCancellationRequested)
+                if (!res.IsCanceled())
                 {
                     setLoading(false);
                     setError($"Unable to load catalog. {res.UserMessage()}");
                 }
                 return;
             }
+            if (!res.TryGetOk(out var pageData) || pageData is null)
+            {
+                setLoading(false);
+                return;
+            }
             if (trimmed is null && targetPage == 1 && !targetCatId.HasValue && !targetSupplierId.HasValue
                 && !targetLocationId.HasValue && targetStockFilter == "all" && targetArchive is null
                 && effSort == "id" && !effMin.HasValue && !effMax.HasValue)
             {
-                _cache.Set("stock:page1", res.Value);
+                _cache.Set("stock:page1", pageData);
             }
             setPage(targetPage);
-            setItemsPage(res.Value);
+            setItemsPage(pageData);
             setLoading(false);
         }
 
         async Task DebouncedLoadItemsAsync(string q)
         {
             var cts = RequestCancellation.Replace(searchCtsRef, out var ct);
-            await ErrorOrTaskExtensions.TryAsync(async () =>
+            _ = await ResultTaskExtensions.TryAsync(async () =>
             {
                 if (!await RequestCancellation.DelayAsync(220, ct)) return;
                 await LoadItemsAsync(q, 1, categoryId, supplierFilterId, locationFilterId, stockFilter, archiveFilter, ct);
@@ -463,11 +474,12 @@ public sealed partial class StockView : HookComponent
             var cts = RequestCancellation.Replace(detailCtsRef, out var ct);
             setDetailLoading(true);
             setError(null);
-            var res = await _catalogClient.GetItemAsync(id, CancellationToken.None).ToResultAsync(ct);
+            var res = await _catalogClient.GetItemAsync(id, ct).ToResultAsync(ct);
             RequestCancellation.ReleaseOwned(detailCtsRef, cts);
-            if (res.IsError)
+            if (!mountedRef.Current || ct.IsCancellationRequested) return;
+            if (res.IsFailure)
             {
-                if (!res.IsCanceled() && !ct.IsCancellationRequested)
+                if (!res.IsCanceled())
                 {
                     setDetailLoading(false);
                     setError($"Unable to load item details. {res.UserMessage()}");
@@ -475,7 +487,10 @@ public sealed partial class StockView : HookComponent
                 return;
             }
             setDetailLoading(false);
-            setSelectedDetail(res.Value);
+            if (res.TryGetOk(out var detail))
+            {
+                setSelectedDetail(detail);
+            }
             setEditingProductId(null);
             setLabelCopies(1);
         }
@@ -485,7 +500,7 @@ public sealed partial class StockView : HookComponent
             if (exporting) return;
             setExporting(true); setError(null);
             var trimmed = string.IsNullOrWhiteSpace(queryRef.Current) ? null : queryRef.Current.Trim();
-            var res = await ErrorOrTaskExtensions.TryAsync(async () =>
+            var res = await ResultTaskExtensions.TryAsync(async () =>
             {
                 var (bytes, fileName) = await _reportsClient.DownloadExportAsync(
                     kind: "products",
@@ -498,16 +513,17 @@ public sealed partial class StockView : HookComponent
                 var shared = await _essentials.SaveAndShareFileAsync(fileName, bytes, $"Export Products ({format.ToUpperInvariant()})");
                 return (fileName, shared);
             });
+            if (!mountedRef.Current) return;
             setExporting(false);
-            if (res.IsError)
+            if (res.IsFailure)
             {
                 if (!res.IsCanceled()) setError($"Export failed. {res.UserMessage()}");
                 return;
             }
             _essentials.HapticClick();
-            if (_toaster is not null)
+            if (_toaster is not null && res.TryGetOk(out var exp))
             {
-                await _toaster.SuccessAsync(res.Value.shared ? $"Exported {res.Value.fileName}" : $"Saved/copied {res.Value.fileName}");
+                await _toaster.SuccessAsync(exp.shared ? $"Exported {exp.fileName}" : $"Saved/copied {exp.fileName}");
             }
         }
 
@@ -556,12 +572,14 @@ public sealed partial class StockView : HookComponent
                 SupplierId = supId,
                 Attributes = BuildAttributeInputs(attrDefs, newAttrs)
             }).ToResultAsync();
+            if (!mountedRef.Current) return;
             setSavingProduct(false);
-            if (res.IsError)
+            if (res.IsFailure)
             {
                 if (!res.IsCanceled()) setError($"Unable to create product. {res.UserMessage()}");
                 return;
             }
+            CacheInvalidator.InvalidateStock(_cache);
             _essentials.HapticClick();
             setShowNewProduct(false);
             setNewName(string.Empty);
@@ -576,7 +594,7 @@ public sealed partial class StockView : HookComponent
             setNewDescription(string.Empty);
             setNewAttrs([]);
             ApplyFilter(1, categoryId, supplierFilterId, locationFilterId, stockFilter, archiveFilter);
-            if (_toaster is not null) await _toaster.SuccessAsync($"Created '{res.Value.Name}'");
+            if (_toaster is not null && res.TryGetOk(out var created)) await _toaster.SuccessAsync($"Created '{created.Name}'");
         }
 
         void StartEditProduct(ItemDetail detail)
@@ -638,16 +656,19 @@ public sealed partial class StockView : HookComponent
                 SupplierId = supId,
                 Attributes = BuildAttributeInputs(attrDefs, editAttrs)
             }).ToResultAsync();
-            if (res.IsError)
+            if (!mountedRef.Current) return;
+            if (res.IsFailure)
             {
                 setUpdatingProduct(false);
                 if (!res.IsCanceled()) setError($"Unable to update product. {res.UserMessage()}");
                 return;
             }
+            CacheInvalidator.InvalidateStock(_cache);
             _essentials.HapticClick();
-            if (_toaster is not null) await _toaster.SuccessAsync($"Updated '{res.Value.Name}'");
+            if (_toaster is not null && res.TryGetOk(out var updated)) await _toaster.SuccessAsync($"Updated '{updated.Name}'");
             setEditingProductId(null);
             await LoadDetailAsync(detail.Item.Id);
+            if (!mountedRef.Current) return;
             setUpdatingProduct(false);
             ApplyFilter(page, categoryId, supplierFilterId, locationFilterId, stockFilter, archiveFilter);
         }
@@ -661,11 +682,13 @@ public sealed partial class StockView : HookComponent
             }
             setError(null);
             var res = await _catalogClient.SetProductArchiveAsync(item.Id, action).ToResultAsync();
-            if (res.IsError)
+            if (!mountedRef.Current) return;
+            if (res.IsFailure)
             {
                 if (!res.IsCanceled()) setError($"Unable to {label.ToLowerInvariant()} product. {res.UserMessage()}");
                 return;
             }
+            CacheInvalidator.InvalidateStock(_cache);
             _essentials.HapticLongPress();
             if (_toaster is not null) await _toaster.SuccessAsync($"{label}: {item.Name}");
             await LoadDetailAsync(item.Id);
@@ -686,15 +709,17 @@ public sealed partial class StockView : HookComponent
             }
             setBulkBusy(true); setError(null);
             var res = await _catalogClient.BulkArchiveProductsAsync(selectedForBatch.Select(i => i.Id).ToArray(), "archive").ToResultAsync();
+            if (!mountedRef.Current) return;
             setBulkBusy(false);
-            if (res.IsError)
+            if (res.IsFailure)
             {
                 if (!res.IsCanceled()) setError($"Bulk archive failed. {res.UserMessage()}");
                 return;
             }
+            CacheInvalidator.InvalidateStock(_cache);
             _essentials.HapticLongPress();
             setSelectedForBatch([]);
-            if (_toaster is not null) await _toaster.SuccessAsync($"Archived {res.Value} product(s)");
+            if (_toaster is not null && res.TryGetOk(out var archivedCount)) await _toaster.SuccessAsync($"Archived {archivedCount} product(s)");
             ApplyFilter(page, categoryId, supplierFilterId, locationFilterId, stockFilter, archiveFilter);
         }
 
@@ -706,7 +731,7 @@ public sealed partial class StockView : HookComponent
             {
                 foreach (var token in labelIdsText.Split([',', ' ', '\n', '\r', ';'], StringSplitOptions.RemoveEmptyEntries))
                 {
-                    if (int.TryParse(token.Trim(), out var id) && id > 0) ids.Add(id);
+                    if (int.TryParse(token.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var id) && id > 0) ids.Add(id);
                 }
             }
             var distinct = ids.Distinct().Take(250).ToArray();
@@ -717,24 +742,30 @@ public sealed partial class StockView : HookComponent
             }
             setLoadingLabels(true); setError(null);
             var res = await _catalogClient.GetLabelsAsync(distinct).ToResultAsync();
+            if (!mountedRef.Current) return;
             setLoadingLabels(false);
-            if (res.IsError)
+            if (res.IsFailure)
             {
                 if (!res.IsCanceled()) setError($"Unable to generate barcode labels. {res.UserMessage()}");
                 return;
             }
             _essentials.HapticClick();
-            setGeneratedLabels(res.Value);
-            if (_toaster is not null) await _toaster.SuccessAsync($"Generated {res.Value.Count} label(s)");
+            if (res.TryGetOk(out var labels) && labels is not null)
+            {
+                setGeneratedLabels(labels);
+                if (_toaster is not null) await _toaster.SuccessAsync($"Generated {labels.Count} label(s)");
+            }
         }
 
         UseEffect(() =>
         {
+            mountedRef.Current = true;
             _ = LoadMetadataAsync();
             _ = LoadItemsNowAsync(queryRef.Current, 1, null, null, null, "all", null);
 
             return () =>
             {
+                mountedRef.Current = false;
                 RequestCancellation.CancelSlot(searchCtsRef);
                 RequestCancellation.CancelSlot(detailCtsRef);
                 RequestCancellation.CancelSlot(metaCtsRef);
@@ -1234,19 +1265,21 @@ public sealed partial class StockView : HookComponent
                                         .HeightRequest(36)
                                         .OnClicked(() => _ = SetProductArchiveActionAsync(item, "resume", "Resume Receiving"))
                                     : null,
-                                !item.IsArchived
+                                canManageUsers && !item.IsArchived
                                     ? new ShinyButton()
                                         .Text("Archive")
                                         .Type(ButtonType.Critical)
                                         .Appearance(ButtonAppearance.Outlined)
                                         .HeightRequest(36)
                                         .OnClicked(() => _ = SetProductArchiveActionAsync(item, "archive", "Archive"))
-                                    : new ShinyButton()
-                                        .Text("Restore")
-                                        .Type(ButtonType.Primary)
-                                        .Appearance(ButtonAppearance.Filled)
-                                        .HeightRequest(36)
-                                        .OnClicked(() => _ = SetProductArchiveActionAsync(item, "restore", "Restore"))
+                                    : canManageUsers && item.IsArchived
+                                        ? new ShinyButton()
+                                            .Text("Restore")
+                                            .Type(ButtonType.Primary)
+                                            .Appearance(ButtonAppearance.Filled)
+                                            .HeightRequest(36)
+                                            .OnClicked(() => _ = SetProductArchiveActionAsync(item, "restore", "Restore"))
+                                        : null
                             ])
                             .Wrap(FlexWrap.Wrap)
                             .ColumnSpacing(6)
@@ -1817,28 +1850,54 @@ public sealed partial class StockView : HookComponent
                         new ShinyFlexLayout([
                             ..sortOptions.Select(opt => (VisualNode)UiHelpers.Chip(opt.Label, sortKey == opt.Key, () => ApplyFilter(1, categoryId, supplierFilterId, locationFilterId, stockFilter, archiveFilter, targetSort: opt.Key)))
                         ]).Wrap(FlexWrap.Wrap).ColumnSpacing(4).RowSpacing(4).GridColumn(0),
-                        new ShinyTextEntry()
-                            .Placeholder("Min stock")
-                            .Text(minStockText)
-                            .OnTextChanged((_, e) => setMinStockText(e.NewTextValue ?? string.Empty))
-                            .HeightRequest(36)
-                            .GridRow(_tier == LayoutTier.Phone ? 1 : 0)
-                            .GridColumn(_tier == LayoutTier.Phone ? 0 : 1),
-                        new ShinyTextEntry()
-                            .Placeholder("Max stock")
-                            .Text(maxStockText)
-                            .OnTextChanged((_, e) => setMaxStockText(e.NewTextValue ?? string.Empty))
-                            .HeightRequest(36)
-                            .GridRow(_tier == LayoutTier.Phone ? 1 : 0)
-                            .GridColumn(_tier == LayoutTier.Phone ? 0 : 2),
-                        new ShinyButton()
-                            .Text("Apply")
-                            .Type(ButtonType.Secondary)
-                            .Appearance(ButtonAppearance.Tonal)
-                            .HeightRequest(36)
-                            .OnClicked(() => ApplyFilter(1, categoryId, supplierFilterId, locationFilterId, stockFilter, archiveFilter, sortKey, minStockText, maxStockText))
-                            .GridRow(_tier == LayoutTier.Phone ? 1 : 0)
-                            .GridColumn(_tier == LayoutTier.Phone ? 0 : 3)
+                        _tier == LayoutTier.Phone
+                            ? Grid("Auto", "*,*,Auto",
+                                new ShinyTextEntry()
+                                    .Placeholder("Min stock")
+                                    .Text(minStockText)
+                                    .OnTextChanged((_, e) => setMinStockText(e.NewTextValue ?? string.Empty))
+                                    .HeightRequest(36)
+                                    .GridColumn(0),
+                                new ShinyTextEntry()
+                                    .Placeholder("Max stock")
+                                    .Text(maxStockText)
+                                    .OnTextChanged((_, e) => setMaxStockText(e.NewTextValue ?? string.Empty))
+                                    .HeightRequest(36)
+                                    .GridColumn(1),
+                                new ShinyButton()
+                                    .Text("Apply")
+                                    .Type(ButtonType.Secondary)
+                                    .Appearance(ButtonAppearance.Tonal)
+                                    .HeightRequest(36)
+                                    .OnClicked(() => ApplyFilter(1, categoryId, supplierFilterId, locationFilterId, stockFilter, archiveFilter, sortKey, minStockText, maxStockText))
+                                    .GridColumn(2)
+                            ).ColumnSpacing(6).GridRow(1).GridColumn(0)
+                            : null,
+                        _tier != LayoutTier.Phone
+                            ? new ShinyTextEntry()
+                                .Placeholder("Min stock")
+                                .Text(minStockText)
+                                .OnTextChanged((_, e) => setMinStockText(e.NewTextValue ?? string.Empty))
+                                .HeightRequest(36)
+                                .GridColumn(1)
+                            : null,
+                        _tier != LayoutTier.Phone
+                            ? new ShinyTextEntry()
+                                .Placeholder("Max stock")
+                                .Text(maxStockText)
+                                .OnTextChanged((_, e) => setMaxStockText(e.NewTextValue ?? string.Empty))
+                                .HeightRequest(36)
+                                .GridColumn(2)
+                            : null,
+                        _tier != LayoutTier.Phone
+                            ? new ShinyButton()
+                                .Text("Apply")
+                                .Type(ButtonType.Secondary)
+                                .Appearance(ButtonAppearance.Tonal)
+                                .HeightRequest(36)
+                                .OnClicked(() => ApplyFilter(1, categoryId, supplierFilterId, locationFilterId, stockFilter, archiveFilter, sortKey, minStockText, maxStockText))
+                                .GridColumn(3)
+                            : null
                     )
                     .ColumnSpacing(6)
                     .RowSpacing(6)
@@ -1861,7 +1920,7 @@ public sealed partial class StockView : HookComponent
                                         .Appearance(ButtonAppearance.Tonal)
                                         .HeightRequest(34)
                                         .OnClicked(() => setShowBatchLabelsPane(!showBatchLabelsPane)),
-                                    canManageInventory
+                                    canManageUsers
                                         ? new ShinyButton()
                                             .Text(bulkBusy ? "Archiving…" : "Bulk Archive")
                                             .Type(ButtonType.Critical)
@@ -1948,7 +2007,7 @@ public sealed partial class StockView : HookComponent
 
         if (showBatchLabelsPane)
         {
-            return RenderBatchLabelsPane(new Thickness(pagePad));
+            return RenderBatchLabelsPane(new Thickness(pagePad)).WithKey("stock:batch-labels");
         }
 
         if (selectedDetail is not null || detailLoading)
@@ -1956,10 +2015,10 @@ public sealed partial class StockView : HookComponent
             return ScrollView(
                 VStack(12, RenderInspector())
                     .Padding(pagePad)
-            );
+            ).WithKey($"stock:inspector:{selectedDetail?.Item.Id ?? 0}");
         }
 
-        return RenderBoundedListPane(new Thickness(pagePad));
+        return RenderBoundedListPane(new Thickness(pagePad)).WithKey("stock:list");
     }
 
     private static VisualNode StepperBtn(string text, Action onTap) =>

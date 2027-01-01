@@ -3,7 +3,7 @@ using Microsoft.Maui.Storage;
 namespace POSApp.Maui.Services;
 
 /// <summary>
-/// Persisted per-device POS workflow & printing preferences.
+/// Persisted per-device POS workflow &amp; printing preferences.
 /// Lets cashiers choose between Super-Shop Express mode (fast card grid + quick tender)
 /// and Web-Style Standard mode (search-first line table mirroring the web POS),
 /// plus preferred default invoice format (A4 vs 80mm thermal).

@@ -151,6 +151,7 @@ public sealed partial class DebtsView : HookComponent
                 });
                 _essentials.HapticClick();
                 if (_toaster is not null) await _toaster.SuccessAsync($"Lender \"{name}\" added.");
+                CacheInvalidator.InvalidateMoney(_cache);
                 setNewLenderName(string.Empty);
                 setNewLenderPhone(string.Empty);
                 setNewLenderOpening("0");
@@ -201,6 +202,7 @@ public sealed partial class DebtsView : HookComponent
                 {
                     await _toaster.SuccessAsync($"{entryKind} recorded · {UiHelpers.Money(amount, currency)}");
                 }
+                CacheInvalidator.InvalidateMoney(_cache);
                 setAmountText(string.Empty);
                 setNotes(string.Empty);
                 await LoadAsync();

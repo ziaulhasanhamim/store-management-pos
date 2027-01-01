@@ -38,8 +38,7 @@ public sealed class PersistedCookieHandler : DelegatingHandler
 
         try
         {
-            var existing = _cookies.GetCookies(_serverUri);
-            foreach (Cookie cookie in existing)
+            foreach (Cookie cookie in _cookies.GetAllCookies())
             {
                 cookie.Expired = true;
             }
@@ -127,7 +126,7 @@ public sealed class PersistedCookieHandler : DelegatingHandler
     {
         try
         {
-            var active = _cookies.GetCookies(_serverUri).Cast<Cookie>().ToList();
+            var active = _cookies.GetAllCookies().Cast<Cookie>().ToList();
             _sessionStore.SaveCookies(active);
         }
         catch

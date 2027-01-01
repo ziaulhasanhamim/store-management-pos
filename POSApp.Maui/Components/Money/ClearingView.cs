@@ -189,6 +189,7 @@ public sealed partial class ClearingView : HookComponent
                     Notes = notes.Trim()
                 };
                 await _client.RecordPayoutAsync(input);
+                CacheInvalidator.InvalidateMoney(_cache);
                 _essentials.HapticClick();
                 if (_toaster is not null) await _toaster.SuccessAsync($"Payout settled · {UiHelpers.Money(netAmount, currency)}");
                 setSelectedItems([]);

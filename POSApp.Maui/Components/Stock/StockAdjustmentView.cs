@@ -33,6 +33,7 @@ public sealed partial class StockAdjustmentView : HookComponent
     [Inject] IStockAdjustmentClient _adjClient;
     [Inject] IReceivingClient _receivingClient;
     [Inject] ICatalogClient _catalogClient;
+    [Inject] AppDataCache _cache;
     [Inject] DeviceEssentials _essentials;
     [Inject] IDialogService? _dialogs;
     [Inject] IToaster? _toaster;
@@ -127,6 +128,7 @@ public sealed partial class StockAdjustmentView : HookComponent
         var (selectedDetail, setSelectedDetail) = UseState<StockAdjustmentDetail?>(null);
         var (loadingDetail, setLoadingDetail) = UseState(false);
 
+        var mountedRef = UseRef(true);
         var searchCtsRef = UseRef<CancellationTokenSource?>(null);
         var detailCtsRef = UseRef<CancellationTokenSource?>(null);
         var (searchFocused, setSearchFocused) = UseState(false);
@@ -157,19 +159,23 @@ public sealed partial class StockAdjustmentView : HookComponent
             await Task.WhenAll(locsTask, optsTask);
 
             var locRes = await locsTask;
-            if (locRes.IsError)
+            if (!mountedRef.Current) return;
+            if (locRes.IsFailure)
             {
                 if (!locRes.IsCanceled()) setError($"Unable to load locations. {locRes.UserMessage()}");
                 return;
             }
 
             var recvRes = await optsTask;
-            setLocations(locRes.Value.Locations);
-            if (!locationId.HasValue)
+            if (locRes.TryGetOk(out var locData) && locData is not null)
             {
-                setLocationId(locRes.Value.SelectedLocationId ?? locRes.Value.Locations.FirstOrDefault()?.Id);
+                setLocations(locData.Locations);
+                if (!locationId.HasValue)
+                {
+                    setLocationId(locData.SelectedLocationId ?? locData.Locations.FirstOrDefault()?.Id);
+                }
             }
-            if (!recvRes.IsError && recvRes.Value?.WorkingDate is { } wd)
+            if (recvRes.TryGetOk(out var recvData) && recvData?.WorkingDate is { } wd)
             {
                 setWorkingDate(wd);
             }
@@ -179,10 +185,11 @@ public sealed partial class StockAdjustmentView : HookComponent
         {
             setLoadingHistory(true);
             var res = await _adjClient.HistoryAsync(1, 50).ToResultAsync();
+            if (!mountedRef.Current) return;
             setLoadingHistory(false);
-            if (!res.IsError)
+            if (res.TryGetOk(out var hist) && hist is not null)
             {
-                setHistory(res.Value.Items);
+                setHistory(hist.Items);
             }
         }
 
@@ -191,11 +198,12 @@ public sealed partial class StockAdjustmentView : HookComponent
             var cts = RequestCancellation.Replace(detailCtsRef, out var ct);
             setLoadingDetail(true);
             setError(null);
-            var res = await _adjClient.ReadAsync(id, CancellationToken.None).ToResultAsync(ct);
+            var res = await _adjClient.ReadAsync(id, ct).ToResultAsync(ct);
             RequestCancellation.ReleaseOwned(detailCtsRef, cts);
-            if (res.IsError)
+            if (!mountedRef.Current || ct.IsCancellationRequested) return;
+            if (res.IsFailure)
             {
-                if (!res.IsCanceled() && !ct.IsCancellationRequested)
+                if (!res.IsCanceled())
                 {
                     setLoadingDetail(false);
                     setError($"Unable to load adjustment #{id}. {res.UserMessage()}");
@@ -203,45 +211,48 @@ public sealed partial class StockAdjustmentView : HookComponent
                 return;
             }
             setLoadingDetail(false);
-            setSelectedDetail(res.Value);
+            if (res.TryGetOk(out var detail))
+            {
+                setSelectedDetail(detail);
+            }
         }
 
         async Task SearchProductsAsync(int locId, string q, bool immediate = false)
         {
             var cts = RequestCancellation.Replace(searchCtsRef, out var ct);
-            var res = await ErrorOrTaskExtensions.TryAsync(async () =>
+            var res = await ResultTaskExtensions.TryAsync(async () =>
             {
                 if (!immediate && !await RequestCancellation.DelayAsync(220, ct)) return (IReadOnlyList<StockAdjustmentProduct>?)null;
                 if (ct.IsCancellationRequested) return null;
-                setSearching(true);
-                return await _adjClient.SearchAsync(locId, q.Trim(), CancellationToken.None);
+                if (mountedRef.Current) setSearching(true);
+                return await _adjClient.SearchAsync(locId, q.Trim(), ct);
             }, ct);
             RequestCancellation.ReleaseOwned(searchCtsRef, cts);
-            if (res.IsError)
+            if (!mountedRef.Current || ct.IsCancellationRequested) return;
+            if (res.IsFailure)
             {
-                if (!res.IsCanceled() && !ct.IsCancellationRequested)
+                if (!res.IsCanceled())
                 {
                     setSearching(false);
                     setError(res.UserMessage());
                 }
                 return;
             }
-            if (!ct.IsCancellationRequested)
+            setSearching(false);
+            if (res.TryGetOk(out var results) && results is not null)
             {
-                setSearching(false);
-                if (res.Value is not null)
-                {
-                    setSearchResults(res.Value);
-                }
+                setSearchResults(results);
             }
         }
 
         UseEffect(() =>
         {
+            mountedRef.Current = true;
             _ = LoadLocationsAsync();
             _ = LoadHistoryAsync();
             return () =>
             {
+                mountedRef.Current = false;
                 RequestCancellation.CancelSlot(searchCtsRef);
                 RequestCancellation.CancelSlot(detailCtsRef);
                 RequestCancellation.CancelSlot(blurCtsRef);
@@ -371,8 +382,9 @@ public sealed partial class StockAdjustmentView : HookComponent
             };
 
             var res = await _adjClient.CreateAsync(cmd).ToResultAsync();
+            if (!mountedRef.Current) return;
             setSubmitting(false);
-            if (res.IsError)
+            if (res.IsFailure)
             {
                 if (!res.IsCanceled())
                 {
@@ -382,14 +394,15 @@ public sealed partial class StockAdjustmentView : HookComponent
                 }
                 return;
             }
+            CacheInvalidator.InvalidateStock(_cache);
             _essentials.HapticLongPress();
             setLines([]);
             setNotes(string.Empty);
             setSearchText(string.Empty);
             _ = LoadHistoryAsync();
-            if (_toaster is not null)
+            if (_toaster is not null && res.TryGetOk(out var created) && created is not null)
             {
-                await _toaster.SuccessAsync($"Stock adjustment #{res.Value.Id} posted ({res.Value.ItemCount} items)");
+                await _toaster.SuccessAsync($"Stock adjustment #{created.Id} posted ({created.ItemCount} items)");
             }
         }
 

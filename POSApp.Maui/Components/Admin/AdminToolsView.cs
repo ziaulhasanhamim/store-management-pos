@@ -67,16 +67,22 @@ public sealed partial class AdminToolsView : HookComponent
         var (reopenReason, setReopenReason) = UseState(string.Empty);
 
         var mountedRef = UseRef(true);
+        var opCtsRef = UseRef<CancellationTokenSource?>(null);
 
         UseEffect(() =>
         {
             mountedRef.Current = true;
-            return () => mountedRef.Current = false;
+            return () =>
+            {
+                mountedRef.Current = false;
+                RequestCancellation.CancelSlot(opCtsRef);
+            };
         }, []);
 
         async Task SearchCandidatesAsync()
         {
             if (busy) return;
+            var cts = RequestCancellation.Replace(opCtsRef, out var ct);
             setBusy(true); setError(null); setSelectedIds([]);
             try
             {
@@ -84,11 +90,17 @@ public sealed partial class AdminToolsView : HookComponent
                     recordType: recordType,
                     query: string.IsNullOrWhiteSpace(query) ? null : query.Trim(),
                     limit: 50,
-                    ct: CancellationToken.None);
-                setCandidates(found);
+                    ct: ct);
+                if (mountedRef.Current && !ct.IsCancellationRequested) setCandidates(found);
             }
-            catch (Exception ex) { setError(ex.Message); }
-            finally { setBusy(false); }
+            catch (OperationCanceledException) { }
+            catch (ObjectDisposedException) { }
+            catch (Exception ex) { if (mountedRef.Current && !ct.IsCancellationRequested) setError(ex.Message); }
+            finally
+            {
+                if (mountedRef.Current && !ct.IsCancellationRequested) setBusy(false);
+                RequestCancellation.ReleaseOwned(opCtsRef, cts);
+            }
         }
 
         void ToggleCandidate(int id)
@@ -145,10 +157,12 @@ public sealed partial class AdminToolsView : HookComponent
         async Task RunBalanceChecksAsync()
         {
             if (busy) return;
+            var cts = RequestCancellation.Replace(opCtsRef, out var ct);
             setBusy(true); setError(null);
             try
             {
-                var found = await _financeClient.GetBalanceChecksAsync(CancellationToken.None);
+                var found = await _financeClient.GetBalanceChecksAsync(ct);
+                if (!mountedRef.Current || ct.IsCancellationRequested) return;
                 setIssues(found); setChecksRun(true);
                 if (_toaster is not null)
                 {
@@ -156,14 +170,20 @@ public sealed partial class AdminToolsView : HookComponent
                     else await _toaster.DangerAsync($"{found.Count} balance issue(s) detected.");
                 }
             }
-            catch (Exception ex) { setError(ex.Message); }
-            finally { setBusy(false); }
+            catch (OperationCanceledException) { }
+            catch (ObjectDisposedException) { }
+            catch (Exception ex) { if (mountedRef.Current && !ct.IsCancellationRequested) setError(ex.Message); }
+            finally
+            {
+                if (mountedRef.Current && !ct.IsCancellationRequested) setBusy(false);
+                RequestCancellation.ReleaseOwned(opCtsRef, cts);
+            }
         }
 
         async Task LookupReopenTargetAsync()
         {
             if (busy) return;
-            if (!int.TryParse(reopenIdText.Trim(), out var id) || id <= 0)
+            if (!int.TryParse(reopenIdText.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var id) || id <= 0)
             {
                 setError("Enter a valid closed drawer session ID.");
                 return;
@@ -173,14 +193,21 @@ public sealed partial class AdminToolsView : HookComponent
                 setError("Enter a valid date in YYYY-MM-DD format.");
                 return;
             }
+            var cts = RequestCancellation.Replace(opCtsRef, out var ct);
             setBusy(true); setError(null); setReopenTarget(null);
             try
             {
-                var target = await _financeClient.GetReopenTargetAsync("drawer", id, date, CancellationToken.None);
-                setReopenTarget(target);
+                var target = await _financeClient.GetReopenTargetAsync("drawer", id, date, ct);
+                if (mountedRef.Current && !ct.IsCancellationRequested) setReopenTarget(target);
             }
-            catch (Exception ex) { setError(ex.Message); }
-            finally { setBusy(false); }
+            catch (OperationCanceledException) { }
+            catch (ObjectDisposedException) { }
+            catch (Exception ex) { if (mountedRef.Current && !ct.IsCancellationRequested) setError(ex.Message); }
+            finally
+            {
+                if (mountedRef.Current && !ct.IsCancellationRequested) setBusy(false);
+                RequestCancellation.ReleaseOwned(opCtsRef, cts);
+            }
         }
 
         async Task ConfirmReopenAsync()

@@ -1,10 +1,13 @@
+using System.Globalization;
 using MauiReactor;
 using MauiReactor.Shapes;
 using Microsoft.Maui;
+using Microsoft.Maui.ApplicationModel;
 using Microsoft.Maui.Graphics;
 using POSApp.Maui.Controls;
 using POSApp.Maui.Resources.Styles;
 using POSApp.Maui.Services;
+using POSApp.Shared.Services;
 using Shiny.Maui.Controls.Dialogs;
 using Shiny.Maui.Controls.Toast;
 using Aspect = Microsoft.Maui.Aspect;
@@ -57,7 +60,7 @@ public sealed partial class AppShell : HookComponent
     ];
 
     private static double ResolveInitialWidth() =>
-        double.TryParse(Environment.GetEnvironmentVariable("SKIA_SNAPSHOT_WIDTH"), out var w) && w > 0 ? w : 1280;
+        double.TryParse(Environment.GetEnvironmentVariable("SKIA_SNAPSHOT_WIDTH"), NumberStyles.Float, CultureInfo.InvariantCulture, out var w) && w > 0 ? w : 1280;
 
     private static string ResolveInitialTab()
     {
@@ -76,6 +79,7 @@ public sealed partial class AppShell : HookComponent
                 : "account";
 
     private int _sessionVersion;
+    private int _prefTickVersion;
 
     public override VisualNode Render()
     {
@@ -112,6 +116,10 @@ public sealed partial class AppShell : HookComponent
 
         void Navigate(string key)
         {
+            if (key == "admin" && _session.CurrentSession?.HasPermission("ManageUsers") != true)
+            {
+                return;
+            }
             if (key == "more")
             {
                 setMoreSection("menu");
@@ -163,10 +171,11 @@ public sealed partial class AppShell : HookComponent
 
         var navigateRef = UseRef<Action<string>>(Navigate);
         var toggleThemeRef = UseRef<Action>(ToggleTheme);
+        var wasAuthenticatedRef = UseRef(_session.IsAuthenticated);
         navigateRef.Current = Navigate;
         toggleThemeRef.Current = ToggleTheme;
 
-        // Subscribe to session state changes and live connectivity updates once on mount
+        // Subscribe to session state changes, POS prefs, and live connectivity updates once on mount
         UseEffect(() =>
         {
             mountedRef.Current = true;
@@ -174,12 +183,31 @@ public sealed partial class AppShell : HookComponent
             void OnChanged()
             {
                 if (!mountedRef.Current) return;
+                var isNowAuth = _session.IsAuthenticated;
+                var loggedOut = wasAuthenticatedRef.Current && !isNowAuth;
+                wasAuthenticatedRef.Current = isNowAuth;
                 var next = Interlocked.Increment(ref _sessionVersion);
+                UiHelpers.OnMainThread(() =>
+                {
+                    if (!mountedRef.Current) return;
+                    if (loggedOut)
+                    {
+                        setActiveKey("pulse");
+                        setMoreSection("account");
+                    }
+                    setSessionTick(next);
+                });
+            }
+
+            void OnPosPrefsChanged()
+            {
+                if (!mountedRef.Current) return;
+                var next = Interlocked.Increment(ref _prefTickVersion);
                 UiHelpers.OnMainThread(() =>
                 {
                     if (mountedRef.Current)
                     {
-                        setSessionTick(next);
+                        setPrefTick(next);
                     }
                 });
             }
@@ -198,6 +226,7 @@ public sealed partial class AppShell : HookComponent
             }
 
             _session.SessionChanged += OnChanged;
+            _posPrefs.Changed += OnPosPrefsChanged;
             _essentials.ConnectivityChanged += OnConnectivityChanged;
             _navState.NavigateHandler = key =>
             {
@@ -212,58 +241,13 @@ public sealed partial class AppShell : HookComponent
             };
             _ = _session.ValidateSessionAsync();
 
-            var shortcutHandles = new List<IDisposable>();
-            if (_shortcuts is not null)
-            {
-                try
-                {
-                    if (_shortcuts.IsSupported)
-                    {
-                        void Reg(string gesture, Action action)
-                        {
-                            shortcutHandles.Add(_shortcuts.Register(
-                                gesture,
-                                _ =>
-                                {
-                                    if (!mountedRef.Current) return;
-                                    UiHelpers.OnMainThread(() =>
-                                    {
-                                        if (mountedRef.Current)
-                                        {
-                                            action();
-                                        }
-                                    });
-                                },
-                                configure: null,
-                                window: null));
-                        }
-
-                        Reg("Primary+1", () => navigateRef.Current("pulse"));
-                        Reg("Primary+2", () => navigateRef.Current("pos"));
-                        Reg("Primary+3", () => navigateRef.Current("catalog"));
-                        Reg("Primary+4", () => navigateRef.Current(tierRef.Current == LayoutTier.Phone ? "money" : "receiving"));
-                        Reg("Primary+5", () => navigateRef.Current(tierRef.Current == LayoutTier.Phone ? "more" : "stock"));
-                        Reg("Primary+6", () => navigateRef.Current("money"));
-                        Reg("Primary+D", () => toggleThemeRef.Current());
-                        Reg("Primary+P", () => _ = TriggerGlobalPrintAsync());
-                    }
-                }
-                catch
-                {
-                    // Global shortcuts may not be supported on all platforms/backends.
-                }
-            }
-
             return () =>
             {
                 mountedRef.Current = false;
                 _session.SessionChanged -= OnChanged;
+                _posPrefs.Changed -= OnPosPrefsChanged;
                 _essentials.ConnectivityChanged -= OnConnectivityChanged;
                 _navState.NavigateHandler = null;
-                foreach (var handle in shortcutHandles)
-                {
-                    try { handle.Dispose(); } catch { }
-                }
             };
         }, []);
 
@@ -275,9 +259,28 @@ public sealed partial class AppShell : HookComponent
         var isDesktop = tier == LayoutTier.Desktop;
         var isTablet = tier == LayoutTier.Tablet;
 
-        var canAdmin = _session.CurrentSession?.HasPermission("ManageUsers") == true;
+        var currentSession = _session.CurrentSession;
+        var currency = currentSession?.CurrencyCode ?? _brand.Currency;
+        var canMakeSales = currentSession?.HasPermission("MakeSales") == true;
+        var canManageInventory = currentSession?.HasPermission("ManageInventory") == true;
+        var canManageStockAdjustment = currentSession?.HasPermission("ManageStockAdjustment") == true;
+        var canManageDrawer = currentSession?.HasPermission("ManageDrawer") == true;
+        var canViewFinancialReports = currentSession?.HasPermission("ViewFinancialReports") == true;
+        var canAdmin = currentSession?.HasPermission("ManageUsers") == true;
         var visibleNavItems = PrimaryTabs
-            .Where(item => item.Key != "admin" || canAdmin)
+            .Where(item => item.Key switch
+            {
+                "pos" => canMakeSales,
+                "catalog" => canManageInventory || canMakeSales,
+                "receiving" => canManageInventory,
+                "stock" => canManageInventory || canManageStockAdjustment,
+                "money" => canManageDrawer || canViewFinancialReports,
+                "customers" => canMakeSales,
+                "suppliers" => canManageInventory,
+                "reports" => canMakeSales || canManageInventory || canViewFinancialReports,
+                "admin" => canAdmin,
+                _ => true
+            })
             .ToArray();
 
         var activeItem = activeKey == "more"
@@ -329,16 +332,19 @@ public sealed partial class AppShell : HookComponent
                 _posPrefs.DefaultBillFormat,
                 _posPrefs.AutoOpenBillOnSale,
                 navigate: Navigate,
-                printActive: () => _ = Task.Run(async () =>
+                printActive: () => MainThread.BeginInvokeOnMainThread(async () =>
                 {
-                    var handled = await _printCoordinator.InvokeAsync();
-                    if (!handled && _toaster is not null) await _toaster.InfoAsync("Nothing printable on this screen.");
+                    var res = await ResultTaskExtensions.TryAsync(() => TriggerGlobalPrintAsync());
+                    if (res.IsFailure && !res.IsCanceled() && _toaster is not null)
+                    {
+                        await _toaster.DangerAsync($"Print failed: {res.UserMessage()}");
+                    }
                 }),
                 setTheme: SetTheme,
                 toggleTheme: ToggleTheme,
-                setPosMode: m => { _posPrefs.PosMode = m; setPrefTick(prefTick + 1); },
-                setBillFormat: f => { _posPrefs.DefaultBillFormat = f; setPrefTick(prefTick + 1); },
-                toggleAutoOpenBill: () => { _posPrefs.AutoOpenBillOnSale = !_posPrefs.AutoOpenBillOnSale; setPrefTick(prefTick + 1); },
+                setPosMode: m => { _posPrefs.PosMode = m; },
+                setBillFormat: f => { _posPrefs.DefaultBillFormat = f; },
+                toggleAutoOpenBill: () => { _posPrefs.AutoOpenBillOnSale = !_posPrefs.AutoOpenBillOnSale; },
                 copyServerUrl: () => _ = _essentials.CopyTextAsync(_connection.ServerUrl),
                 openWebApp: () => _ = _essentials.OpenUrlAsync(_connection.ServerUri),
                 signOut: () => _ = ConfirmSignOutAsync(),
@@ -368,7 +374,7 @@ public sealed partial class AppShell : HookComponent
             : (isDesktop
                 ? RenderDesktopLayout(_brand, _session, visibleNavItems, activeKey, Navigate, activeItem, ToggleTheme, () => _ = ConfirmSignOutAsync(), isOnline, connLabel, RenderBody())
                 : isTablet
-                    ? RenderTabletRailLayout(_brand, visibleNavItems, activeKey, Navigate, activeItem, ToggleTheme, () => _ = ConfirmSignOutAsync(), isOnline, connLabel, RenderBody())
+                    ? RenderTabletRailLayout(_brand, currency, visibleNavItems, activeKey, Navigate, activeItem, ToggleTheme, () => _ = ConfirmSignOutAsync(), isOnline, connLabel, RenderBody())
                     : RenderPhoneLayout(_brand, activeKey, setActiveKey, setMoreSection, Navigate, activeItem, ToggleTheme, isOnline, connLabel, RenderBody())).WithKey($"shell:{tier}");
 
         return Window(
@@ -637,7 +643,7 @@ public sealed partial class AppShell : HookComponent
                     .GridColumn(0),
 
                     HStack(8,
-                        new PillView().Text(brand.Currency).Type(PillType.Info).FontSize(10).VCenter(),
+                        new PillView().Text(session.CurrentSession?.CurrencyCode ?? brand.Currency).Type(PillType.Info).FontSize(10).VCenter(),
                         RenderConnectivityPill(isOnline, connLabel)
                     )
                     .VCenter()
@@ -668,6 +674,7 @@ public sealed partial class AppShell : HookComponent
 
     private static VisualNode RenderTabletRailLayout(
         AppBrandConfig brand,
+        string currency,
         IReadOnlyList<NavItem> navItems,
         string activeKey,
         Action<string> navigate,
@@ -793,7 +800,7 @@ public sealed partial class AppShell : HookComponent
                         .VCenter()
                         .GridColumn(0),
                     HStack(8,
-                        new PillView().Text(brand.Currency).Type(PillType.Info).FontSize(10).VCenter(),
+                        new PillView().Text(currency).Type(PillType.Info).FontSize(10).VCenter(),
                         RenderConnectivityPill(isOnline, connLabel)
                     )
                     .VCenter()

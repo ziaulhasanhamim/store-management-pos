@@ -114,6 +114,7 @@ public sealed partial class PosView : HookComponent
         var (backdateEnabled, setBackdateEnabled) = UseState(false);
         var (backdateText, setBackdateText) = UseState(string.Empty);
         var (searchFocused, setSearchFocused) = UseState(false);
+        var (searchText, setSearchText) = UseState(string.Empty);
         var (prefTick, setPrefTick) = UseState(0);
         _ = prefTick;
 
@@ -144,6 +145,8 @@ public sealed partial class PosView : HookComponent
 
         void ResetEditor()
         {
+            queryRef.Current = string.Empty;
+            setSearchText(string.Empty);
             customerQueryRef.Current = string.Empty;
             setCart([]);
             setDiscountText(string.Empty);
@@ -164,6 +167,8 @@ public sealed partial class PosView : HookComponent
             setOriginalSaleId(null);
             setFoundBill(null);
             setReceiptLookupText(string.Empty);
+            setBackdateEnabled(false);
+            setBackdateText(string.Empty);
         }
 
         async Task LoadProductsAsync(int locId, string query, CancellationToken ct)
@@ -171,8 +176,8 @@ public sealed partial class PosView : HookComponent
             setSearching(true);
             try
             {
-                var found = await _salesClient.SearchAsync(locId, string.IsNullOrWhiteSpace(query) ? null : query.Trim(), CancellationToken.None);
-                if (ct.IsCancellationRequested) return;
+                var found = await _salesClient.SearchAsync(locId, string.IsNullOrWhiteSpace(query) ? null : query.Trim(), ct);
+                if (!mountedRef.Current || ct.IsCancellationRequested) return;
                 if (string.IsNullOrWhiteSpace(query))
                 {
                     _cache.Set($"pos:items:{locId}", found);
@@ -183,14 +188,14 @@ public sealed partial class PosView : HookComponent
             catch (ObjectDisposedException) { }
             catch (Exception ex)
             {
-                if (!ct.IsCancellationRequested)
+                if (mountedRef.Current && !ct.IsCancellationRequested)
                 {
                     setError(ex.Message);
                 }
             }
             finally
             {
-                if (!ct.IsCancellationRequested)
+                if (mountedRef.Current && !ct.IsCancellationRequested)
                 {
                     setSearching(false);
                 }
@@ -238,8 +243,8 @@ public sealed partial class PosView : HookComponent
             try
             {
                 if (!await RequestCancellation.DelayAsync(250, ct)) return;
-                var list = await _salesClient.SearchCustomersAsync(query.Trim(), CancellationToken.None);
-                if (!ct.IsCancellationRequested)
+                var list = await _salesClient.SearchCustomersAsync(query.Trim(), ct);
+                if (mountedRef.Current && !ct.IsCancellationRequested)
                 {
                     setCustomerResults(list);
                 }
@@ -459,6 +464,7 @@ public sealed partial class PosView : HookComponent
             if (exact is not null)
             {
                 queryRef.Current = string.Empty;
+                setSearchText(string.Empty);
                 _essentials.HapticClick();
                 AddToCart(exact);
                 if (_toaster is not null) await _toaster.SuccessAsync($"Added {exact.Name}");
@@ -472,6 +478,7 @@ public sealed partial class PosView : HookComponent
                 {
                     var salesItem = new SalesProduct(row.Id, row.Name, row.Barcode, row.Unit, row.Price, row.Stock, row.AllowFractionUnit, row.IsNonStocked);
                     queryRef.Current = string.Empty;
+                    setSearchText(string.Empty);
                     _essentials.HapticClick();
                     AddToCart(salesItem);
                     if (_toaster is not null) await _toaster.SuccessAsync($"Added {row.Name}");
@@ -493,16 +500,48 @@ public sealed partial class PosView : HookComponent
         var rawTotal = subtotal - discount + deliveryCharge;
         var grandTotal = originalSaleId.HasValue && rawTotal < 0m ? rawTotal : Math.Max(0m, rawTotal);
 
+        var previousDue = selectedCustomer?.Balance ?? 0m;
+        var payableTotal = grandTotal < 0m
+            ? Math.Abs(grandTotal)
+            : Math.Max(0m, grandTotal + Math.Max(0m, previousDue));
         var singleTendered = string.IsNullOrWhiteSpace(paymentText)
-            ? Math.Max(0m, grandTotal)
+            ? 0m
             : PosPaymentPanel.ParseAmount(paymentText);
         var totalUnits = cart.Sum(c => Math.Abs(c.Quantity));
-        var badgeText = totalUnits > 0 ? ((int)Math.Ceiling(totalUnits)).ToString() : string.Empty;
+        var badgeText = totalUnits > 0 ? ((int)Math.Ceiling(totalUnits)).ToString(CultureInfo.InvariantCulture) : string.Empty;
         var parkedCount = options?.Drafts.Length ?? 0;
-        var parkedBadgeText = parkedCount > 0 ? parkedCount.ToString() : string.Empty;
+        var parkedBadgeText = parkedCount > 0 ? parkedCount.ToString(CultureInfo.InvariantCulture) : string.Empty;
 
-        SalesCommand BuildCommand(int locId)
+        bool TryResolveBackdate(out DateTimeOffset? transactionTime, out string? validationError)
         {
+            transactionTime = null;
+            validationError = null;
+            if (options?.CanBackdate != true || !backdateEnabled) return true;
+            var raw = backdateText.Trim();
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                validationError = "Enter a valid backdate in YYYY-MM-DD HH:mm format.";
+                return false;
+            }
+            if (DateTime.TryParseExact(raw, ["yyyy-MM-dd HH:mm", "yyyy-MM-dd HH:mm:ss"], CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out var localDt))
+            {
+                transactionTime = new DateTimeOffset(localDt, TimeZoneInfo.Local.GetUtcOffset(localDt));
+                return true;
+            }
+            if (DateOnly.TryParseExact(raw, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var onlyDate))
+            {
+                var combined = onlyDate.ToDateTime(TimeOnly.FromDateTime(DateTime.Now));
+                transactionTime = new DateTimeOffset(combined, TimeZoneInfo.Local.GetUtcOffset(combined));
+                return true;
+            }
+            validationError = "Backdate must be in YYYY-MM-DD HH:mm format.";
+            return false;
+        }
+
+        SalesCommand BuildCommand(int locId, DateTimeOffset? transactionTime)
+        {
+            var isRefund = grandTotal < 0m;
+            var deliveryAllowed = (options?.OnlineDeliveryEnabled ?? false) && requiresDelivery && !isRefund;
             PaymentInput[]? splitInputs = null;
             decimal cmdPayment;
             PaymentMethod cmdMethod;
@@ -510,23 +549,41 @@ public sealed partial class PosView : HookComponent
             if (isSplitPayment)
             {
                 splitInputs = splitRows
-                    .Select(r => new PaymentInput(r.Method, PosPaymentPanel.ParseAmount(r.AmountText)))
-                    .Where(p => p.Amount > 0m)
+                    .Select(r =>
+                    {
+                        var amt = PosPaymentPanel.ParseAmount(r.AmountText);
+                        var method = r.Method == PaymentMethod.CashOnDelivery && !deliveryAllowed
+                            ? PaymentMethod.Cash
+                            : r.Method;
+                        return new PaymentInput(method, isRefund ? -Math.Abs(amt) : amt);
+                    })
+                    .Where(p => p.Amount != 0m)
                     .ToArray();
                 cmdPayment = splitInputs.Sum(p => p.Amount);
                 cmdMethod = splitInputs.FirstOrDefault()?.Method ?? PaymentMethod.Cash;
             }
             else
             {
-                cmdPayment = grandTotal >= 0m ? Math.Min(singleTendered, grandTotal) : 0m;
-                cmdMethod = paymentMethod;
-            }
-
-            DateOnly? effectiveWorkingDate = options?.WorkingDate;
-            if (options?.CanBackdate == true && backdateEnabled
-                && DateOnly.TryParseExact(backdateText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedDate))
-            {
-                effectiveWorkingDate = parsedDate;
+                var effectiveMethod = paymentMethod == PaymentMethod.CashOnDelivery && !deliveryAllowed
+                    ? PaymentMethod.Cash
+                    : paymentMethod;
+                cmdMethod = effectiveMethod;
+                if (isRefund)
+                {
+                    var absRefund = string.IsNullOrWhiteSpace(paymentText)
+                        ? 0m
+                        : Math.Min(singleTendered, Math.Abs(grandTotal));
+                    cmdPayment = -absRefund;
+                }
+                else if (effectiveMethod == PaymentMethod.Cash)
+                {
+                    // Pass full tendered cash so bill.Tendered > bill.Paid prints Change Due.
+                    cmdPayment = singleTendered;
+                }
+                else
+                {
+                    cmdPayment = Math.Min(singleTendered, payableTotal);
+                }
             }
 
             return new SalesCommand(
@@ -539,14 +596,15 @@ public sealed partial class PosView : HookComponent
                 Method: cmdMethod,
                 Notes: null)
             {
-                WorkingDate = effectiveWorkingDate,
+                WorkingDate = options?.WorkingDate,
+                TransactionTime = transactionTime,
                 Revision = draftRevision,
                 Payments = splitInputs is { Length: > 0 } ? splitInputs : null,
                 OriginalSaleId = originalSaleId,
-                RequiresDelivery = requiresDelivery,
-                DeliveryCharge = deliveryCharge,
-                DeliveryCourier = requiresDelivery && !string.IsNullOrWhiteSpace(deliveryCourier) ? deliveryCourier.Trim() : null,
-                TrackingNumber = requiresDelivery && !string.IsNullOrWhiteSpace(trackingNumber) ? trackingNumber.Trim() : null
+                RequiresDelivery = deliveryAllowed,
+                DeliveryCharge = deliveryAllowed ? deliveryCharge : 0m,
+                DeliveryCourier = deliveryAllowed && !string.IsNullOrWhiteSpace(deliveryCourier) ? deliveryCourier.Trim() : null,
+                TrackingNumber = deliveryAllowed && !string.IsNullOrWhiteSpace(trackingNumber) ? trackingNumber.Trim() : null
             };
         }
 
@@ -559,11 +617,17 @@ public sealed partial class PosView : HookComponent
                 return;
             }
 
+            if (!TryResolveBackdate(out var txTime, out var backdateErr))
+            {
+                setError(backdateErr);
+                return;
+            }
+
             setParking(true);
             setError(null);
             try
             {
-                var cmd = BuildCommand(locationId.Value);
+                var cmd = BuildCommand(locationId.Value, txTime);
                 await _salesClient.SaveAsync(cmd, complete: false);
                 _essentials.HapticClick();
                 ResetEditor();
@@ -710,15 +774,23 @@ public sealed partial class PosView : HookComponent
                 return;
             }
 
+            if (!TryResolveBackdate(out var txTime, out var backdateErr))
+            {
+                setError(backdateErr);
+                return;
+            }
+
             setCheckingOut(true);
             setError(null);
             try
             {
-                var cmd = BuildCommand(locationId.Value);
+                var cmd = BuildCommand(locationId.Value, txTime);
                 var result = await _salesClient.SaveAsync(cmd, complete: true);
+                CacheInvalidator.InvalidateSale(_cache);
                 _essentials.HapticLongPress();
                 setLastReceipt(result);
                 setLastSaleId(result.Id);
+                var soldLocId = locationId.Value;
                 ResetEditor();
                 if (_posPrefs.AutoOpenBillOnSale)
                 {
@@ -726,6 +798,7 @@ public sealed partial class PosView : HookComponent
                 }
                 if (!splitLayout) setPhonePane("catalog");
                 _ = LoadOptionsAsync();
+                _ = LoadProductsNowAsync(soldLocId, string.Empty);
                 if (_toaster is not null)
                 {
                     await _toaster.SuccessAsync($"Receipt {result.Number} completed · {UiHelpers.Money(result.Total, currency)}");
@@ -760,7 +833,9 @@ public sealed partial class PosView : HookComponent
         };
         dismissRef.Current = () =>
         {
-            if (showParked) setShowParked(false);
+            if (viewingBillId.HasValue) setViewingBillId(null);
+            else if (showReturnLookup) setShowReturnLookup(false);
+            else if (showParked) setShowParked(false);
             else if (lastReceipt is not null) setLastReceipt(null);
         };
         parkRef.Current = () =>
@@ -1065,16 +1140,16 @@ public sealed partial class PosView : HookComponent
                                 setBackdateEnabled(next);
                                 if (next && string.IsNullOrWhiteSpace(backdateText) && options.WorkingDate.HasValue)
                                 {
-                                    setBackdateText(options.WorkingDate.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+                                    setBackdateText($"{options.WorkingDate.Value:yyyy-MM-dd} {DateTime.Now:HH:mm}");
                                 }
                             })
                             : null,
                         options.CanBackdate && backdateEnabled
                             ? new ShinyTextEntry()
-                                .Placeholder("YYYY-MM-DD")
+                                .Placeholder("YYYY-MM-DD HH:mm")
                                 .Text(backdateText)
                                 .OnTextChanged((_, e) => setBackdateText(e.NewTextValue ?? string.Empty))
-                                .WidthRequest(128)
+                                .WidthRequest(154)
                                 .HeightRequest(32)
                             : null
                     ])
@@ -1093,13 +1168,14 @@ public sealed partial class PosView : HookComponent
             Grid("Auto", "*,Auto",
                 new ShinyTextEntry()
                     .Placeholder("Search product or scan barcode…")
-                    .Text(queryRef.Current)
+                    .Text(searchText)
                     .OnFocused(HandleSearchFocus)
                     .OnUnfocused(() => _ = HandleSearchUnfocusAsync())
                     .OnTextChanged((_, e) =>
                     {
                         var q = e.NewTextValue ?? string.Empty;
                         queryRef.Current = q;
+                        setSearchText(q);
                         if (!string.IsNullOrEmpty(q))
                         {
                             HandleSearchFocus();
@@ -1214,7 +1290,7 @@ public sealed partial class PosView : HookComponent
             .BackgroundColor(BrandTheme.CardSurface)
             .WithContextMenu(
                 new ContextMenuAction("Add to Cart", () => { _essentials.HapticClick(); AddToCart(p); }),
-                new ContextMenuAction("Add 5 to Cart", () => { _essentials.HapticClick(); for (var k = 0; k < 5; k++) AddToCart(p); }),
+                new ContextMenuAction("Add 5 to Cart", () => { _essentials.HapticClick(); AddToCart(p, 5m); }),
                 new ContextMenuAction(
                     string.IsNullOrWhiteSpace(p.Barcode) ? "Copy SKU / Name" : $"Copy Barcode ({p.Barcode})",
                     () => _ = _essentials.CopyTextAsync(string.IsNullOrWhiteSpace(p.Barcode) ? p.Name : p.Barcode),
@@ -1367,6 +1443,10 @@ public sealed partial class PosView : HookComponent
                     onToggleDelivery: enable =>
                     {
                         setRequiresDelivery(enable);
+                        if (!enable && paymentMethod == PaymentMethod.CashOnDelivery)
+                        {
+                            setPaymentMethod(PaymentMethod.Cash);
+                        }
                         if (enable && string.IsNullOrWhiteSpace(deliveryChargeText) && (options?.DefaultDeliveryCharge ?? 0m) > 0m)
                         {
                             setDeliveryChargeText(options!.DefaultDeliveryCharge.ToString("0.##", CultureInfo.InvariantCulture));
@@ -1377,7 +1457,8 @@ public sealed partial class PosView : HookComponent
                     deliveryCourier: deliveryCourier,
                     onSetDeliveryCourier: setDeliveryCourier,
                     trackingNumber: trackingNumber,
-                    onSetTrackingNumber: setTrackingNumber),
+                    onSetTrackingNumber: setTrackingNumber,
+                    previousDue: previousDue),
 
                 RenderCheckoutSummaryBox()
             );
@@ -2088,6 +2169,17 @@ public sealed partial class PosView : HookComponent
             );
         }
 
+        if (_session.CurrentSession?.HasPermission("MakeSales") != true)
+        {
+            return VStack(12,
+                UiHelpers.EmptyState(
+                    "Sales access required",
+                    "You need the Make Sales permission to open Express POS.")
+            )
+            .Padding(_tier == LayoutTier.Phone ? 14 : 20)
+            .WithKey("pos:denied");
+        }
+
         if (viewingBillId.HasValue)
         {
             return Grid("*", "*",
@@ -2101,7 +2193,8 @@ public sealed partial class PosView : HookComponent
                         RefreshProducts();
                     })
             )
-            .Padding(_tier == LayoutTier.Phone ? 14 : 20);
+            .Padding(_tier == LayoutTier.Phone ? 14 : 20)
+            .WithKey($"pos:bill:{viewingBillId.Value}");
         }
 
         if (splitLayout)

@@ -9,8 +9,8 @@ using ButtonGroupSelectionMode = Shiny.Maui.Controls.ButtonGroupSelectionMode;
 namespace POSApp.Maui.Components;
 
 /// <summary>
-/// Stock Ops Hub hosting Stock Takes, Damage & Waste, Adjustments, Transfers, and Manage.
-/// (Catalog & Receiving are promoted to top-level destinations in AppShell.)
+/// Stock Ops Hub hosting Stock Takes, Damage &amp; Waste, Adjustments, Transfers, and Manage.
+/// (Catalog &amp; Receiving are promoted to top-level destinations in AppShell.)
 /// </summary>
 public sealed partial class StockHubView : HookComponent
 {

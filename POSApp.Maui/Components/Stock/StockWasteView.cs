@@ -28,7 +28,7 @@ using PillType = Shiny.Maui.Controls.PillType;
 namespace POSApp.Maui.Components;
 
 /// <summary>
-/// Dedicated Damage & Waste recording screen submitting negative-quantity StockAdjustmentCommand.
+/// Dedicated Damage &amp; Waste recording screen submitting negative-quantity StockAdjustmentCommand.
 /// </summary>
 public sealed partial class StockWasteView : HookComponent
 {
@@ -37,6 +37,7 @@ public sealed partial class StockWasteView : HookComponent
     [Inject] IStockAdjustmentClient _adjClient;
     [Inject] IReceivingClient _receivingClient;
     [Inject] ICatalogClient _catalogClient;
+    [Inject] AppDataCache _cache;
     [Inject] DeviceEssentials _essentials;
     [Inject] IDialogService? _dialogs;
     [Inject] IToaster? _toaster;
@@ -99,6 +100,7 @@ public sealed partial class StockWasteView : HookComponent
         var (loadingDetail, setLoadingDetail) = UseState(false);
         var (error, setError) = UseState<string?>(null);
 
+        var mountedRef = UseRef(true);
         var queryRef = UseRef(string.Empty);
         var searchCtsRef = UseRef<CancellationTokenSource?>(null);
         var detailCtsRef = UseRef<CancellationTokenSource?>(null);
@@ -132,16 +134,20 @@ public sealed partial class StockWasteView : HookComponent
         {
             setLoadingHist(true);
             var res = await _adjClient.HistoryAsync(1, 50).ToResultAsync();
+            if (!mountedRef.Current) return;
             setLoadingHist(false);
-            if (res.IsError)
+            if (res.IsFailure)
             {
                 if (!res.IsCanceled()) setError($"Unable to load history. {res.UserMessage()}");
                 return;
             }
-            var wasteRows = res.Value.Items
-                .Where(h => h.Reason != StockAdjustmentReason.OpeningOrFound || h.Value < 0m)
-                .ToList();
-            setHistory(wasteRows);
+            if (res.TryGetOk(out var hist) && hist is not null)
+            {
+                var wasteRows = hist.Items
+                    .Where(h => h.Reason != StockAdjustmentReason.OpeningOrFound || h.Value < 0m)
+                    .ToList();
+                setHistory(wasteRows);
+            }
         }
 
         async Task LoadOptionsAsync()
@@ -151,19 +157,23 @@ public sealed partial class StockWasteView : HookComponent
             await Task.WhenAll(locsTask, optsTask, LoadHistoryAsync());
 
             var locRes = await locsTask;
-            if (locRes.IsError)
+            if (!mountedRef.Current) return;
+            if (locRes.IsFailure)
             {
                 if (!locRes.IsCanceled()) setError($"Unable to load locations. {locRes.UserMessage()}");
                 return;
             }
 
             var recvRes = await optsTask;
-            setLocations(locRes.Value.Locations);
-            if (!locationId.HasValue)
+            if (locRes.TryGetOk(out var locData) && locData is not null)
             {
-                setLocationId(locRes.Value.SelectedLocationId ?? locRes.Value.Locations.FirstOrDefault()?.Id);
+                setLocations(locData.Locations);
+                if (!locationId.HasValue)
+                {
+                    setLocationId(locData.SelectedLocationId ?? locData.Locations.FirstOrDefault()?.Id);
+                }
             }
-            if (!recvRes.IsError && recvRes.Value?.WorkingDate is { } wd)
+            if (recvRes.TryGetOk(out var recvData) && recvData?.WorkingDate is { } wd)
             {
                 setDateText(wd.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
             }
@@ -173,10 +183,11 @@ public sealed partial class StockWasteView : HookComponent
         async Task SearchProductsAsync(int locId, string q, CancellationToken ct)
         {
             setSearching(true);
-            var res = await _adjClient.SearchAsync(locId, q.Trim(), CancellationToken.None).ToResultAsync(ct);
-            if (res.IsError)
+            var res = await _adjClient.SearchAsync(locId, q.Trim(), ct).ToResultAsync(ct);
+            if (!mountedRef.Current || ct.IsCancellationRequested) return;
+            if (res.IsFailure)
             {
-                if (!res.IsCanceled() && !ct.IsCancellationRequested)
+                if (!res.IsCanceled())
                 {
                     setSearching(false);
                     setError(res.UserMessage());
@@ -184,13 +195,16 @@ public sealed partial class StockWasteView : HookComponent
                 return;
             }
             setSearching(false);
-            setSearchResults(res.Value);
+            if (res.TryGetOk(out var results) && results is not null)
+            {
+                setSearchResults(results);
+            }
         }
 
         async Task DebouncedSearchAsync(int locId, string q)
         {
             var cts = RequestCancellation.Replace(searchCtsRef, out var ct);
-            await ErrorOrTaskExtensions.TryAsync(async () =>
+            _ = await ResultTaskExtensions.TryAsync(async () =>
             {
                 if (!await RequestCancellation.DelayAsync(220, ct)) return;
                 await SearchProductsAsync(locId, q, ct);
@@ -203,11 +217,12 @@ public sealed partial class StockWasteView : HookComponent
             var cts = RequestCancellation.Replace(detailCtsRef, out var token);
             setLoadingDetail(true);
             setError(null);
-            var res = await _adjClient.ReadAsync(id, CancellationToken.None).ToResultAsync(token);
+            var res = await _adjClient.ReadAsync(id, token).ToResultAsync(token);
             RequestCancellation.ReleaseOwned(detailCtsRef, cts);
-            if (res.IsError)
+            if (!mountedRef.Current || token.IsCancellationRequested) return;
+            if (res.IsFailure)
             {
-                if (!res.IsCanceled() && !token.IsCancellationRequested)
+                if (!res.IsCanceled())
                 {
                     setLoadingDetail(false);
                     setError(res.UserMessage());
@@ -215,14 +230,19 @@ public sealed partial class StockWasteView : HookComponent
                 return;
             }
             setLoadingDetail(false);
-            setSelectedDetail(res.Value);
+            if (res.TryGetOk(out var detail))
+            {
+                setSelectedDetail(detail);
+            }
         }
 
         UseEffect(() =>
         {
+            mountedRef.Current = true;
             _ = LoadOptionsAsync();
             return () =>
             {
+                mountedRef.Current = false;
                 RequestCancellation.CancelSlot(searchCtsRef);
                 RequestCancellation.CancelSlot(detailCtsRef);
                 RequestCancellation.CancelSlot(blurCtsRef);
@@ -319,7 +339,7 @@ public sealed partial class StockWasteView : HookComponent
             }
 
             setSubmitting(true); setError(null);
-            var res = await ErrorOrTaskExtensions.TryAsync(async () =>
+            var res = await ResultTaskExtensions.TryAsync(async () =>
             {
                 var dominantReason = lines
                     .GroupBy(l => l.Reason)
@@ -345,20 +365,22 @@ public sealed partial class StockWasteView : HookComponent
 
                 return await _adjClient.CreateAsync(cmd);
             });
-            if (res.IsError)
+            if (!mountedRef.Current) return;
+            if (res.IsFailure)
             {
                 setSubmitting(false);
                 if (!res.IsCanceled()) setError($"Unable to record waste. {res.UserMessage()}");
                 return;
             }
+            CacheInvalidator.InvalidateStock(_cache);
             _essentials.HapticLongPress();
             setLines([]);
             setNotes(string.Empty);
             await LoadHistoryAsync();
             setSubmitting(false);
-            if (_toaster is not null)
+            if (_toaster is not null && res.TryGetOk(out var created) && created is not null)
             {
-                await _toaster.SuccessAsync($"Waste recorded (#{res.Value.Id}, {res.Value.ItemCount} item(s))");
+                await _toaster.SuccessAsync($"Waste recorded (#{created.Id}, {created.ItemCount} item(s))");
             }
         }
 

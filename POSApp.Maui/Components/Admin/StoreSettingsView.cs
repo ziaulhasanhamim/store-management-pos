@@ -21,6 +21,7 @@ public sealed partial class StoreSettingsView : HookComponent
 {
     [Inject] IAdminClient _adminClient;
     [Inject] SessionController _session;
+    [Inject] AppDataCache _cache;
     [Inject] DeviceEssentials _essentials;
     [Inject] IDialogService? _dialogs;
     [Inject] IToaster? _toaster;
@@ -137,6 +138,7 @@ public sealed partial class StoreSettingsView : HookComponent
                     DefaultDeliveryCharge = charge,
                     ShowPaymentBreakdownOnBill = showPaymentBreakdown
                 }, CancellationToken.None);
+                CacheInvalidator.InvalidateStoreProfile(_cache);
                 ApplySettings(updated);
                 await _session.ValidateSessionAsync();
                 _essentials.HapticClick();
@@ -162,6 +164,7 @@ public sealed partial class StoreSettingsView : HookComponent
             try
             {
                 var reset = await _adminClient.ResetSettingsAsync(CancellationToken.None);
+                CacheInvalidator.InvalidateStoreProfile(_cache);
                 ApplySettings(reset);
                 await _session.ValidateSessionAsync();
                 _essentials.HapticLongPress();

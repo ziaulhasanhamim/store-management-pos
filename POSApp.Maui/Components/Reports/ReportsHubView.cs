@@ -92,9 +92,9 @@ public sealed partial class ReportsHubView : HookComponent
         ReportEntry[] tradingAndSales =
         [
             new("sales", "Sales Report", "Receipts, gross profit, collections and bill drill-down.", "↗", BrandTheme.Success, BrandTheme.SuccessSoft, ["MakeSales"]),
-            new("items", "Item Sales Report", "Per-item units sold, revenue, exact cost and realized profit.", "▦", BrandTheme.PrimaryText, BrandTheme.PrimarySoft, ["ViewFinancialReports"]),
+            new("items", "Item Sales Report", "Per-item units sold, revenue, exact cost and realized profit.", "▦", BrandTheme.PrimaryText, BrandTheme.PrimarySoft, ["ManageInventory"]),
             new("sales-timing", "Sales Timing & Heatmap", "Peak weekdays and 24-hour trading volume patterns.", "◷", BrandTheme.Info, BrandTheme.SkySoft, ["ViewFinancialReports"]),
-            new("customers", "Customer Analytics", "Segments, repeat buyer rate, LTV and walk-in share.", "◔", BrandTheme.PrimaryText, BrandTheme.PrimarySoft, ["ViewFinancialReports"])
+            new("customers", "Customer Analytics", "Segments, repeat buyer rate, LTV and walk-in share.", "◔", BrandTheme.PrimaryText, BrandTheme.PrimarySoft, ["MakeSales"])
         ];
 
         ReportEntry[] purchasingAndInventory =
@@ -109,10 +109,10 @@ public sealed partial class ReportsHubView : HookComponent
 
         ReportEntry[] profitabilityAndAnalytics =
         [
-            new("categories", "Category Performance", "Purchased vs sold flow, sell-through %, revenue and margin.", "◐", BrandTheme.PrimaryText, BrandTheme.PrimarySoft, ["ViewFinancialReports"]),
-            new("suppliers-sales", "Supplier Performance", "Sales velocity, profit margin and stock value by supplier.", "◈", BrandTheme.Info, BrandTheme.SkySoft, ["ViewFinancialReports"]),
-            new("inventory-velocity", "Inventory Velocity & Dead Stock", "Fast/slow/dead movers and tied-up capital by threshold.", "⚡", BrandTheme.Warning, BrandTheme.WarningSoft, ["ViewFinancialReports"]),
-            new("margin-matrix", "Profit Margin Matrix", "AI forecast & historical quadrants: Stars, Cash Cows & Laggards.", "⊞", BrandTheme.Success, BrandTheme.SuccessSoft, ["ViewFinancialReports"]),
+            new("categories", "Category Performance", "Purchased vs sold flow, sell-through %, revenue and margin.", "◐", BrandTheme.PrimaryText, BrandTheme.PrimarySoft, ["MakeSales"]),
+            new("suppliers-sales", "Supplier Performance", "Sales velocity, profit margin and stock value by supplier.", "◈", BrandTheme.Info, BrandTheme.SkySoft, ["MakeSales"]),
+            new("inventory-velocity", "Inventory Velocity & Dead Stock", "Fast/slow/dead movers and tied-up capital by threshold.", "⚡", BrandTheme.Warning, BrandTheme.WarningSoft, ["ManageInventory"]),
+            new("margin-matrix", "Profit Margin Matrix", "AI forecast & historical quadrants: Stars, Cash Cows & Laggards.", "⊞", BrandTheme.Success, BrandTheme.SuccessSoft, ["MakeSales"]),
             new("expenses", "Expense Analysis", "Category breakdown, location comparison and card fees.", "−", BrandTheme.Danger, BrandTheme.DangerSoft, ["ViewFinancialReports"])
         ];
 

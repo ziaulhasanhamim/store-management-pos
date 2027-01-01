@@ -14,8 +14,8 @@ public sealed class MacApp : MacSkiaApplication
         var widthEnv = Environment.GetEnvironmentVariable("SKIA_SNAPSHOT_WIDTH");
         var heightEnv = Environment.GetEnvironmentVariable("SKIA_SNAPSHOT_HEIGHT");
 
-        double? targetWidth = double.TryParse(widthEnv, out var parsedW) && parsedW > 0 ? parsedW : null;
-        double? targetHeight = double.TryParse(heightEnv, out var parsedH) && parsedH > 0 ? parsedH : null;
+        double? targetWidth = double.TryParse(widthEnv, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var parsedW) && parsedW > 0 ? parsedW : null;
+        double? targetHeight = double.TryParse(heightEnv, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var parsedH) && parsedH > 0 ? parsedH : null;
 
         if (targetWidth.HasValue || targetHeight.HasValue)
         {

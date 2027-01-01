@@ -34,21 +34,74 @@ public static class InvoicePdfRenderer
     private static readonly SKColor RuleMed = SKColor.Parse("#94A3B8");
     private static readonly SKColor ZebraBg = SKColor.Parse("#F8FAFC");
 
-    private static SKTypeface RegularFace =>
-        SKTypeface.FromFamilyName("Helvetica", SKFontStyle.Normal) ?? SKTypeface.Default;
-
-    private static SKTypeface BoldFace =>
-        SKTypeface.FromFamilyName("Helvetica", SKFontStyle.Bold) ?? SKTypeface.Default;
-
-    private static SKTypeface MonoFace =>
+    private static readonly Lazy<SKTypeface> LazyRegularFace = new(() =>
+        SKTypeface.FromFamilyName("Helvetica", SKFontStyle.Normal) ?? SKTypeface.Default);
+    private static readonly Lazy<SKTypeface> LazyBoldFace = new(() =>
+        SKTypeface.FromFamilyName("Helvetica", SKFontStyle.Bold) ?? SKTypeface.Default);
+    private static readonly Lazy<SKTypeface> LazyMonoFace = new(() =>
         SKTypeface.FromFamilyName("Menlo", SKFontStyle.Normal)
         ?? SKTypeface.FromFamilyName("Courier New", SKFontStyle.Normal)
-        ?? SKTypeface.Default;
-
-    private static SKTypeface MonoBoldFace =>
+        ?? SKTypeface.Default);
+    private static readonly Lazy<SKTypeface> LazyMonoBoldFace = new(() =>
         SKTypeface.FromFamilyName("Menlo", SKFontStyle.Bold)
         ?? SKTypeface.FromFamilyName("Courier New", SKFontStyle.Bold)
-        ?? SKTypeface.Default;
+        ?? SKTypeface.Default);
+
+    private static readonly Lazy<SKImage?> LazyLogoImage = new(LoadLogoImage);
+
+    [ThreadStatic] private static SKPaint? s_textPaint;
+    [ThreadStatic] private static SKPaint? s_strokePaint;
+
+    private static SKTypeface RegularFace => LazyRegularFace.Value;
+    private static SKTypeface BoldFace => LazyBoldFace.Value;
+    private static SKTypeface MonoFace => LazyMonoFace.Value;
+    private static SKTypeface MonoBoldFace => LazyMonoBoldFace.Value;
+
+    private static SKImage? LoadLogoImage()
+    {
+        try
+        {
+            var baseDir = AppContext.BaseDirectory;
+            string[] candidates =
+            [
+                Path.Combine(baseDir, "app_logo.png"),
+                Path.Combine(baseDir, "..", "Resources", "app_logo.png"),
+                Path.Combine(baseDir, "Resources", "Images", "app_logo.png")
+            ];
+            foreach (var path in candidates)
+            {
+                if (File.Exists(path))
+                {
+                    var bytes = File.ReadAllBytes(path);
+                    using var data = SKData.CreateCopy(bytes);
+                    return SKImage.FromEncodedData(data);
+                }
+            }
+        }
+        catch
+        {
+            // Logo is optional.
+        }
+        return null;
+    }
+
+    private static DateTimeOffset ToStoreTime(DateTimeOffset value, AppCustomizationSettings? profile)
+    {
+        var tzId = profile?.BusinessTimeZone;
+        if (!string.IsNullOrWhiteSpace(tzId))
+        {
+            try
+            {
+                var tz = TimeZoneInfo.FindSystemTimeZoneById(tzId.Trim());
+                return TimeZoneInfo.ConvertTime(value, tz);
+            }
+            catch
+            {
+                // Fall back to local time if server timezone ID is unavailable on this OS.
+            }
+        }
+        return value.ToLocalTime();
+    }
 
     // ─────────────────────────────────────────────────────────────────────────
     // 1. SALE BILL — FULL A4 INVOICE (matches Bill.razor 1:1)
@@ -156,18 +209,26 @@ public static class InvoicePdfRenderer
 
             if (!continuation)
             {
-                // Header: Brand left, store contact details right
+                // Header: Logo + Brand left, store contact details right
                 var leftY = y + 18f;
-                DrawText(canvas, storeName.ToUpperInvariant(), x0, leftY, fStore, InkBlack);
+                var textStartX = x0;
+                if (LazyLogoImage.Value is { } logo)
+                {
+                    const float logoH = 32f;
+                    var logoW = logo.Height > 0 ? logoH * (logo.Width / (float)logo.Height) : logoH;
+                    canvas.DrawImage(logo, new SKRect(x0, y + 2f, x0 + Math.Min(logoW, 64f), y + 2f + logoH), new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.Linear));
+                    textStartX = x0 + Math.Min(logoW, 64f) + 8f;
+                }
+                DrawText(canvas, storeName.ToUpperInvariant(), textStartX, leftY, fStore, InkBlack);
                 leftY += 13f;
                 if (!string.IsNullOrWhiteSpace(profile?.StoreSubtitle))
                 {
-                    DrawText(canvas, profile.StoreSubtitle.Trim(), x0, leftY, fSmall, InkMuted);
+                    DrawText(canvas, profile.StoreSubtitle.Trim(), textStartX, leftY, fSmall, InkMuted);
                     leftY += 11f;
                 }
                 if (!string.IsNullOrWhiteSpace(profile?.StoreWebsite))
                 {
-                    DrawText(canvas, profile.StoreWebsite.Trim(), x0, leftY, fSmallBold, AccentSky);
+                    DrawText(canvas, profile.StoreWebsite.Trim(), textStartX, leftY, fSmallBold, AccentSky);
                     leftY += 11f;
                 }
 
@@ -228,7 +289,7 @@ public static class InvoicePdfRenderer
 
                 DrawText(canvas, $"INVOICE : {bill.Id}", xRight, metaRightY + 14f, fInvTitle, AccentSky, SKTextAlign.Right);
                 metaRightY += 27f;
-                var localTime = bill.At.ToLocalTime();
+                var localTime = ToStoreTime(bill.At, profile);
                 DrawText(canvas, $"Date of Invoice: {localTime:dd/MM/yyyy}", xRight, metaRightY, fSmallBold, InkDark, SKTextAlign.Right);
                 metaRightY += 11f;
                 DrawText(canvas, $"Time: {localTime:hh:mm:ss tt} · Sold by: {bill.Cashier}", xRight, metaRightY, fSmall, InkMuted, SKTextAlign.Right);
@@ -414,7 +475,17 @@ public static class InvoicePdfRenderer
             y += 15f;
         }
 
-        // Closing section: Thank you, notes, footer, and signature lines
+        // Closing section: Thank you, notes, footer, and signature lines (guard against footer overflow)
+        if (y + 26f + 78f > A4Height - A4Margin)
+        {
+            DrawText(canvas!, $"Invoice #{bill.Id} · Page {pageNum}", xRight, A4Height - 18f, fSmall, InkLight, SKTextAlign.Right);
+            doc.EndPage();
+            pageNum++;
+            canvas = doc.BeginPage(A4Width, A4Height);
+            canvas.Clear(SKColors.White);
+            y = A4Margin;
+        }
+
         var closingY = Math.Max(y + 26f, A4Height - A4Margin - 90f);
         DrawLine(canvas!, x0, closingY, xRight, closingY, RuleLight, 0.8f);
         closingY += 26f;
@@ -531,11 +602,11 @@ public static class InvoicePdfRenderer
         if (codAmount > 0) estH += 13f;
         if (presentDue > 0 || bill.Tendered > bill.Paid) estH += 13f;
         estH += noteLines.Count * 9f + footerLines.Count * 9f;
-        estH += 62f; // Barcode + POS {Id} + bottom pad
+        estH += 62f + (LazyLogoImage.Value is not null ? 30f : 0f); // Logo + Barcode + POS {Id} + bottom pad
 
         using var stream = new MemoryStream();
         using var doc = SKDocument.CreatePdf(stream);
-        using var canvas = doc.BeginPage(ThermalWidth, estH);
+        var canvas = doc.BeginPage(ThermalWidth, estH);
         canvas.Clear(SKColors.White);
 
         var cx = ThermalWidth / 2f;
@@ -554,6 +625,14 @@ public static class InvoicePdfRenderer
             y += 23f;
         }
 
+        if (LazyLogoImage.Value is { } thermalLogo)
+        {
+            const float logoH = 24f;
+            var logoW = Math.Min(48f, thermalLogo.Height > 0 ? logoH * (thermalLogo.Width / (float)thermalLogo.Height) : logoH);
+            canvas.DrawImage(thermalLogo, new SKRect(cx - logoW / 2f, y, cx + logoW / 2f, y + logoH), new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.Linear));
+            y += logoH + 4f;
+        }
+
         DrawText(canvas, storeName.ToUpperInvariant(), cx, y + 11f, fTitle, InkBlack, SKTextAlign.Center);
         y += 16f;
         foreach (var l in addressLines) { DrawText(canvas, l, cx, y + 6f, fSmall, InkMuted, SKTextAlign.Center); y += 9f; }
@@ -570,7 +649,7 @@ public static class InvoicePdfRenderer
 
         DrawText(canvas, $"Sold by: {bill.Cashier}", cx, y, fSmall, InkDark, SKTextAlign.Center);
         y += 9f;
-        DrawText(canvas, bill.At.ToLocalTime().ToString("dd.MM.yyyy hh:mm:ss tt", CultureInfo.InvariantCulture), cx, y, fSmall, InkMuted, SKTextAlign.Center);
+        DrawText(canvas, ToStoreTime(bill.At, profile).ToString("dd.MM.yyyy hh:mm:ss tt", CultureInfo.InvariantCulture), cx, y, fSmall, InkMuted, SKTextAlign.Center);
         y += 9f;
         if (!string.IsNullOrWhiteSpace(bill.Customer))
         {
@@ -756,7 +835,7 @@ public static class InvoicePdfRenderer
                 {
                     DrawText(canvas, $"Phone: {profile.StorePhone.Trim()}", x0, y, fSmall, InkMuted);
                 }
-                DrawText(canvas, $"Date: {r.At.ToLocalTime():dd/MM/yyyy hh:mm tt}", xR, y, fSmall, InkMuted, SKTextAlign.Right);
+                DrawText(canvas, $"Date: {ToStoreTime(r.At, profile):dd/MM/yyyy hh:mm tt}", xR, y, fSmall, InkMuted, SKTextAlign.Right);
                 y += 12f;
                 DrawLine(canvas, x0, y, xR, y, AccentSkyLight, 1.8f);
                 y += 16f;
@@ -880,7 +959,7 @@ public static class InvoicePdfRenderer
             for (int c = 0; c < copies; c++)
             {
                 renderedAny = true;
-                using var canvas = doc.BeginPage(pageW, pageH);
+                var canvas = doc.BeginPage(pageW, pageH);
                 canvas.Clear(SKColors.White);
 
                 var y = padY;
@@ -908,7 +987,7 @@ public static class InvoicePdfRenderer
 
         if (!renderedAny)
         {
-            using var canvas = doc.BeginPage(pageW, pageH);
+            var canvas = doc.BeginPage(pageW, pageH);
             canvas.Clear(SKColors.White);
             DrawText(canvas, "No printable barcodes", cx, pageH / 2f, fName, InkMuted, SKTextAlign.Center);
             doc.EndPage();
@@ -1063,7 +1142,7 @@ public static class InvoicePdfRenderer
 
             var textCol = e.IsVoided ? DangerRed : InkDark;
             var baseline = y + 9.5f;
-            DrawText(canvas!, e.Date.ToLocalTime().ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), x0 + 3, baseline, fMono, textCol);
+            DrawText(canvas!, ToStoreTime(e.Date, profile).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), x0 + 3, baseline, fMono, textCol);
             var dy = baseline;
             foreach (var p in parts)
             {
@@ -1151,7 +1230,7 @@ public static class InvoicePdfRenderer
         var modules = EncodeCode128B(text);
         if (modules.Length == 0) return;
 
-        var quietModules = 4;
+        var quietModules = 10;
         var moduleW = width / (modules.Length + quietModules * 2);
         var startX = x + quietModules * moduleW;
 
@@ -1208,13 +1287,17 @@ public static class InvoicePdfRenderer
         SKTextAlign align = SKTextAlign.Left)
     {
         if (string.IsNullOrEmpty(text)) return;
-        using var paint = new SKPaint { Color = color, IsAntialias = true };
+        var paint = s_textPaint ??= new SKPaint { IsAntialias = true };
+        paint.Color = color;
         canvas.DrawText(text, x, y, align, font, paint);
     }
 
     private static void DrawLine(SKCanvas canvas, float x1, float y1, float x2, float y2, SKColor color, float width)
     {
-        using var paint = StrokePaint(color, width);
+        var paint = s_strokePaint ??= new SKPaint { Style = SKPaintStyle.Stroke, IsAntialias = true };
+        paint.Color = color;
+        paint.StrokeWidth = width;
+        paint.PathEffect = null;
         canvas.DrawLine(x1, y1, x2, y2, paint);
     }
 
@@ -1230,16 +1313,50 @@ public static class InvoicePdfRenderer
         var result = new List<string>();
         if (string.IsNullOrWhiteSpace(text)) return result;
 
+        void AppendHardWrapped(string token)
+        {
+            if (font.MeasureText(token) <= maxWidth || maxWidth <= 8f)
+            {
+                result.Add(token);
+                return;
+            }
+            var start = 0;
+            while (start < token.Length)
+            {
+                var len = 1;
+                while (start + len <= token.Length && font.MeasureText(token.AsSpan(start, len)) <= maxWidth)
+                {
+                    len++;
+                }
+                if (len > 1) len--;
+                result.Add(token.Substring(start, len));
+                start += len;
+            }
+        }
+
         var paragraphs = text.Replace("\r\n", "\n").Split('\n');
         foreach (var para in paragraphs)
         {
             var words = para.Split(' ', StringSplitOptions.RemoveEmptyEntries);
             if (words.Length == 0) continue;
 
-            var current = words[0];
-            for (int i = 1; i < words.Length; i++)
+            var current = string.Empty;
+            foreach (var word in words)
             {
-                var candidate = $"{current} {words[i]}";
+                if (current.Length == 0)
+                {
+                    if (font.MeasureText(word) <= maxWidth)
+                    {
+                        current = word;
+                    }
+                    else
+                    {
+                        AppendHardWrapped(word);
+                    }
+                    continue;
+                }
+
+                var candidate = $"{current} {word}";
                 if (font.MeasureText(candidate) <= maxWidth)
                 {
                     current = candidate;
@@ -1247,10 +1364,21 @@ public static class InvoicePdfRenderer
                 else
                 {
                     result.Add(current);
-                    current = words[i];
+                    if (font.MeasureText(word) <= maxWidth)
+                    {
+                        current = word;
+                    }
+                    else
+                    {
+                        AppendHardWrapped(word);
+                        current = string.Empty;
+                    }
                 }
             }
-            result.Add(current);
+            if (current.Length > 0)
+            {
+                result.Add(current);
+            }
         }
 
         return result;

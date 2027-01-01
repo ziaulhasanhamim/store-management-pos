@@ -89,9 +89,12 @@ public sealed partial class MoneyView : HookComponent
         var (editCatId, setEditCatId) = UseState<int?>(null);
         var (catNameInput, setCatNameInput) = UseState(string.Empty);
 
+        var mountedRef = UseRef(true);
         var loadCtsRef = UseRef<CancellationTokenSource?>(null);
         var selectedLocationIdRef = UseRef<int?>(null);
         selectedLocationIdRef.Current = selectedLocationId;
+
+        var canRecordExpense = _session.CurrentSession?.HasPermission("RecordExpense") == true;
 
         DateOnly ParseExpenseDate() =>
             DateOnly.TryParseExact(expenseDateText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d)
@@ -110,20 +113,20 @@ public sealed partial class MoneyView : HookComponent
                 {
                     var targetDate = overrideExpenseDate ?? ParseExpenseDate();
                     var page = await _moneyClient.ReadAsync("expenses", date: targetDate, page: 1, pageSize: 50);
-                    if (ct.IsCancellationRequested) return;
+                    if (!mountedRef.Current || ct.IsCancellationRequested) return;
                     if (targetDate == today) _cache.Set("money:expenses", page);
 
                     IReadOnlyList<ExpenseCategoryOption> catList = page.Categories;
                     try
                     {
-                        var fetchedCats = await _moneyClient.GetCategoriesAsync(CancellationToken.None);
+                        var fetchedCats = await _moneyClient.GetCategoriesAsync(ct);
                         if (fetchedCats.Count > 0) catList = fetchedCats;
                     }
                     catch (OperationCanceledException) { return; }
                     catch (ObjectDisposedException) { return; }
                     catch { }
 
-                    if (ct.IsCancellationRequested) return;
+                    if (!mountedRef.Current || ct.IsCancellationRequested) return;
                     setExpenses(page);
                     setCategories(catList);
                     if (!expCategoryId.HasValue && catList.FirstOrDefault(c => !c.IsArchived) is { } firstCat)
@@ -133,8 +136,8 @@ public sealed partial class MoneyView : HookComponent
                 }
                 else
                 {
-                    var page = await _drawerClient.GetCashDrawerAsync(ct: CancellationToken.None);
-                    if (ct.IsCancellationRequested) return;
+                    var page = await _drawerClient.GetCashDrawerAsync(ct: ct);
+                    if (!mountedRef.Current || ct.IsCancellationRequested) return;
                     _cache.Set("money:drawer", page);
                     setDrawer(page);
                     var currentLoc = selectedLocationIdRef.Current;
@@ -158,23 +161,25 @@ public sealed partial class MoneyView : HookComponent
             catch (ObjectDisposedException) { }
             catch (InventoryRequestException ex)
             {
-                if (!ct.IsCancellationRequested) setError(ex.Message);
+                if (mountedRef.Current && !ct.IsCancellationRequested) setError(ex.Message);
             }
             catch (Exception ex)
             {
-                if (!ct.IsCancellationRequested) setError($"Unable to load money data. {ex.Message}");
+                if (mountedRef.Current && !ct.IsCancellationRequested) setError($"Unable to load money data. {ex.Message}");
             }
             finally
             {
-                if (!ct.IsCancellationRequested) setLoading(false);
+                if (mountedRef.Current && !ct.IsCancellationRequested) setLoading(false);
                 RequestCancellation.ReleaseOwned(loadCtsRef, cts);
             }
         }
 
         UseEffect(() =>
         {
+            mountedRef.Current = true;
             return () =>
             {
+                mountedRef.Current = false;
                 RequestCancellation.CancelSlot(loadCtsRef);
             };
         }, []);
@@ -255,6 +260,17 @@ public sealed partial class MoneyView : HookComponent
                 setError("Enter a transfer amount greater than 0.");
                 return;
             }
+            var srcName = drawer.Locations.FirstOrDefault(l => l.Id == xferSourceId.Value)?.Name ?? "Source";
+            var dstName = drawer.Locations.FirstOrDefault(l => l.Id == xferDestId.Value)?.Name ?? "Destination";
+            if (_dialogs is not null)
+            {
+                var ok = await _dialogs.Confirm(
+                    "Confirm Cash Transfer",
+                    $"Transfer {UiHelpers.Money(amount, currency)} from {srcName} to {dstName}?",
+                    "Transfer",
+                    "Cancel");
+                if (!ok) return;
+            }
             setSaving(true); setError(null);
             try
             {
@@ -266,6 +282,7 @@ public sealed partial class MoneyView : HookComponent
                     Amount = amount,
                     Notes = xferNotes.Trim()
                 });
+                CacheInvalidator.InvalidateMoney(_cache);
                 setXferAmount(string.Empty); setXferNotes(string.Empty);
                 if (_toaster is not null) await _toaster.SuccessAsync($"Cash transferred · {UiHelpers.Money(amount, currency)}");
                 await LoadAsync();
@@ -288,6 +305,16 @@ public sealed partial class MoneyView : HookComponent
                 return;
             }
             var locId = selectedLoc?.Id ?? drawer.SelectedLocationId ?? drawer.Locations.FirstOrDefault()?.Id;
+            if (_dialogs is not null)
+            {
+                var action = adjIsPayout ? "Cash Payout" : "Cash Addition";
+                var ok = await _dialogs.Confirm(
+                    $"Confirm {action}",
+                    $"Record manual {action.ToLowerInvariant()} of {UiHelpers.Money(amount, currency)}?\nReason: {adjNotes.Trim()}",
+                    "Confirm",
+                    "Cancel");
+                if (!ok) return;
+            }
             setSaving(true); setError(null);
             try
             {
@@ -300,6 +327,7 @@ public sealed partial class MoneyView : HookComponent
                     Amount = amount,
                     Notes = adjNotes.Trim()
                 });
+                CacheInvalidator.InvalidateMoney(_cache);
                 setAdjAmount(string.Empty); setAdjNotes(string.Empty);
                 if (_toaster is not null) await _toaster.SuccessAsync($"{(adjIsPayout ? "Cash payout" : "Cash added")} · {UiHelpers.Money(amount, currency)}");
                 await LoadAsync();
@@ -380,6 +408,13 @@ public sealed partial class MoneyView : HookComponent
                 return;
             }
 
+            // Resolve CashDrawerId matching the selected location instead of blindly using Current?.DrawerId.
+            var resolvedDrawerId = drawer.Current?.LocationId == locId && drawer.Current.DrawerId > 0
+                ? drawer.Current.DrawerId
+                : drawer.Viewed?.LocationId == locId && drawer.Viewed.DrawerId > 0
+                    ? drawer.Viewed.DrawerId
+                    : drawer.Recent.FirstOrDefault(r => r.LocationId == locId && r.DrawerId > 0)?.DrawerId ?? 0;
+
             setSaving(true); setError(null);
             try
             {
@@ -387,11 +422,12 @@ public sealed partial class MoneyView : HookComponent
                 {
                     RequestId = Guid.NewGuid(),
                     LocationId = locId,
-                    CashDrawerId = drawer.Current?.DrawerId ?? 0,
+                    CashDrawerId = resolvedDrawerId,
                     CountedCash = amount,
                     ExpectedCash = bookCash,
                     Notes = string.IsNullOrWhiteSpace(countNotes) ? null : countNotes.Trim()
                 });
+                CacheInvalidator.InvalidateMoney(_cache);
                 setCountAmount(string.Empty); setCountNotes(string.Empty);
                 if (_toaster is not null) await _toaster.SuccessAsync("Cash count submitted.");
                 await LoadAsync();
@@ -403,6 +439,11 @@ public sealed partial class MoneyView : HookComponent
         async Task SaveExpenseAsync()
         {
             if (saving || expenses is null) return;
+            if (!canRecordExpense)
+            {
+                setError("You do not have permission to record expenses.");
+                return;
+            }
             if (!expCategoryId.HasValue)
             {
                 setError("Select an expense category.");
@@ -431,6 +472,7 @@ public sealed partial class MoneyView : HookComponent
                 };
                 var workingDate = editingExpense is not null ? expenses.Date : expenses.WorkingDate;
                 await _moneyClient.SaveAsync("expenses", new MoneyEntryCommand(Guid.NewGuid(), workingDate, [input]));
+                CacheInvalidator.InvalidateMoney(_cache);
                 setEditingExpense(null);
                 setExpAmount(string.Empty);
                 setExpNotes(string.Empty);
@@ -487,6 +529,7 @@ public sealed partial class MoneyView : HookComponent
             try
             {
                 await _moneyClient.DeleteAsync("expenses", row.Id);
+                CacheInvalidator.InvalidateMoney(_cache);
                 if (_toaster is not null) await _toaster.InfoAsync("Expense deleted.");
                 if (editingExpense?.Id == row.Id)
                 {
@@ -529,7 +572,7 @@ public sealed partial class MoneyView : HookComponent
 
                 error is not null ? UiHelpers.ErrorBanner(error) : null,
 
-                tab == "expenses"
+                (tab == "expenses"
                     ? RenderExpensesTab(
                         expenses,
                         categories,
@@ -577,7 +620,7 @@ public sealed partial class MoneyView : HookComponent
                         saving,
                         SaveExpenseAsync,
                         SaveCategoryAsync,
-                        DeleteExpenseAsync)
+                        DeleteExpenseAsync).WithKey("money:expenses-tab")
                     : RenderDrawerTab(
                         drawer,
                         currency,
@@ -622,7 +665,7 @@ public sealed partial class MoneyView : HookComponent
                         setExpectedAsOfText,
                         expectedLookupValue,
                         expectedLookupBusy,
-                        LookupExpectedAtAsync)
+                        LookupExpectedAtAsync)).WithKey("money:drawer-tab")
             )
             .Padding(compact ? 14 : 20)
         );

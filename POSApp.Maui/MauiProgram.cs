@@ -158,6 +158,7 @@ public static class MauiProgram
             sp.GetRequiredService<HttpReceivingClient>(),
             sp.GetRequiredService<PersistedCookieHandler>(),
             sp.GetRequiredService<SessionStore>(),
-            sp.GetRequiredService<AppDataCache>()));
+            sp.GetRequiredService<AppDataCache>(),
+            sp.GetRequiredService<AppNavigationState>()));
     }
 }

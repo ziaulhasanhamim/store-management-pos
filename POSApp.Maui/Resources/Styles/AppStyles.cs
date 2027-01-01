@@ -131,7 +131,7 @@ public static class BrandTheme
     }));
 
     public static bool IsDark =>
-        Application.Current?.RequestedTheme != AppTheme.Light;
+        Application.Current?.RequestedTheme == AppTheme.Dark;
 
     private static ThemePalette Active => IsDark ? DarkPalette : LightPalette;
 

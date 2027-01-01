@@ -47,6 +47,7 @@ public sealed partial class SuppliersView : HookComponent
     {
 
         var currency = _session.CurrentSession?.CurrencyCode ?? _brand.Currency;
+        var canManageUsers = _session.CurrentSession?.HasPermission("ManageUsers") == true;
         var compact = _tier == LayoutTier.Phone;
 
         var (suppliers, setSuppliers) = UseState<PagedResult<SupplierRow>?>(_cache.Get<PagedResult<SupplierRow>>("more:suppliers"));
@@ -394,13 +395,15 @@ public sealed partial class SuppliersView : HookComponent
                                         setEditName(selected.Supplier.Name);
                                         setEditPhone(selected.Supplier.Phone ?? string.Empty);
                                     }),
-                                new ShinyButton()
-                                    .Text(selected.Supplier.IsArchived ? "Restore" : "Archive")
-                                    .Type(selected.Supplier.IsArchived ? ButtonType.Primary : ButtonType.Critical)
-                                    .Appearance(ButtonAppearance.Outlined)
-                                    .HeightRequest(34)
-                                    .IsEnabled(!saving)
-                                    .OnClicked(() => ToggleArchiveAsync(selected.Supplier)),
+                                canManageUsers
+                                    ? new ShinyButton()
+                                        .Text(selected.Supplier.IsArchived ? "Restore" : "Archive")
+                                        .Type(selected.Supplier.IsArchived ? ButtonType.Primary : ButtonType.Critical)
+                                        .Appearance(ButtonAppearance.Outlined)
+                                        .HeightRequest(34)
+                                        .IsEnabled(!saving)
+                                        .OnClicked(() => ToggleArchiveAsync(selected.Supplier))
+                                    : null,
                                 !string.IsNullOrWhiteSpace(selected.Supplier.Phone)
                                     ? new ShinyButton()
                                         .Text("Copy Phone")

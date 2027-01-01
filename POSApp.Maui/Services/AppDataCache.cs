@@ -34,6 +34,22 @@ public sealed class AppDataCache
 
     public void Remove(string key) => _entries.TryRemove(key, out _);
 
+    public void RemoveByPrefix(string prefix)
+    {
+        if (string.IsNullOrEmpty(prefix))
+        {
+            return;
+        }
+
+        foreach (var key in _entries.Keys)
+        {
+            if (key.StartsWith(prefix, StringComparison.Ordinal))
+            {
+                _entries.TryRemove(key, out _);
+            }
+        }
+    }
+
     public void Clear() => _entries.Clear();
 
     private void TrimOldest()

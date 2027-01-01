@@ -37,10 +37,10 @@ public sealed class ConnectionStore
 
     public string ThemeMode
     {
-        get => _themeMode ??= Preferences.Default.Get(ThemeModeKey, "dark");
+        get => _themeMode ??= Preferences.Default.Get(ThemeModeKey, "system");
         set
         {
-            var normalized = value is "light" or "dark" or "system" ? value : "dark";
+            var normalized = value is "light" or "dark" or "system" ? value : "system";
             _themeMode = normalized;
             Preferences.Default.Set(ThemeModeKey, normalized);
         }

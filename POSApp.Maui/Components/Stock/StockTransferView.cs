@@ -28,6 +28,7 @@ namespace POSApp.Maui.Components;
 public sealed partial class StockTransferView : HookComponent
 {
     [Inject] IReceivingClient _receivingClient;
+    [Inject] AppDataCache _cache;
     [Inject] DeviceEssentials _essentials;
     [Inject] IDialogService? _dialogs;
     [Inject] IToaster? _toaster;
@@ -304,6 +305,7 @@ public sealed partial class StockTransferView : HookComponent
                 };
 
                 var result = await _receivingClient.TransferAsync(cmd);
+                CacheInvalidator.InvalidateStock(_cache);
                 _essentials.HapticLongPress();
                 setLines([]);
                 setNotes(string.Empty);

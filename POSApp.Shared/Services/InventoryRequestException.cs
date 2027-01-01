@@ -1,8 +1,8 @@
-using ErrorOr;
+using BetterErrors;
 
 namespace POSApp.Shared.Services;
 
-public sealed class InventoryRequestException(string message, Error? error = null) : Exception(message)
+public sealed class InventoryRequestException(string message, Fault? fault = null) : Exception(message)
 {
-    public Error? Error { get; } = error;
+    public Fault? Fault { get; } = fault;
 }

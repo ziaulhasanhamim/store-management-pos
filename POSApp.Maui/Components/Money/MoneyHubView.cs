@@ -4,6 +4,7 @@ using Microsoft.Maui;
 using POSApp.Maui.Controls;
 using POSApp.Maui.Resources.Styles;
 using POSApp.Maui.Services;
+using POSApp.Shared.DTOs;
 using ButtonGroupSelectionMode = Shiny.Maui.Controls.ButtonGroupSelectionMode;
 
 namespace POSApp.Maui.Components;
@@ -12,6 +13,7 @@ public sealed partial class MoneyHubView : HookComponent
 {
     [Inject] SessionController _session;
     [Inject] AppNavigationState _navState;
+    [Inject] AppDataCache _cache;
 
     private sealed record SubTab(string Key, string Label);
 
@@ -45,6 +47,10 @@ public sealed partial class MoneyHubView : HookComponent
         var canDebtBanking = current?.HasPermission("ManageDebtAndBanking") == true;
         var canPayroll = current?.HasPermission("ManagePayroll") == true;
 
+        var onlineDeliveryEnabled = _cache.Get<AppCustomizationSettings>("store:profile")?.OnlineDeliveryEnabled
+            ?? _cache.Get<SalesOptions>("pos:options")?.OnlineDeliveryEnabled
+            ?? true;
+
         var tabs = UseMemo(() =>
         {
             var list = new List<SubTab> { new("drawer", "Drawer & Expenses") };
@@ -56,7 +62,10 @@ public sealed partial class MoneyHubView : HookComponent
             if (canClearing)
             {
                 list.Add(new("clearing", "Card & Wallet"));
-                list.Add(new("cod", "COD Delivery"));
+                if (onlineDeliveryEnabled)
+                {
+                    list.Add(new("cod", "COD Delivery"));
+                }
             }
             if (canParties)
             {
@@ -72,7 +81,7 @@ public sealed partial class MoneyHubView : HookComponent
                 list.Add(new("payroll", "Payroll"));
             }
             return list;
-        }, canReports, canClearing, canParties, canDebtBanking, canPayroll);
+        }, canReports, canClearing, canParties, canDebtBanking, canPayroll, onlineDeliveryEnabled);
 
         var (activeSubTab, setActiveSubTab) = UseState(ResolveInitialSubTab(tabs));
 

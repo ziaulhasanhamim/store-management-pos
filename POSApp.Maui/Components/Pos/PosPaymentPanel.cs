@@ -31,7 +31,7 @@ internal static class PosPaymentPanel
     ];
 
     public static decimal ParseAmount(string? text) =>
-        decimal.TryParse(text, NumberStyles.Any, CultureInfo.InvariantCulture, out var val) && val >= 0m ? val : 0m;
+        decimal.TryParse(text?.Trim(), NumberStyles.Any, CultureInfo.InvariantCulture, out var val) && val >= 0m ? val : 0m;
 
     public static string ShortMethodName(PaymentMethod method) => method switch
     {
@@ -60,16 +60,30 @@ internal static class PosPaymentPanel
         string deliveryCourier,
         Action<string> onSetDeliveryCourier,
         string trackingNumber,
-        Action<string> onSetTrackingNumber)
+        Action<string> onSetTrackingNumber,
+        decimal previousDue = 0m)
     {
+        var isRefund = grandTotal < 0m;
+        var absInvoiceTotal = Math.Abs(grandTotal);
+        var payableTotal = isRefund
+            ? absInvoiceTotal
+            : Math.Max(0m, grandTotal + Math.Max(0m, previousDue));
+
+        var availableMethods = onlineDeliveryEnabled && requiresDelivery && !isRefund
+            ? MethodChoices
+            : MethodChoices.Where(m => m.Method != PaymentMethod.CashOnDelivery).ToArray();
+
+        // Explicit 0 or cleared "" stays 0 (credit/due sale) — never snaps back to full total!
         var singleTendered = string.IsNullOrWhiteSpace(paymentText)
-            ? Math.Max(0m, grandTotal)
+            ? 0m
             : ParseAmount(paymentText);
-        var singleBalance = singleTendered - grandTotal;
+        var singleBalance = isRefund
+            ? singleTendered - absInvoiceTotal
+            : singleTendered - payableTotal;
 
         var splitPaid = splitRows.Sum(r => ParseAmount(r.AmountText));
-        var splitRemaining = Math.Max(0m, grandTotal - splitPaid);
-        var splitChange = Math.Max(0m, splitPaid - grandTotal);
+        var splitRemaining = Math.Max(0m, payableTotal - splitPaid);
+        var splitChange = Math.Max(0m, splitPaid - payableTotal);
 
         void UpdateSplitRow(Guid id, string nextText)
         {
@@ -93,16 +107,16 @@ internal static class PosPaymentPanel
 
         void FillRemaining()
         {
-            if (grandTotal <= 0m) return;
+            if (payableTotal <= 0m) return;
             var next = splitRows.ToList();
             if (next.Count == 0)
             {
-                next.Add(new SplitTenderRow(Guid.NewGuid(), PaymentMethod.Cash, grandTotal.ToString("0.##", CultureInfo.InvariantCulture)));
+                next.Add(new SplitTenderRow(Guid.NewGuid(), PaymentMethod.Cash, payableTotal.ToString("0.##", CultureInfo.InvariantCulture)));
             }
             else
             {
                 var otherPaid = next.Take(next.Count - 1).Sum(r => ParseAmount(r.AmountText));
-                var needed = Math.Max(0m, grandTotal - otherPaid);
+                var needed = Math.Max(0m, payableTotal - otherPaid);
                 var last = next[^1];
                 next[^1] = last with { AmountText = needed.ToString("0.##", CultureInfo.InvariantCulture) };
             }
@@ -125,15 +139,18 @@ internal static class PosPaymentPanel
                     if (nextSplit != isSplit)
                     {
                         onSetSplit(nextSplit);
-                        if (nextSplit && splitRows.Count == 0 && grandTotal > 0m)
+                        if (nextSplit && splitRows.Count == 0 && payableTotal > 0m)
                         {
-                            onSetSplitRows([new SplitTenderRow(Guid.NewGuid(), paymentMethod, grandTotal.ToString("0.##", CultureInfo.InvariantCulture))]);
+                            var safeMethod = paymentMethod == PaymentMethod.CashOnDelivery && (!onlineDeliveryEnabled || !requiresDelivery || isRefund)
+                                ? PaymentMethod.Cash
+                                : paymentMethod;
+                            onSetSplitRows([new SplitTenderRow(Guid.NewGuid(), safeMethod, payableTotal.ToString("0.##", CultureInfo.InvariantCulture))]);
                         }
                     }
                 })
                 .GridColumn(0),
 
-                onlineDeliveryEnabled
+                onlineDeliveryEnabled && !isRefund
                     ? UiHelpers.Chip(requiresDelivery ? "Delivery ON" : "Delivery", requiresDelivery, () => onToggleDelivery(!requiresDelivery))
                         .Margin(8, 0, 0, 0)
                         .VCenter()
@@ -142,7 +159,7 @@ internal static class PosPaymentPanel
             ),
 
             // Delivery section (when toggled on)
-            requiresDelivery
+            requiresDelivery && !isRefund
                 ? Border(
                     VStack(8,
                         HStack(6,
@@ -185,13 +202,13 @@ internal static class PosPaymentPanel
             !isSplit
                 ? VStack(10,
                     new ShinyTextEntry()
-                        .Placeholder($"Tendered ({Math.Max(0m, grandTotal):0.##})")
+                        .Placeholder(isRefund ? $"Refund Paid ({absInvoiceTotal:0.##})" : $"Tendered (0 for due, {payableTotal:0.##} full)")
                         .Text(paymentText)
                         .OnTextChanged((_, e) => onSetPaymentText(e.NewTextValue ?? string.Empty))
                         .HeightRequest(42),
 
                     new ShinyFlexLayout([
-                        ..MethodChoices.Select(m =>
+                        ..availableMethods.Select(m =>
                             UiHelpers.Chip(m.Label, paymentMethod == m.Method, () => onSetPaymentMethod(m.Method)))
                     ])
                     .Wrap(FlexWrap.Wrap)
@@ -199,25 +216,25 @@ internal static class PosPaymentPanel
                     .RowSpacing(6),
 
                     new ShinyFlexLayout([
-                        UiHelpers.Chip("Exact", string.IsNullOrWhiteSpace(paymentText) || singleTendered == grandTotal,
-                            () => onSetPaymentText(Math.Max(0m, grandTotal).ToString("0.##", CultureInfo.InvariantCulture))),
+                        UiHelpers.Chip(isRefund ? "Full Refund" : "This Invoice",
+                            !string.IsNullOrWhiteSpace(paymentText) && singleTendered == absInvoiceTotal,
+                            () => onSetPaymentText(absInvoiceTotal.ToString("0.##", CultureInfo.InvariantCulture))),
+                        !isRefund && previousDue > 0m
+                            ? UiHelpers.Chip("Total Due",
+                                !string.IsNullOrWhiteSpace(paymentText) && singleTendered == payableTotal,
+                                () => onSetPaymentText(payableTotal.ToString("0.##", CultureInfo.InvariantCulture)))
+                            : null,
+                        UiHelpers.Chip("0 (Due)",
+                            !string.IsNullOrWhiteSpace(paymentText) && singleTendered == 0m,
+                            () => onSetPaymentText("0")),
                         UiHelpers.Chip("+100", false, () =>
-                        {
-                            var baseAmt = string.IsNullOrWhiteSpace(paymentText) ? 0m : singleTendered;
-                            onSetPaymentText((baseAmt + 100m).ToString("0.##", CultureInfo.InvariantCulture));
-                        }),
+                            onSetPaymentText((singleTendered + 100m).ToString("0.##", CultureInfo.InvariantCulture))),
                         UiHelpers.Chip("+500", false, () =>
-                        {
-                            var baseAmt = string.IsNullOrWhiteSpace(paymentText) ? 0m : singleTendered;
-                            onSetPaymentText((baseAmt + 500m).ToString("0.##", CultureInfo.InvariantCulture));
-                        }),
+                            onSetPaymentText((singleTendered + 500m).ToString("0.##", CultureInfo.InvariantCulture))),
                         UiHelpers.Chip("+1000", false, () =>
-                        {
-                            var baseAmt = string.IsNullOrWhiteSpace(paymentText) ? 0m : singleTendered;
-                            onSetPaymentText((baseAmt + 1000m).ToString("0.##", CultureInfo.InvariantCulture));
-                        }),
+                            onSetPaymentText((singleTendered + 1000m).ToString("0.##", CultureInfo.InvariantCulture))),
                         !string.IsNullOrWhiteSpace(paymentText) && singleTendered > 0m
-                            ? UiHelpers.Chip("Clear", false, () => onSetPaymentText(string.Empty))
+                            ? UiHelpers.Chip("Clear", false, () => onSetPaymentText("0"))
                             : null
                     ])
                     .Wrap(FlexWrap.Wrap)
@@ -227,7 +244,9 @@ internal static class PosPaymentPanel
                     // Change Due / Balance Due inset panel
                     Border(
                         Grid("Auto", "*,Auto",
-                            Label(singleBalance >= 0m ? "CHANGE DUE" : "BALANCE DUE")
+                            Label(isRefund
+                                    ? (singleBalance >= 0m ? "REFUND COMPLETE" : "CREDIT TO CUSTOMER")
+                                    : (singleBalance >= 0m ? "CHANGE DUE" : "BALANCE DUE"))
                                 .TextColor(singleBalance >= 0m ? BrandTheme.SuccessSoftFg : BrandTheme.WarningSoftFg)
                                 .FontSize(11)
                                 .FontAttributes(FontAttributes.Bold)
@@ -303,7 +322,7 @@ internal static class PosPaymentPanel
                             .Appearance(ButtonAppearance.Tonal)
                             .HeightRequest(32)
                             .OnClicked(FillRemaining),
-                        ..MethodChoices.Select(m =>
+                        ..availableMethods.Select(m =>
                             UiHelpers.Chip($"+ {m.Label}", false, () => AddSplitRow(m.Method)))
                     ])
                     .Wrap(FlexWrap.Wrap)
@@ -314,7 +333,7 @@ internal static class PosPaymentPanel
                     Border(
                         Grid("Auto", "*,*,*",
                             VStack(1,
-                                Label("PAID")
+                                Label(isRefund ? "REFUNDED" : "PAID")
                                     .TextColor(BrandTheme.TextMuted)
                                     .FontSize(9)
                                     .FontAttributes(FontAttributes.Bold),
@@ -336,7 +355,7 @@ internal static class PosPaymentPanel
                             )
                             .GridColumn(1),
                             VStack(1,
-                                Label("CHANGE DUE")
+                                Label(isRefund ? "OVER" : "CHANGE DUE")
                                     .TextColor(splitChange > 0m ? BrandTheme.SuccessSoftFg : BrandTheme.TextMuted)
                                     .FontSize(9)
                                     .FontAttributes(FontAttributes.Bold),

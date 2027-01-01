@@ -46,7 +46,7 @@ public sealed partial class StockManageView : HookComponent
         ("import", "JSON Import")
     ];
 
-    private static readonly string[] AttrKinds = ["Text", "Number", "Boolean", "Select"];
+    private static readonly string[] AttrKinds = ["Text", "Number", "Checkbox", "Select"];
     private static readonly string[] ImportKinds = ["products", "suppliers", "stock-adjustment"];
 
     private LayoutTier _tier = LayoutTier.Desktop;
@@ -997,29 +997,34 @@ public sealed partial class StockManageView : HookComponent
             ).RowSpacing(10);
         }
 
-        var selectedTabIndex = Math.Max(0, Array.FindIndex(SubTabs, t => t.Key == subTab));
+        var canManageUsers = _session.CurrentSession?.HasPermission("ManageUsers") == true;
+        var visibleSubTabs = SubTabs
+            .Where(t => t.Key != "import" || canManageUsers)
+            .ToArray();
+        var effectiveSubTab = visibleSubTabs.Any(t => t.Key == subTab) ? subTab : visibleSubTabs[0].Key;
+        var selectedTabIndex = Math.Max(0, Array.FindIndex(visibleSubTabs, t => t.Key == effectiveSubTab));
 
-        VisualNode body = subTab switch
+        VisualNode body = effectiveSubTab switch
         {
-            "attributes" => RenderAttributes(),
-            "locations" => RenderLocations(),
-            "bulk" => RenderBulk(),
-            "import" => RenderImport(),
-            _ => RenderCategories()
+            "attributes" => RenderAttributes().WithKey("manage:attributes"),
+            "locations" => RenderLocations().WithKey("manage:locations"),
+            "bulk" => RenderBulk().WithKey("manage:bulk"),
+            "import" => RenderImport().WithKey("manage:import"),
+            _ => RenderCategories().WithKey("manage:categories")
         };
 
         return Grid("Auto,Auto,*", "*",
             HScrollView(
                 new ButtonGroup(
-                    SubTabs.Select(t => new ShinyButton().Text(t.Label).HeightRequest(34)).ToArray()
+                    visibleSubTabs.Select(t => new ShinyButton().Text(t.Label).HeightRequest(34)).ToArray()
                 )
                 .SelectionMode(ButtonGroupSelectionMode.Single)
                 .SelectedIndex(selectedTabIndex)
                 .OnSelectionChanged((_, e) =>
                 {
-                    if (e.SelectedIndex >= 0 && e.SelectedIndex < SubTabs.Length)
+                    if (e.SelectedIndex >= 0 && e.SelectedIndex < visibleSubTabs.Length)
                     {
-                        var next = SubTabs[e.SelectedIndex].Key;
+                        var next = visibleSubTabs[e.SelectedIndex].Key;
                         if (next != subTab) setSubTab(next);
                     }
                 })

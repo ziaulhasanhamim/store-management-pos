@@ -33,11 +33,16 @@ public sealed partial class LoginView : HookComponent
         var (confirmPassword, setConfirmPassword) = UseState(string.Empty);
         var (busy, setBusy) = UseState(false);
         var (error, setError) = UseState<string?>(null);
+        var mountedRef = UseRef(true);
+        var loginCtsRef = UseRef<CancellationTokenSource?>(null);
 
         UseEffect(() =>
         {
+            mountedRef.Current = true;
             return () =>
             {
+                mountedRef.Current = false;
+                RequestCancellation.CancelSlot(loginCtsRef);
             };
         }, []);
 
@@ -50,24 +55,28 @@ public sealed partial class LoginView : HookComponent
                 return;
             }
 
+            var cts = RequestCancellation.Replace(loginCtsRef, out var ct);
             setBusy(true);
             setError(null);
             try
             {
-                await _session.LoginAsync(username, password);
-                setPassword(string.Empty);
+                await _session.LoginAsync(username, password, ct);
+                if (mountedRef.Current) setPassword(string.Empty);
             }
+            catch (OperationCanceledException) { }
+            catch (ObjectDisposedException) { }
             catch (InventoryRequestException ex)
             {
-                setError(ex.Message);
+                if (mountedRef.Current && !ct.IsCancellationRequested) setError(ex.Message);
             }
             catch (Exception ex)
             {
-                setError($"Unable to reach {_connection.ServerHost}. {ex.Message}");
+                if (mountedRef.Current && !ct.IsCancellationRequested) setError($"Unable to reach {_connection.ServerHost}. {ex.Message}");
             }
             finally
             {
-                setBusy(false);
+                if (mountedRef.Current && !ct.IsCancellationRequested) setBusy(false);
+                RequestCancellation.ReleaseOwned(loginCtsRef, cts);
             }
         }
 
@@ -92,26 +101,33 @@ public sealed partial class LoginView : HookComponent
                 return;
             }
 
+            var cts = RequestCancellation.Replace(loginCtsRef, out var ct);
             setBusy(true);
             setError(null);
             try
             {
-                await _session.ChangePasswordAsync(currentPassword, newPassword);
-                setCurrentPassword(string.Empty);
-                setNewPassword(string.Empty);
-                setConfirmPassword(string.Empty);
+                await _session.ChangePasswordAsync(currentPassword, newPassword, ct);
+                if (mountedRef.Current)
+                {
+                    setCurrentPassword(string.Empty);
+                    setNewPassword(string.Empty);
+                    setConfirmPassword(string.Empty);
+                }
             }
+            catch (OperationCanceledException) { }
+            catch (ObjectDisposedException) { }
             catch (InventoryRequestException ex)
             {
-                setError(ex.Message);
+                if (mountedRef.Current && !ct.IsCancellationRequested) setError(ex.Message);
             }
             catch (Exception ex)
             {
-                setError($"Could not update password. {ex.Message}");
+                if (mountedRef.Current && !ct.IsCancellationRequested) setError($"Could not update password. {ex.Message}");
             }
             finally
             {
-                setBusy(false);
+                if (mountedRef.Current && !ct.IsCancellationRequested) setBusy(false);
+                RequestCancellation.ReleaseOwned(loginCtsRef, cts);
             }
         }
 

@@ -70,8 +70,11 @@ public sealed partial class PurchaseReceiptPanel : HookComponent
         var (printing, setPrinting) = UseState(false);
         var (error, setError) = UseState<string?>(null);
 
+        var mountedRef = UseRef(true);
         var loadCtsRef = UseRef<CancellationTokenSource?>(null);
+        var profileCtsRef = UseRef<CancellationTokenSource?>(null);
         var printActiveRef = UseRef<Func<Task>>(() => Task.CompletedTask);
+        var canViewCost = _session.CurrentSession?.HasPermission("ViewCostPrice") == true;
 
         async Task LoadDetailAsync(int id)
         {
@@ -80,8 +83,8 @@ public sealed partial class PurchaseReceiptPanel : HookComponent
             setError(null);
             try
             {
-                var loaded = await _receivingClient.GetReceiptAsync(id, CancellationToken.None);
-                if (ct.IsCancellationRequested) return;
+                var loaded = await _receivingClient.GetReceiptAsync(id, ct);
+                if (!mountedRef.Current || ct.IsCancellationRequested) return;
                 if (loaded is null)
                 {
                     setError($"Purchase receipt #{id} was not found.");
@@ -95,14 +98,14 @@ public sealed partial class PurchaseReceiptPanel : HookComponent
             catch (ObjectDisposedException) { }
             catch (Exception ex)
             {
-                if (!ct.IsCancellationRequested)
+                if (mountedRef.Current && !ct.IsCancellationRequested)
                 {
                     setError($"Unable to load receipt #{id}. {ex.Message}");
                 }
             }
             finally
             {
-                if (!ct.IsCancellationRequested)
+                if (mountedRef.Current && !ct.IsCancellationRequested)
                 {
                     setLoading(false);
                 }
@@ -165,24 +168,34 @@ public sealed partial class PurchaseReceiptPanel : HookComponent
 
         UseEffect(() =>
         {
+            mountedRef.Current = true;
             _ = LoadProfileAsync();
             var reg = _printCoordinator.Register(() => printActiveRef.Current(), "Purchase Receipt");
             return () =>
             {
+                mountedRef.Current = false;
                 reg.Dispose();
                 RequestCancellation.CancelSlot(loadCtsRef);
+                RequestCancellation.CancelSlot(profileCtsRef);
             };
         }, []);
 
         async Task LoadProfileAsync()
         {
+            if (profile is not null) return;
+            var cts = RequestCancellation.Replace(profileCtsRef, out var ct);
             try
             {
-                var loaded = await _salesClient.GetStoreProfileAsync(CancellationToken.None);
+                var loaded = await _salesClient.GetStoreProfileAsync(ct);
+                if (!mountedRef.Current || ct.IsCancellationRequested) return;
                 _cache.Set("store:profile", loaded);
                 setProfile(loaded);
             }
             catch { }
+            finally
+            {
+                RequestCancellation.ReleaseOwned(profileCtsRef, cts);
+            }
         }
 
         UseEffect(() =>
@@ -260,43 +273,50 @@ public sealed partial class PurchaseReceiptPanel : HookComponent
         var statusLabel = isReturn ? "RETURN" : dueAmount <= 0m ? "PAID" : receipt.Paid > 0m ? "PARTIAL" : "DUE";
         var statusType = isReturn ? PillType.Info : dueAmount <= 0m ? PillType.Success : receipt.Paid > 0m ? PillType.Warning : PillType.Critical;
 
-        IReadOnlyList<DataGridColumn> BuildLineColumns() =>
-        [
-            new()
+        IReadOnlyList<DataGridColumn> BuildLineColumns()
+        {
+            var cols = new List<DataGridColumn>
             {
-                Title = "Item",
-                PropertyName = nameof(PurchaseDetailLine.Name),
-                Width = new GridLength(2.0, GridUnitType.Star),
-                ValueGetter = x => ((PurchaseDetailLine)x).Name
-            },
-            new()
+                new()
+                {
+                    Title = "Item",
+                    PropertyName = nameof(PurchaseDetailLine.Name),
+                    Width = new GridLength(2.0, GridUnitType.Star),
+                    ValueGetter = x => ((PurchaseDetailLine)x).Name
+                },
+                new()
+                {
+                    Title = "Qty",
+                    PropertyName = nameof(PurchaseDetailLine.Quantity),
+                    Width = new GridLength(0.85, GridUnitType.Star),
+                    Alignment = DataGridCellAlignment.End,
+                    ValueGetter = x => ((PurchaseDetailLine)x).Quantity,
+                    TextFormatter = v => v is decimal d ? $"{d:0.##}" : "—"
+                }
+            };
+            if (canViewCost)
             {
-                Title = "Qty",
-                PropertyName = nameof(PurchaseDetailLine.Quantity),
-                Width = new GridLength(0.85, GridUnitType.Star),
-                Alignment = DataGridCellAlignment.End,
-                ValueGetter = x => ((PurchaseDetailLine)x).Quantity,
-                TextFormatter = v => v is decimal d ? $"{d:0.##}" : "—"
-            },
-            new()
-            {
-                Title = "Unit Cost",
-                PropertyName = nameof(PurchaseDetailLine.Cost),
-                Width = new GridLength(1.0, GridUnitType.Star),
-                Alignment = DataGridCellAlignment.End,
-                ValueGetter = x => ((PurchaseDetailLine)x).Cost,
-                TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—"
-            },
-            new()
-            {
-                Title = "Total",
-                PropertyName = nameof(PurchaseDetailLine.Total),
-                Width = new GridLength(1.05, GridUnitType.Star),
-                Alignment = DataGridCellAlignment.End,
-                ValueGetter = x => ((PurchaseDetailLine)x).Total,
-                TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—"
+                cols.Add(new()
+                {
+                    Title = "Unit Cost",
+                    PropertyName = nameof(PurchaseDetailLine.Cost),
+                    Width = new GridLength(1.0, GridUnitType.Star),
+                    Alignment = DataGridCellAlignment.End,
+                    ValueGetter = x => ((PurchaseDetailLine)x).Cost,
+                    TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—"
+                });
+                cols.Add(new()
+                {
+                    Title = "Total",
+                    PropertyName = nameof(PurchaseDetailLine.Total),
+                    Width = new GridLength(1.05, GridUnitType.Star),
+                    Alignment = DataGridCellAlignment.End,
+                    ValueGetter = x => ((PurchaseDetailLine)x).Total,
+                    TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—"
+                });
             }
-        ];
+            return cols;
+        }
 
         return Grid("Auto,*,Auto", "*",
             // Header
@@ -376,16 +396,18 @@ public sealed partial class PurchaseReceiptPanel : HookComponent
                                             .FontSize(12)
                                             .FontAttributes(FontAttributes.Bold)
                                             .LineBreakMode(LineBreakMode.TailTruncation),
-                                        Label($"{line.Quantity:0.##} {line.Unit} × {UiHelpers.Money(line.Cost, currency)}")
+                                        Label(canViewCost ? $"{line.Quantity:0.##} {line.Unit} × {UiHelpers.Money(line.Cost, currency)}" : $"{line.Quantity:0.##} {line.Unit}")
                                             .TextColor(BrandTheme.TextMuted)
                                             .FontSize(11)
                                     ).GridColumn(0),
-                                    Label(UiHelpers.Money(line.Total, currency))
-                                        .TextColor(line.Quantity < 0 ? BrandTheme.Warning : BrandTheme.TextPrimary)
-                                        .FontSize(12)
-                                        .FontAttributes(FontAttributes.Bold)
-                                        .VCenter()
-                                        .GridColumn(1)
+                                    canViewCost
+                                        ? Label(UiHelpers.Money(line.Total, currency))
+                                            .TextColor(line.Quantity < 0 ? BrandTheme.Warning : BrandTheme.TextPrimary)
+                                            .FontSize(12)
+                                            .FontAttributes(FontAttributes.Bold)
+                                            .VCenter()
+                                            .GridColumn(1)
+                                        : null
                                 ).Padding(10, 8)
                             )
                             .BackgroundColor(BrandTheme.CardElevated)
@@ -405,17 +427,19 @@ public sealed partial class PurchaseReceiptPanel : HookComponent
                     .GridRow(1),
 
             // Totals footer
-            Border(
-                VStack(5,
-                    UiHelpers.InfoRow("Total", UiHelpers.Money(receipt.Total, currency), BrandTheme.PrimaryText),
-                    UiHelpers.InfoRow("Paid", UiHelpers.Money(receipt.Paid, currency), BrandTheme.SuccessSoftFg),
-                    UiHelpers.InfoRow("Balance Due", UiHelpers.Money(dueAmount, currency), dueAmount > 0m ? BrandTheme.WarningSoftFg : BrandTheme.SuccessSoftFg)
-                ).Padding(14, 12)
-            )
-            .BackgroundColor(BrandTheme.SurfaceSubtle)
-            .Stroke(BrandTheme.CardBorder)
-            .StrokeThickness(1)
-            .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ControlRadius))
+            (canViewCost
+                ? (VisualNode)Border(
+                    VStack(5,
+                        UiHelpers.InfoRow("Total", UiHelpers.Money(receipt.Total, currency), BrandTheme.PrimaryText),
+                        UiHelpers.InfoRow("Paid", UiHelpers.Money(receipt.Paid, currency), BrandTheme.SuccessSoftFg),
+                        UiHelpers.InfoRow("Balance Due", UiHelpers.Money(dueAmount, currency), dueAmount > 0m ? BrandTheme.WarningSoftFg : BrandTheme.SuccessSoftFg)
+                    ).Padding(14, 12)
+                )
+                .BackgroundColor(BrandTheme.SurfaceSubtle)
+                .Stroke(BrandTheme.CardBorder)
+                .StrokeThickness(1)
+                .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ControlRadius))
+                : BoxView().HeightRequest(0))
             .GridRow(2)
         )
         .RowSpacing(10);

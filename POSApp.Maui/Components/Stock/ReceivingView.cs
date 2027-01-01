@@ -36,6 +36,7 @@ public sealed partial class ReceivingView : HookComponent
     [Inject] ICatalogClient _catalogClient;
     [Inject] AppNavigationState _navState;
     [Inject] LocalDraftStore _draftStore;
+    [Inject] AppDataCache _cache;
     [Inject] DeviceEssentials _essentials;
     [Inject] IDialogService? _dialogs;
     [Inject] IToaster? _toaster;
@@ -146,16 +147,18 @@ public sealed partial class ReceivingView : HookComponent
             }
         }
 
+        var mountedRef = UseRef(true);
         async Task LoadRecentReceiptsAsync()
         {
             var cts = RequestCancellation.Replace(receiptsCtsRef, out var ct);
             setLoadingReceipts(true);
             setError(null);
-            var res = await _receivingClient.ReceiptsAsync(CancellationToken.None).ToResultAsync(ct);
+            var res = await _receivingClient.ReceiptsAsync(ct).ToResultAsync(ct);
             RequestCancellation.ReleaseOwned(receiptsCtsRef, cts);
-            if (res.IsError)
+            if (!mountedRef.Current || ct.IsCancellationRequested) return;
+            if (res.IsFailure)
             {
-                if (!res.IsCanceled() && !ct.IsCancellationRequested)
+                if (!res.IsCanceled())
                 {
                     setLoadingReceipts(false);
                     setError($"Unable to load recent receipts. {res.UserMessage()}");
@@ -163,7 +166,10 @@ public sealed partial class ReceivingView : HookComponent
                 return;
             }
             setLoadingReceipts(false);
-            setRecentReceipts(res.Value);
+            if (res.TryGetOk(out var receipts) && receipts is not null)
+            {
+                setRecentReceipts(receipts);
+            }
         }
 
         async Task LoadOptionsAsync()
@@ -171,22 +177,23 @@ public sealed partial class ReceivingView : HookComponent
             var optsTask = _receivingClient.OptionsAsync().ToResultAsync();
             var catsTask = _catalogClient.GetCategoriesAsync(CancellationToken.None).ToResultAsync();
             await Task.WhenAll(optsTask, catsTask);
+            if (!mountedRef.Current) return;
 
             var optsRes = await optsTask;
-            if (optsRes.IsError)
+            if (optsRes.IsFailure)
             {
                 if (!optsRes.IsCanceled()) setError($"Unable to load receiving options. {optsRes.UserMessage()}");
                 return;
             }
             var catsRes = await catsTask;
-            if (catsRes.IsError)
+            if (catsRes.IsFailure)
             {
                 if (!catsRes.IsCanceled()) setError($"Unable to load receiving options. {catsRes.UserMessage()}");
                 return;
             }
 
-            var opts = optsRes.Value;
-            var cats = catsRes.Value;
+            if (!optsRes.TryGetOk(out var opts) || opts is null) return;
+            if (!catsRes.TryGetOk(out var cats) || cats is null) return;
             setOptions(opts);
             setCategories(cats);
             if (!locationId.HasValue && opts.Locations.Count > 0)
@@ -210,10 +217,11 @@ public sealed partial class ReceivingView : HookComponent
         async Task SearchProductsAsync(string q, CancellationToken ct, bool receivableOnly)
         {
             setSearching(true);
-            var res = await _receivingClient.SearchAsync(q.Trim(), CancellationToken.None, locationId: null, receivableOnly: receivableOnly).ToResultAsync(ct);
-            if (res.IsError)
+            var res = await _receivingClient.SearchAsync(q.Trim(), ct, locationId: null, receivableOnly: receivableOnly).ToResultAsync(ct);
+            if (!mountedRef.Current || ct.IsCancellationRequested) return;
+            if (res.IsFailure)
             {
-                if (!res.IsCanceled() && !ct.IsCancellationRequested)
+                if (!res.IsCanceled())
                 {
                     setSearching(false);
                     setError(res.UserMessage());
@@ -221,13 +229,16 @@ public sealed partial class ReceivingView : HookComponent
                 return;
             }
             setSearching(false);
-            setSearchResults(res.Value);
+            if (res.TryGetOk(out var results) && results is not null)
+            {
+                setSearchResults(results);
+            }
         }
 
         async Task DebouncedSearchAsync(string q, bool immediate = false, bool? receivableOverride = null)
         {
             var cts = RequestCancellation.Replace(searchCtsRef, out var ct);
-            await ErrorOrTaskExtensions.TryAsync(async () =>
+            _ = await ResultTaskExtensions.TryAsync(async () =>
             {
                 if (!immediate && !await RequestCancellation.DelayAsync(220, ct)) return;
                 await SearchProductsAsync(q, ct, receivableOverride ?? !isReturnMode);
@@ -262,6 +273,7 @@ public sealed partial class ReceivingView : HookComponent
 
         UseEffect(() =>
         {
+            mountedRef.Current = true;
             _ = LoadOptionsAsync();
             _ = DebouncedSearchAsync(string.Empty, immediate: true, receivableOverride: true);
 
@@ -281,6 +293,7 @@ public sealed partial class ReceivingView : HookComponent
 
             return () =>
             {
+                mountedRef.Current = false;
                 RequestCancellation.CancelSlot(searchCtsRef);
                 RequestCancellation.CancelSlot(receiptsCtsRef);
                 RequestCancellation.CancelSlot(blurCtsRef);
@@ -418,16 +431,19 @@ public sealed partial class ReceivingView : HookComponent
             var phone = string.IsNullOrWhiteSpace(newSupPhone) ? null : newSupPhone.Trim();
             var opening = ParseDecimal(newSupDueText);
             var res = await _receivingClient.AddSupplierAsync(new SupplierInput(name, phone, opening)).ToResultAsync();
-            if (res.IsError)
+            if (!mountedRef.Current) return;
+            if (res.IsFailure)
             {
                 setCreatingSupplier(false);
                 if (!res.IsCanceled()) setError($"Unable to add supplier. {res.UserMessage()}");
                 return;
             }
+            CacheInvalidator.InvalidateParties(_cache);
             await LoadOptionsAsync();
+            if (!mountedRef.Current) return;
             setCreatingSupplier(false);
             _essentials.HapticClick();
-            setSupplierId(res.Value);
+            if (res.TryGetOk(out var newSupId)) setSupplierId(newSupId);
             setShowNewSupplier(false);
             setNewSupName(string.Empty);
             setNewSupPhone(string.Empty);
@@ -445,16 +461,19 @@ public sealed partial class ReceivingView : HookComponent
             }
             setCreatingLocation(true); setError(null);
             var res = await _receivingClient.AddLocationAsync(new LocationInput(name)).ToResultAsync();
-            if (res.IsError)
+            if (!mountedRef.Current) return;
+            if (res.IsFailure)
             {
                 setCreatingLocation(false);
                 if (!res.IsCanceled()) setError($"Unable to add location. {res.UserMessage()}");
                 return;
             }
+            CacheInvalidator.InvalidateStock(_cache);
             await LoadOptionsAsync();
+            if (!mountedRef.Current) return;
             setCreatingLocation(false);
             _essentials.HapticClick();
-            setLocationId(res.Value);
+            if (res.TryGetOk(out var newLocId)) setLocationId(newLocId);
             setShowNewLocation(false);
             setNewLocName(string.Empty);
             if (_toaster is not null) await _toaster.SuccessAsync($"Location '{name}' added");
@@ -489,12 +508,14 @@ public sealed partial class ReceivingView : HookComponent
                 CategoryId = catId,
                 SupplierId = supId
             }).ToResultAsync();
+            if (!mountedRef.Current) return;
             setCreatingProduct(false);
-            if (res.IsError)
+            if (res.IsFailure)
             {
                 if (!res.IsCanceled()) setError($"Unable to create product. {res.UserMessage()}");
                 return;
             }
+            CacheInvalidator.InvalidateStock(_cache);
             _essentials.HapticClick();
             setShowNewProduct(false);
             setNewProdName(string.Empty);
@@ -502,8 +523,11 @@ public sealed partial class ReceivingView : HookComponent
             setNewProdUnit("piece");
             setNewProdPrice(string.Empty);
             setNewProdCost(string.Empty);
-            AddLine(res.Value);
-            if (_toaster is not null) await _toaster.SuccessAsync($"Added '{res.Value.Name}' to receipt");
+            if (res.TryGetOk(out var createdProd) && createdProd is not null)
+            {
+                AddLine(createdProd);
+                if (_toaster is not null) await _toaster.SuccessAsync($"Added '{createdProd.Name}' to receipt");
+            }
         }
 
         var extraCost = ParseDecimal(extraCostText);
@@ -656,19 +680,22 @@ public sealed partial class ReceivingView : HookComponent
             };
 
             var res = await _receivingClient.ReceiveAsync(cmd).ToResultAsync();
-            if (res.IsError)
+            if (!mountedRef.Current) return;
+            if (res.IsFailure)
             {
                 setSubmitting(false);
                 if (!res.IsCanceled()) setError($"Receiving failed. {res.UserMessage()}");
                 return;
             }
+            CacheInvalidator.InvalidatePurchase(_cache);
             _essentials.HapticLongPress();
             ClearDraftAndReset();
             await LoadOptionsAsync();
+            if (!mountedRef.Current) return;
             setSubmitting(false);
-            if (_toaster is not null)
+            if (_toaster is not null && res.TryGetOk(out var posted) && posted is not null)
             {
-                await _toaster.SuccessAsync($"Posted #{res.Value.Number} · {UiHelpers.Money(res.Value.Total, currency)}");
+                await _toaster.SuccessAsync($"Posted #{posted.Number} · {UiHelpers.Money(posted.Total, currency)}");
             }
         }
 

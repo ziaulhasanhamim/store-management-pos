@@ -89,6 +89,7 @@ public sealed partial class SaleBillPanel : HookComponent
         var (voiding, setVoiding) = UseState(false);
         var (error, setError) = UseState<string?>(null);
 
+        var mountedRef = UseRef(true);
         var loadCtsRef = UseRef<CancellationTokenSource?>(null);
         var profileCtsRef = UseRef<CancellationTokenSource?>(null);
         var printActiveRef = UseRef<Func<Task>>(() => Task.CompletedTask);
@@ -96,12 +97,13 @@ public sealed partial class SaleBillPanel : HookComponent
         async Task LoadProfileAsync()
         {
             var cts = RequestCancellation.Replace(profileCtsRef, out var ct);
-            var res = await _salesClient.GetStoreProfileAsync(CancellationToken.None).ToResultAsync(ct);
+            var res = await _salesClient.GetStoreProfileAsync(ct).ToResultAsync(ct);
             RequestCancellation.ReleaseOwned(profileCtsRef, cts);
-            if (!res.IsError && !ct.IsCancellationRequested)
+            if (!mountedRef.Current || ct.IsCancellationRequested) return;
+            if (res.TryGetOk(out var loaded) && loaded is not null)
             {
-                _cache.Set(StoreProfileCacheKey, res.Value);
-                setProfile(res.Value);
+                _cache.Set(StoreProfileCacheKey, loaded);
+                setProfile(loaded);
             }
         }
 
@@ -111,11 +113,12 @@ public sealed partial class SaleBillPanel : HookComponent
 
             setLoading(true);
             setError(null);
-            var res = await _salesClient.BillAsync(id, CancellationToken.None).ToResultAsync(ct);
+            var res = await _salesClient.BillAsync(id, ct).ToResultAsync(ct);
             RequestCancellation.ReleaseOwned(loadCtsRef, cts);
-            if (res.IsError)
+            if (!mountedRef.Current || ct.IsCancellationRequested) return;
+            if (res.IsFailure)
             {
-                if (!res.IsCanceled() && !ct.IsCancellationRequested)
+                if (!res.IsCanceled())
                 {
                     setLoading(false);
                     setError(res.UserMessage());
@@ -123,13 +126,13 @@ public sealed partial class SaleBillPanel : HookComponent
                 return;
             }
             setLoading(false);
-            if (res.Value is null)
+            if (!res.TryGetOk(out var loadedBill) || loadedBill is null)
             {
                 setError($"Sale bill #{id} was not found.");
             }
             else
             {
-                setBill(res.Value);
+                setBill(loadedBill);
             }
         }
 
@@ -141,22 +144,23 @@ public sealed partial class SaleBillPanel : HookComponent
             var isThermal = format == "thermal";
             var fileName = isThermal ? $"Receipt_80mm_{bill.Id}.pdf" : $"Invoice_A4_{bill.Id}.pdf";
             var title = isThermal ? $"Receipt #{bill.Id} (80mm)" : $"Invoice #{bill.Id} (A4)";
-            var res = await ErrorOrTaskExtensions.TryAsync(async () =>
+            var res = await ResultTaskExtensions.TryAsync(async () =>
             {
                 var pdf = isThermal
                     ? InvoicePdfRenderer.RenderSaleBillThermal80mm(bill, profile, _brand, currency)
                     : InvoicePdfRenderer.RenderSaleBillA4(bill, profile, _brand, currency);
                 return await _printer.PrintPdfAsync(pdf, fileName, title);
             });
+            if (!mountedRef.Current) return;
             setPrinting(false);
-            if (res.IsError)
+            if (res.IsFailure)
             {
                 if (!res.IsCanceled()) setError($"Unable to print invoice. {res.UserMessage()}");
                 return;
             }
-            if (_toaster is not null)
+            if (_toaster is not null && res.TryGetOk(out var printed))
             {
-                if (res.Value) await _toaster.SuccessAsync($"Opened print dialog for {title}");
+                if (printed) await _toaster.SuccessAsync($"Opened print dialog for {title}");
                 else await _toaster.InfoAsync("Print cancelled or unavailable");
             }
         }
@@ -168,22 +172,23 @@ public sealed partial class SaleBillPanel : HookComponent
             setError(null);
             var isThermal = viewMode == "thermal";
             var fileName = isThermal ? $"Receipt_80mm_{bill.Id}.pdf" : $"Invoice_A4_{bill.Id}.pdf";
-            var res = await ErrorOrTaskExtensions.TryAsync(async () =>
+            var res = await ResultTaskExtensions.TryAsync(async () =>
             {
                 var pdf = isThermal
                     ? InvoicePdfRenderer.RenderSaleBillThermal80mm(bill, profile, _brand, currency)
                     : InvoicePdfRenderer.RenderSaleBillA4(bill, profile, _brand, currency);
                 return await _printer.SaveOrSharePdfAsync(pdf, fileName, $"Invoice #{bill.Id}");
             });
+            if (!mountedRef.Current) return;
             setPrinting(false);
-            if (res.IsError)
+            if (res.IsFailure)
             {
                 if (!res.IsCanceled()) setError($"Unable to save PDF. {res.UserMessage()}");
                 return;
             }
-            if (_toaster is not null)
+            if (_toaster is not null && res.TryGetOk(out var saved))
             {
-                await _toaster.InfoAsync(res.Value ? $"Saved/shared {fileName}" : $"Could not share {fileName}");
+                await _toaster.InfoAsync(saved ? $"Saved/shared {fileName}" : $"Could not share {fileName}");
             }
         }
 
@@ -193,10 +198,12 @@ public sealed partial class SaleBillPanel : HookComponent
 
         UseEffect(() =>
         {
+            mountedRef.Current = true;
             _ = LoadProfileAsync();
             var reg = _printCoordinator.Register(() => printActiveRef.Current(), "Sale Invoice");
             return () =>
             {
+                mountedRef.Current = false;
                 reg.Dispose();
                 RequestCancellation.CancelSlot(loadCtsRef);
                 RequestCancellation.CancelSlot(profileCtsRef);
@@ -260,21 +267,23 @@ public sealed partial class SaleBillPanel : HookComponent
                 Reason = reason,
                 ExpectedRevision = bill.Revision
             }).ToResultAsync();
-            if (voidRes.IsError)
+            if (voidRes.IsFailure)
             {
-                setVoiding(false);
-                if (!voidRes.IsCanceled()) setError(voidRes.UserMessage());
+                if (mountedRef.Current) setVoiding(false);
+                if (!voidRes.IsCanceled() && mountedRef.Current) setError(voidRes.UserMessage());
                 return;
             }
+            CacheInvalidator.InvalidateSale(_cache);
             _essentials.HapticLongPress();
             if (_toaster is not null) await _toaster.SuccessAsync($"Receipt #{bill.Number} voided");
 
             var updatedRes = await _salesClient.BillAsync(bill.Id).ToResultAsync();
+            if (!mountedRef.Current) return;
             setVoiding(false);
-            if (!updatedRes.IsError && updatedRes.Value is not null)
+            if (updatedRes.TryGetOk(out var updatedBill) && updatedBill is not null)
             {
-                setBill(updatedRes.Value);
-                _onVoided?.Invoke(updatedRes.Value);
+                setBill(updatedBill);
+                _onVoided?.Invoke(updatedBill);
             }
             else
             {
@@ -873,12 +882,12 @@ public sealed partial class SaleBillPanel : HookComponent
 
                             !bill.IsVoided
                                 ? (VisualNode)new ShinyButton()
-                                    .Text(printing ? "Preparing…" : "Print A4 (⌘P)")
+                                    .Text(printing ? "Preparing…" : (viewMode == "thermal" ? "Print 80mm (⌘P)" : "Print A4 (⌘P)"))
                                     .Type(ButtonType.Primary)
                                     .Appearance(ButtonAppearance.Filled)
                                     .IsBusy(printing)
                                     .HeightRequest(36)
-                                    .OnClicked(() => _ = PrintPdfAsync("a4"))
+                                    .OnClicked(() => _ = PrintPdfAsync(viewMode))
                                 : new PillView()
                                     .Text("Printing Disabled (Voided)")
                                     .Type(PillType.Critical)
@@ -887,12 +896,12 @@ public sealed partial class SaleBillPanel : HookComponent
 
                             !bill.IsVoided
                                 ? new ShinyButton()
-                                    .Text("Print 80mm")
+                                    .Text(viewMode == "thermal" ? "Print A4" : "Print 80mm")
                                     .Type(ButtonType.Primary)
                                     .Appearance(ButtonAppearance.Tonal)
                                     .IsEnabled(!printing)
                                     .HeightRequest(36)
-                                    .OnClicked(() => _ = PrintPdfAsync("thermal"))
+                                    .OnClicked(() => _ = PrintPdfAsync(viewMode == "thermal" ? "a4" : "thermal"))
                                 : null,
 
                             new ShinyButton()

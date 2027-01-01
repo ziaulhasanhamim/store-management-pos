@@ -246,6 +246,7 @@ public sealed partial class PartyPaymentsView : HookComponent
                 };
                 var workingDate = editingRow is not null ? page.Date : page.WorkingDate;
                 var res = await _moneyClient.SaveAsync(mode, new MoneyEntryCommand(Guid.NewGuid(), workingDate, [input]));
+                CacheInvalidator.InvalidateParties(_cache);
                 _essentials.HapticClick();
                 if (_toaster is not null)
                 {
@@ -296,6 +297,7 @@ public sealed partial class PartyPaymentsView : HookComponent
                 });
                 _essentials.HapticClick();
                 if (_toaster is not null) await _toaster.SuccessAsync(adjOpening ? "Opening balance updated." : "Balance adjustment saved.");
+                CacheInvalidator.InvalidateParties(_cache);
                 setAdjAmount(string.Empty); setAdjReason(string.Empty);
                 await LoadAsync();
             }
@@ -320,6 +322,7 @@ public sealed partial class PartyPaymentsView : HookComponent
             try
             {
                 await _moneyClient.DeleteAsync(mode, row.Id);
+                CacheInvalidator.InvalidateParties(_cache);
                 _essentials.HapticClick();
                 if (_toaster is not null) await _toaster.InfoAsync("Payment deleted.");
                 setSelectedRow(null);

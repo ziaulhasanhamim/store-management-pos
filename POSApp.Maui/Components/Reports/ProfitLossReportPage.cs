@@ -46,16 +46,17 @@ public sealed partial class ProfitLossReportPage : HookComponent
         var currency = _session.CurrentSession?.CurrencyCode ?? _brand.Currency;
         var defaultRange = ReportPageChrome.ResolveDateRange("month");
 
-        string CacheKey(string p, DateOnly? s, DateOnly? e) => $"reports:pnl:{p}:{s}:{e}";
-
         var (period, setPeriod) = UseState("month");
-        var (startInput, setStartInput) = UseState(defaultRange.Start.ToString("yyyy-MM-dd"));
-        var (endInput, setEndInput) = UseState(defaultRange.End.ToString("yyyy-MM-dd"));
+        var (groupBy, setGroupBy) = UseState("month");
+        var (startInput, setStartInput) = UseState(defaultRange.Start.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture));
+        var (endInput, setEndInput) = UseState(defaultRange.End.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture));
         var (customStart, setCustomStart) = UseState<DateOnly?>(defaultRange.Start);
         var (customEnd, setCustomEnd) = UseState<DateOnly?>(defaultRange.End);
         var (dateError, setDateError) = UseState<string?>(null);
 
-        var (report, setReport) = UseState<ProfitReport?>(_cache.Get<ProfitReport>(CacheKey("month", null, null)));
+        string CacheKey(string p, DateOnly? s, DateOnly? e, string g) => $"reports:pnl:{p}:{s}:{e}:{g}";
+
+        var (report, setReport) = UseState<ProfitReport?>(_cache.Get<ProfitReport>(CacheKey("month", null, null, "month")));
         var (loading, setLoading) = UseState(false);
         var (error, setError) = UseState<string?>(null);
 
@@ -67,7 +68,7 @@ public sealed partial class ProfitLossReportPage : HookComponent
             var isCustom = period == "custom";
             var s = isCustom ? customStart : null;
             var e = isCustom ? customEnd : null;
-            var key = CacheKey(period, s, e);
+            var key = CacheKey(period, s, e, groupBy);
 
             if (useCache && _cache.Get<ProfitReport>(key) is { } cached)
             {
@@ -83,7 +84,8 @@ public sealed partial class ProfitLossReportPage : HookComponent
                     period: isCustom ? null : period,
                     start: s,
                     end: e,
-                    ct: CancellationToken.None);
+                    group: groupBy,
+                    ct: token);
                 if (mountedRef.Current && !token.IsCancellationRequested)
                 {
                     _cache.Set(key, data);
@@ -106,7 +108,7 @@ public sealed partial class ProfitLossReportPage : HookComponent
         UseEffect(() =>
         {
             _ = LoadAsync();
-        }, [period, customStart, customEnd]);
+        }, [period, customStart, customEnd, groupBy]);
 
         UseEffect(() =>
         {
@@ -136,10 +138,8 @@ public sealed partial class ProfitLossReportPage : HookComponent
         }
 
         var grossProfit = report is null ? 0m : report.Revenue - report.Cogs;
-        var netProfit = report is null
-            ? 0m
-            : grossProfit + report.DeliveryIncome - report.DeliveryFines + report.StockVariance - report.Expenses - report.Salaries;
-        var netMarginPct = report is not null && report.Revenue > 0m ? (netProfit / report.Revenue) * 100m : 0m;
+        var netProfit = report is null ? 0m : ProfitLossCalculator.NetProfit(report);
+        var netMarginPct = report is null ? 0m : ProfitLossCalculator.NetMarginPercent(report);
 
         async Task ShareAsync()
         {
@@ -204,6 +204,11 @@ public sealed partial class ProfitLossReportPage : HookComponent
                     setPeriod(next);
                 }),
 
+                UiHelpers.SegmentedTabs(
+                    [("day", "By Day"), ("week", "By Week"), ("month", "By Month")],
+                    groupBy,
+                    setGroupBy),
+
                 period == "custom"
                     ? ReportPageChrome.CustomDateBar(startInput, endInput, setStartInput, setEndInput, ApplyCustomDates, dateError, _tier)
                     : null,
@@ -237,7 +242,7 @@ public sealed partial class ProfitLossReportPage : HookComponent
                             Divider(),
                             WaterfallRow("Gross Profit", grossProfit, isTotal: true, accent: grossProfit >= 0m ? BrandTheme.Success : BrandTheme.Danger),
                             report.DeliveryIncome != 0m ? WaterfallRow("Add: Delivery Income", report.DeliveryIncome, accent: BrandTheme.Success) : null,
-                            report.DeliveryFines != 0m ? WaterfallRow("Less: Delivery Fines", -Math.Abs(report.DeliveryFines), emphasizeNegative: true) : null,
+                            report.DeliveryFines != 0m ? WaterfallRow("Add: Delivery Fines", report.DeliveryFines, accent: BrandTheme.Success) : null,
                             report.StockVariance != 0m ? WaterfallRow("Stock Variance", report.StockVariance, accent: report.StockVariance >= 0m ? BrandTheme.Info : BrandTheme.Danger) : null,
                             WaterfallRow("Less: Operating Expenses", -Math.Abs(report.Expenses), emphasizeNegative: true),
                             WaterfallRow("Less: Salaries & Payroll", -Math.Abs(report.Salaries), emphasizeNegative: true),
@@ -279,16 +284,11 @@ public sealed partial class ProfitLossReportPage : HookComponent
                                     Title = "Net Profit",
                                     Width = new GridLength(1.1, GridUnitType.Star),
                                     Alignment = DataGridCellAlignment.End,
-                                    ValueGetter = x =>
-                                    {
-                                        var p = (ProfitPeriod)x;
-                                        return p.Revenue - p.Cogs + p.DeliveryIncome - p.DeliveryFines + p.StockVariance - p.Expenses - p.Salaries;
-                                    },
+                                    ValueGetter = x => ProfitLossCalculator.NetProfit((ProfitPeriod)x),
                                     TextFormatter = v => v is decimal np ? UiHelpers.Money(np, currency) : "—",
                                     CellStyle = x =>
                                     {
-                                        var p = (ProfitPeriod)x;
-                                        var np = p.Revenue - p.Cogs + p.DeliveryIncome - p.DeliveryFines + p.StockVariance - p.Expenses - p.Salaries;
+                                        var np = ProfitLossCalculator.NetProfit((ProfitPeriod)x);
                                         return new DataGridCellStyle
                                         {
                                             TextColor = np >= 0m ? BrandTheme.Success : BrandTheme.Danger,

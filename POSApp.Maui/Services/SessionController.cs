@@ -10,6 +10,7 @@ public sealed class SessionController
     private readonly PersistedCookieHandler _cookieHandler;
     private readonly SessionStore _sessionStore;
     private readonly AppDataCache _cache;
+    private readonly AppNavigationState _navState;
     private readonly object _gate = new();
 
     private AuthSessionDto? _currentSession;
@@ -21,13 +22,15 @@ public sealed class SessionController
         HttpReceivingClient receivingClient,
         PersistedCookieHandler cookieHandler,
         SessionStore sessionStore,
-        AppDataCache cache)
+        AppDataCache cache,
+        AppNavigationState navState)
     {
         _authClient = authClient;
         _receivingClient = receivingClient;
         _cookieHandler = cookieHandler;
         _sessionStore = sessionStore;
         _cache = cache;
+        _navState = navState;
 
         // Synchronous load enables 0ms instant resume on startup.
         _currentSession = _sessionStore.LoadSession();
@@ -111,12 +114,13 @@ public sealed class SessionController
 
     public async Task<AuthSessionDto> LoginAsync(string username, string password, CancellationToken ct = default)
     {
-        _suppressUnauthorized = true;
+        lock (_gate) _suppressUnauthorized = true;
         try
         {
             var session = await _authClient.LoginAsync(new LoginRequest(username.Trim(), password), ct).ConfigureAwait(false);
             _receivingClient.ClearAntiforgeryToken();
             _cache.Clear();
+            _navState.Clear();
 
             lock (_gate)
             {
@@ -129,7 +133,7 @@ public sealed class SessionController
         }
         finally
         {
-            _suppressUnauthorized = false;
+            lock (_gate) _suppressUnauthorized = false;
         }
     }
 
@@ -150,7 +154,7 @@ public sealed class SessionController
 
     public async Task LogoutAsync(CancellationToken ct = default)
     {
-        _suppressUnauthorized = true;
+        lock (_gate) _suppressUnauthorized = true;
         try
         {
             await _authClient.LogoutAsync(ct).ConfigureAwait(false);
@@ -162,15 +166,18 @@ public sealed class SessionController
         finally
         {
             ClearLocalSession();
-            _suppressUnauthorized = false;
+            lock (_gate) _suppressUnauthorized = false;
         }
     }
 
     private void HandleUnauthorized()
     {
-        if (_suppressUnauthorized || CurrentSession is null)
+        lock (_gate)
         {
-            return;
+            if (_suppressUnauthorized || _currentSession is null)
+            {
+                return;
+            }
         }
 
         ClearLocalSession();
@@ -181,6 +188,7 @@ public sealed class SessionController
         _cookieHandler.ClearCookies();
         _receivingClient.ClearAntiforgeryToken();
         _cache.Clear();
+        _navState.Clear();
         _sessionStore.Clear();
 
         lock (_gate)

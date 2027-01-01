@@ -93,10 +93,14 @@ internal static class RequestCancellation
             return false;
         }
 
-        var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var reg = token.Register(static state => ((TaskCompletionSource<bool>)state!).TrySetResult(false), tcs);
-        var delayTask = Task.Delay(delayMs);
-        var winner = await Task.WhenAny(delayTask, tcs.Task).ConfigureAwait(false);
-        return ReferenceEquals(winner, delayTask) && !token.IsCancellationRequested;
+        try
+        {
+            await Task.Delay(delayMs, token).ConfigureAwait(false);
+            return !token.IsCancellationRequested;
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
+        }
     }
 }

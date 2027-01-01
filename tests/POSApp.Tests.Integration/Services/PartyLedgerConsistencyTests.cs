@@ -3,6 +3,7 @@ using Microsoft.Extensions.DependencyInjection;
 using POSApp.Persistence;
 using POSApp.Persistence.Entities;
 using POSApp.Services;
+using POSApp.Shared.DTOs;
 using POSApp.Tests.Integration.Infrastructure;
 
 namespace POSApp.Tests.Integration.Services;
