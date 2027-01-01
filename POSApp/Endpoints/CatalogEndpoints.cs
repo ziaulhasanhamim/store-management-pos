@@ -69,9 +69,24 @@ public static class CatalogEndpoints
         return new CatalogPageDto(items, totalCount, effectivePage, effectivePageSize);
     }
 
-    public static async Task<IResult> GetItemAsync(int id, HttpContext context, InventoryService inventory)
+    public static async Task<IResult> GetItemAsync(
+        int id,
+        int? locationId,
+        int? page,
+        int? pageSize,
+        HttpContext context,
+        InventoryService inventory)
     {
-        var item = await inventory.FindAsync(context.User, id, context.RequestAborted);
+        var ct = context.RequestAborted;
+        var item = locationId.HasValue || page.HasValue || pageSize.HasValue
+            ? await inventory.FindForLocationAsync(
+                context.User,
+                id,
+                locationId,
+                ct,
+                Math.Max(1, page ?? 1),
+                Math.Clamp(pageSize ?? 50, 1, 250))
+            : await inventory.FindAsync(context.User, id, ct);
         return item is null
             ? Results.NotFound(new InventoryApiError("Item not found."))
             : Results.Ok(item);

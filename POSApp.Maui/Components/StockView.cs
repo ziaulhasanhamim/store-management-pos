@@ -474,7 +474,7 @@ public sealed partial class StockView : HookComponent
             var cts = RequestCancellation.Replace(detailCtsRef, out var ct);
             setDetailLoading(true);
             setError(null);
-            var res = await _catalogClient.GetItemAsync(id, ct).ToResultAsync(ct);
+            var res = await _catalogClient.GetItemAsync(id, ct: ct).ToResultAsync(ct);
             RequestCancellation.ReleaseOwned(detailCtsRef, cts);
             if (!mountedRef.Current || ct.IsCancellationRequested) return;
             if (res.IsFailure)

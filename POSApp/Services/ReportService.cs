@@ -36,7 +36,8 @@ public sealed partial class ReportService(IServiceScopeFactory scopes, IConfigur
 
     public async Task<ReportPage> ReadAsync(ClaimsPrincipal actor, bool sales, string? period, DateOnly? start, DateOnly? end,
         int page = 1, CancellationToken ct = default, string? search = null, string? sort = null, int? locationId = null, int pageSize = 30,
-        int? supplierId = null, int? categoryId = null)
+        int? supplierId = null, int? categoryId = null,
+        string? cashier = null, string? paymentMethod = null, string? status = null)
     {
         return await StoreOperation.RunAsync<ReportPage>(async () =>
         {
@@ -110,6 +111,32 @@ public sealed partial class ReportService(IServiceScopeFactory scopes, IConfigur
                                     || (i.Product.Category != null && i.Product.Category.NormalizedName.Contains(termUpper))))))
                     };
                 }
+                if (!string.IsNullOrWhiteSpace(cashier))
+                {
+                    var cashierTerm = cashier.Trim().ToLowerInvariant();
+                    saleQuery = saleQuery.Where(sale => sale.Cashier != null && sale.Cashier.UserName != null
+                        && sale.Cashier.UserName.ToLower().Contains(cashierTerm));
+                }
+                if (!string.IsNullOrWhiteSpace(paymentMethod))
+                {
+                    var methods = ReportSearch.MatchPaymentMethods(paymentMethod);
+                    saleQuery = methods.Length == 0
+                        ? saleQuery.Where(_ => false)
+                        : saleQuery.Where(sale => sale.Payments.Any(p => !p.IsVoided && methods.Contains(p.Method)));
+                }
+                if (!string.IsNullOrWhiteSpace(status))
+                {
+                    var normalizedStatus = status.Trim().ToLowerInvariant();
+                    saleQuery = normalizedStatus switch
+                    {
+                        "paid" => saleQuery.Where(sale => (sale.Payments.Where(p => !p.IsVoided).Select(p => (decimal?)p.Amount).Sum() ?? 0m) >= sale.TotalAmount),
+                        "unpaid" => saleQuery.Where(sale => sale.TotalAmount > 0m && (sale.Payments.Where(p => !p.IsVoided).Select(p => (decimal?)p.Amount).Sum() ?? 0m) <= 0m),
+                        "partial" => saleQuery.Where(sale => (sale.Payments.Where(p => !p.IsVoided).Select(p => (decimal?)p.Amount).Sum() ?? 0m) > 0m
+                            && (sale.Payments.Where(p => !p.IsVoided).Select(p => (decimal?)p.Amount).Sum() ?? 0m) < sale.TotalAmount),
+                        "due" => saleQuery.Where(sale => (sale.Payments.Where(p => !p.IsVoided).Select(p => (decimal?)p.Amount).Sum() ?? 0m) < sale.TotalAmount),
+                        _ => saleQuery
+                    };
+                }
                 rows = saleQuery.Select(sale => new ReportQueryRow
                 {
                     Id = sale.Id,
@@ -154,6 +181,19 @@ public sealed partial class ReportService(IServiceScopeFactory scopes, IConfigur
                             || purchase.Items.Any(i => i.ProductName.ToLower().Contains(termLower)
                                 || i.ProductSku.ToLower().Contains(termLower)
                                 || (i.Product != null && i.Product.Category != null && i.Product.Category.NormalizedName.Contains(termUpper))))
+                    };
+                }
+                if (!string.IsNullOrWhiteSpace(status))
+                {
+                    var normalizedStatus = status.Trim().ToLowerInvariant();
+                    purchases = normalizedStatus switch
+                    {
+                        "paid" => purchases.Where(purchase => (purchase.Payments.Where(p => !p.IsVoided).Select(p => (decimal?)p.Amount).Sum() ?? 0m) >= purchase.TotalAmount),
+                        "unpaid" => purchases.Where(purchase => purchase.TotalAmount > 0m && (purchase.Payments.Where(p => !p.IsVoided).Select(p => (decimal?)p.Amount).Sum() ?? 0m) <= 0m),
+                        "partial" => purchases.Where(purchase => (purchase.Payments.Where(p => !p.IsVoided).Select(p => (decimal?)p.Amount).Sum() ?? 0m) > 0m
+                            && (purchase.Payments.Where(p => !p.IsVoided).Select(p => (decimal?)p.Amount).Sum() ?? 0m) < purchase.TotalAmount),
+                        "due" => purchases.Where(purchase => (purchase.Payments.Where(p => !p.IsVoided).Select(p => (decimal?)p.Amount).Sum() ?? 0m) < purchase.TotalAmount),
+                        _ => purchases
                     };
                 }
                 purchaseQuery = purchases;
@@ -283,7 +323,7 @@ public sealed partial class ReportService(IServiceScopeFactory scopes, IConfigur
     public async Task<StockLossReportPage> StockLossReportAsync(
         ClaimsPrincipal actor, string? period, DateOnly? start, DateOnly? end,
         int? locationId = null, string? search = null, int page = 1, int pageSize = 50, CancellationToken ct = default,
-        int? supplierId = null, int? categoryId = null)
+        int? supplierId = null, int? categoryId = null, string? reason = null)
     {
         return await StoreOperation.RunAsync<StockLossReportPage>(async () =>
         {
@@ -354,9 +394,6 @@ public sealed partial class ReportService(IServiceScopeFactory scopes, IConfigur
                 })
                 .ToListAsync(ct);
 
-            var totalQuantity = rawRows.Sum(r => -r.Quantity);
-            var totalFinancialLoss = rawRows.Sum(r => -r.Quantity * r.UnitCost);
-
             var reasons = rawRows.GroupBy(r => DetermineReason(r.IsStockTake, r.Notes))
                 .Select(g => new StockLossReasonTotal(
                     g.Key,
@@ -365,10 +402,17 @@ public sealed partial class ReportService(IServiceScopeFactory scopes, IConfigur
                 .OrderByDescending(g => g.Amount)
                 .ToList();
 
+            var filteredRows = string.IsNullOrWhiteSpace(reason)
+                ? rawRows
+                : rawRows.Where(r => string.Equals(DetermineReason(r.IsStockTake, r.Notes), reason.Trim(), StringComparison.OrdinalIgnoreCase)).ToList();
+
+            var totalQuantity = filteredRows.Sum(r => -r.Quantity);
+            var totalFinancialLoss = filteredRows.Sum(r => -r.Quantity * r.UnitCost);
+
             var limit = Math.Clamp(pageSize, 1, 500);
-            var totalCount = rawRows.Count;
+            var totalCount = filteredRows.Count;
             var current = Math.Clamp(page, 1, Math.Max(1, (int)Math.Ceiling(totalCount / (double)limit)));
-            var pagedRows = rawRows.Skip((current - 1) * limit).Take(limit)
+            var pagedRows = filteredRows.Skip((current - 1) * limit).Take(limit)
                 .Select(r => new StockLossReportRow(
                     r.OccurredAt,
                     r.LocationName,

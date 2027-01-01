@@ -12,8 +12,25 @@ public sealed class HttpReportsClient(HttpReceivingClient http) : IReportsClient
         int pageSize = 30,
         string? search = null,
         int? locationId = null,
-        CancellationToken ct = default) =>
-        http.ReadAsync<ReportPage>(BuildRangePath("api/reports/sales", period, start, end, page, pageSize, search, locationId), ct);
+        string? sort = null,
+        int? supplierId = null,
+        int? categoryId = null,
+        string? cashier = null,
+        string? paymentMethod = null,
+        string? status = null,
+        CancellationToken ct = default)
+    {
+        var path = BuildRangePath("api/reports/sales", period, start, end, page, pageSize, search, locationId);
+        var extra = new List<string>();
+        if (!string.IsNullOrWhiteSpace(sort)) extra.Add($"sort={Uri.EscapeDataString(sort)}");
+        if (supplierId.HasValue) extra.Add($"supplierId={supplierId.Value}");
+        if (categoryId.HasValue) extra.Add($"categoryId={categoryId.Value}");
+        if (!string.IsNullOrWhiteSpace(cashier)) extra.Add($"cashier={Uri.EscapeDataString(cashier)}");
+        if (!string.IsNullOrWhiteSpace(paymentMethod)) extra.Add($"paymentMethod={Uri.EscapeDataString(paymentMethod)}");
+        if (!string.IsNullOrWhiteSpace(status)) extra.Add($"status={Uri.EscapeDataString(status)}");
+        if (extra.Count > 0) path += "&" + string.Join("&", extra);
+        return http.ReadAsync<ReportPage>(path, ct);
+    }
 
     public Task<ReportPage> GetPurchasesReportAsync(
         string? period = null,
@@ -23,14 +40,29 @@ public sealed class HttpReportsClient(HttpReceivingClient http) : IReportsClient
         int pageSize = 30,
         string? search = null,
         int? locationId = null,
-        CancellationToken ct = default) =>
-        http.ReadAsync<ReportPage>(BuildRangePath("api/reports/purchases", period, start, end, page, pageSize, search, locationId), ct);
+        string? sort = null,
+        int? supplierId = null,
+        int? categoryId = null,
+        string? status = null,
+        CancellationToken ct = default)
+    {
+        var path = BuildRangePath("api/reports/purchases", period, start, end, page, pageSize, search, locationId);
+        var extra = new List<string>();
+        if (!string.IsNullOrWhiteSpace(sort)) extra.Add($"sort={Uri.EscapeDataString(sort)}");
+        if (supplierId.HasValue) extra.Add($"supplierId={supplierId.Value}");
+        if (categoryId.HasValue) extra.Add($"categoryId={categoryId.Value}");
+        if (!string.IsNullOrWhiteSpace(status)) extra.Add($"status={Uri.EscapeDataString(status)}");
+        if (extra.Count > 0) path += "&" + string.Join("&", extra);
+        return http.ReadAsync<ReportPage>(path, ct);
+    }
 
     public Task<CategoryPerformanceReportData> GetCategoryPerformanceAsync(
         DateOnly startDate,
         DateOnly endDate,
         int? locationId = null,
+        int? supplierId = null,
         string? search = null,
+        string? sort = null,
         CancellationToken ct = default)
     {
         var query = new List<string>
@@ -39,7 +71,9 @@ public sealed class HttpReportsClient(HttpReceivingClient http) : IReportsClient
             $"endDate={endDate:yyyy-MM-dd}"
         };
         if (locationId.HasValue) query.Add($"locationId={locationId.Value}");
+        if (supplierId.HasValue) query.Add($"supplierId={supplierId.Value}");
         if (!string.IsNullOrWhiteSpace(search)) query.Add($"search={Uri.EscapeDataString(search)}");
+        if (!string.IsNullOrWhiteSpace(sort)) query.Add($"sort={Uri.EscapeDataString(sort)}");
 
         return http.ReadAsync<CategoryPerformanceReportData>("api/reports/categories?" + string.Join("&", query), ct);
     }
@@ -49,11 +83,22 @@ public sealed class HttpReportsClient(HttpReceivingClient http) : IReportsClient
         DateOnly? start = null,
         DateOnly? end = null,
         int? locationId = null,
+        string? reason = null,
+        int? categoryId = null,
+        int? supplierId = null,
         string? search = null,
         int page = 1,
         int pageSize = 30,
-        CancellationToken ct = default) =>
-        http.ReadAsync<StockLossReportPage>(BuildRangePath("api/reports/stock-loss", period, start, end, page, pageSize, search, locationId), ct);
+        CancellationToken ct = default)
+    {
+        var path = BuildRangePath("api/reports/stock-loss", period, start, end, page, pageSize, search, locationId);
+        var extra = new List<string>();
+        if (!string.IsNullOrWhiteSpace(reason)) extra.Add($"reason={Uri.EscapeDataString(reason)}");
+        if (categoryId.HasValue) extra.Add($"categoryId={categoryId.Value}");
+        if (supplierId.HasValue) extra.Add($"supplierId={supplierId.Value}");
+        if (extra.Count > 0) path += "&" + string.Join("&", extra);
+        return http.ReadAsync<StockLossReportPage>(path, ct);
+    }
 
     public Task<PurchaseItemsReport> GetPurchaseItemsReportAsync(
         string? period = null,
@@ -389,6 +434,8 @@ public sealed class HttpReportsClient(HttpReceivingClient http) : IReportsClient
         string? format = null,
         int? id = null,
         bool includeVoided = false,
+        IReadOnlyList<string>? columns = null,
+        string? reason = null,
         CancellationToken ct = default)
     {
         var query = new List<string>();
@@ -403,6 +450,17 @@ public sealed class HttpReportsClient(HttpReceivingClient http) : IReportsClient
         if (!string.IsNullOrWhiteSpace(format)) query.Add($"format={Uri.EscapeDataString(format)}");
         if (id.HasValue) query.Add($"id={id.Value}");
         if (includeVoided) query.Add("voided=true");
+        if (!string.IsNullOrWhiteSpace(reason)) query.Add($"reason={Uri.EscapeDataString(reason)}");
+        if (columns is { Count: > 0 })
+        {
+            foreach (var column in columns)
+            {
+                if (!string.IsNullOrWhiteSpace(column))
+                {
+                    query.Add($"columns={Uri.EscapeDataString(column)}");
+                }
+            }
+        }
         var path = $"api/reports/export/{Uri.EscapeDataString(kind)}";
         if (query.Count > 0) path += "?" + string.Join("&", query);
         return http.ReadBytesAsync(path, ct);

@@ -75,4 +75,22 @@ public sealed class HttpAdminClient(HttpReceivingClient http) : IAdminClient
 
     public Task<int> BulkDateCorrectionsAsync(BulkDateCorrectionInput input, CancellationToken ct = default) =>
         http.WriteAsync<BulkDateCorrectionInput, int>("api/admin/date-corrections/bulk", input, "api/auth/antiforgery");
+
+    public Task<RecordEditSnapshotDto?> GetRecordAsync(string kind, int id, CancellationToken ct = default) =>
+        http.ReadOrNotFoundAsync<RecordEditSnapshotDto>($"api/admin/records/{Uri.EscapeDataString(kind)}/{id}", ct);
+
+    public Task<RecordActionResultDto> UpdateRecordAsync(string kind, int id, RecordEditRequest request, CancellationToken ct = default) =>
+        http.PutAsync<RecordEditRequest, RecordActionResultDto>($"api/admin/records/{Uri.EscapeDataString(kind)}/{id}", request, "api/auth/antiforgery");
+
+    public Task<RecordActionResultDto> DeleteRecordAsync(string kind, int id, RecordEditRequest request, CancellationToken ct = default)
+    {
+        var qs = new List<string>
+        {
+            $"confirmRemoval={(request.ConfirmRemoval ? "true" : "false")}"
+        };
+        if (!string.IsNullOrWhiteSpace(request.Reason)) qs.Add($"reason={Uri.EscapeDataString(request.Reason)}");
+        if (!string.IsNullOrWhiteSpace(request.ExpectedRevision)) qs.Add($"expectedRevision={Uri.EscapeDataString(request.ExpectedRevision)}");
+        var path = $"api/admin/records/{Uri.EscapeDataString(kind)}/{id}?{string.Join("&", qs)}";
+        return http.DeleteAsync<RecordActionResultDto>(path, "api/auth/antiforgery", ct);
+    }
 }

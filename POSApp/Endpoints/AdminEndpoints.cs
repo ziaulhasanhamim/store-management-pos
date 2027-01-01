@@ -1,3 +1,4 @@
+using System.ComponentModel.DataAnnotations;
 using POSApp.Security;
 using POSApp.Services;
 using POSApp.Shared.DTOs;
@@ -30,6 +31,10 @@ public static class AdminEndpoints
 
         group.MapGet("/date-corrections", SearchDateCorrectionsAsync);
         group.MapPost("/date-corrections/bulk", BulkDateCorrectionsAsync);
+
+        group.MapGet("/records/{kind}/{id:int}", GetRecordAsync);
+        group.MapPut("/records/{kind}/{id:int}", UpdateRecordAsync);
+        group.MapDelete("/records/{kind}/{id:int}", DeleteRecordAsync);
 
         return group;
     }
@@ -193,4 +198,136 @@ public static class AdminEndpoints
             input.NewTimestamp,
             input.Reason,
             context.RequestAborted);
+
+    public static async Task<IResult> GetRecordAsync(
+        string kind,
+        int id,
+        HttpContext context,
+        RecordAdministration records)
+    {
+        var record = await records.FindAsync(context.User, kind, id, context.RequestAborted);
+        return record is null
+            ? Results.NotFound(new InventoryApiError("Record not found."))
+            : Results.Ok(ToSnapshot(record));
+    }
+
+    public static async Task<IResult> UpdateRecordAsync(
+        string kind,
+        int id,
+        RecordEditRequest input,
+        HttpContext context,
+        RecordAdministration records,
+        DateCorrectionService dateCorrections)
+    {
+        var ct = context.RequestAborted;
+        if (string.IsNullOrWhiteSpace(input.Reason) || input.Reason.Length > 2000)
+        {
+            throw new ValidationException("Enter a reason of up to 2,000 characters.");
+        }
+        if (kind is not ("sale" or "purchase"))
+        {
+            throw new ValidationException("Only sale or receiving records can be edited here.");
+        }
+
+        var existing = await records.FindAsync(context.User, kind, id, ct);
+        if (existing is null)
+        {
+            return Results.NotFound(new InventoryApiError("Record not found."));
+        }
+
+        var correction = new RecordCorrectionInput
+        {
+            PartyId = input.PartyId,
+            Reason = input.Reason,
+            ExpectedRevision = input.ExpectedRevision
+        };
+
+        if (input.NewTimestamp is DateTimeOffset newTimestamp)
+        {
+            var utcTimestamp = newTimestamp.ToUniversalTime();
+            if (Math.Abs((utcTimestamp - existing.At.ToUniversalTime()).TotalMinutes) > 1)
+            {
+                await dateCorrections.ChangeDateAsync(context.User, kind, id, utcTimestamp, input.Reason.Trim(), ct);
+            }
+        }
+
+        await records.ChangeAsync(context.User, kind, id, correction, delete: false, ct);
+        var updated = await records.FindAsync(context.User, kind, id, ct);
+        return Results.Ok(new RecordActionResultDto(
+            kind,
+            id,
+            "updated",
+            updated?.Deleted ?? false,
+            updated?.Revision ?? "",
+            "Record updated."));
+    }
+
+    public static async Task<IResult> DeleteRecordAsync(
+        string kind,
+        int id,
+        string? reason,
+        string? expectedRevision,
+        bool? confirmRemoval,
+        HttpContext context,
+        RecordAdministration records)
+    {
+        var ct = context.RequestAborted;
+        if (confirmRemoval != true)
+        {
+            throw new ValidationException("Review and confirm the transaction reversal first.");
+        }
+        if (string.IsNullOrWhiteSpace(reason) || reason.Length > 2000)
+        {
+            throw new ValidationException("Enter a reason of up to 2,000 characters.");
+        }
+
+        var existing = await records.FindAsync(context.User, kind, id, ct);
+        if (existing is null)
+        {
+            return Results.NotFound(new InventoryApiError("Record not found."));
+        }
+
+        var correction = new RecordCorrectionInput
+        {
+            Reason = reason,
+            ExpectedRevision = expectedRevision ?? ""
+        };
+        await records.ChangeAsync(context.User, kind, id, correction, delete: true, ct);
+        var updated = await records.FindAsync(context.User, kind, id, ct);
+        var isSetup = IsSetupKind(kind);
+        return Results.Ok(new RecordActionResultDto(
+            kind,
+            id,
+            isSetup ? "archived" : "voided",
+            updated?.Deleted ?? true,
+            updated?.Revision ?? "",
+            isSetup ? "Record archived or deleted." : "Record voided."));
+    }
+
+    private static bool IsSetupKind(string kind) =>
+        kind is "product" or "category" or "customer" or "supplier" or "employee" or "lender";
+
+    private static RecordEditSnapshotDto ToSnapshot(EditableRecord record)
+    {
+        var isSetup = IsSetupKind(record.Kind);
+        var canEdit = record.Kind is "sale" or "purchase";
+        return new RecordEditSnapshotDto(
+            record.Kind,
+            record.Id,
+            record.Name,
+            record.At,
+            record.PartyId,
+            record.Deleted,
+            isSetup,
+            CanEditParty: canEdit,
+            CanEditTimestamp: canEdit,
+            record.Revision,
+            record.Parties.Select(p => new RecordLookupOptionDto(p.Id, p.Name)).ToArray(),
+            record.History)
+        {
+            Total = record.Total,
+            Paid = record.Paid,
+            StockEffects = record.StockEffects
+        };
+    }
 }

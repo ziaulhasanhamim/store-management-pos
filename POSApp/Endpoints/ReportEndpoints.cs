@@ -45,6 +45,12 @@ public static class ReportEndpoints
         int? pageSize,
         string? search,
         int? locationId,
+        string? sort,
+        int? supplierId,
+        int? categoryId,
+        string? cashier,
+        string? paymentMethod,
+        string? status,
         HttpContext context,
         ReportService reports) =>
         reports.ReadAsync(
@@ -56,8 +62,14 @@ public static class ReportEndpoints
             Math.Max(1, page ?? 1),
             context.RequestAborted,
             search: search,
+            sort: sort,
             locationId: locationId,
-            pageSize: Math.Clamp(pageSize ?? 30, 1, 250));
+            pageSize: Math.Clamp(pageSize ?? 30, 1, 250),
+            supplierId: supplierId,
+            categoryId: categoryId,
+            cashier: cashier,
+            paymentMethod: paymentMethod,
+            status: status);
 
     public static Task<ReportPage> GetPurchasesReportAsync(
         string? period,
@@ -67,6 +79,10 @@ public static class ReportEndpoints
         int? pageSize,
         string? search,
         int? locationId,
+        string? sort,
+        int? supplierId,
+        int? categoryId,
+        string? status,
         HttpContext context,
         ReportService reports) =>
         reports.ReadAsync(
@@ -78,14 +94,20 @@ public static class ReportEndpoints
             Math.Max(1, page ?? 1),
             context.RequestAborted,
             search: search,
+            sort: sort,
             locationId: locationId,
-            pageSize: Math.Clamp(pageSize ?? 30, 1, 250));
+            pageSize: Math.Clamp(pageSize ?? 30, 1, 250),
+            supplierId: supplierId,
+            categoryId: categoryId,
+            status: status);
 
     public static Task<CategoryPerformanceReportData> GetCategoryPerformanceAsync(
         DateOnly startDate,
         DateOnly endDate,
         int? locationId,
+        int? supplierId,
         string? search,
+        string? sort,
         HttpContext context,
         AnalyticsService analytics) =>
         analytics.GetCategoryPerformanceAsync(
@@ -94,13 +116,18 @@ public static class ReportEndpoints
             endDate,
             locationId,
             context.RequestAborted,
-            search: search);
+            supplierId: supplierId,
+            search: search,
+            sort: sort);
 
     public static Task<StockLossReportPage> GetStockLossReportAsync(
         string? period,
         DateOnly? start,
         DateOnly? end,
         int? locationId,
+        string? reason,
+        int? categoryId,
+        int? supplierId,
         string? search,
         int? page,
         int? pageSize,
@@ -115,7 +142,10 @@ public static class ReportEndpoints
             search,
             Math.Max(1, page ?? 1),
             Math.Clamp(pageSize ?? 30, 1, 250),
-            context.RequestAborted);
+            context.RequestAborted,
+            supplierId: supplierId,
+            categoryId: categoryId,
+            reason: reason);
 
     public static Task<PurchaseItemsReport> GetPurchaseItemsReportAsync(
         string? period,
@@ -438,7 +468,8 @@ public static class ReportEndpoints
         ReceivingReportService receiving, InventoryService inventory, SupplierService suppliers,
         InventoryValuation valuation,
         string[]? columns = null,
-        string? format = null)
+        string? format = null,
+        string? reason = null)
     {
         const int limit = 10000;
         var rows = new List<string[]>();
@@ -575,7 +606,7 @@ public static class ReportEndpoints
         {
             var data = await reports.StockLossReportAsync(context.User, period, start, end,
                 locationId, search: search, page: 1, pageSize: limit, ct: context.RequestAborted,
-                supplierId: supplierId, categoryId: categoryId);
+                supplierId: supplierId, categoryId: categoryId, reason: reason);
             range = data.Range;
             count = data.Rows.Count;
             rows.Add(["Date", "Location", "Item ID", "Item", "Category", "Supplier", "Barcode", "Unit", "Reason", "Quantity Lost", "Unit Cost", "Total Financial Loss", "Notes"]);

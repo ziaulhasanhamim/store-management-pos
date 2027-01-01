@@ -54,7 +54,10 @@ public static class CustomerEndpoints
             customer.Name,
             customer.Phone,
             customer.Balance?.OpeningBalance ?? 0m,
-            customer.Balance?.CurrentBalance ?? 0m);
+            customer.Balance?.CurrentBalance ?? 0m)
+        {
+            IsArchived = customer.IsDeleted
+        };
         return Results.Ok(row);
     }
 
@@ -70,6 +73,7 @@ public static class CustomerEndpoints
 
     public static Task<CustomerDirectory> GetCustomersAsync(
         string? search,
+        bool? archived,
         int? page,
         int? pageSize,
         HttpContext context,
@@ -79,7 +83,8 @@ public static class CustomerEndpoints
             search,
             Math.Max(1, page ?? 1),
             Math.Clamp(pageSize ?? 30, 1, 250),
-            context.RequestAborted);
+            context.RequestAborted,
+            archived: archived == true);
 
     public static async Task<IResult> GetCustomerAsync(
         int id,

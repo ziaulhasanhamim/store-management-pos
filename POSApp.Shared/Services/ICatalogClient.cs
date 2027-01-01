@@ -19,7 +19,12 @@ public interface ICatalogClient
         decimal? maxStock = null,
         CancellationToken ct = default);
 
-    Task<ItemDetail?> GetItemAsync(int id, CancellationToken ct = default);
+    Task<ItemDetail?> GetItemAsync(
+        int id,
+        int? locationId = null,
+        int page = 1,
+        int pageSize = 50,
+        CancellationToken ct = default);
     Task<ItemRow?> FindByBarcodeAsync(string code, CancellationToken ct = default);
     Task<IReadOnlyList<Lookup>> GetCategoriesAsync(CancellationToken ct = default);
     Task<IReadOnlyList<ProductCategoryRow>> GetCategoryRowsAsync(CancellationToken ct = default);

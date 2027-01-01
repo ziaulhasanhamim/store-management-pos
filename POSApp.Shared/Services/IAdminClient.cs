@@ -34,4 +34,8 @@ public interface IAdminClient
         CancellationToken ct = default);
 
     Task<int> BulkDateCorrectionsAsync(BulkDateCorrectionInput input, CancellationToken ct = default);
+
+    Task<RecordEditSnapshotDto?> GetRecordAsync(string kind, int id, CancellationToken ct = default);
+    Task<RecordActionResultDto> UpdateRecordAsync(string kind, int id, RecordEditRequest request, CancellationToken ct = default);
+    Task<RecordActionResultDto> DeleteRecordAsync(string kind, int id, RecordEditRequest request, CancellationToken ct = default);
 }

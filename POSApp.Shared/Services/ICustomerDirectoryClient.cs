@@ -8,6 +8,7 @@ public interface ICustomerDirectoryClient
         string? search = null,
         int page = 1,
         int pageSize = 30,
+        bool archived = false,
         CancellationToken ct = default);
 
     Task<CustomerAccount?> GetCustomerAsync(

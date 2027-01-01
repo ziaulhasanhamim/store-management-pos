@@ -8,6 +8,7 @@ public sealed class HttpCustomerDirectoryClient(HttpReceivingClient http) : ICus
         string? search = null,
         int page = 1,
         int pageSize = 30,
+        bool archived = false,
         CancellationToken ct = default)
     {
         var query = new List<string>
@@ -16,6 +17,7 @@ public sealed class HttpCustomerDirectoryClient(HttpReceivingClient http) : ICus
             $"pageSize={pageSize}"
         };
         if (!string.IsNullOrWhiteSpace(search)) query.Add($"search={Uri.EscapeDataString(search)}");
+        if (archived) query.Add("archived=true");
 
         return http.ReadAsync<CustomerDirectory>("api/customers?" + string.Join("&", query), ct);
     }

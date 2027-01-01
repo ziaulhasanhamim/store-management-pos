@@ -12,6 +12,12 @@ public interface IReportsClient
         int pageSize = 30,
         string? search = null,
         int? locationId = null,
+        string? sort = null,
+        int? supplierId = null,
+        int? categoryId = null,
+        string? cashier = null,
+        string? paymentMethod = null,
+        string? status = null,
         CancellationToken ct = default);
 
     Task<ReportPage> GetPurchasesReportAsync(
@@ -22,13 +28,19 @@ public interface IReportsClient
         int pageSize = 30,
         string? search = null,
         int? locationId = null,
+        string? sort = null,
+        int? supplierId = null,
+        int? categoryId = null,
+        string? status = null,
         CancellationToken ct = default);
 
     Task<CategoryPerformanceReportData> GetCategoryPerformanceAsync(
         DateOnly startDate,
         DateOnly endDate,
         int? locationId = null,
+        int? supplierId = null,
         string? search = null,
+        string? sort = null,
         CancellationToken ct = default);
 
     Task<StockLossReportPage> GetStockLossReportAsync(
@@ -36,6 +48,9 @@ public interface IReportsClient
         DateOnly? start = null,
         DateOnly? end = null,
         int? locationId = null,
+        string? reason = null,
+        int? categoryId = null,
+        int? supplierId = null,
         string? search = null,
         int page = 1,
         int pageSize = 30,
@@ -202,5 +217,7 @@ public interface IReportsClient
         string? format = null,
         int? id = null,
         bool includeVoided = false,
+        IReadOnlyList<string>? columns = null,
+        string? reason = null,
         CancellationToken ct = default);
 }

@@ -222,6 +222,20 @@ public sealed class HttpReceivingClient(HttpClient http) : IReceivingClient
         }
     }
 
+    public async Task<TResult> DeleteAsync<TResult>(string path, string tokenPath = "api/inventory/antiforgery", CancellationToken cancellationToken = default)
+    {
+        var token = await GetAntiforgeryTokenAsync(tokenPath, cancellationToken);
+
+        using var request = new HttpRequestMessage(HttpMethod.Delete, path);
+        request.Headers.Add("X-CSRF-TOKEN", token);
+        using var response = await SendSafeAsync(request, cancellationToken);
+        if (!response.IsSuccessStatusCode)
+        {
+            _cachedToken = null;
+        }
+        return await ReadResponseAsync<TResult>(response, cancellationToken);
+    }
+
     private async Task<HttpResponseMessage> GetSafeAsync(string path, CancellationToken cancellationToken)
     {
         try

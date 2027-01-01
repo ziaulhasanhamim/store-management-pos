@@ -38,8 +38,24 @@ public sealed class HttpCatalogClient(HttpReceivingClient http) : ICatalogClient
         return http.ReadAsync<CatalogPageDto>("api/catalog/items?" + string.Join("&", query), ct);
     }
 
-    public Task<ItemDetail?> GetItemAsync(int id, CancellationToken ct = default) =>
-        http.ReadOrNotFoundAsync<ItemDetail>($"api/catalog/items/{id}", ct);
+    public Task<ItemDetail?> GetItemAsync(
+        int id,
+        int? locationId = null,
+        int page = 1,
+        int pageSize = 50,
+        CancellationToken ct = default)
+    {
+        var path = $"api/catalog/items/{id}";
+        if (locationId.HasValue || page != 1 || pageSize != 50)
+        {
+            var query = new List<string>();
+            if (locationId.HasValue) query.Add($"locationId={locationId.Value}");
+            query.Add($"page={page}");
+            query.Add($"pageSize={pageSize}");
+            path += "?" + string.Join("&", query);
+        }
+        return http.ReadOrNotFoundAsync<ItemDetail>(path, ct);
+    }
 
     public Task<ItemRow?> FindByBarcodeAsync(string code, CancellationToken ct = default) =>
         http.ReadOrNotFoundAsync<ItemRow>($"api/catalog/barcode/{Uri.EscapeDataString(code)}", ct);

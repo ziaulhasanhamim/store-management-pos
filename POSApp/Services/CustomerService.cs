@@ -10,12 +10,12 @@ namespace POSApp.Services;
 
 public sealed class CustomerService(IServiceScopeFactory scopes, IConfiguration? configuration = null)
 {
-    public async Task<IReadOnlyList<CustomerRow>> ListAsync(ClaimsPrincipal actor, string? search = null, CancellationToken ct = default)
+    public async Task<IReadOnlyList<CustomerRow>> ListAsync(ClaimsPrincipal actor, string? search = null, CancellationToken ct = default, bool archived = false)
     {
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         await StoreAccess.RequireAsync(db, actor, AppRoles.SalesAssociate, ct);
-        return await DirectoryQuery(db, search).ToArrayAsync(ct);
+        return await DirectoryQuery(db, search, archived).ToArrayAsync(ct);
     }
 
     public async Task<IReadOnlyList<CustomerOption>> SearchOptionsAsync(ClaimsPrincipal actor, string? search, int limit = 25, CancellationToken ct = default)
@@ -69,12 +69,12 @@ public sealed class CustomerService(IServiceScopeFactory scopes, IConfiguration?
     }
 
     public async Task<CustomerDirectory> PageAsync(ClaimsPrincipal actor, string? search = null,
-        int page = 1, int pageSize = 30, CancellationToken ct = default)
+        int page = 1, int pageSize = 30, CancellationToken ct = default, bool archived = false)
     {
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         await StoreAccess.RequireAsync(db, actor, AppRoles.SalesAssociate, ct);
-        var customers = Filter(db, search);
+        var customers = Filter(db, search, archived);
         var summary = await customers.GroupBy(customer => 1).Select(group => new
         {
             Due = group.Sum(customer => customer.Balance != null && customer.Balance.CurrentBalance > 0
@@ -82,12 +82,12 @@ public sealed class CustomerService(IServiceScopeFactory scopes, IConfiguration?
             Credit = group.Sum(customer => customer.Balance != null && customer.Balance.CurrentBalance < 0
                 ? -customer.Balance.CurrentBalance : 0)
         }).SingleOrDefaultAsync(ct);
-        return new(await DirectoryQuery(db, search).ToPageAsync(page, pageSize, ct), summary?.Due ?? 0, summary?.Credit ?? 0);
+        return new(await DirectoryQuery(db, search, archived).ToPageAsync(page, pageSize, ct), summary?.Due ?? 0, summary?.Credit ?? 0);
     }
 
-    private static IQueryable<Customer> Filter(AppDbContext db, string? search)
+    private static IQueryable<Customer> Filter(AppDbContext db, string? search, bool archived = false)
     {
-        var query = db.Customers.AsNoTracking().Where(customer => !customer.IsDeleted);
+        var query = db.Customers.AsNoTracking().Where(customer => customer.IsDeleted == archived);
         if (!string.IsNullOrWhiteSpace(search))
         {
             var term = search.Trim();
@@ -98,11 +98,14 @@ public sealed class CustomerService(IServiceScopeFactory scopes, IConfiguration?
         return query;
     }
 
-    private static IQueryable<CustomerRow> DirectoryQuery(AppDbContext db, string? search) =>
-        Filter(db, search).OrderBy(customer => customer.Id)
+    private static IQueryable<CustomerRow> DirectoryQuery(AppDbContext db, string? search, bool archived = false) =>
+        Filter(db, search, archived).OrderBy(customer => customer.Id)
             .Select(customer => new CustomerRow(customer.Id, customer.Name, customer.Phone,
                 customer.Balance == null ? 0 : customer.Balance.OpeningBalance,
-                customer.Balance == null ? 0 : customer.Balance.CurrentBalance));
+                customer.Balance == null ? 0 : customer.Balance.CurrentBalance)
+            {
+                IsArchived = customer.IsDeleted
+            });
 
     public async Task<CustomerAccount?> ReadAsync(ClaimsPrincipal actor, int id, CancellationToken ct = default, int page = 1, int pageSize = 30)
     {

@@ -7,7 +7,10 @@ public sealed class CustomerCreateInput
     public decimal OpeningBalance { get; set; }
 }
 
-public sealed record CustomerRow(int Id, string Name, string? Phone, decimal OpeningBalance, decimal Balance);
+public sealed record CustomerRow(int Id, string Name, string? Phone, decimal OpeningBalance, decimal Balance)
+{
+    public bool IsArchived { get; init; }
+}
 public sealed record CustomerLedgerRow(DateTimeOffset At, string Type, decimal Amount, decimal BalanceAfter, string? Notes);
 public sealed record CustomerAccount(CustomerRow Customer, IReadOnlyList<CustomerLedgerRow> History)
 {
