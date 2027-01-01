@@ -27,7 +27,97 @@ using PillType = Shiny.Maui.Controls.PillType;
 
 namespace POSApp.Maui.Components;
 
-public sealed partial class StockView : HookComponent
+public sealed class StockViewState
+{
+    // Filters
+    public string StockFilter { get; set; } = "all"; // "all" | "in" | "out"
+    public string? ArchiveFilter { get; set; } // null | "partial" | "archived"
+    public int? CategoryId { get; set; }
+    public int? SupplierFilterId { get; set; }
+    public int? LocationFilterId { get; set; }
+    public string SortKey { get; set; } = "id";
+    public string MinStockText { get; set; } = string.Empty;
+    public string MaxStockText { get; set; } = string.Empty;
+    public int LabelPresetIdx { get; set; }
+    public bool PrintingLabels { get; set; }
+    public int Page { get; set; } = 1;
+
+    // Lookup data
+    public IReadOnlyList<Lookup> Categories { get; set; } = [];
+    public IReadOnlyList<SupplierOption> Suppliers { get; set; } = [];
+    public IReadOnlyList<Lookup> Locations { get; set; } = [];
+    public IReadOnlyList<ProductAttributeDefinitionOption> AttrDefs { get; set; } = [];
+
+    // List state
+    public CatalogPageDto? ItemsPage { get; set; }
+    public bool Loading { get; set; }
+    public bool Exporting { get; set; }
+    public string? Error { get; set; }
+
+    // Inspector state (4 tabs)
+    public ItemDetail? SelectedDetail { get; set; }
+    public bool DetailLoading { get; set; }
+    public int? DetailHistoryLocId { get; set; }
+    public int DetailHistoryPage { get; set; } = 1;
+    public HashSet<string> ExportColumns { get; set; } = [];
+    public bool ShowExportPicker { get; set; }
+    public string InspectorTab { get; set; } = "overview"; // "overview" | "barcodes" | "stock" | "cost"
+    public int LabelCopies { get; set; } = 1;
+
+    // Create product state
+    public bool ShowNewProduct { get; set; }
+    public string NewName { get; set; } = string.Empty;
+    public string NewBarcode { get; set; } = string.Empty;
+    public bool NewAutoBarcode { get; set; } = true;
+    public string NewUnit { get; set; } = "piece";
+    public string NewPriceText { get; set; } = string.Empty;
+    public string NewCostText { get; set; } = string.Empty;
+    public string NewReorderText { get; set; } = "0";
+    public bool NewNonStocked { get; set; }
+    public bool NewFractional { get; set; }
+    public string NewDescription { get; set; } = string.Empty;
+    public int? NewCategoryId { get; set; }
+    public int? NewSupplierId { get; set; }
+    public Dictionary<int, StockView.AttrDraft> NewAttrs { get; set; } = [];
+    public bool SavingProduct { get; set; }
+
+    // Edit product state inside inspector
+    public int? EditingProductId { get; set; }
+    public string EditName { get; set; } = string.Empty;
+    public string EditBarcode { get; set; } = string.Empty;
+    public bool EditAutoBarcode { get; set; } = true;
+    public string EditUnit { get; set; } = "piece";
+    public string EditPriceText { get; set; } = string.Empty;
+    public string EditCostText { get; set; } = string.Empty;
+    public string EditReorderText { get; set; } = "0";
+    public bool EditNonStocked { get; set; }
+    public bool EditFractional { get; set; }
+    public string EditDescription { get; set; } = string.Empty;
+    public int? EditCategoryId { get; set; }
+    public int? EditSupplierId { get; set; }
+    public Dictionary<int, StockView.AttrDraft> EditAttrs { get; set; } = [];
+    public bool UpdatingProduct { get; set; }
+
+    // Batch mode (Batch Labels + Bulk Archive)
+    public bool BatchMode { get; set; }
+    public bool ShowBatchLabelsPane { get; set; }
+    public IReadOnlyList<ItemRow> SelectedForBatch { get; set; } = [];
+    public string LabelIdsText { get; set; } = string.Empty;
+    public IReadOnlyList<BarcodeLabel> GeneratedLabels { get; set; } = [];
+    public bool LoadingLabels { get; set; }
+    public bool BulkBusy { get; set; }
+    public bool ShowCameraScanner { get; set; }
+    public ItemRow? QuickEditItem { get; set; }
+    public string QuickPriceText { get; set; } = string.Empty;
+    public string QuickReorderText { get; set; } = string.Empty;
+    public string BulkMarkupText { get; set; } = string.Empty;
+    public int? BulkTargetCatId { get; set; }
+    public int? BulkTargetSupId { get; set; }
+    public int? DrillSaleId { get; set; }
+    public int? DrillPurchaseId { get; set; }
+}
+
+public sealed partial class StockView : Component<StockViewState>
 {
     [Inject] AppBrandConfig _brand;
     [Inject] SessionController _session;
@@ -43,6 +133,8 @@ public sealed partial class StockView : HookComponent
     [Inject] PrintCoordinator _printCoordinator;
     [Inject] IDialogService? _dialogs;
     [Inject] IToaster? _toaster;
+
+    private const int PageSize = 25;
 
     private sealed record SortOption(string Key, string Label);
 
@@ -77,7 +169,7 @@ public sealed partial class StockView : HookComponent
         new("value-desc", "Value ↓")
     ];
 
-    private sealed class AttrDraft
+    public sealed class AttrDraft
     {
         public string TextValue { get; set; } = string.Empty;
         public bool BoolValue { get; set; }
@@ -85,11 +177,29 @@ public sealed partial class StockView : HookComponent
 
     private LayoutTier _tier = LayoutTier.Desktop;
 
+    private bool _mounted;
+    private string _query = string.Empty;
+    private readonly Ref<CancellationTokenSource?> _searchCts = new(null);
+    private readonly Ref<CancellationTokenSource?> _detailCts = new(null);
+    private readonly Ref<CancellationTokenSource?> _metaCts = new(null);
+    private Func<Task>? _printActive;
+    private IDisposable? _printRegistration;
+
+    // Memoized price lookup map
+    private CatalogPageDto? _memoPriceItemsPage;
+    private IReadOnlyList<ItemRow>? _memoPriceSelectedForBatch;
+    private Dictionary<int, decimal> _memoItemPriceById = [];
+
     public StockView Tier(LayoutTier tier)
     {
         _tier = tier;
         return this;
     }
+
+    private string Currency => _session.CurrentSession?.CurrencyCode ?? _brand.Currency;
+    private bool CanViewCost => _session.CurrentSession?.HasPermission("ViewCostPrice") == true;
+    private bool CanManageInventory => _session.CurrentSession?.HasPermission("ManageInventory") == true;
+    private bool CanManageUsers => _session.CurrentSession?.HasPermission("ManageUsers") == true;
 
     private static string SanitizeBarcode(string? raw, int itemId)
     {
@@ -97,6 +207,18 @@ public sealed partial class StockView : HookComponent
         var cleaned = new string(raw.Trim().Where(c => c >= 32 && c <= 126).ToArray());
         if (cleaned.Length == 0) return $"SKU-{itemId}";
         return cleaned.Length > 32 ? cleaned[..32] : cleaned;
+    }
+
+    private static decimal? ParseOptionalStock(string? raw) =>
+        !string.IsNullOrWhiteSpace(raw) && decimal.TryParse(raw.Trim(), NumberStyles.Any, CultureInfo.InvariantCulture, out var val)
+            ? val
+            : null;
+
+    private static int? TryExtractRefId(string? receipt)
+    {
+        if (string.IsNullOrWhiteSpace(receipt)) return null;
+        var digits = new string(receipt.SkipWhile(c => c is < '0' or > '9').TakeWhile(c => c is >= '0' and <= '9').ToArray());
+        return int.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out var id) && id > 0 ? id : null;
     }
 
     private static List<ProductAttributeInput> BuildAttributeInputs(
@@ -169,647 +291,785 @@ public sealed partial class StockView : HookComponent
         return map;
     }
 
-    public override VisualNode Render()
+    private Dictionary<int, decimal> GetItemPriceById()
     {
+        if (ReferenceEquals(_memoPriceItemsPage, State.ItemsPage) && ReferenceEquals(_memoPriceSelectedForBatch, State.SelectedForBatch))
+        {
+            return _memoItemPriceById;
+        }
+        var dict = new Dictionary<int, decimal>();
+        foreach (var r in State.ItemsPage?.Items ?? []) dict[r.Id] = r.Price;
+        foreach (var r in State.SelectedForBatch) dict[r.Id] = r.Price;
+        _memoPriceItemsPage = State.ItemsPage;
+        _memoPriceSelectedForBatch = State.SelectedForBatch;
+        _memoItemPriceById = dict;
+        return dict;
+    }
 
-        var currency = _session.CurrentSession?.CurrencyCode ?? _brand.Currency;
-        var pagePad = _tier == LayoutTier.Phone ? 12 : 18;
-        var canViewCost = _session.CurrentSession?.HasPermission("ViewCostPrice") == true;
-        var canManageInventory = _session.CurrentSession?.HasPermission("ManageInventory") == true;
-        var canManageUsers = _session.CurrentSession?.HasPermission("ManageUsers") == true;
-        var mountedRef = UseRef(true);
+    protected override void OnMounted()
+    {
+        base.OnMounted();
+        _mounted = true;
 
         var cachedCats = _cache.Get<IReadOnlyList<Lookup>>("stock:categories") ?? [];
         var cachedPage = _cache.Get<CatalogPageDto>("stock:page1");
+        var prefillBarcode = _navState.ConsumeNewItemBarcode();
 
-        // Filters
-        var (stockFilter, setStockFilter) = UseState("all"); // "all" | "in" | "out"
-        var (archiveFilter, setArchiveFilter) = UseState<string?>(null); // null | "partial" | "archived"
-        var (categoryId, setCategoryId) = UseState<int?>(null);
-        var (supplierFilterId, setSupplierFilterId) = UseState<int?>(null);
-        var (locationFilterId, setLocationFilterId) = UseState<int?>(null);
-        var (sortKey, setSortKey) = UseState("id");
-        var (minStockText, setMinStockText) = UseState(string.Empty);
-        var (maxStockText, setMaxStockText) = UseState(string.Empty);
-        var (labelPresetIdx, setLabelPresetIdx) = UseState(0);
-        var (printingLabels, setPrintingLabels) = UseState(false);
-        var (page, setPage) = UseState(1);
-
-        // Lookup data
-        var (categories, setCategories) = UseState<IReadOnlyList<Lookup>>(cachedCats);
-        var (suppliers, setSuppliers) = UseState<IReadOnlyList<SupplierOption>>([]);
-        var (locations, setLocations) = UseState<IReadOnlyList<Lookup>>([]);
-        var (attrDefs, setAttrDefs) = UseState<IReadOnlyList<ProductAttributeDefinitionOption>>([]);
-
-        // List state
-        var (itemsPage, setItemsPage) = UseState<CatalogPageDto?>(cachedPage);
-        var (loading, setLoading) = UseState(false);
-        var (exporting, setExporting) = UseState(false);
-        var (error, setError) = UseState<string?>(null);
-
-        // Inspector state (4 tabs)
-        var (selectedDetail, setSelectedDetail) = UseState<ItemDetail?>(null);
-        var (detailLoading, setDetailLoading) = UseState(false);
-        var (detailHistoryLocId, setDetailHistoryLocId) = UseState<int?>(null);
-        var (detailHistoryPage, setDetailHistoryPage) = UseState(1);
-        var (exportColumns, setExportColumns) = UseState<HashSet<string>>([]);
-        var (showExportPicker, setShowExportPicker) = UseState(false);
-        var (inspectorTab, setInspectorTab) = UseState("overview"); // "overview" | "barcodes" | "stock" | "cost"
-        var (labelCopies, setLabelCopies) = UseState(1);
-
-        // Create product state
-        var (showNewProduct, setShowNewProduct) = UseState(false);
-        var (newName, setNewName) = UseState(string.Empty);
-        var (newBarcode, setNewBarcode) = UseState(string.Empty);
-        var (newAutoBarcode, setNewAutoBarcode) = UseState(true);
-        var (newUnit, setNewUnit) = UseState("piece");
-        var (newPriceText, setNewPriceText) = UseState(string.Empty);
-        var (newCostText, setNewCostText) = UseState(string.Empty);
-        var (newReorderText, setNewReorderText) = UseState("0");
-        var (newNonStocked, setNewNonStocked) = UseState(false);
-        var (newFractional, setNewFractional) = UseState(false);
-        var (newDescription, setNewDescription) = UseState(string.Empty);
-        var (newCategoryId, setNewCategoryId) = UseState<int?>(null);
-        var (newSupplierId, setNewSupplierId) = UseState<int?>(null);
-        var (newAttrs, setNewAttrs) = UseState<Dictionary<int, AttrDraft>>([]);
-        var (savingProduct, setSavingProduct) = UseState(false);
-
-        // Edit product state inside inspector
-        var (editingProductId, setEditingProductId) = UseState<int?>(null);
-        var (editName, setEditName) = UseState(string.Empty);
-        var (editBarcode, setEditBarcode) = UseState(string.Empty);
-        var (editAutoBarcode, setEditAutoBarcode) = UseState(true);
-        var (editUnit, setEditUnit) = UseState("piece");
-        var (editPriceText, setEditPriceText) = UseState(string.Empty);
-        var (editCostText, setEditCostText) = UseState(string.Empty);
-        var (editReorderText, setEditReorderText) = UseState("0");
-        var (editNonStocked, setEditNonStocked) = UseState(false);
-        var (editFractional, setEditFractional) = UseState(false);
-        var (editDescription, setEditDescription) = UseState(string.Empty);
-        var (editCategoryId, setEditCategoryId) = UseState<int?>(null);
-        var (editSupplierId, setEditSupplierId) = UseState<int?>(null);
-        var (editAttrs, setEditAttrs) = UseState<Dictionary<int, AttrDraft>>([]);
-        var (updatingProduct, setUpdatingProduct) = UseState(false);
-
-        // Batch mode (Batch Labels + Bulk Archive)
-        var (batchMode, setBatchMode) = UseState(false);
-        var (showBatchLabelsPane, setShowBatchLabelsPane) = UseState(false);
-        var (selectedForBatch, setSelectedForBatch) = UseState<IReadOnlyList<ItemRow>>([]);
-        var (labelIdsText, setLabelIdsText) = UseState(string.Empty);
-        var (generatedLabels, setGeneratedLabels) = UseState<IReadOnlyList<BarcodeLabel>>([]);
-        var (loadingLabels, setLoadingLabels) = UseState(false);
-        var (bulkBusy, setBulkBusy) = UseState(false);
-        var (showCameraScanner, setShowCameraScanner) = UseState(false);
-        var (quickEditItem, setQuickEditItem) = UseState<ItemRow?>(null);
-        var (quickPriceText, setQuickPriceText) = UseState(string.Empty);
-        var (quickReorderText, setQuickReorderText) = UseState(string.Empty);
-        var (bulkMarkupText, setBulkMarkupText) = UseState(string.Empty);
-        var (bulkTargetCatId, setBulkTargetCatId) = UseState<int?>(null);
-        var (bulkTargetSupId, setBulkTargetSupId) = UseState<int?>(null);
-        var (drillSaleId, setDrillSaleId) = UseState<int?>(null);
-        var (drillPurchaseId, setDrillPurchaseId) = UseState<int?>(null);
-
-        var queryRef = UseRef(string.Empty);
-        var searchCtsRef = UseRef<CancellationTokenSource?>(null);
-        var detailCtsRef = UseRef<CancellationTokenSource?>(null);
-        var metaCtsRef = UseRef<CancellationTokenSource?>(null);
-        var printActiveRef = UseRef<Func<Task>?>(null);
-
-        static decimal? ParseOptionalStock(string? raw) =>
-            !string.IsNullOrWhiteSpace(raw) && decimal.TryParse(raw.Trim(), NumberStyles.Any, CultureInfo.InvariantCulture, out var val)
-                ? val
-                : null;
-
-        async Task PrintLabelsRollAsync(IReadOnlyList<(BarcodeLabel Label, decimal? Price, int Copies)> items, string jobTitle, bool saveOnly = false)
+        SetState(s =>
         {
-            if (items.Count == 0 || printingLabels) return;
-            var preset = LabelPresets[Math.Clamp(labelPresetIdx, 0, LabelPresets.Length - 1)];
-            setPrintingLabels(true);
-            setError(null);
-            var fileName = $"Labels_{preset.WidthMm}x{preset.HeightMm}_{DateTime.Now:yyyyMMdd_HHmm}.pdf";
-            var res = await ResultTaskExtensions.TryAsync(async () =>
+            s.Categories = cachedCats;
+            s.ItemsPage = cachedPage;
+            if (!string.IsNullOrWhiteSpace(prefillBarcode) && CanManageInventory)
             {
-                var pdf = InvoicePdfRenderer.RenderBarcodeLabelsPdf(items, preset.WidthMm, preset.HeightMm, _brand.StoreName, currency);
-                return saveOnly
-                    ? await _printer.SaveOrSharePdfAsync(pdf, fileName, jobTitle)
-                    : await _printer.PrintPdfAsync(pdf, fileName, jobTitle);
-            });
-            if (!mountedRef.Current) return;
-            setPrintingLabels(false);
-            if (res.IsFailure)
-            {
-                if (!res.IsCanceled()) setError($"Unable to render label PDF. {res.UserMessage()}");
-                return;
+                s.NewBarcode = prefillBarcode;
+                s.NewAutoBarcode = false;
+                s.ShowNewProduct = true;
             }
-            if (_toaster is not null && res.TryGetOk(out var ok))
+        });
+
+        _printRegistration = _printCoordinator.Register(
+            () => _printActive is not null
+                ? _printActive()
+                : (_toaster is not null ? _toaster.InfoAsync("Open Barcodes tab or Batch Labels to print labels.") : Task.CompletedTask),
+            "Barcode Labels");
+
+        _ = LoadMetadataAsync();
+        _ = LoadItemsNowAsync(_query, 1, null, null, null, "all", null);
+    }
+
+    protected override void OnWillUnmount()
+    {
+        _mounted = false;
+        _printRegistration?.Dispose();
+        _printRegistration = null;
+        RequestCancellation.CancelSlot(_searchCts);
+        RequestCancellation.CancelSlot(_detailCts);
+        RequestCancellation.CancelSlot(_metaCts);
+        base.OnWillUnmount();
+    }
+
+    private async Task PrintLabelsRollAsync(IReadOnlyList<(BarcodeLabel Label, decimal? Price, int Copies)> items, string jobTitle, bool saveOnly = false)
+    {
+        if (items.Count == 0 || State.PrintingLabels) return;
+        var preset = LabelPresets[Math.Clamp(State.LabelPresetIdx, 0, LabelPresets.Length - 1)];
+        SetState(s =>
+        {
+            s.PrintingLabels = true;
+            s.Error = null;
+        });
+        var fileName = $"Labels_{preset.WidthMm}x{preset.HeightMm}_{DateTime.Now:yyyyMMdd_HHmm}.pdf";
+        var res = await ResultTaskExtensions.TryAsync(async () =>
+        {
+            var pdf = InvoicePdfRenderer.RenderBarcodeLabelsPdf(items, preset.WidthMm, preset.HeightMm, _brand.StoreName, Currency);
+            return saveOnly
+                ? await _printer.SaveOrSharePdfAsync(pdf, fileName, jobTitle)
+                : await _printer.PrintPdfAsync(pdf, fileName, jobTitle);
+        });
+        if (!_mounted) return;
+        SetState(s =>
+        {
+            s.PrintingLabels = false;
+            if (res.IsFailure && !res.IsCanceled()) s.Error = $"Unable to render label PDF. {res.UserMessage()}";
+        });
+        if (res.IsFailure) return;
+        if (_toaster is not null && res.TryGetOk(out var ok))
+        {
+            if (saveOnly)
             {
-                if (saveOnly)
+                await _toaster.InfoAsync(ok ? $"Saved/shared {fileName}" : $"Could not share {fileName}");
+            }
+            else
+            {
+                if (ok) await _toaster.SuccessAsync($"Opened print dialog ({preset.Label})");
+                else await _toaster.InfoAsync("Print cancelled or unavailable");
+            }
+        }
+    }
+
+    private async Task LoadMetadataAsync()
+    {
+        var cts = RequestCancellation.Replace(_metaCts, out var ct);
+        var catsTask = _catalogClient.GetCategoriesAsync(ct).ToResultAsync(ct);
+        var locsTask = _catalogClient.GetLocationsAsync(ct).ToResultAsync(ct);
+        var attrsTask = _attrClient.ReadAsync(ct).ToResultAsync(ct);
+        var optsTask = CanManageInventory
+            ? _receivingClient.OptionsAsync().ToResultAsync(ct)
+            : Task.FromResult<BetterErrors.Result<ReceivingOptions>>(AppErrors.Canceled("Inventory permission not granted."));
+
+        await Task.WhenAll(catsTask, locsTask, attrsTask, optsTask);
+        RequestCancellation.ReleaseOwned(_metaCts, cts);
+        if (!_mounted || ct.IsCancellationRequested) return;
+
+        var catsRes = await catsTask;
+        var locsRes = await locsTask;
+        var defsRes = await attrsTask;
+        var optsRes = await optsTask;
+
+        if (catsRes.TryGetOk(out var catsOk) && catsOk is not null)
+        {
+            _cache.Set("stock:categories", catsOk);
+        }
+
+        SetState(s =>
+        {
+            if (catsRes.TryGetOk(out var cats) && cats is not null) s.Categories = cats;
+            if (locsRes.TryGetOk(out var locs) && locs is not null) s.Locations = locs.Locations;
+            if (defsRes.TryGetOk(out var defs) && defs is not null) s.AttrDefs = defs;
+            if (optsRes.TryGetOk(out var opts) && opts is not null) s.Suppliers = opts.Suppliers;
+        });
+    }
+
+    private async Task LoadItemsAsync(
+        string q,
+        int targetPage,
+        int? targetCatId,
+        int? targetSupplierId,
+        int? targetLocationId,
+        string targetStockFilter,
+        string? targetArchive,
+        CancellationToken ct,
+        string? targetSort = null,
+        string? targetMinStock = null,
+        string? targetMaxStock = null)
+    {
+        SetState(s =>
+        {
+            s.Loading = true;
+            s.Error = null;
+        });
+        var trimmed = string.IsNullOrWhiteSpace(q) ? null : q.Trim();
+        var effSort = targetSort ?? State.SortKey;
+        var effMin = ParseOptionalStock(targetMinStock ?? State.MinStockText);
+        var effMax = ParseOptionalStock(targetMaxStock ?? State.MaxStockText);
+        var res = await _catalogClient.GetItemsAsync(
+            search: trimmed,
+            page: targetPage,
+            pageSize: PageSize,
+            locationId: targetLocationId,
+            categoryId: targetCatId,
+            stockedOnly: targetStockFilter == "in",
+            sort: string.IsNullOrWhiteSpace(effSort) || effSort == "id" ? null : effSort,
+            archive: targetArchive,
+            supplierId: targetSupplierId,
+            outOfStockOnly: targetStockFilter == "out",
+            minStock: effMin,
+            maxStock: effMax,
+            ct: ct).ToResultAsync(ct);
+        if (!_mounted || ct.IsCancellationRequested) return;
+        if (res.IsFailure)
+        {
+            if (!res.IsCanceled())
+            {
+                SetState(s =>
                 {
-                    await _toaster.InfoAsync(ok ? $"Saved/shared {fileName}" : $"Could not share {fileName}");
-                }
-                else
+                    s.Loading = false;
+                    s.Error = $"Unable to load catalog. {res.UserMessage()}";
+                });
+            }
+            return;
+        }
+        if (!res.TryGetOk(out var pageData) || pageData is null)
+        {
+            SetState(s => s.Loading = false);
+            return;
+        }
+        if (trimmed is null && targetPage == 1 && !targetCatId.HasValue && !targetSupplierId.HasValue
+            && !targetLocationId.HasValue && targetStockFilter == "all" && targetArchive is null
+            && effSort == "id" && !effMin.HasValue && !effMax.HasValue)
+        {
+            _cache.Set("stock:page1", pageData);
+        }
+        SetState(s =>
+        {
+            s.Page = targetPage;
+            s.ItemsPage = pageData;
+            s.Loading = false;
+        });
+    }
+
+    private async Task DebouncedLoadItemsAsync(string q)
+    {
+        var cts = RequestCancellation.Replace(_searchCts, out var ct);
+        _ = await ResultTaskExtensions.TryAsync(async () =>
+        {
+            if (!await RequestCancellation.DelayAsync(220, ct)) return;
+            await LoadItemsAsync(q, 1, State.CategoryId, State.SupplierFilterId, State.LocationFilterId, State.StockFilter, State.ArchiveFilter, ct);
+        }, ct);
+        RequestCancellation.ReleaseOwned(_searchCts, cts);
+    }
+
+    private async Task LoadItemsNowAsync(
+        string q,
+        int targetPage,
+        int? targetCatId,
+        int? targetSupplierId,
+        int? targetLocationId,
+        string targetStockFilter,
+        string? targetArchive,
+        string? targetSort = null,
+        string? targetMinStock = null,
+        string? targetMaxStock = null)
+    {
+        var cts = RequestCancellation.Replace(_searchCts, out var ct);
+        try
+        {
+            await LoadItemsAsync(q, targetPage, targetCatId, targetSupplierId, targetLocationId, targetStockFilter, targetArchive, ct, targetSort, targetMinStock, targetMaxStock);
+        }
+        finally
+        {
+            RequestCancellation.ReleaseOwned(_searchCts, cts);
+        }
+    }
+
+    private void ApplyFilter(
+        int targetPage,
+        int? targetCatId,
+        int? targetSupplierId,
+        int? targetLocationId,
+        string targetStockFilter,
+        string? targetArchive,
+        string? targetSort = null,
+        string? targetMinStock = null,
+        string? targetMaxStock = null)
+    {
+        var effSort = targetSort ?? State.SortKey;
+        var effMin = targetMinStock ?? State.MinStockText;
+        var effMax = targetMaxStock ?? State.MaxStockText;
+        SetState(s =>
+        {
+            s.CategoryId = targetCatId;
+            s.SupplierFilterId = targetSupplierId;
+            s.LocationFilterId = targetLocationId;
+            s.StockFilter = targetStockFilter;
+            s.ArchiveFilter = targetArchive;
+            s.SortKey = effSort;
+            s.MinStockText = effMin;
+            s.MaxStockText = effMax;
+            s.Page = targetPage;
+        });
+        _ = LoadItemsNowAsync(_query, targetPage, targetCatId, targetSupplierId, targetLocationId, targetStockFilter, targetArchive, effSort, effMin, effMax);
+    }
+
+    private async Task LoadDetailAsync(int id, int? locId = null, int page = 1)
+    {
+        var cts = RequestCancellation.Replace(_detailCts, out var ct);
+        SetState(s =>
+        {
+            s.DetailLoading = true;
+            s.Error = null;
+        });
+        var res = await _catalogClient.GetItemAsync(id, locationId: locId, page: page, pageSize: 50, ct: ct).ToResultAsync(ct);
+        RequestCancellation.ReleaseOwned(_detailCts, cts);
+        if (!_mounted || ct.IsCancellationRequested) return;
+        if (res.IsFailure)
+        {
+            if (!res.IsCanceled())
+            {
+                SetState(s =>
                 {
-                    if (ok) await _toaster.SuccessAsync($"Opened print dialog ({preset.Label})");
-                    else await _toaster.InfoAsync("Print cancelled or unavailable");
-                }
+                    s.DetailLoading = false;
+                    s.Error = $"Unable to load item details. {res.UserMessage()}";
+                });
             }
+            return;
         }
-
-        UseEffect(() =>
+        SetState(s =>
         {
-            var prefillBarcode = _navState.ConsumeNewItemBarcode();
-            if (!string.IsNullOrWhiteSpace(prefillBarcode) && canManageInventory)
-            {
-                setNewBarcode(prefillBarcode);
-                setNewAutoBarcode(false);
-                setShowNewProduct(true);
-            }
-            var reg = _printCoordinator.Register(
-                () => printActiveRef.Current is not null
-                    ? printActiveRef.Current()
-                    : (_toaster is not null ? _toaster.InfoAsync("Open Barcodes tab or Batch Labels to print labels.") : Task.CompletedTask),
-                "Barcode Labels");
-            return () => reg.Dispose();
-        }, []);
-
-        const int pageSize = 25;
-
-        async Task LoadMetadataAsync()
-        {
-            var cts = RequestCancellation.Replace(metaCtsRef, out var ct);
-            var catsTask = _catalogClient.GetCategoriesAsync(ct).ToResultAsync(ct);
-            var locsTask = _catalogClient.GetLocationsAsync(ct).ToResultAsync(ct);
-            var attrsTask = _attrClient.ReadAsync(ct).ToResultAsync(ct);
-            var optsTask = canManageInventory
-                ? _receivingClient.OptionsAsync().ToResultAsync(ct)
-                : Task.FromResult<BetterErrors.Result<ReceivingOptions>>(AppErrors.Canceled("Inventory permission not granted."));
-
-            await Task.WhenAll(catsTask, locsTask, attrsTask, optsTask);
-            RequestCancellation.ReleaseOwned(metaCtsRef, cts);
-            if (!mountedRef.Current || ct.IsCancellationRequested) return;
-
-            var catsRes = await catsTask;
-            var locsRes = await locsTask;
-            var defsRes = await attrsTask;
-            var optsRes = await optsTask;
-
-            if (catsRes.TryGetOk(out var cats) && cats is not null)
-            {
-                _cache.Set("stock:categories", cats);
-                setCategories(cats);
-            }
-            if (locsRes.TryGetOk(out var locs) && locs is not null)
-            {
-                setLocations(locs.Locations);
-            }
-            if (defsRes.TryGetOk(out var defs) && defs is not null)
-            {
-                setAttrDefs(defs);
-            }
-            if (optsRes.TryGetOk(out var opts) && opts is not null)
-            {
-                setSuppliers(opts.Suppliers);
-            }
-        }
-
-        async Task LoadItemsAsync(
-            string q,
-            int targetPage,
-            int? targetCatId,
-            int? targetSupplierId,
-            int? targetLocationId,
-            string targetStockFilter,
-            string? targetArchive,
-            CancellationToken ct,
-            string? targetSort = null,
-            string? targetMinStock = null,
-            string? targetMaxStock = null)
-        {
-            setLoading(true);
-            setError(null);
-            var trimmed = string.IsNullOrWhiteSpace(q) ? null : q.Trim();
-            var effSort = targetSort ?? sortKey;
-            var effMin = ParseOptionalStock(targetMinStock ?? minStockText);
-            var effMax = ParseOptionalStock(targetMaxStock ?? maxStockText);
-            var res = await _catalogClient.GetItemsAsync(
-                search: trimmed,
-                page: targetPage,
-                pageSize: pageSize,
-                locationId: targetLocationId,
-                categoryId: targetCatId,
-                stockedOnly: targetStockFilter == "in",
-                sort: string.IsNullOrWhiteSpace(effSort) || effSort == "id" ? null : effSort,
-                archive: targetArchive,
-                supplierId: targetSupplierId,
-                outOfStockOnly: targetStockFilter == "out",
-                minStock: effMin,
-                maxStock: effMax,
-                ct: ct).ToResultAsync(ct);
-            if (!mountedRef.Current || ct.IsCancellationRequested) return;
-            if (res.IsFailure)
-            {
-                if (!res.IsCanceled())
-                {
-                    setLoading(false);
-                    setError($"Unable to load catalog. {res.UserMessage()}");
-                }
-                return;
-            }
-            if (!res.TryGetOk(out var pageData) || pageData is null)
-            {
-                setLoading(false);
-                return;
-            }
-            if (trimmed is null && targetPage == 1 && !targetCatId.HasValue && !targetSupplierId.HasValue
-                && !targetLocationId.HasValue && targetStockFilter == "all" && targetArchive is null
-                && effSort == "id" && !effMin.HasValue && !effMax.HasValue)
-            {
-                _cache.Set("stock:page1", pageData);
-            }
-            setPage(targetPage);
-            setItemsPage(pageData);
-            setLoading(false);
-        }
-
-        async Task DebouncedLoadItemsAsync(string q)
-        {
-            var cts = RequestCancellation.Replace(searchCtsRef, out var ct);
-            _ = await ResultTaskExtensions.TryAsync(async () =>
-            {
-                if (!await RequestCancellation.DelayAsync(220, ct)) return;
-                await LoadItemsAsync(q, 1, categoryId, supplierFilterId, locationFilterId, stockFilter, archiveFilter, ct);
-            }, ct);
-            RequestCancellation.ReleaseOwned(searchCtsRef, cts);
-        }
-
-        async Task LoadItemsNowAsync(
-            string q,
-            int targetPage,
-            int? targetCatId,
-            int? targetSupplierId,
-            int? targetLocationId,
-            string targetStockFilter,
-            string? targetArchive,
-            string? targetSort = null,
-            string? targetMinStock = null,
-            string? targetMaxStock = null)
-        {
-            var cts = RequestCancellation.Replace(searchCtsRef, out var ct);
-            try
-            {
-                await LoadItemsAsync(q, targetPage, targetCatId, targetSupplierId, targetLocationId, targetStockFilter, targetArchive, ct, targetSort, targetMinStock, targetMaxStock);
-            }
-            finally
-            {
-                RequestCancellation.ReleaseOwned(searchCtsRef, cts);
-            }
-        }
-
-        void ApplyFilter(
-            int targetPage,
-            int? targetCatId,
-            int? targetSupplierId,
-            int? targetLocationId,
-            string targetStockFilter,
-            string? targetArchive,
-            string? targetSort = null,
-            string? targetMinStock = null,
-            string? targetMaxStock = null)
-        {
-            var effSort = targetSort ?? sortKey;
-            var effMin = targetMinStock ?? minStockText;
-            var effMax = targetMaxStock ?? maxStockText;
-            setCategoryId(targetCatId);
-            setSupplierFilterId(targetSupplierId);
-            setLocationFilterId(targetLocationId);
-            setStockFilter(targetStockFilter);
-            setArchiveFilter(targetArchive);
-            setSortKey(effSort);
-            setMinStockText(effMin);
-            setMaxStockText(effMax);
-            setPage(targetPage);
-            _ = LoadItemsNowAsync(queryRef.Current, targetPage, targetCatId, targetSupplierId, targetLocationId, targetStockFilter, targetArchive, effSort, effMin, effMax);
-        }
-
-        async Task LoadDetailAsync(int id, int? locId = null, int page = 1)
-        {
-            var cts = RequestCancellation.Replace(detailCtsRef, out var ct);
-            setDetailLoading(true);
-            setError(null);
-            var res = await _catalogClient.GetItemAsync(id, locationId: locId, page: page, pageSize: 50, ct: ct).ToResultAsync(ct);
-            RequestCancellation.ReleaseOwned(detailCtsRef, cts);
-            if (!mountedRef.Current || ct.IsCancellationRequested) return;
-            if (res.IsFailure)
-            {
-                if (!res.IsCanceled())
-                {
-                    setDetailLoading(false);
-                    setError($"Unable to load item details. {res.UserMessage()}");
-                }
-                return;
-            }
-            setDetailLoading(false);
+            s.DetailLoading = false;
             if (res.TryGetOk(out var detail))
             {
-                setSelectedDetail(detail);
-                setDetailHistoryLocId(locId);
-                setDetailHistoryPage(page);
+                s.SelectedDetail = detail;
+                s.DetailHistoryLocId = locId;
+                s.DetailHistoryPage = page;
             }
-            setEditingProductId(null);
-            setLabelCopies(1);
+            s.EditingProductId = null;
+            s.LabelCopies = 1;
+        });
+    }
+
+    private async Task ExportCatalogAsync(string format)
+    {
+        if (State.Exporting) return;
+        SetState(s =>
+        {
+            s.Exporting = true;
+            s.Error = null;
+        });
+        var trimmed = string.IsNullOrWhiteSpace(_query) ? null : _query.Trim();
+        IReadOnlyList<string>? selectedCols = State.ExportColumns.Count > 0 ? State.ExportColumns.ToList() : null;
+        var res = await ResultTaskExtensions.TryAsync(async () =>
+        {
+            var (bytes, fileName) = await _reportsClient.DownloadExportAsync(
+                kind: "products",
+                locationId: State.LocationFilterId,
+                supplierId: State.SupplierFilterId,
+                categoryId: State.CategoryId,
+                search: trimmed,
+                format: format,
+                columns: selectedCols,
+                ct: CancellationToken.None);
+            var shared = await _essentials.SaveAndShareFileAsync(fileName, bytes, $"Export Products ({format.ToUpperInvariant()})");
+            return (fileName, shared);
+        });
+        if (!_mounted) return;
+        SetState(s =>
+        {
+            s.Exporting = false;
+            if (res.IsFailure && !res.IsCanceled()) s.Error = $"Export failed. {res.UserMessage()}";
+        });
+        if (res.IsFailure) return;
+        _essentials.HapticClick();
+        if (_toaster is not null && res.TryGetOk(out var exp))
+        {
+            await _toaster.SuccessAsync(exp.shared ? $"Exported {exp.fileName}" : $"Saved/copied {exp.fileName}");
+        }
+    }
+
+    private async Task SaveNewProductAsync()
+    {
+        if (State.SavingProduct) return;
+        var name = State.NewName.Trim();
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            SetState(s => s.Error = "Enter a product name.");
+            return;
+        }
+        var catId = State.NewCategoryId ?? State.Categories.FirstOrDefault()?.Id ?? 0;
+        var supId = State.NewSupplierId ?? State.Suppliers.FirstOrDefault()?.Id ?? 0;
+        if (catId <= 0)
+        {
+            SetState(s => s.Error = "Select a category for the new product.");
+            return;
+        }
+        if (supId <= 0)
+        {
+            SetState(s => s.Error = "Select a default supplier for the new product.");
+            return;
         }
 
-        async Task ExportCatalogAsync(string format)
+        var price = decimal.TryParse(State.NewPriceText, NumberStyles.Any, CultureInfo.InvariantCulture, out var pv) && pv >= 0m ? pv : 0m;
+        var cost = CanViewCost && decimal.TryParse(State.NewCostText, NumberStyles.Any, CultureInfo.InvariantCulture, out var cv) && cv >= 0m ? cv : 0m;
+        var reorder = int.TryParse(State.NewReorderText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var rv) && rv >= 0 ? rv : 0;
+        var unit = string.IsNullOrWhiteSpace(State.NewUnit) ? "piece" : State.NewUnit.Trim();
+        var barcode = string.IsNullOrWhiteSpace(State.NewBarcode) ? null : State.NewBarcode.Trim();
+
+        SetState(s =>
         {
-            if (exporting) return;
-            setExporting(true); setError(null);
-            var trimmed = string.IsNullOrWhiteSpace(queryRef.Current) ? null : queryRef.Current.Trim();
-            IReadOnlyList<string>? selectedCols = exportColumns.Count > 0 ? exportColumns.ToList() : null;
-            var res = await ResultTaskExtensions.TryAsync(async () =>
+            s.SavingProduct = true;
+            s.Error = null;
+        });
+        var res = await _receivingClient.SaveProductAsync(new ProductInput
+        {
+            Name = name,
+            Barcode = barcode,
+            GenerateBarcodeWhenEmpty = State.NewAutoBarcode && barcode is null,
+            Unit = unit,
+            SellingPrice = price,
+            CostPrice = cost,
+            ReorderLevel = reorder,
+            IsNonStocked = State.NewNonStocked,
+            AllowFractionUnit = State.NewFractional,
+            Description = string.IsNullOrWhiteSpace(State.NewDescription) ? null : State.NewDescription.Trim(),
+            CategoryId = catId,
+            SupplierId = supId,
+            Attributes = BuildAttributeInputs(State.AttrDefs, State.NewAttrs)
+        }).ToResultAsync();
+        if (!_mounted) return;
+        if (res.IsFailure)
+        {
+            SetState(s =>
             {
-                var (bytes, fileName) = await _reportsClient.DownloadExportAsync(
-                    kind: "products",
-                    locationId: locationFilterId,
-                    supplierId: supplierFilterId,
-                    categoryId: categoryId,
-                    search: trimmed,
-                    format: format,
-                    columns: selectedCols,
-                    ct: CancellationToken.None);
-                var shared = await _essentials.SaveAndShareFileAsync(fileName, bytes, $"Export Products ({format.ToUpperInvariant()})");
-                return (fileName, shared);
+                s.SavingProduct = false;
+                if (!res.IsCanceled()) s.Error = $"Unable to create product. {res.UserMessage()}";
             });
-            if (!mountedRef.Current) return;
-            setExporting(false);
-            if (res.IsFailure)
+            return;
+        }
+        CacheInvalidator.InvalidateStock(_cache);
+        _essentials.HapticClick();
+        SetState(s =>
+        {
+            s.SavingProduct = false;
+            s.ShowNewProduct = false;
+            s.NewName = string.Empty;
+            s.NewBarcode = string.Empty;
+            s.NewAutoBarcode = true;
+            s.NewUnit = "piece";
+            s.NewPriceText = string.Empty;
+            s.NewCostText = string.Empty;
+            s.NewReorderText = "0";
+            s.NewNonStocked = false;
+            s.NewFractional = false;
+            s.NewDescription = string.Empty;
+            s.NewAttrs = [];
+        });
+        ApplyFilter(1, State.CategoryId, State.SupplierFilterId, State.LocationFilterId, State.StockFilter, State.ArchiveFilter);
+        if (_toaster is not null && res.TryGetOk(out var created)) await _toaster.SuccessAsync($"Created '{created.Name}'");
+    }
+
+    private void StartEditProduct(ItemDetail detail)
+    {
+        var i = detail.Item;
+        SetState(s =>
+        {
+            s.EditingProductId = i.Id;
+            s.EditName = i.Name;
+            s.EditBarcode = i.Barcode ?? string.Empty;
+            s.EditAutoBarcode = string.IsNullOrWhiteSpace(i.Barcode);
+            s.EditUnit = i.Unit;
+            s.EditPriceText = i.Price.ToString("0.##", CultureInfo.InvariantCulture);
+            s.EditCostText = (i.Cost ?? 0m).ToString("0.##", CultureInfo.InvariantCulture);
+            s.EditReorderText = i.ReorderLevel.ToString(CultureInfo.InvariantCulture);
+            s.EditNonStocked = i.IsNonStocked;
+            s.EditFractional = i.AllowFractionUnit;
+            s.EditDescription = detail.Description ?? string.Empty;
+            s.EditCategoryId = detail.CategoryId > 0 ? detail.CategoryId : s.Categories.FirstOrDefault()?.Id;
+            s.EditSupplierId = i.SupplierId > 0 ? i.SupplierId : s.Suppliers.FirstOrDefault()?.Id;
+            s.EditAttrs = SeedAttributeDrafts(s.AttrDefs, detail.Attributes);
+        });
+    }
+
+    private async Task SaveEditProductAsync(ItemDetail detail)
+    {
+        if (State.UpdatingProduct) return;
+        var name = State.EditName.Trim();
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            SetState(s => s.Error = "Enter a product name.");
+            return;
+        }
+        var supId = State.EditSupplierId ?? (detail.Item.SupplierId > 0 ? detail.Item.SupplierId : State.Suppliers.FirstOrDefault()?.Id ?? 0);
+        var catId = State.EditCategoryId ?? (detail.CategoryId > 0 ? detail.CategoryId : State.Categories.FirstOrDefault()?.Id ?? 0);
+        if (catId <= 0 || supId <= 0)
+        {
+            SetState(s => s.Error = "Select both a valid category and supplier.");
+            return;
+        }
+        var price = decimal.TryParse(State.EditPriceText, NumberStyles.Any, CultureInfo.InvariantCulture, out var pv) && pv >= 0m ? pv : 0m;
+        var cost = CanViewCost
+            ? (decimal.TryParse(State.EditCostText, NumberStyles.Any, CultureInfo.InvariantCulture, out var cv) && cv >= 0m ? cv : 0m)
+            : (detail.Item.Cost ?? 0m);
+        var reorder = int.TryParse(State.EditReorderText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var rv) && rv >= 0 ? rv : 0;
+        var barcode = string.IsNullOrWhiteSpace(State.EditBarcode) ? null : State.EditBarcode.Trim();
+
+        SetState(s =>
+        {
+            s.UpdatingProduct = true;
+            s.Error = null;
+        });
+        var res = await _catalogClient.UpdateProductAsync(detail.Item.Id, new ProductInput
+        {
+            Name = name,
+            Barcode = barcode,
+            GenerateBarcodeWhenEmpty = State.EditAutoBarcode && barcode is null,
+            Unit = string.IsNullOrWhiteSpace(State.EditUnit) ? "piece" : State.EditUnit.Trim(),
+            SellingPrice = price,
+            CostPrice = cost,
+            ReorderLevel = reorder,
+            IsNonStocked = State.EditNonStocked,
+            AllowFractionUnit = State.EditFractional,
+            Description = string.IsNullOrWhiteSpace(State.EditDescription) ? null : State.EditDescription.Trim(),
+            CategoryId = catId,
+            SupplierId = supId,
+            Attributes = BuildAttributeInputs(State.AttrDefs, State.EditAttrs)
+        }).ToResultAsync();
+        if (!_mounted) return;
+        if (res.IsFailure)
+        {
+            SetState(s =>
             {
-                if (!res.IsCanceled()) setError($"Export failed. {res.UserMessage()}");
-                return;
-            }
-            _essentials.HapticClick();
-            if (_toaster is not null && res.TryGetOk(out var exp))
+                s.UpdatingProduct = false;
+                if (!res.IsCanceled()) s.Error = $"Unable to update product. {res.UserMessage()}";
+            });
+            return;
+        }
+        CacheInvalidator.InvalidateStock(_cache);
+        _essentials.HapticClick();
+        if (_toaster is not null && res.TryGetOk(out var updated)) await _toaster.SuccessAsync($"Updated '{updated.Name}'");
+        SetState(s => s.EditingProductId = null);
+        await LoadDetailAsync(detail.Item.Id);
+        if (!_mounted) return;
+        SetState(s => s.UpdatingProduct = false);
+        ApplyFilter(State.Page, State.CategoryId, State.SupplierFilterId, State.LocationFilterId, State.StockFilter, State.ArchiveFilter);
+    }
+
+    private async Task SetProductArchiveActionAsync(ItemRow item, string action, string label)
+    {
+        if (_dialogs is not null)
+        {
+            var ok = await _dialogs.Confirm($"{label} Product", $"{label} \"{item.Name}\"?", label, "Cancel");
+            if (!ok) return;
+        }
+        SetState(s => s.Error = null);
+        var res = await _catalogClient.SetProductArchiveAsync(item.Id, action).ToResultAsync();
+        if (!_mounted) return;
+        if (res.IsFailure)
+        {
+            if (!res.IsCanceled()) SetState(s => s.Error = $"Unable to {label.ToLowerInvariant()} product. {res.UserMessage()}");
+            return;
+        }
+        CacheInvalidator.InvalidateStock(_cache);
+        _essentials.HapticLongPress();
+        if (_toaster is not null) await _toaster.SuccessAsync($"{label}: {item.Name}");
+        await LoadDetailAsync(item.Id);
+        ApplyFilter(State.Page, State.CategoryId, State.SupplierFilterId, State.LocationFilterId, State.StockFilter, State.ArchiveFilter);
+    }
+
+    private async Task BulkArchiveSelectedAsync()
+    {
+        if (State.BulkBusy || State.SelectedForBatch.Count == 0) return;
+        if (_dialogs is not null)
+        {
+            var ok = await _dialogs.Confirm(
+                "Bulk Archive Products",
+                $"Archive {State.SelectedForBatch.Count} selected product(s)?",
+                "Archive",
+                "Cancel");
+            if (!ok) return;
+        }
+        SetState(s =>
+        {
+            s.BulkBusy = true;
+            s.Error = null;
+        });
+        var res = await _catalogClient.BulkArchiveProductsAsync(State.SelectedForBatch.Select(i => i.Id).ToArray(), "archive").ToResultAsync();
+        if (!_mounted) return;
+        if (res.IsFailure)
+        {
+            SetState(s =>
             {
-                await _toaster.SuccessAsync(exp.shared ? $"Exported {exp.fileName}" : $"Saved/copied {exp.fileName}");
+                s.BulkBusy = false;
+                if (!res.IsCanceled()) s.Error = $"Bulk archive failed. {res.UserMessage()}";
+            });
+            return;
+        }
+        CacheInvalidator.InvalidateStock(_cache);
+        _essentials.HapticLongPress();
+        SetState(s =>
+        {
+            s.BulkBusy = false;
+            s.SelectedForBatch = [];
+        });
+        if (_toaster is not null && res.TryGetOk(out var archivedCount)) await _toaster.SuccessAsync($"Archived {archivedCount} product(s)");
+        ApplyFilter(State.Page, State.CategoryId, State.SupplierFilterId, State.LocationFilterId, State.StockFilter, State.ArchiveFilter);
+    }
+
+    private async Task GenerateBatchLabelsAsync()
+    {
+        if (State.LoadingLabels) return;
+        var ids = new List<int>(State.SelectedForBatch.Select(i => i.Id));
+        if (!string.IsNullOrWhiteSpace(State.LabelIdsText))
+        {
+            foreach (var token in State.LabelIdsText.Split([',', ' ', '\n', '\r', ';'], StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (int.TryParse(token.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var id) && id > 0) ids.Add(id);
             }
         }
-
-        async Task SaveNewProductAsync()
+        var distinct = ids.Distinct().Take(250).ToArray();
+        if (distinct.Length == 0)
         {
-            if (savingProduct) return;
-            var name = newName.Trim();
-            if (string.IsNullOrWhiteSpace(name))
+            SetState(s => s.Error = "Select one or more items in the table or enter product IDs.");
+            return;
+        }
+        SetState(s =>
+        {
+            s.LoadingLabels = true;
+            s.Error = null;
+        });
+        var res = await _catalogClient.GetLabelsAsync(distinct).ToResultAsync();
+        if (!_mounted) return;
+        if (res.IsFailure)
+        {
+            SetState(s =>
             {
-                setError("Enter a product name.");
-                return;
-            }
-            var catId = newCategoryId ?? categories.FirstOrDefault()?.Id ?? 0;
-            var supId = newSupplierId ?? suppliers.FirstOrDefault()?.Id ?? 0;
-            if (catId <= 0)
+                s.LoadingLabels = false;
+                if (!res.IsCanceled()) s.Error = $"Unable to generate barcode labels. {res.UserMessage()}";
+            });
+            return;
+        }
+        _essentials.HapticClick();
+        if (res.TryGetOk(out var labels) && labels is not null)
+        {
+            SetState(s =>
             {
-                setError("Select a category for the new product.");
-                return;
-            }
-            if (supId <= 0)
-            {
-                setError("Select a default supplier for the new product.");
-                return;
-            }
+                s.LoadingLabels = false;
+                s.GeneratedLabels = labels;
+            });
+            if (_toaster is not null) await _toaster.SuccessAsync($"Generated {labels.Count} label(s)");
+        }
+        else
+        {
+            SetState(s => s.LoadingLabels = false);
+        }
+    }
 
-            var price = decimal.TryParse(newPriceText, NumberStyles.Any, CultureInfo.InvariantCulture, out var pv) && pv >= 0m ? pv : 0m;
-            var cost = canViewCost && decimal.TryParse(newCostText, NumberStyles.Any, CultureInfo.InvariantCulture, out var cv) && cv >= 0m ? cv : 0m;
-            var reorder = int.TryParse(newReorderText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var rv) && rv >= 0 ? rv : 0;
-            var unit = string.IsNullOrWhiteSpace(newUnit) ? "piece" : newUnit.Trim();
-            var barcode = string.IsNullOrWhiteSpace(newBarcode) ? null : newBarcode.Trim();
-
-            setSavingProduct(true); setError(null);
-            var res = await _receivingClient.SaveProductAsync(new ProductInput
+    private async Task SaveQuickEditAsync()
+    {
+        if (State.QuickEditItem is null || State.UpdatingProduct) return;
+        var target = State.QuickEditItem;
+        var price = decimal.TryParse(State.QuickPriceText.Trim(), NumberStyles.Any, CultureInfo.InvariantCulture, out var pv) && pv >= 0m ? pv : target.Price;
+        var reorder = int.TryParse(State.QuickReorderText.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var rv) && rv >= 0 ? rv : target.ReorderLevel;
+        var catId = State.Categories.FirstOrDefault(c => string.Equals(c.Name, target.Category, StringComparison.OrdinalIgnoreCase))?.Id ?? State.Categories.FirstOrDefault()?.Id ?? 0;
+        var supId = target.SupplierId > 0 ? target.SupplierId : State.Suppliers.FirstOrDefault()?.Id ?? 0;
+        if (catId <= 0 || supId <= 0)
+        {
+            SetState(s => s.Error = "Category and supplier are required to update this item.");
+            return;
+        }
+        SetState(s =>
+        {
+            s.UpdatingProduct = true;
+            s.Error = null;
+        });
+        var res = await _catalogClient.UpdateProductAsync(target.Id, new ProductInput
+        {
+            Name = target.Name,
+            Barcode = target.Barcode,
+            Unit = target.Unit,
+            SellingPrice = price,
+            CostPrice = target.Cost ?? 0m,
+            ReorderLevel = reorder,
+            IsNonStocked = target.IsNonStocked,
+            AllowFractionUnit = target.AllowFractionUnit,
+            CategoryId = catId,
+            SupplierId = supId
+        }).ToResultAsync();
+        if (!_mounted) return;
+        if (res.IsFailure)
+        {
+            SetState(s =>
             {
-                Name = name,
-                Barcode = barcode,
-                GenerateBarcodeWhenEmpty = newAutoBarcode && barcode is null,
-                Unit = unit,
-                SellingPrice = price,
-                CostPrice = cost,
-                ReorderLevel = reorder,
-                IsNonStocked = newNonStocked,
-                AllowFractionUnit = newFractional,
-                Description = string.IsNullOrWhiteSpace(newDescription) ? null : newDescription.Trim(),
+                s.UpdatingProduct = false;
+                s.Error = $"Quick edit failed. {res.UserMessage()}";
+            });
+            return;
+        }
+        CacheInvalidator.InvalidateStock(_cache);
+        SetState(s =>
+        {
+            s.UpdatingProduct = false;
+            s.QuickEditItem = null;
+        });
+        if (_toaster is not null) await _toaster.SuccessAsync($"Updated {target.Name}");
+        _ = LoadItemsAsync(_query, State.Page, State.CategoryId, State.SupplierFilterId, State.LocationFilterId, State.StockFilter, State.ArchiveFilter, CancellationToken.None);
+    }
+
+    private async Task BulkApplyMarkupAsync()
+    {
+        if (State.BulkBusy || State.SelectedForBatch.Count == 0) return;
+        if (!decimal.TryParse(State.BulkMarkupText.Trim(), NumberStyles.Number | NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var pct))
+        {
+            SetState(s => s.Error = "Enter a valid markup/price change % (e.g. 10 or -5).");
+            return;
+        }
+        SetState(s =>
+        {
+            s.BulkBusy = true;
+            s.Error = null;
+        });
+        var updated = 0;
+        foreach (var prod in State.SelectedForBatch)
+        {
+            var catId = State.Categories.FirstOrDefault(c => string.Equals(c.Name, prod.Category, StringComparison.OrdinalIgnoreCase))?.Id ?? State.Categories.FirstOrDefault()?.Id ?? 0;
+            var supId = prod.SupplierId > 0 ? prod.SupplierId : State.Suppliers.FirstOrDefault()?.Id ?? 0;
+            if (catId <= 0 || supId <= 0) continue;
+            var newPrice = Math.Max(0m, Math.Round(prod.Price * (1m + pct / 100m), 2));
+            var r = await _catalogClient.UpdateProductAsync(prod.Id, new ProductInput
+            {
+                Name = prod.Name,
+                Barcode = prod.Barcode,
+                Unit = prod.Unit,
+                SellingPrice = newPrice,
+                CostPrice = prod.Cost ?? 0m,
+                ReorderLevel = prod.ReorderLevel,
+                IsNonStocked = prod.IsNonStocked,
+                AllowFractionUnit = prod.AllowFractionUnit,
                 CategoryId = catId,
-                SupplierId = supId,
-                Attributes = BuildAttributeInputs(attrDefs, newAttrs)
+                SupplierId = supId
             }).ToResultAsync();
-            if (!mountedRef.Current) return;
-            setSavingProduct(false);
-            if (res.IsFailure)
-            {
-                if (!res.IsCanceled()) setError($"Unable to create product. {res.UserMessage()}");
-                return;
-            }
-            CacheInvalidator.InvalidateStock(_cache);
-            _essentials.HapticClick();
-            setShowNewProduct(false);
-            setNewName(string.Empty);
-            setNewBarcode(string.Empty);
-            setNewAutoBarcode(true);
-            setNewUnit("piece");
-            setNewPriceText(string.Empty);
-            setNewCostText(string.Empty);
-            setNewReorderText("0");
-            setNewNonStocked(false);
-            setNewFractional(false);
-            setNewDescription(string.Empty);
-            setNewAttrs([]);
-            ApplyFilter(1, categoryId, supplierFilterId, locationFilterId, stockFilter, archiveFilter);
-            if (_toaster is not null && res.TryGetOk(out var created)) await _toaster.SuccessAsync($"Created '{created.Name}'");
+            if (r.IsSuccess) updated++;
         }
-
-        void StartEditProduct(ItemDetail detail)
+        if (!_mounted) return;
+        CacheInvalidator.InvalidateStock(_cache);
+        SetState(s =>
         {
-            var i = detail.Item;
-            setEditingProductId(i.Id);
-            setEditName(i.Name);
-            setEditBarcode(i.Barcode ?? string.Empty);
-            setEditAutoBarcode(string.IsNullOrWhiteSpace(i.Barcode));
-            setEditUnit(i.Unit);
-            setEditPriceText(i.Price.ToString("0.##", CultureInfo.InvariantCulture));
-            setEditCostText((i.Cost ?? 0m).ToString("0.##", CultureInfo.InvariantCulture));
-            setEditReorderText(i.ReorderLevel.ToString(CultureInfo.InvariantCulture));
-            setEditNonStocked(i.IsNonStocked);
-            setEditFractional(i.AllowFractionUnit);
-            setEditDescription(detail.Description ?? string.Empty);
-            setEditCategoryId(detail.CategoryId > 0 ? detail.CategoryId : categories.FirstOrDefault()?.Id);
-            setEditSupplierId(i.SupplierId > 0 ? i.SupplierId : suppliers.FirstOrDefault()?.Id);
-            setEditAttrs(SeedAttributeDrafts(attrDefs, detail.Attributes));
+            s.BulkBusy = false;
+            s.BulkMarkupText = string.Empty;
+        });
+        if (_toaster is not null) await _toaster.SuccessAsync($"Updated price ({pct:+0.#;-0.#;0}%) on {updated} item(s)");
+        _ = LoadItemsAsync(_query, State.Page, State.CategoryId, State.SupplierFilterId, State.LocationFilterId, State.StockFilter, State.ArchiveFilter, CancellationToken.None);
+    }
+
+    private async Task BulkApplyCategorySupplierAsync()
+    {
+        if (State.BulkBusy || State.SelectedForBatch.Count == 0 || (!State.BulkTargetCatId.HasValue && !State.BulkTargetSupId.HasValue)) return;
+        SetState(s =>
+        {
+            s.BulkBusy = true;
+            s.Error = null;
+        });
+        var res = await _catalogClient.BulkUpdateProductsAsync(new BulkEditInput
+        {
+            ProductIds = State.SelectedForBatch.Select(i => i.Id).ToList(),
+            TargetCategoryId = State.BulkTargetCatId,
+            TargetSupplierId = State.BulkTargetSupId
+        }).ToResultAsync();
+        if (!_mounted) return;
+        if (res.IsFailure)
+        {
+            SetState(s =>
+            {
+                s.BulkBusy = false;
+                s.Error = $"Bulk update failed. {res.UserMessage()}";
+            });
+            return;
         }
-
-        async Task SaveEditProductAsync(ItemDetail detail)
+        CacheInvalidator.InvalidateStock(_cache);
+        SetState(s =>
         {
-            if (updatingProduct) return;
-            var name = editName.Trim();
-            if (string.IsNullOrWhiteSpace(name))
-            {
-                setError("Enter a product name.");
-                return;
-            }
-            var supId = editSupplierId ?? (detail.Item.SupplierId > 0 ? detail.Item.SupplierId : suppliers.FirstOrDefault()?.Id ?? 0);
-            var catId = editCategoryId ?? (detail.CategoryId > 0 ? detail.CategoryId : categories.FirstOrDefault()?.Id ?? 0);
-            if (catId <= 0 || supId <= 0)
-            {
-                setError("Select both a valid category and supplier.");
-                return;
-            }
-            var price = decimal.TryParse(editPriceText, NumberStyles.Any, CultureInfo.InvariantCulture, out var pv) && pv >= 0m ? pv : 0m;
-            var cost = canViewCost
-                ? (decimal.TryParse(editCostText, NumberStyles.Any, CultureInfo.InvariantCulture, out var cv) && cv >= 0m ? cv : 0m)
-                : (detail.Item.Cost ?? 0m);
-            var reorder = int.TryParse(editReorderText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var rv) && rv >= 0 ? rv : 0;
-            var barcode = string.IsNullOrWhiteSpace(editBarcode) ? null : editBarcode.Trim();
+            s.BulkBusy = false;
+            s.BulkTargetCatId = null;
+            s.BulkTargetSupId = null;
+        });
+        if (_toaster is not null) await _toaster.SuccessAsync($"Updated {State.SelectedForBatch.Count} product(s)");
+        _ = LoadItemsAsync(_query, State.Page, State.CategoryId, State.SupplierFilterId, State.LocationFilterId, State.StockFilter, State.ArchiveFilter, CancellationToken.None);
+    }
 
-            setUpdatingProduct(true); setError(null);
-            var res = await _catalogClient.UpdateProductAsync(detail.Item.Id, new ProductInput
-            {
-                Name = name,
-                Barcode = barcode,
-                GenerateBarcodeWhenEmpty = editAutoBarcode && barcode is null,
-                Unit = string.IsNullOrWhiteSpace(editUnit) ? "piece" : editUnit.Trim(),
-                SellingPrice = price,
-                CostPrice = cost,
-                ReorderLevel = reorder,
-                IsNonStocked = editNonStocked,
-                AllowFractionUnit = editFractional,
-                Description = string.IsNullOrWhiteSpace(editDescription) ? null : editDescription.Trim(),
-                CategoryId = catId,
-                SupplierId = supId,
-                Attributes = BuildAttributeInputs(attrDefs, editAttrs)
-            }).ToResultAsync();
-            if (!mountedRef.Current) return;
-            if (res.IsFailure)
-            {
-                setUpdatingProduct(false);
-                if (!res.IsCanceled()) setError($"Unable to update product. {res.UserMessage()}");
-                return;
-            }
-            CacheInvalidator.InvalidateStock(_cache);
-            _essentials.HapticClick();
-            if (_toaster is not null && res.TryGetOk(out var updated)) await _toaster.SuccessAsync($"Updated '{updated.Name}'");
-            setEditingProductId(null);
-            await LoadDetailAsync(detail.Item.Id);
-            if (!mountedRef.Current) return;
-            setUpdatingProduct(false);
-            ApplyFilter(page, categoryId, supplierFilterId, locationFilterId, stockFilter, archiveFilter);
-        }
-
-        async Task SetProductArchiveActionAsync(ItemRow item, string action, string label)
+    private void ReorderSelectedToReceiving()
+    {
+        if (State.SelectedForBatch.Count == 0) return;
+        var firstSup = State.SelectedForBatch.FirstOrDefault(i => i.SupplierId > 0)?.SupplierId ?? 0;
+        var firstLoc = State.LocationFilterId ?? State.Locations.FirstOrDefault()?.Id ?? 0;
+        var prefillLines = State.SelectedForBatch.Select(i =>
         {
-            if (_dialogs is not null)
-            {
-                var ok = await _dialogs.Confirm($"{label} Product", $"{label} \"{item.Name}\"?", label, "Cancel");
-                if (!ok) return;
-            }
-            setError(null);
-            var res = await _catalogClient.SetProductArchiveAsync(item.Id, action).ToResultAsync();
-            if (!mountedRef.Current) return;
-            if (res.IsFailure)
-            {
-                if (!res.IsCanceled()) setError($"Unable to {label.ToLowerInvariant()} product. {res.UserMessage()}");
-                return;
-            }
-            CacheInvalidator.InvalidateStock(_cache);
-            _essentials.HapticLongPress();
-            if (_toaster is not null) await _toaster.SuccessAsync($"{label}: {item.Name}");
-            await LoadDetailAsync(item.Id);
-            ApplyFilter(page, categoryId, supplierFilterId, locationFilterId, stockFilter, archiveFilter);
-        }
+            var qty = i.ReorderLevel > 0 ? Math.Max(1m, i.ReorderLevel - Math.Max(0m, i.Stock)) : 1m;
+            return new ReceivingEditorLine(i, qty, i.Cost ?? 0m, true, true);
+        }).ToArray();
+        _navState.OpenReceivingWithPrefill(new ReceivingEditorState(
+            Guid.NewGuid(),
+            firstSup,
+            firstLoc,
+            null,
+            null,
+            false,
+            $"Reorder from Catalog ({State.SelectedForBatch.Count} item(s))",
+            [],
+            prefillLines));
+    }
 
-        async Task BulkArchiveSelectedAsync()
-        {
-            if (bulkBusy || selectedForBatch.Count == 0) return;
-            if (_dialogs is not null)
-            {
-                var ok = await _dialogs.Confirm(
-                    "Bulk Archive Products",
-                    $"Archive {selectedForBatch.Count} selected product(s)?",
-                    "Archive",
-                    "Cancel");
-                if (!ok) return;
-            }
-            setBulkBusy(true); setError(null);
-            var res = await _catalogClient.BulkArchiveProductsAsync(selectedForBatch.Select(i => i.Id).ToArray(), "archive").ToResultAsync();
-            if (!mountedRef.Current) return;
-            setBulkBusy(false);
-            if (res.IsFailure)
-            {
-                if (!res.IsCanceled()) setError($"Bulk archive failed. {res.UserMessage()}");
-                return;
-            }
-            CacheInvalidator.InvalidateStock(_cache);
-            _essentials.HapticLongPress();
-            setSelectedForBatch([]);
-            if (_toaster is not null && res.TryGetOk(out var archivedCount)) await _toaster.SuccessAsync($"Archived {archivedCount} product(s)");
-            ApplyFilter(page, categoryId, supplierFilterId, locationFilterId, stockFilter, archiveFilter);
-        }
+    public override VisualNode Render()
+    {
+        var currency = Currency;
+        var pagePad = _tier == LayoutTier.Phone ? 12 : 18;
+        var canViewCost = CanViewCost;
+        var canManageInventory = CanManageInventory;
+        var canManageUsers = CanManageUsers;
 
-        async Task GenerateBatchLabelsAsync()
-        {
-            if (loadingLabels) return;
-            var ids = new List<int>(selectedForBatch.Select(i => i.Id));
-            if (!string.IsNullOrWhiteSpace(labelIdsText))
-            {
-                foreach (var token in labelIdsText.Split([',', ' ', '\n', '\r', ';'], StringSplitOptions.RemoveEmptyEntries))
-                {
-                    if (int.TryParse(token.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var id) && id > 0) ids.Add(id);
-                }
-            }
-            var distinct = ids.Distinct().Take(250).ToArray();
-            if (distinct.Length == 0)
-            {
-                setError("Select one or more items in the table or enter product IDs.");
-                return;
-            }
-            setLoadingLabels(true); setError(null);
-            var res = await _catalogClient.GetLabelsAsync(distinct).ToResultAsync();
-            if (!mountedRef.Current) return;
-            setLoadingLabels(false);
-            if (res.IsFailure)
-            {
-                if (!res.IsCanceled()) setError($"Unable to generate barcode labels. {res.UserMessage()}");
-                return;
-            }
-            _essentials.HapticClick();
-            if (res.TryGetOk(out var labels) && labels is not null)
-            {
-                setGeneratedLabels(labels);
-                if (_toaster is not null) await _toaster.SuccessAsync($"Generated {labels.Count} label(s)");
-            }
-        }
-
-        UseEffect(() =>
-        {
-            mountedRef.Current = true;
-            _ = LoadMetadataAsync();
-            _ = LoadItemsNowAsync(queryRef.Current, 1, null, null, null, "all", null);
-
-            return () =>
-            {
-                mountedRef.Current = false;
-                RequestCancellation.CancelSlot(searchCtsRef);
-                RequestCancellation.CancelSlot(detailCtsRef);
-                RequestCancellation.CancelSlot(metaCtsRef);
-            };
-        }, []);
-
-        var totalPages = itemsPage is null ? 1 : Math.Max(1, (int)Math.Ceiling(itemsPage.TotalCount / (double)pageSize));
-        var itemPriceById = UseMemo(() =>
-        {
-            var dict = new Dictionary<int, decimal>();
-            foreach (var r in itemsPage?.Items ?? []) dict[r.Id] = r.Price;
-            foreach (var r in selectedForBatch) dict[r.Id] = r.Price;
-            return dict;
-        }, itemsPage, selectedForBatch);
+        var totalPages = State.ItemsPage is null ? 1 : Math.Max(1, (int)Math.Ceiling(State.ItemsPage.TotalCount / (double)PageSize));
+        var itemPriceById = GetItemPriceById();
 
         VisualNode RenderAttributeEditors(Dictionary<int, AttrDraft> draftMap, Action<Dictionary<int, AttrDraft>> setDraftMap)
         {
-            if (attrDefs.Count == 0) return BoxView().HeightRequest(0);
+            if (State.AttrDefs.Count == 0) return BoxView().HeightRequest(0);
 
             void UpdateDraft(int defId, Action<AttrDraft> mutate)
             {
@@ -833,44 +1093,44 @@ public sealed partial class StockView : HookComponent
                         .TextColor(BrandTheme.TextSecondary)
                         .FontSize(11)
                         .FontAttributes(FontAttributes.Bold),
-                    ..attrDefs.Select(def =>
-                {
-                    draftMap.TryGetValue(def.Id, out var draft);
-                    var kind = def.Kind.Trim();
-                    if (string.Equals(kind, "Boolean", StringComparison.OrdinalIgnoreCase)
-                        || string.Equals(kind, "Checkbox", StringComparison.OrdinalIgnoreCase))
+                    ..State.AttrDefs.Select(def =>
                     {
-                        var isOn = draft?.BoolValue == true;
-                        return (VisualNode)HStack(8,
-                            UiHelpers.Chip(isOn ? $"✓ {def.DisplayName}" : def.DisplayName, isOn, () =>
-                                UpdateDraft(def.Id, d => d.BoolValue = !d.BoolValue))
-                        );
-                    }
-                    if (string.Equals(kind, "Select", StringComparison.OrdinalIgnoreCase) && def.Options.Count > 0)
-                    {
-                        var currentVal = draft?.TextValue ?? string.Empty;
-                        return (VisualNode)VStack(4,
-                            Label(def.DisplayName).TextColor(BrandTheme.TextMuted).FontSize(10),
-                            new ShinyFlexLayout([
-                                ..def.Options.Select(opt =>
-                                    UiHelpers.Chip(opt.DisplayName,
-                                        string.Equals(currentVal, opt.Value, StringComparison.OrdinalIgnoreCase),
-                                        () => UpdateDraft(def.Id, d => d.TextValue = string.Equals(d.TextValue, opt.Value, StringComparison.OrdinalIgnoreCase) ? string.Empty : opt.Value)))
-                            ])
-                            .Wrap(FlexWrap.Wrap)
-                            .ColumnSpacing(6)
-                            .RowSpacing(6)
-                        );
-                    }
+                        draftMap.TryGetValue(def.Id, out var draft);
+                        var kind = def.Kind.Trim();
+                        if (string.Equals(kind, "Boolean", StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(kind, "Checkbox", StringComparison.OrdinalIgnoreCase))
+                        {
+                            var isOn = draft?.BoolValue == true;
+                            return (VisualNode)HStack(8,
+                                UiHelpers.Chip(isOn ? $"✓ {def.DisplayName}" : def.DisplayName, isOn, () =>
+                                    UpdateDraft(def.Id, d => d.BoolValue = !d.BoolValue))
+                            );
+                        }
+                        if (string.Equals(kind, "Select", StringComparison.OrdinalIgnoreCase) && def.Options.Count > 0)
+                        {
+                            var currentVal = draft?.TextValue ?? string.Empty;
+                            return (VisualNode)VStack(4,
+                                Label(def.DisplayName).TextColor(BrandTheme.TextMuted).FontSize(10),
+                                new ShinyFlexLayout([
+                                    ..def.Options.Select(opt =>
+                                        UiHelpers.Chip(opt.DisplayName,
+                                            string.Equals(currentVal, opt.Value, StringComparison.OrdinalIgnoreCase),
+                                            () => UpdateDraft(def.Id, d => d.TextValue = string.Equals(d.TextValue, opt.Value, StringComparison.OrdinalIgnoreCase) ? string.Empty : opt.Value)))
+                                ])
+                                .Wrap(FlexWrap.Wrap)
+                                .ColumnSpacing(6)
+                                .RowSpacing(6)
+                            );
+                        }
 
-                    return (VisualNode)new ShinyTextEntry()
-                        .Placeholder(string.Equals(kind, "Number", StringComparison.OrdinalIgnoreCase)
-                            ? $"{def.DisplayName} (number)"
-                            : def.DisplayName)
-                        .Text(draft?.TextValue ?? string.Empty)
-                        .OnTextChanged((_, e) => UpdateDraft(def.Id, d => d.TextValue = e.NewTextValue ?? string.Empty))
-                        .HeightRequest(40);
-                })
+                        return (VisualNode)new ShinyTextEntry()
+                            .Placeholder(string.Equals(kind, "Number", StringComparison.OrdinalIgnoreCase)
+                                ? $"{def.DisplayName} (number)"
+                                : def.DisplayName)
+                            .Text(draft?.TextValue ?? string.Empty)
+                            .OnTextChanged((_, e) => UpdateDraft(def.Id, d => d.TextValue = e.NewTextValue ?? string.Empty))
+                            .HeightRequest(40);
+                    })
                 ]
             );
         }
@@ -1001,7 +1261,7 @@ public sealed partial class StockView : HookComponent
 
             if (_tier == LayoutTier.Desktop)
             {
-                var itemAttrKeys = (itemsPage?.Items ?? [])
+                var itemAttrKeys = (State.ItemsPage?.Items ?? [])
                     .SelectMany(i => i.Attributes)
                     .Where(a => a.ShowInItems && !string.IsNullOrWhiteSpace(a.Key))
                     .GroupBy(a => a.Key, StringComparer.OrdinalIgnoreCase)
@@ -1028,11 +1288,12 @@ public sealed partial class StockView : HookComponent
 
         VisualNode RenderInspectorBody()
         {
-            if (selectedDetail is null)
+            if (State.SelectedDetail is null)
             {
                 return UiHelpers.EmptyState("Select a product", "Tap any SKU to inspect overview, barcode labels, stock movements, and cost history.");
             }
 
+            var selectedDetail = State.SelectedDetail;
             var item = selectedDetail.Item;
             var codeValue = SanitizeBarcode(item.Barcode, item.Id);
             var tabs = new List<(string Key, string Label)>
@@ -1043,7 +1304,7 @@ public sealed partial class StockView : HookComponent
             };
             if (canViewCost) tabs.Add(("cost", "Cost History"));
 
-            var effectiveTab = tabs.Any(t => t.Key == inspectorTab) ? inspectorTab : "overview";
+            var effectiveTab = tabs.Any(t => t.Key == State.InspectorTab) ? State.InspectorTab : "overview";
             var tabIndex = Math.Max(0, tabs.FindIndex(t => t.Key == effectiveTab));
             var marginPct = canViewCost && item.Cost.HasValue && item.Price > 0m
                 ? (item.Price - item.Cost.Value) / item.Price * 100m
@@ -1084,7 +1345,7 @@ public sealed partial class StockView : HookComponent
                                         .TextColor(BrandTheme.LabelInkAccent)
                                         .FontSize(14)
                                         .FontAttributes(FontAttributes.Bold),
-                                    Label($"{labelCopies} label copy(s)")
+                                    Label($"{State.LabelCopies} label copy(s)")
                                         .TextColor(BrandTheme.LabelInkPrimary)
                                         .FontSize(10)
                                 )
@@ -1102,17 +1363,17 @@ public sealed partial class StockView : HookComponent
                     Grid("Auto", "Auto,*,Auto",
                         Label("Label Copies").TextColor(BrandTheme.TextSecondary).FontSize(12).VCenter().GridColumn(0),
                         HStack(8,
-                            StepperBtn("−", () => setLabelCopies(Math.Max(1, labelCopies - 1))),
-                            Label(labelCopies.ToString(CultureInfo.InvariantCulture))
+                            StepperBtn("−", () => SetState(s => s.LabelCopies = Math.Max(1, s.LabelCopies - 1))),
+                            Label(State.LabelCopies.ToString(CultureInfo.InvariantCulture))
                                 .TextColor(BrandTheme.TextPrimary)
                                 .FontSize(14)
                                 .FontAttributes(FontAttributes.Bold)
                                 .VCenter()
                                 .WidthRequest(32)
                                 .HorizontalTextAlignment(TextAlignment.Center),
-                            StepperBtn("+", () => setLabelCopies(Math.Min(100, labelCopies + 1)))
+                            StepperBtn("+", () => SetState(s => s.LabelCopies = Math.Min(100, s.LabelCopies + 1)))
                         ).HCenter().GridColumn(1),
-                        Label($"Total: {labelCopies}").TextColor(BrandTheme.TextMuted).FontSize(11).VCenter().GridColumn(2)
+                        Label($"Total: {State.LabelCopies}").TextColor(BrandTheme.TextMuted).FontSize(11).VCenter().GridColumn(2)
                     ),
 
                     Grid("Auto", "*,*",
@@ -1139,7 +1400,7 @@ public sealed partial class StockView : HookComponent
                             .HeightRequest(40)
                             .OnClicked(async () =>
                             {
-                                var summary = $"{item.Name}\nBarcode/SKU: {codeValue}\nPrice: {UiHelpers.Money(item.Price, currency)}\nCopies: {labelCopies}\nStock: {UiHelpers.StockLabel(item.Stock, item.Unit, item.IsNonStocked)}";
+                                var summary = $"{item.Name}\nBarcode/SKU: {codeValue}\nPrice: {UiHelpers.Money(item.Price, currency)}\nCopies: {State.LabelCopies}\nStock: {UiHelpers.StockLabel(item.Stock, item.Unit, item.IsNonStocked)}";
                                 var shared = await _essentials.ShareTextAsync(item.Name, summary);
                                 if (_toaster is not null)
                                 {
@@ -1150,41 +1411,41 @@ public sealed partial class StockView : HookComponent
                     ).ColumnSpacing(8),
 
                     new ShinyFlexLayout(
-                        LabelPresets.Select((preset, pIdx) => (VisualNode)UiHelpers.Chip(preset.Label, labelPresetIdx == pIdx, () => setLabelPresetIdx(pIdx))).ToArray()
+                        LabelPresets.Select((preset, pIdx) => (VisualNode)UiHelpers.Chip(preset.Label, State.LabelPresetIdx == pIdx, () => SetState(s => s.LabelPresetIdx = pIdx))).ToArray()
                     ).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(6),
 
                     Grid("Auto", "*,*",
                         new ShinyButton()
-                            .Text(printingLabels ? "Preparing…" : "Print Labels (⌘P)")
+                            .Text(State.PrintingLabels ? "Preparing…" : "Print Labels (⌘P)")
                             .Type(ButtonType.Primary)
                             .Appearance(ButtonAppearance.Filled)
-                            .IsBusy(printingLabels)
+                            .IsBusy(State.PrintingLabels)
                             .HeightRequest(40)
-                            .OnClicked(() => _ = PrintLabelsRollAsync([(new BarcodeLabel(item.Id, item.Name, codeValue), item.Price, labelCopies)], $"Barcode Labels · {item.Name}"))
+                            .OnClicked(() => _ = PrintLabelsRollAsync([(new BarcodeLabel(item.Id, item.Name, codeValue), item.Price, State.LabelCopies)], $"Barcode Labels · {item.Name}"))
                             .GridColumn(0),
                         new ShinyButton()
                             .Text("Save Labels PDF")
                             .Type(ButtonType.Secondary)
                             .Appearance(ButtonAppearance.Tonal)
-                            .IsEnabled(!printingLabels)
+                            .IsEnabled(!State.PrintingLabels)
                             .HeightRequest(40)
-                            .OnClicked(() => _ = PrintLabelsRollAsync([(new BarcodeLabel(item.Id, item.Name, codeValue), item.Price, labelCopies)], $"Barcode Labels · {item.Name}", saveOnly: true))
+                            .OnClicked(() => _ = PrintLabelsRollAsync([(new BarcodeLabel(item.Id, item.Name, codeValue), item.Price, State.LabelCopies)], $"Barcode Labels · {item.Name}", saveOnly: true))
                             .GridColumn(1)
                     ).ColumnSpacing(8)
                 ),
 
                 "stock" => VStack(8,
                     new ShinyFlexLayout([
-                        UiHelpers.Chip("All Locations", !detailHistoryLocId.HasValue, () => _ = LoadDetailAsync(item.Id, null, 1)),
-                        ..locations.Select(l => UiHelpers.Chip(l.Name, detailHistoryLocId == l.Id, () => _ = LoadDetailAsync(item.Id, l.Id, 1)))
+                        UiHelpers.Chip("All Locations", !State.DetailHistoryLocId.HasValue, () => _ = LoadDetailAsync(item.Id, null, 1)),
+                        ..State.Locations.Select(l => UiHelpers.Chip(l.Name, State.DetailHistoryLocId == l.Id, () => _ = LoadDetailAsync(item.Id, l.Id, 1)))
                     ]).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(4),
                     selectedDetail.History.Count == 0
                         ? UiHelpers.EmptyState("No stock movements", "Stock receipts, sales, and adjustments will appear here.")
                         : VStack(6,
                             ((Func<VisualNode[]>)(() =>
                             {
-                                var startBal = detailHistoryLocId.HasValue
-                                    ? (selectedDetail.Locations.FirstOrDefault(l => l.Id == detailHistoryLocId.Value)?.Quantity ?? item.Stock)
+                                var startBal = State.DetailHistoryLocId.HasValue
+                                    ? (selectedDetail.Locations.FirstOrDefault(l => l.Id == State.DetailHistoryLocId.Value)?.Quantity ?? item.Stock)
                                     : item.Stock;
                                 var running = startBal;
                                 var rows = new List<(StockEvent Event, decimal BalanceAfter)>(selectedDetail.History.Count);
@@ -1255,8 +1516,8 @@ public sealed partial class StockView : HookComponent
                                     {
                                         nodes.Add(card.OnTapped(() =>
                                         {
-                                            if (isSale) setDrillSaleId(idVal);
-                                            else if (isPurchase) setDrillPurchaseId(idVal);
+                                            if (isSale) SetState(s => s.DrillSaleId = idVal);
+                                            else if (isPurchase) SetState(s => s.DrillPurchaseId = idVal);
                                         }));
                                     }
                                     else
@@ -1267,9 +1528,9 @@ public sealed partial class StockView : HookComponent
                                 if (selectedDetail.HistoryPagination is { } hp && hp.Pages > 1)
                                 {
                                     nodes.Add(Grid("Auto", "Auto,*,Auto",
-                                        new ShinyButton().Text("← Prev").Type(ButtonType.Secondary).Appearance(ButtonAppearance.Outlined).HeightRequest(30).IsEnabled(detailHistoryPage > 1).OnClicked(() => _ = LoadDetailAsync(item.Id, detailHistoryLocId, detailHistoryPage - 1)).GridColumn(0),
-                                        Label($"Page {detailHistoryPage} of {hp.Pages}").TextColor(BrandTheme.TextMuted).FontSize(10).HorizontalTextAlignment(TextAlignment.Center).VCenter().GridColumn(1),
-                                        new ShinyButton().Text("Next →").Type(ButtonType.Secondary).Appearance(ButtonAppearance.Outlined).HeightRequest(30).IsEnabled(detailHistoryPage < hp.Pages).OnClicked(() => _ = LoadDetailAsync(item.Id, detailHistoryLocId, detailHistoryPage + 1)).GridColumn(2)
+                                        new ShinyButton().Text("← Prev").Type(ButtonType.Secondary).Appearance(ButtonAppearance.Outlined).HeightRequest(30).IsEnabled(State.DetailHistoryPage > 1).OnClicked(() => _ = LoadDetailAsync(item.Id, State.DetailHistoryLocId, State.DetailHistoryPage - 1)).GridColumn(0),
+                                        Label($"Page {State.DetailHistoryPage} of {hp.Pages}").TextColor(BrandTheme.TextMuted).FontSize(10).HorizontalTextAlignment(TextAlignment.Center).VCenter().GridColumn(1),
+                                        new ShinyButton().Text("Next →").Type(ButtonType.Secondary).Appearance(ButtonAppearance.Outlined).HeightRequest(30).IsEnabled(State.DetailHistoryPage < hp.Pages).OnClicked(() => _ = LoadDetailAsync(item.Id, State.DetailHistoryLocId, State.DetailHistoryPage + 1)).GridColumn(2)
                                     ));
                                 }
                                 return nodes.ToArray();
@@ -1365,13 +1626,13 @@ public sealed partial class StockView : HookComponent
                         ? VStack(8,
                             new ShinyFlexLayout([
                                 new ShinyButton()
-                                    .Text(editingProductId == item.Id ? "Cancel Edit" : "Edit Product")
+                                    .Text(State.EditingProductId == item.Id ? "Cancel Edit" : "Edit Product")
                                     .Type(ButtonType.Primary)
-                                    .Appearance(editingProductId == item.Id ? ButtonAppearance.Outlined : ButtonAppearance.Tonal)
+                                    .Appearance(State.EditingProductId == item.Id ? ButtonAppearance.Outlined : ButtonAppearance.Tonal)
                                     .HeightRequest(36)
                                     .OnClicked(() =>
                                     {
-                                        if (editingProductId == item.Id) setEditingProductId(null);
+                                        if (State.EditingProductId == item.Id) SetState(s => s.EditingProductId = null);
                                         else StartEditProduct(selectedDetail);
                                     }),
                                 !item.IsArchived && !item.ReceivingArchived
@@ -1410,54 +1671,54 @@ public sealed partial class StockView : HookComponent
                             .ColumnSpacing(6)
                             .RowSpacing(6),
 
-                            editingProductId == item.Id
+                            State.EditingProductId == item.Id
                                 ? Border(
                                     VStack(8,
                                         Label("Edit Product").TextColor(BrandTheme.TextPrimary).FontSize(13).FontAttributes(FontAttributes.Bold),
-                                        new ShinyTextEntry().Placeholder("Name *").Text(editName).OnTextChanged((_, e) => setEditName(e.NewTextValue ?? string.Empty)).HeightRequest(40),
+                                        new ShinyTextEntry().Placeholder("Name *").Text(State.EditName).OnTextChanged((_, e) => SetState(s => s.EditName = e.NewTextValue ?? string.Empty)).HeightRequest(40),
                                         Grid("Auto", "*,*",
-                                            new ShinyTextEntry().Placeholder("Barcode").Text(editBarcode).OnTextChanged((_, e) => setEditBarcode(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(0),
-                                            new ShinyTextEntry().Placeholder("Unit").Text(editUnit).OnTextChanged((_, e) => setEditUnit(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(1)
+                                            new ShinyTextEntry().Placeholder("Barcode").Text(State.EditBarcode).OnTextChanged((_, e) => SetState(s => s.EditBarcode = e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(0),
+                                            new ShinyTextEntry().Placeholder("Unit").Text(State.EditUnit).OnTextChanged((_, e) => SetState(s => s.EditUnit = e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(1)
                                         ).ColumnSpacing(6),
-                                        UiHelpers.Chip(editAutoBarcode ? "✓ Auto-gen Barcode when blank" : "Auto-gen Barcode off", editAutoBarcode, () => setEditAutoBarcode(!editAutoBarcode)),
+                                        UiHelpers.Chip(State.EditAutoBarcode ? "✓ Auto-gen Barcode when blank" : "Auto-gen Barcode off", State.EditAutoBarcode, () => SetState(s => s.EditAutoBarcode = !s.EditAutoBarcode)),
                                         Grid("Auto", canViewCost ? "*,*,*" : "*,*",
-                                            new ShinyTextEntry().Placeholder("Price").Text(editPriceText).OnTextChanged((_, e) => setEditPriceText(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(0),
+                                            new ShinyTextEntry().Placeholder("Price").Text(State.EditPriceText).OnTextChanged((_, e) => SetState(s => s.EditPriceText = e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(0),
                                             canViewCost
-                                                ? new ShinyTextEntry().Placeholder("Cost").Text(editCostText).OnTextChanged((_, e) => setEditCostText(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(1)
+                                                ? new ShinyTextEntry().Placeholder("Cost").Text(State.EditCostText).OnTextChanged((_, e) => SetState(s => s.EditCostText = e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(1)
                                                 : null,
-                                            new ShinyTextEntry().Placeholder("Reorder").Text(editReorderText).OnTextChanged((_, e) => setEditReorderText(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(canViewCost ? 2 : 1)
+                                            new ShinyTextEntry().Placeholder("Reorder").Text(State.EditReorderText).OnTextChanged((_, e) => SetState(s => s.EditReorderText = e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(canViewCost ? 2 : 1)
                                         ).ColumnSpacing(6),
                                         new ShinyFlexLayout([
-                                            UiHelpers.Chip("Non-Stocked", editNonStocked, () => setEditNonStocked(!editNonStocked)),
-                                            UiHelpers.Chip("Fractional Unit", editFractional, () => setEditFractional(!editFractional))
+                                            UiHelpers.Chip("Non-Stocked", State.EditNonStocked, () => SetState(s => s.EditNonStocked = !s.EditNonStocked)),
+                                            UiHelpers.Chip("Fractional Unit", State.EditFractional, () => SetState(s => s.EditFractional = !s.EditFractional))
                                         ])
                                         .Wrap(FlexWrap.Wrap)
                                         .ColumnSpacing(6)
                                         .RowSpacing(6),
                                         new SearchablePicker<Lookup>()
-                                            .Items(categories)
+                                            .Items(State.Categories)
                                             .IdSelector(c => c.Id)
                                             .LabelSelector(c => c.Name)
-                                            .SelectedId(editCategoryId)
+                                            .SelectedId(State.EditCategoryId)
                                             .Placeholder("Select Category *")
                                             .SearchPlaceholder("Filter categories…")
-                                            .OnSelectedId(id => setEditCategoryId(id)),
+                                            .OnSelectedId(id => SetState(s => s.EditCategoryId = id)),
                                         new SearchablePicker<SupplierOption>()
-                                            .Items(suppliers)
+                                            .Items(State.Suppliers)
                                             .IdSelector(s => s.Id)
                                             .LabelSelector(s => s.Name)
                                             .SubtitleSelector(s => s.Balance != 0m ? $"Balance: {s.Balance:N0}" : null)
-                                            .SelectedId(editSupplierId)
+                                            .SelectedId(State.EditSupplierId)
                                             .Placeholder("Select Supplier *")
                                             .SearchPlaceholder("Filter suppliers…")
-                                            .OnSelectedId(id => setEditSupplierId(id)),
-                                        new ShinyTextEntry().Placeholder("Description").Text(editDescription).OnTextChanged((_, e) => setEditDescription(e.NewTextValue ?? string.Empty)).HeightRequest(40),
-                                        RenderAttributeEditors(editAttrs, setEditAttrs),
+                                            .OnSelectedId(id => SetState(s => s.EditSupplierId = id)),
+                                        new ShinyTextEntry().Placeholder("Description").Text(State.EditDescription).OnTextChanged((_, e) => SetState(s => s.EditDescription = e.NewTextValue ?? string.Empty)).HeightRequest(40),
+                                        RenderAttributeEditors(State.EditAttrs, next => SetState(s => s.EditAttrs = next)),
                                         new ShinyButton()
-                                            .Text(updatingProduct ? "Saving…" : "Save Changes")
+                                            .Text(State.UpdatingProduct ? "Saving…" : "Save Changes")
                                             .Type(ButtonType.Primary)
                                             .Appearance(ButtonAppearance.Filled)
-                                            .IsBusy(updatingProduct)
+                                            .IsBusy(State.UpdatingProduct)
                                             .HeightRequest(40)
                                             .OnClicked(() => _ = SaveEditProductAsync(selectedDetail))
                                     ).Padding(10)
@@ -1511,12 +1772,12 @@ public sealed partial class StockView : HookComponent
                         .Appearance(ButtonAppearance.Outlined)
                         .HStart()
                         .HeightRequest(34)
-                        .OnClicked(() =>
+                        .OnClicked(() => SetState(s =>
                         {
-                            setSelectedDetail(null);
-                            setEditingProductId(null);
-                            setDetailLoading(false);
-                        }),
+                            s.SelectedDetail = null;
+                            s.EditingProductId = null;
+                            s.DetailLoading = false;
+                        })),
 
                     Grid("Auto", "*,Auto",
                         VStack(2,
@@ -1546,7 +1807,7 @@ public sealed partial class StockView : HookComponent
                     {
                         if (e.SelectedIndex >= 0 && e.SelectedIndex < tabs.Count)
                         {
-                            setInspectorTab(tabs[e.SelectedIndex].Key);
+                            SetState(s => s.InspectorTab = tabs[e.SelectedIndex].Key);
                         }
                     }),
 
@@ -1555,147 +1816,12 @@ public sealed partial class StockView : HookComponent
                 padding: 16);
         }
 
-        static int? TryExtractRefId(string? receipt)
-        {
-            if (string.IsNullOrWhiteSpace(receipt)) return null;
-            var digits = new string(receipt.SkipWhile(c => c is < '0' or > '9').TakeWhile(c => c is >= '0' and <= '9').ToArray());
-            return int.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out var id) && id > 0 ? id : null;
-        }
-
-        async Task SaveQuickEditAsync()
-        {
-            if (quickEditItem is null || updatingProduct) return;
-            var target = quickEditItem;
-            var price = decimal.TryParse(quickPriceText.Trim(), NumberStyles.Any, CultureInfo.InvariantCulture, out var pv) && pv >= 0m ? pv : target.Price;
-            var reorder = int.TryParse(quickReorderText.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var rv) && rv >= 0 ? rv : target.ReorderLevel;
-            var catId = categories.FirstOrDefault(c => string.Equals(c.Name, target.Category, StringComparison.OrdinalIgnoreCase))?.Id ?? categories.FirstOrDefault()?.Id ?? 0;
-            var supId = target.SupplierId > 0 ? target.SupplierId : suppliers.FirstOrDefault()?.Id ?? 0;
-            if (catId <= 0 || supId <= 0)
-            {
-                setError("Category and supplier are required to update this item.");
-                return;
-            }
-            setUpdatingProduct(true);
-            setError(null);
-            var res = await _catalogClient.UpdateProductAsync(target.Id, new ProductInput
-            {
-                Name = target.Name,
-                Barcode = target.Barcode,
-                Unit = target.Unit,
-                SellingPrice = price,
-                CostPrice = target.Cost ?? 0m,
-                ReorderLevel = reorder,
-                IsNonStocked = target.IsNonStocked,
-                AllowFractionUnit = target.AllowFractionUnit,
-                CategoryId = catId,
-                SupplierId = supId
-            }).ToResultAsync();
-            if (!mountedRef.Current) return;
-            setUpdatingProduct(false);
-            if (res.IsFailure)
-            {
-                setError($"Quick edit failed. {res.UserMessage()}");
-                return;
-            }
-            CacheInvalidator.InvalidateStock(_cache);
-            setQuickEditItem(null);
-            if (_toaster is not null) await _toaster.SuccessAsync($"Updated {target.Name}");
-            _ = LoadItemsAsync(queryRef.Current, page, categoryId, supplierFilterId, locationFilterId, stockFilter, archiveFilter, CancellationToken.None);
-        }
-
-        async Task BulkApplyMarkupAsync()
-        {
-            if (bulkBusy || selectedForBatch.Count == 0) return;
-            if (!decimal.TryParse(bulkMarkupText.Trim(), NumberStyles.Number | NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var pct))
-            {
-                setError("Enter a valid markup/price change % (e.g. 10 or -5).");
-                return;
-            }
-            setBulkBusy(true);
-            setError(null);
-            var updated = 0;
-            foreach (var prod in selectedForBatch)
-            {
-                var catId = categories.FirstOrDefault(c => string.Equals(c.Name, prod.Category, StringComparison.OrdinalIgnoreCase))?.Id ?? categories.FirstOrDefault()?.Id ?? 0;
-                var supId = prod.SupplierId > 0 ? prod.SupplierId : suppliers.FirstOrDefault()?.Id ?? 0;
-                if (catId <= 0 || supId <= 0) continue;
-                var newPrice = Math.Max(0m, Math.Round(prod.Price * (1m + pct / 100m), 2));
-                var r = await _catalogClient.UpdateProductAsync(prod.Id, new ProductInput
-                {
-                    Name = prod.Name,
-                    Barcode = prod.Barcode,
-                    Unit = prod.Unit,
-                    SellingPrice = newPrice,
-                    CostPrice = prod.Cost ?? 0m,
-                    ReorderLevel = prod.ReorderLevel,
-                    IsNonStocked = prod.IsNonStocked,
-                    AllowFractionUnit = prod.AllowFractionUnit,
-                    CategoryId = catId,
-                    SupplierId = supId
-                }).ToResultAsync();
-                if (r.IsSuccess) updated++;
-            }
-            if (!mountedRef.Current) return;
-            setBulkBusy(false);
-            CacheInvalidator.InvalidateStock(_cache);
-            setBulkMarkupText(string.Empty);
-            if (_toaster is not null) await _toaster.SuccessAsync($"Updated price ({pct:+0.#;-0.#;0}%) on {updated} item(s)");
-            _ = LoadItemsAsync(queryRef.Current, page, categoryId, supplierFilterId, locationFilterId, stockFilter, archiveFilter, CancellationToken.None);
-        }
-
-        async Task BulkApplyCategorySupplierAsync()
-        {
-            if (bulkBusy || selectedForBatch.Count == 0 || (!bulkTargetCatId.HasValue && !bulkTargetSupId.HasValue)) return;
-            setBulkBusy(true);
-            setError(null);
-            var res = await _catalogClient.BulkUpdateProductsAsync(new BulkEditInput
-            {
-                ProductIds = selectedForBatch.Select(i => i.Id).ToList(),
-                TargetCategoryId = bulkTargetCatId,
-                TargetSupplierId = bulkTargetSupId
-            }).ToResultAsync();
-            if (!mountedRef.Current) return;
-            setBulkBusy(false);
-            if (res.IsFailure)
-            {
-                setError($"Bulk update failed. {res.UserMessage()}");
-                return;
-            }
-            CacheInvalidator.InvalidateStock(_cache);
-            setBulkTargetCatId(null);
-            setBulkTargetSupId(null);
-            if (_toaster is not null) await _toaster.SuccessAsync($"Updated {selectedForBatch.Count} product(s)");
-            _ = LoadItemsAsync(queryRef.Current, page, categoryId, supplierFilterId, locationFilterId, stockFilter, archiveFilter, CancellationToken.None);
-        }
-
-        void ReorderSelectedToReceiving()
-        {
-            if (selectedForBatch.Count == 0) return;
-            var firstSup = selectedForBatch.FirstOrDefault(i => i.SupplierId > 0)?.SupplierId ?? 0;
-            var firstLoc = locationFilterId ?? locations.FirstOrDefault()?.Id ?? 0;
-            var prefillLines = selectedForBatch.Select(i =>
-            {
-                var qty = i.ReorderLevel > 0 ? Math.Max(1m, i.ReorderLevel - Math.Max(0m, i.Stock)) : 1m;
-                return new ReceivingEditorLine(i, qty, i.Cost ?? 0m, true, true);
-            }).ToArray();
-            _navState.OpenReceivingWithPrefill(new ReceivingEditorState(
-                Guid.NewGuid(),
-                firstSup,
-                firstLoc,
-                null,
-                null,
-                false,
-                $"Reorder from Catalog ({selectedForBatch.Count} item(s))",
-                [],
-                prefillLines));
-        }
-
         VisualNode RenderInspector() =>
             new SkeletonView([RenderInspectorBody()])
-                .IsBusy(detailLoading)
+                .IsBusy(State.DetailLoading)
                 .ItemCount(5)
                 .BaseColor(BrandTheme.SurfaceSubtle)
-                .MinimumHeightRequest(detailLoading ? 320 : 0);
+                .MinimumHeightRequest(State.DetailLoading ? 320 : 0);
 
         VisualNode RenderCreateProductCard() =>
             UiHelpers.Card(
@@ -1712,57 +1838,57 @@ public sealed partial class StockView : HookComponent
                             .Type(ButtonType.Secondary)
                             .Appearance(ButtonAppearance.Text)
                             .HeightRequest(30)
-                            .OnClicked(() => setShowNewProduct(false))
+                            .OnClicked(() => SetState(s => s.ShowNewProduct = false))
                             .GridColumn(1)
                     ),
                     Grid("Auto", "1.4*,1*",
-                        new ShinyTextEntry().Placeholder("Product Name *").Text(newName).OnTextChanged((_, e) => setNewName(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(0),
-                        new ShinyTextEntry().Placeholder("Barcode (optional)").Text(newBarcode).OnTextChanged((_, e) => setNewBarcode(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(1)
+                        new ShinyTextEntry().Placeholder("Product Name *").Text(State.NewName).OnTextChanged((_, e) => SetState(s => s.NewName = e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(0),
+                        new ShinyTextEntry().Placeholder("Barcode (optional)").Text(State.NewBarcode).OnTextChanged((_, e) => SetState(s => s.NewBarcode = e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(1)
                     ).ColumnSpacing(8),
                     new ShinyFlexLayout([
-                        UiHelpers.Chip(newAutoBarcode ? "✓ Auto-generate Barcode" : "Auto-generate Barcode off", newAutoBarcode, () => setNewAutoBarcode(!newAutoBarcode)),
-                        UiHelpers.Chip("Non-Stocked", newNonStocked, () => setNewNonStocked(!newNonStocked)),
-                        UiHelpers.Chip("Fractional Unit", newFractional, () => setNewFractional(!newFractional))
+                        UiHelpers.Chip(State.NewAutoBarcode ? "✓ Auto-generate Barcode" : "Auto-generate Barcode off", State.NewAutoBarcode, () => SetState(s => s.NewAutoBarcode = !s.NewAutoBarcode)),
+                        UiHelpers.Chip("Non-Stocked", State.NewNonStocked, () => SetState(s => s.NewNonStocked = !s.NewNonStocked)),
+                        UiHelpers.Chip("Fractional Unit", State.NewFractional, () => SetState(s => s.NewFractional = !s.NewFractional))
                     ])
                     .Wrap(FlexWrap.Wrap)
                     .ColumnSpacing(6)
                     .RowSpacing(6),
                     Grid("Auto", canViewCost ? "*,*,*,*" : "*,*,*",
-                        new ShinyTextEntry().Placeholder("Unit").Text(newUnit).OnTextChanged((_, e) => setNewUnit(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(0),
-                        new ShinyTextEntry().Placeholder("Selling Price").Text(newPriceText).OnTextChanged((_, e) => setNewPriceText(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(1),
+                        new ShinyTextEntry().Placeholder("Unit").Text(State.NewUnit).OnTextChanged((_, e) => SetState(s => s.NewUnit = e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(0),
+                        new ShinyTextEntry().Placeholder("Selling Price").Text(State.NewPriceText).OnTextChanged((_, e) => SetState(s => s.NewPriceText = e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(1),
                         canViewCost
-                            ? new ShinyTextEntry().Placeholder("Cost Price").Text(newCostText).OnTextChanged((_, e) => setNewCostText(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(2)
+                            ? new ShinyTextEntry().Placeholder("Cost Price").Text(State.NewCostText).OnTextChanged((_, e) => SetState(s => s.NewCostText = e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(2)
                             : null,
-                        new ShinyTextEntry().Placeholder("Reorder").Text(newReorderText).OnTextChanged((_, e) => setNewReorderText(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(canViewCost ? 3 : 2)
+                        new ShinyTextEntry().Placeholder("Reorder").Text(State.NewReorderText).OnTextChanged((_, e) => SetState(s => s.NewReorderText = e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(canViewCost ? 3 : 2)
                     ).ColumnSpacing(8),
                     Grid("Auto", "*,*",
                         new SearchablePicker<Lookup>()
-                            .Items(categories)
+                            .Items(State.Categories)
                             .IdSelector(c => c.Id)
                             .LabelSelector(c => c.Name)
-                            .SelectedId(newCategoryId ?? categories.FirstOrDefault()?.Id)
+                            .SelectedId(State.NewCategoryId ?? State.Categories.FirstOrDefault()?.Id)
                             .Placeholder("Category *")
                             .SearchPlaceholder("Search categories…")
-                            .OnSelectedId(id => setNewCategoryId(id))
+                            .OnSelectedId(id => SetState(s => s.NewCategoryId = id))
                             .GridColumn(0),
                         new SearchablePicker<SupplierOption>()
-                            .Items(suppliers)
+                            .Items(State.Suppliers)
                             .IdSelector(s => s.Id)
                             .LabelSelector(s => s.Name)
                             .SubtitleSelector(s => s.Balance != 0m ? $"Due: {s.Balance:N0}" : null)
-                            .SelectedId(newSupplierId ?? suppliers.FirstOrDefault()?.Id)
+                            .SelectedId(State.NewSupplierId ?? State.Suppliers.FirstOrDefault()?.Id)
                             .Placeholder("Supplier *")
                             .SearchPlaceholder("Search suppliers…")
-                            .OnSelectedId(id => setNewSupplierId(id))
+                            .OnSelectedId(id => SetState(s => s.NewSupplierId = id))
                             .GridColumn(1)
                     ).ColumnSpacing(8),
-                    new ShinyTextEntry().Placeholder("Description (optional)").Text(newDescription).OnTextChanged((_, e) => setNewDescription(e.NewTextValue ?? string.Empty)).HeightRequest(40),
-                    RenderAttributeEditors(newAttrs, setNewAttrs),
+                    new ShinyTextEntry().Placeholder("Description (optional)").Text(State.NewDescription).OnTextChanged((_, e) => SetState(s => s.NewDescription = e.NewTextValue ?? string.Empty)).HeightRequest(40),
+                    RenderAttributeEditors(State.NewAttrs, next => SetState(s => s.NewAttrs = next)),
                     new ShinyButton()
-                        .Text(savingProduct ? "Saving…" : "Save Product")
+                        .Text(State.SavingProduct ? "Saving…" : "Save Product")
                         .Type(ButtonType.Primary)
                         .Appearance(ButtonAppearance.Filled)
-                        .IsBusy(savingProduct)
+                        .IsBusy(State.SavingProduct)
                         .HeightRequest(40)
                         .HStart()
                         .OnClicked(SaveNewProductAsync)
@@ -1775,7 +1901,7 @@ public sealed partial class StockView : HookComponent
             string FormatLabelsText()
             {
                 var sb = new StringBuilder();
-                foreach (var l in generatedLabels)
+                foreach (var l in State.GeneratedLabels)
                 {
                     var priceTxt = itemPriceById.TryGetValue(l.Id, out var p) ? $" · {UiHelpers.Money(p, currency)}" : "";
                     sb.AppendLine($"{l.Name} — {l.Barcode}{priceTxt} (#{l.Id})");
@@ -1787,7 +1913,7 @@ public sealed partial class StockView : HookComponent
                 UiHelpers.Card(
                     VStack(8,
                         Grid("Auto", "*,Auto",
-                            Label($"Batch Labels ({selectedForBatch.Count} selected)")
+                            Label($"Batch Labels ({State.SelectedForBatch.Count} selected)")
                                 .TextColor(BrandTheme.TextPrimary)
                                 .FontSize(14)
                                 .FontAttributes(FontAttributes.Bold)
@@ -1798,52 +1924,52 @@ public sealed partial class StockView : HookComponent
                                 .Type(ButtonType.Secondary)
                                 .Appearance(ButtonAppearance.Outlined)
                                 .HeightRequest(32)
-                                .OnClicked(() => setShowBatchLabelsPane(false))
+                                .OnClicked(() => SetState(s => s.ShowBatchLabelsPane = false))
                                 .GridColumn(1)
                         ),
                         Grid("Auto", "*,Auto",
                             new ShinyTextEntry()
                                 .Placeholder("Optional extra IDs (comma-separated, e.g. 1, 2, 5)")
-                                .Text(labelIdsText)
-                                .OnTextChanged((_, e) => setLabelIdsText(e.NewTextValue ?? string.Empty))
+                                .Text(State.LabelIdsText)
+                                .OnTextChanged((_, e) => SetState(s => s.LabelIdsText = e.NewTextValue ?? string.Empty))
                                 .HeightRequest(40)
                                 .GridColumn(0),
                             new ShinyButton()
-                                .Text(loadingLabels ? "Loading…" : "Generate")
+                                .Text(State.LoadingLabels ? "Loading…" : "Generate")
                                 .Type(ButtonType.Primary)
                                 .Appearance(ButtonAppearance.Filled)
-                                .IsBusy(loadingLabels)
+                                .IsBusy(State.LoadingLabels)
                                 .HeightRequest(40)
                                 .Margin(8, 0, 0, 0)
                                 .OnClicked(GenerateBatchLabelsAsync)
                                 .GridColumn(1)
                         ),
-                        generatedLabels.Count > 0
+                        State.GeneratedLabels.Count > 0
                             ? VStack(6,
                                 new ShinyFlexLayout(
-                                    LabelPresets.Select((preset, pIdx) => (VisualNode)UiHelpers.Chip(preset.Label, labelPresetIdx == pIdx, () => setLabelPresetIdx(pIdx))).ToArray()
+                                    LabelPresets.Select((preset, pIdx) => (VisualNode)UiHelpers.Chip(preset.Label, State.LabelPresetIdx == pIdx, () => SetState(s => s.LabelPresetIdx = pIdx))).ToArray()
                                 ).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(6),
                                 new ShinyFlexLayout([
                                     new ShinyButton()
-                                        .Text(printingLabels ? "Preparing…" : "Print Labels (⌘P)")
+                                        .Text(State.PrintingLabels ? "Preparing…" : "Print Labels (⌘P)")
                                         .Type(ButtonType.Primary)
                                         .Appearance(ButtonAppearance.Filled)
-                                        .IsBusy(printingLabels)
+                                        .IsBusy(State.PrintingLabels)
                                         .HeightRequest(34)
                                         .OnClicked(() =>
                                         {
-                                            var roll = generatedLabels.Select(l => (l, itemPriceById.TryGetValue(l.Id, out var p) ? (decimal?)p : null, labelCopies)).ToArray();
+                                            var roll = State.GeneratedLabels.Select(l => (l, itemPriceById.TryGetValue(l.Id, out var p) ? (decimal?)p : null, State.LabelCopies)).ToArray();
                                             _ = PrintLabelsRollAsync(roll, "Batch Barcode Labels");
                                         }),
                                     new ShinyButton()
                                         .Text("Save Labels PDF")
                                         .Type(ButtonType.Secondary)
                                         .Appearance(ButtonAppearance.Tonal)
-                                        .IsEnabled(!printingLabels)
+                                        .IsEnabled(!State.PrintingLabels)
                                         .HeightRequest(34)
                                         .OnClicked(() =>
                                         {
-                                            var roll = generatedLabels.Select(l => (l, itemPriceById.TryGetValue(l.Id, out var p) ? (decimal?)p : null, labelCopies)).ToArray();
+                                            var roll = State.GeneratedLabels.Select(l => (l, itemPriceById.TryGetValue(l.Id, out var p) ? (decimal?)p : null, State.LabelCopies)).ToArray();
                                             _ = PrintLabelsRollAsync(roll, "Batch Barcode Labels", saveOnly: true);
                                         }),
                                     new ShinyButton()
@@ -1854,7 +1980,7 @@ public sealed partial class StockView : HookComponent
                                         .OnClicked(async () =>
                                         {
                                             await _essentials.CopyTextAsync(FormatLabelsText());
-                                            if (_toaster is not null) await _toaster.SuccessAsync($"Copied {generatedLabels.Count} labels");
+                                            if (_toaster is not null) await _toaster.SuccessAsync($"Copied {State.GeneratedLabels.Count} labels");
                                         }),
                                     new ShinyButton()
                                         .Text("Share")
@@ -1872,14 +1998,14 @@ public sealed partial class StockView : HookComponent
                     ),
                     padding: 12).GridRow(0),
 
-                (error is not null ? (VisualNode)UiHelpers.ErrorBanner(error) : BoxView().HeightRequest(0))
+                (State.Error is not null ? (VisualNode)UiHelpers.ErrorBanner(State.Error) : BoxView().HeightRequest(0))
                     .GridRow(1),
 
-                (generatedLabels.Count == 0
+                (State.GeneratedLabels.Count == 0
                     ? (VisualNode)UiHelpers.EmptyState("No labels generated yet", "Select rows in the catalog or enter IDs, then tap Generate.")
                     : ScrollView(
                         VStack(10,
-                            generatedLabels.Chunk(colCount).Select(row =>
+                            State.GeneratedLabels.Chunk(colCount).Select(row =>
                                 Grid("Auto", colCount == 1 ? "*" : "*,*",
                                     row.Select((lbl, idx) =>
                                     {
@@ -1937,36 +2063,36 @@ public sealed partial class StockView : HookComponent
         }
 
         var sortOptions = canViewCost ? BaseSortOptions.Concat(CostSortOptions).ToArray() : BaseSortOptions;
-        var currentPageItems = itemsPage?.Items ?? [];
+        var currentPageItems = State.ItemsPage?.Items ?? [];
         var pageUnits = currentPageItems.Where(i => !i.IsNonStocked).Sum(i => i.Stock);
         var pageOutCount = currentPageItems.Count(i => !i.IsNonStocked && i.Stock <= 0m);
         var pageValue = canViewCost ? currentPageItems.Where(i => !i.IsNonStocked && i.Cost.HasValue).Sum(i => i.Stock * i.Cost!.Value) : 0m;
 
         // Wire active Cmd+P print action dynamically
-        if (showBatchLabelsPane && generatedLabels.Count > 0)
+        if (State.ShowBatchLabelsPane && State.GeneratedLabels.Count > 0)
         {
-            printActiveRef.Current = () =>
+            _printActive = () =>
             {
-                var roll = generatedLabels.Select(l => (l, itemPriceById.TryGetValue(l.Id, out var p) ? (decimal?)p : null, labelCopies)).ToArray();
+                var roll = State.GeneratedLabels.Select(l => (l, itemPriceById.TryGetValue(l.Id, out var p) ? (decimal?)p : null, State.LabelCopies)).ToArray();
                 return PrintLabelsRollAsync(roll, "Batch Barcode Labels");
             };
         }
-        else if (selectedDetail is not null && inspectorTab == "barcodes")
+        else if (State.SelectedDetail is not null && State.InspectorTab == "barcodes")
         {
-            var sel = selectedDetail.Item;
+            var sel = State.SelectedDetail.Item;
             var code = SanitizeBarcode(sel.Barcode, sel.Id);
-            printActiveRef.Current = () => PrintLabelsRollAsync([(new BarcodeLabel(sel.Id, sel.Name, code), sel.Price, labelCopies)], $"Barcode Labels · {sel.Name}");
+            _printActive = () => PrintLabelsRollAsync([(new BarcodeLabel(sel.Id, sel.Name, code), sel.Price, State.LabelCopies)], $"Barcode Labels · {sel.Name}");
         }
         else
         {
-            printActiveRef.Current = null;
+            _printActive = null;
         }
 
         VisualNode RenderBoundedListPane(Thickness padding) =>
             Grid("Auto,Auto,Auto,Auto,*,Auto", "*",
                 // Row 0: Summary KPI Strip
                 Grid("Auto", canViewCost ? "*,*,*,*" : "*,*,*",
-                    UiHelpers.KpiTile("Total Items", (itemsPage?.TotalCount ?? 0).ToString("N0"), "Catalog SKUs", BrandTheme.Primary, _tier == LayoutTier.Phone).GridColumn(0),
+                    UiHelpers.KpiTile("Total Items", (State.ItemsPage?.TotalCount ?? 0).ToString("N0"), "Catalog SKUs", BrandTheme.Primary, _tier == LayoutTier.Phone).GridColumn(0),
                     UiHelpers.KpiTile("Page Units", $"{pageUnits:0.##}", $"{currentPageItems.Count} on page", BrandTheme.Success, _tier == LayoutTier.Phone).GridColumn(1),
                     UiHelpers.KpiTile("Out of Stock", pageOutCount.ToString("N0"), "On this page", pageOutCount > 0 ? BrandTheme.Danger : BrandTheme.Success, _tier == LayoutTier.Phone).GridColumn(2),
                     canViewCost
@@ -1981,11 +2107,11 @@ public sealed partial class StockView : HookComponent
                     Grid("Auto", "*,Auto",
                         new ShinyTextEntry()
                             .Placeholder("Search name, barcode, or supplier…")
-                            .Text(queryRef.Current)
+                            .Text(_query)
                             .OnTextChanged((_, e) =>
                             {
-                                queryRef.Current = e.NewTextValue ?? string.Empty;
-                                _ = DebouncedLoadItemsAsync(queryRef.Current);
+                                _query = e.NewTextValue ?? string.Empty;
+                                _ = DebouncedLoadItemsAsync(_query);
                             })
                             .HeightRequest(44)
                             .GridColumn(0),
@@ -1995,57 +2121,57 @@ public sealed partial class StockView : HookComponent
                             .Appearance(ButtonAppearance.Outlined)
                             .HeightRequest(44)
                             .Margin(8, 0, 0, 0)
-                            .OnClicked(() => setShowCameraScanner(true))
+                            .OnClicked(() => SetState(s => s.ShowCameraScanner = true))
                             .GridColumn(1)
                     ),
                     new ShinyFlexLayout([
                         canManageInventory
                             ? new ShinyButton()
-                                .Text(showNewProduct ? "Cancel New" : "+ New Product")
+                                .Text(State.ShowNewProduct ? "Cancel New" : "+ New Product")
                                 .Type(ButtonType.Primary)
-                                .Appearance(showNewProduct ? ButtonAppearance.Outlined : ButtonAppearance.Filled)
+                                .Appearance(State.ShowNewProduct ? ButtonAppearance.Outlined : ButtonAppearance.Filled)
                                 .HeightRequest(36)
-                                .OnClicked(() =>
+                                .OnClicked(() => SetState(s =>
                                 {
-                                    var next = !showNewProduct;
-                                    setShowNewProduct(next);
-                                    if (next && !newCategoryId.HasValue && categories.Count > 0) setNewCategoryId(categories[0].Id);
-                                    if (next && !newSupplierId.HasValue && suppliers.Count > 0) setNewSupplierId(suppliers[0].Id);
-                                })
+                                    var next = !s.ShowNewProduct;
+                                    s.ShowNewProduct = next;
+                                    if (next && !s.NewCategoryId.HasValue && s.Categories.Count > 0) s.NewCategoryId = s.Categories[0].Id;
+                                    if (next && !s.NewSupplierId.HasValue && s.Suppliers.Count > 0) s.NewSupplierId = s.Suppliers[0].Id;
+                                }))
                             : null,
                         new ShinyButton()
-                            .Text(batchMode ? "Exit Batch" : "Batch Select")
+                            .Text(State.BatchMode ? "Exit Batch" : "Batch Select")
                             .Type(ButtonType.Secondary)
-                            .Appearance(batchMode ? ButtonAppearance.Filled : ButtonAppearance.Outlined)
+                            .Appearance(State.BatchMode ? ButtonAppearance.Filled : ButtonAppearance.Outlined)
                             .HeightRequest(36)
-                            .OnClicked(() =>
+                            .OnClicked(() => SetState(s =>
                             {
-                                var next = !batchMode;
-                                setBatchMode(next);
+                                var next = !s.BatchMode;
+                                s.BatchMode = next;
                                 if (!next)
                                 {
-                                    setShowBatchLabelsPane(false);
-                                    setSelectedForBatch([]);
+                                    s.ShowBatchLabelsPane = false;
+                                    s.SelectedForBatch = [];
                                 }
-                            }),
+                            })),
                         new ShinyButton()
-                            .Text(showExportPicker ? "Columns ▴" : (exportColumns.Count > 0 ? $"Columns ({exportColumns.Count}) ▾" : "Columns ▾"))
+                            .Text(State.ShowExportPicker ? "Columns ▴" : (State.ExportColumns.Count > 0 ? $"Columns ({State.ExportColumns.Count}) ▾" : "Columns ▾"))
                             .Type(ButtonType.Secondary)
                             .Appearance(ButtonAppearance.Outlined)
                             .HeightRequest(36)
-                            .OnClicked(() => setShowExportPicker(!showExportPicker)),
+                            .OnClicked(() => SetState(s => s.ShowExportPicker = !s.ShowExportPicker)),
                         new ShinyButton()
                             .Text("Export CSV")
                             .Type(ButtonType.Secondary)
                             .Appearance(ButtonAppearance.Tonal)
-                            .IsBusy(exporting)
+                            .IsBusy(State.Exporting)
                             .HeightRequest(36)
                             .OnClicked(() => _ = ExportCatalogAsync("csv")),
                         new ShinyButton()
                             .Text("Export JSON")
                             .Type(ButtonType.Secondary)
                             .Appearance(ButtonAppearance.Outlined)
-                            .IsBusy(exporting)
+                            .IsBusy(State.Exporting)
                             .HeightRequest(36)
                             .OnClicked(() => _ = ExportCatalogAsync("json"))
                     ])
@@ -2057,7 +2183,7 @@ public sealed partial class StockView : HookComponent
 
                 // Row 2: Always-visible Location selector + Filter Chips + Searchable Pickers
                 VStack(8,
-                    showExportPicker
+                    State.ShowExportPicker
                         ? Border(
                             new ShinyFlexLayout([
                                 Label("EXPORT COLUMNS:")
@@ -2066,28 +2192,28 @@ public sealed partial class StockView : HookComponent
                                     .FontAttributes(FontAttributes.Bold)
                                     .VCenter(),
                                 ..new[] { ("id", "ID"), ("name", "Name"), ("barcode", "Barcode"), ("category", "Category"), ("supplier", "Supplier"), ("stock", "Stock"), ("price", "Price"), ("cost", "Cost"), ("stockValue", "Stock Value") }
-                                    .Select(col => UiHelpers.Chip(col.Item2, exportColumns.Contains(col.Item1), () =>
+                                    .Select(col => UiHelpers.Chip(col.Item2, State.ExportColumns.Contains(col.Item1), () =>
                                     {
-                                        var next = new HashSet<string>(exportColumns, StringComparer.OrdinalIgnoreCase);
+                                        var next = new HashSet<string>(State.ExportColumns, StringComparer.OrdinalIgnoreCase);
                                         if (!next.Add(col.Item1)) next.Remove(col.Item1);
-                                        setExportColumns(next);
+                                        SetState(s => s.ExportColumns = next);
                                     })),
-                                exportColumns.Count > 0
-                                    ? UiHelpers.Chip("Reset (All)", false, () => setExportColumns([]))
+                                State.ExportColumns.Count > 0
+                                    ? UiHelpers.Chip("Reset (All)", false, () => SetState(s => s.ExportColumns = []))
                                     : null
                             ]).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(4).Padding(10, 8)
                         ).BackgroundColor(BrandTheme.CardElevated).Stroke(BrandTheme.CardBorder).StrokeThickness(1).StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ChipRadius))
                         : null,
-                    locations.Count > 0
+                    State.Locations.Count > 0
                         ? new ShinyFlexLayout([
                             Label("LOCATION:")
                                 .TextColor(BrandTheme.TextMuted)
                                 .FontSize(10)
                                 .FontAttributes(FontAttributes.Bold)
                                 .VCenter(),
-                            UiHelpers.Chip("All Locations", locationFilterId is null, () => ApplyFilter(1, categoryId, supplierFilterId, null, stockFilter, archiveFilter)),
-                            ..locations.Select(loc =>
-                                UiHelpers.Chip(loc.Name, locationFilterId == loc.Id, () => ApplyFilter(1, categoryId, supplierFilterId, loc.Id, stockFilter, archiveFilter)))
+                            UiHelpers.Chip("All Locations", State.LocationFilterId is null, () => ApplyFilter(1, State.CategoryId, State.SupplierFilterId, null, State.StockFilter, State.ArchiveFilter)),
+                            ..State.Locations.Select(loc =>
+                                UiHelpers.Chip(loc.Name, State.LocationFilterId == loc.Id, () => ApplyFilter(1, State.CategoryId, State.SupplierFilterId, loc.Id, State.StockFilter, State.ArchiveFilter)))
                         ])
                         .Wrap(FlexWrap.Wrap)
                         .ColumnSpacing(6)
@@ -2095,12 +2221,12 @@ public sealed partial class StockView : HookComponent
                         : null,
 
                     new ShinyFlexLayout([
-                        UiHelpers.Chip("Active", archiveFilter is null, () => ApplyFilter(1, categoryId, supplierFilterId, locationFilterId, stockFilter, null)),
-                        UiHelpers.Chip("Paused", archiveFilter == "partial", () => ApplyFilter(1, categoryId, supplierFilterId, locationFilterId, stockFilter, "partial")),
-                        UiHelpers.Chip("Archived", archiveFilter == "archived", () => ApplyFilter(1, categoryId, supplierFilterId, locationFilterId, stockFilter, "archived")),
-                        UiHelpers.Chip("All Stock", stockFilter == "all", () => ApplyFilter(1, categoryId, supplierFilterId, locationFilterId, "all", archiveFilter)),
-                        UiHelpers.Chip("In Stock", stockFilter == "in", () => ApplyFilter(1, categoryId, supplierFilterId, locationFilterId, "in", archiveFilter)),
-                        UiHelpers.Chip("Out of Stock", stockFilter == "out", () => ApplyFilter(1, categoryId, supplierFilterId, locationFilterId, "out", archiveFilter))
+                        UiHelpers.Chip("Active", State.ArchiveFilter is null, () => ApplyFilter(1, State.CategoryId, State.SupplierFilterId, State.LocationFilterId, State.StockFilter, null)),
+                        UiHelpers.Chip("Paused", State.ArchiveFilter == "partial", () => ApplyFilter(1, State.CategoryId, State.SupplierFilterId, State.LocationFilterId, State.StockFilter, "partial")),
+                        UiHelpers.Chip("Archived", State.ArchiveFilter == "archived", () => ApplyFilter(1, State.CategoryId, State.SupplierFilterId, State.LocationFilterId, State.StockFilter, "archived")),
+                        UiHelpers.Chip("All Stock", State.StockFilter == "all", () => ApplyFilter(1, State.CategoryId, State.SupplierFilterId, State.LocationFilterId, "all", State.ArchiveFilter)),
+                        UiHelpers.Chip("In Stock", State.StockFilter == "in", () => ApplyFilter(1, State.CategoryId, State.SupplierFilterId, State.LocationFilterId, "in", State.ArchiveFilter)),
+                        UiHelpers.Chip("Out of Stock", State.StockFilter == "out", () => ApplyFilter(1, State.CategoryId, State.SupplierFilterId, State.LocationFilterId, "out", State.ArchiveFilter))
                     ])
                     .Wrap(FlexWrap.Wrap)
                     .ColumnSpacing(6)
@@ -2108,36 +2234,36 @@ public sealed partial class StockView : HookComponent
 
                     Grid(_tier == LayoutTier.Phone ? "Auto,Auto,Auto" : "Auto", _tier == LayoutTier.Phone ? "*" : "*,*,*",
                         new SearchablePicker<Lookup>()
-                            .Items(categories)
+                            .Items(State.Categories)
                             .IdSelector(c => c.Id)
                             .LabelSelector(c => c.Name)
-                            .SelectedId(categoryId)
+                            .SelectedId(State.CategoryId)
                             .AllLabel("All Categories")
                             .AllowClear()
                             .SearchPlaceholder("Filter categories…")
-                            .OnSelectedId(id => ApplyFilter(1, id, supplierFilterId, locationFilterId, stockFilter, archiveFilter))
+                            .OnSelectedId(id => ApplyFilter(1, id, State.SupplierFilterId, State.LocationFilterId, State.StockFilter, State.ArchiveFilter))
                             .GridRow(0)
                             .GridColumn(0),
                         new SearchablePicker<SupplierOption>()
-                            .Items(suppliers)
+                            .Items(State.Suppliers)
                             .IdSelector(s => s.Id)
                             .LabelSelector(s => s.Name)
-                            .SelectedId(supplierFilterId)
+                            .SelectedId(State.SupplierFilterId)
                             .AllLabel("All Suppliers")
                             .AllowClear()
                             .SearchPlaceholder("Filter suppliers…")
-                            .OnSelectedId(id => ApplyFilter(1, categoryId, id, locationFilterId, stockFilter, archiveFilter))
+                            .OnSelectedId(id => ApplyFilter(1, State.CategoryId, id, State.LocationFilterId, State.StockFilter, State.ArchiveFilter))
                             .GridRow(_tier == LayoutTier.Phone ? 1 : 0)
                             .GridColumn(_tier == LayoutTier.Phone ? 0 : 1),
                         new SearchablePicker<Lookup>()
-                            .Items(locations)
+                            .Items(State.Locations)
                             .IdSelector(l => l.Id)
                             .LabelSelector(l => l.Name)
-                            .SelectedId(locationFilterId)
+                            .SelectedId(State.LocationFilterId)
                             .AllLabel("All Locations")
                             .AllowClear()
                             .SearchPlaceholder("Filter locations…")
-                            .OnSelectedId(id => ApplyFilter(1, categoryId, supplierFilterId, id, stockFilter, archiveFilter))
+                            .OnSelectedId(id => ApplyFilter(1, State.CategoryId, State.SupplierFilterId, id, State.StockFilter, State.ArchiveFilter))
                             .GridRow(_tier == LayoutTier.Phone ? 2 : 0)
                             .GridColumn(_tier == LayoutTier.Phone ? 0 : 2)
                     )
@@ -2146,20 +2272,20 @@ public sealed partial class StockView : HookComponent
 
                     Grid(_tier == LayoutTier.Phone ? "Auto,Auto" : "Auto", _tier == LayoutTier.Phone ? "*" : "1.2*,0.7*,0.7*,Auto",
                         new ShinyFlexLayout([
-                            ..sortOptions.Select(opt => (VisualNode)UiHelpers.Chip(opt.Label, sortKey == opt.Key, () => ApplyFilter(1, categoryId, supplierFilterId, locationFilterId, stockFilter, archiveFilter, targetSort: opt.Key)))
+                            ..sortOptions.Select(opt => (VisualNode)UiHelpers.Chip(opt.Label, State.SortKey == opt.Key, () => ApplyFilter(1, State.CategoryId, State.SupplierFilterId, State.LocationFilterId, State.StockFilter, State.ArchiveFilter, targetSort: opt.Key)))
                         ]).Wrap(FlexWrap.Wrap).ColumnSpacing(4).RowSpacing(4).GridColumn(0),
                         _tier == LayoutTier.Phone
                             ? Grid("Auto", "*,*,Auto",
                                 new ShinyTextEntry()
                                     .Placeholder("Min stock")
-                                    .Text(minStockText)
-                                    .OnTextChanged((_, e) => setMinStockText(e.NewTextValue ?? string.Empty))
+                                    .Text(State.MinStockText)
+                                    .OnTextChanged((_, e) => SetState(s => s.MinStockText = e.NewTextValue ?? string.Empty))
                                     .HeightRequest(40)
                                     .GridColumn(0),
                                 new ShinyTextEntry()
                                     .Placeholder("Max stock")
-                                    .Text(maxStockText)
-                                    .OnTextChanged((_, e) => setMaxStockText(e.NewTextValue ?? string.Empty))
+                                    .Text(State.MaxStockText)
+                                    .OnTextChanged((_, e) => SetState(s => s.MaxStockText = e.NewTextValue ?? string.Empty))
                                     .HeightRequest(40)
                                     .GridColumn(1),
                                 new ShinyButton()
@@ -2167,23 +2293,23 @@ public sealed partial class StockView : HookComponent
                                     .Type(ButtonType.Secondary)
                                     .Appearance(ButtonAppearance.Tonal)
                                     .HeightRequest(36)
-                                    .OnClicked(() => ApplyFilter(1, categoryId, supplierFilterId, locationFilterId, stockFilter, archiveFilter, sortKey, minStockText, maxStockText))
+                                    .OnClicked(() => ApplyFilter(1, State.CategoryId, State.SupplierFilterId, State.LocationFilterId, State.StockFilter, State.ArchiveFilter, State.SortKey, State.MinStockText, State.MaxStockText))
                                     .GridColumn(2)
                             ).ColumnSpacing(6).GridRow(1).GridColumn(0)
                             : null,
                         _tier != LayoutTier.Phone
                             ? new ShinyTextEntry()
                                 .Placeholder("Min stock")
-                                .Text(minStockText)
-                                .OnTextChanged((_, e) => setMinStockText(e.NewTextValue ?? string.Empty))
+                                .Text(State.MinStockText)
+                                .OnTextChanged((_, e) => SetState(s => s.MinStockText = e.NewTextValue ?? string.Empty))
                                 .HeightRequest(40)
                                 .GridColumn(1)
                             : null,
                         _tier != LayoutTier.Phone
                             ? new ShinyTextEntry()
                                 .Placeholder("Max stock")
-                                .Text(maxStockText)
-                                .OnTextChanged((_, e) => setMaxStockText(e.NewTextValue ?? string.Empty))
+                                .Text(State.MaxStockText)
+                                .OnTextChanged((_, e) => SetState(s => s.MaxStockText = e.NewTextValue ?? string.Empty))
                                 .HeightRequest(40)
                                 .GridColumn(2)
                             : null,
@@ -2193,7 +2319,7 @@ public sealed partial class StockView : HookComponent
                                 .Type(ButtonType.Secondary)
                                 .Appearance(ButtonAppearance.Tonal)
                                 .HeightRequest(36)
-                                .OnClicked(() => ApplyFilter(1, categoryId, supplierFilterId, locationFilterId, stockFilter, archiveFilter, sortKey, minStockText, maxStockText))
+                                .OnClicked(() => ApplyFilter(1, State.CategoryId, State.SupplierFilterId, State.LocationFilterId, State.StockFilter, State.ArchiveFilter, State.SortKey, State.MinStockText, State.MaxStockText))
                                 .GridColumn(3)
                             : null
                     )
@@ -2203,36 +2329,36 @@ public sealed partial class StockView : HookComponent
                 .GridRow(2),
 
                 // Row 3: Batch toolbar / Quick-Create / Error banner
-                (batchMode || showNewProduct || error is not null)
+                (State.BatchMode || State.ShowNewProduct || State.Error is not null)
                     ? VStack(8,
-                        batchMode
+                        State.BatchMode
                             ? Border(
                                 new ShinyFlexLayout([
                                     new PillView()
-                                        .Text($"{selectedForBatch.Count} selected")
-                                        .Type(selectedForBatch.Count > 0 ? PillType.Info : PillType.Warning)
+                                        .Text($"{State.SelectedForBatch.Count} selected")
+                                        .Type(State.SelectedForBatch.Count > 0 ? PillType.Info : PillType.Warning)
                                         .FontSize(11),
                                     new ShinyButton()
-                                        .Text(showBatchLabelsPane ? "Hide Labels" : "Batch Labels")
+                                        .Text(State.ShowBatchLabelsPane ? "Hide Labels" : "Batch Labels")
                                         .Type(ButtonType.Primary)
                                         .Appearance(ButtonAppearance.Tonal)
                                         .HeightRequest(34)
-                                        .OnClicked(() => setShowBatchLabelsPane(!showBatchLabelsPane)),
+                                        .OnClicked(() => SetState(s => s.ShowBatchLabelsPane = !s.ShowBatchLabelsPane)),
                                     canManageInventory
                                         ? new ShinyButton()
                                             .Text("Reorder Selected → Receiving")
                                             .Type(ButtonType.Primary)
                                             .Appearance(ButtonAppearance.Outlined)
-                                            .IsEnabled(selectedForBatch.Count > 0)
+                                            .IsEnabled(State.SelectedForBatch.Count > 0)
                                             .HeightRequest(34)
                                             .OnClicked(ReorderSelectedToReceiving)
                                         : null,
                                     canManageInventory
                                         ? new ShinyTextEntry()
                                             .Placeholder("Markup %")
-                                            .Text(bulkMarkupText)
+                                            .Text(State.BulkMarkupText)
                                             .Keyboard(Keyboard.Numeric)
-                                            .OnTextChanged((_, e) => setBulkMarkupText(e.NewTextValue ?? string.Empty))
+                                            .OnTextChanged((_, e) => SetState(s => s.BulkMarkupText = e.NewTextValue ?? string.Empty))
                                             .WidthRequest(96)
                                             .HeightRequest(40)
                                         : null,
@@ -2241,46 +2367,46 @@ public sealed partial class StockView : HookComponent
                                             .Text("Apply %")
                                             .Type(ButtonType.Secondary)
                                             .Appearance(ButtonAppearance.Tonal)
-                                            .IsEnabled(selectedForBatch.Count > 0 && !bulkBusy && !string.IsNullOrWhiteSpace(bulkMarkupText))
+                                            .IsEnabled(State.SelectedForBatch.Count > 0 && !State.BulkBusy && !string.IsNullOrWhiteSpace(State.BulkMarkupText))
                                             .HeightRequest(34)
                                             .OnClicked(BulkApplyMarkupAsync)
                                         : null,
                                     canManageInventory
                                         ? new SearchablePicker<Lookup>()
-                                            .Items(categories)
+                                            .Items(State.Categories)
                                             .IdSelector(c => c.Id)
                                             .LabelSelector(c => c.Name)
-                                            .SelectedId(bulkTargetCatId)
+                                            .SelectedId(State.BulkTargetCatId)
                                             .Placeholder("Set Category…")
                                             .AllowClear()
-                                            .OnSelectedId(setBulkTargetCatId)
+                                            .OnSelectedId(id => SetState(s => s.BulkTargetCatId = id))
                                         : null,
                                     canManageInventory
                                         ? new SearchablePicker<SupplierOption>()
-                                            .Items(suppliers)
+                                            .Items(State.Suppliers)
                                             .IdSelector(s => s.Id)
                                             .LabelSelector(s => s.Name)
-                                            .SelectedId(bulkTargetSupId)
+                                            .SelectedId(State.BulkTargetSupId)
                                             .Placeholder("Set Supplier…")
                                             .AllowClear()
-                                            .OnSelectedId(setBulkTargetSupId)
+                                            .OnSelectedId(id => SetState(s => s.BulkTargetSupId = id))
                                         : null,
-                                    canManageInventory && (bulkTargetCatId.HasValue || bulkTargetSupId.HasValue)
+                                    canManageInventory && (State.BulkTargetCatId.HasValue || State.BulkTargetSupId.HasValue)
                                         ? new ShinyButton()
                                             .Text("Apply Cat/Sup")
                                             .Type(ButtonType.Primary)
                                             .Appearance(ButtonAppearance.Filled)
-                                            .IsEnabled(selectedForBatch.Count > 0 && !bulkBusy)
+                                            .IsEnabled(State.SelectedForBatch.Count > 0 && !State.BulkBusy)
                                             .HeightRequest(34)
                                             .OnClicked(BulkApplyCategorySupplierAsync)
                                         : null,
                                     canManageUsers
                                         ? new ShinyButton()
-                                            .Text(bulkBusy ? "Archiving…" : "Bulk Archive")
+                                            .Text(State.BulkBusy ? "Archiving…" : "Bulk Archive")
                                             .Type(ButtonType.Critical)
                                             .Appearance(ButtonAppearance.Outlined)
-                                            .IsEnabled(selectedForBatch.Count > 0 && !bulkBusy)
-                                            .IsBusy(bulkBusy)
+                                            .IsEnabled(State.SelectedForBatch.Count > 0 && !State.BulkBusy)
+                                            .IsBusy(State.BulkBusy)
                                             .HeightRequest(34)
                                             .OnClicked(BulkArchiveSelectedAsync)
                                         : null
@@ -2295,61 +2421,64 @@ public sealed partial class StockView : HookComponent
                             .StrokeThickness(1)
                             .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ControlRadius))
                             : null,
-                        showNewProduct ? RenderCreateProductCard() : null,
-                        error is not null ? UiHelpers.ErrorBanner(error) : null
+                        State.ShowNewProduct ? RenderCreateProductCard() : null,
+                        State.Error is not null ? UiHelpers.ErrorBanner(State.Error) : null
                     )
                     .GridRow(3)
                     : null,
 
                 // Row 4: DataGrid (right-click context menu for Quick Edit Price / Reorder…)
                 new ShinyDataGrid<ItemRow>()
-                    .ItemsSource(itemsPage?.Items ?? [])
-                    .Columns($"stock:{_tier}:{canViewCost}:{currency}:{archiveFilter ?? "active"}:{stockFilter}:{locationFilterId ?? 0}:{batchMode}:{BrandTheme.IsDark}", BuildColumns)
+                    .ItemsSource(State.ItemsPage?.Items ?? [])
+                    .Columns($"stock:{_tier}:{canViewCost}:{currency}:{State.ArchiveFilter ?? "active"}:{State.StockFilter}:{State.LocationFilterId ?? 0}:{State.BatchMode}:{BrandTheme.IsDark}", BuildColumns)
                     .RowHeight(_tier == LayoutTier.Phone ? 40 : 44)
                     .SortMode(DataGridSortMode.Single)
                     .FilterMode(DataGridFilterMode.Menu)
-                    .SelectionMode(batchMode ? DataGridSelectionMode.Multiple : DataGridSelectionMode.Single)
+                    .SelectionMode(State.BatchMode ? DataGridSelectionMode.Multiple : DataGridSelectionMode.Single)
                     .Striped(true)
                     .Bordered(true)
                     .Dense(_tier == LayoutTier.Phone)
-                    .IsLoading(loading)
+                    .IsLoading(State.Loading)
                     .EmptyText("No products found")
                     .OnItemSelected(item =>
                     {
-                        if (!batchMode && item is not null)
+                        if (!State.BatchMode && item is not null)
                         {
                             _ = LoadDetailAsync(item.Id);
                         }
                     })
                     .OnSelectionChanged(items =>
                     {
-                        if (batchMode) setSelectedForBatch(items);
+                        if (State.BatchMode) SetState(s => s.SelectedForBatch = items);
                     })
                     .WithContextMenu(
                         new ContextMenuAction("Quick Edit Price / Reorder…", () =>
                         {
-                            var target = selectedDetail?.Item ?? selectedForBatch.FirstOrDefault() ?? itemsPage?.Items.FirstOrDefault();
+                            var target = State.SelectedDetail?.Item ?? State.SelectedForBatch.FirstOrDefault() ?? State.ItemsPage?.Items.FirstOrDefault();
                             if (target is null) return;
-                            setQuickEditItem(target);
-                            setQuickPriceText(target.Price.ToString("0.##", CultureInfo.InvariantCulture));
-                            setQuickReorderText(target.ReorderLevel.ToString(CultureInfo.InvariantCulture));
+                            SetState(s =>
+                            {
+                                s.QuickEditItem = target;
+                                s.QuickPriceText = target.Price.ToString("0.##", CultureInfo.InvariantCulture);
+                                s.QuickReorderText = target.ReorderLevel.ToString(CultureInfo.InvariantCulture);
+                            });
                         }, IsEnabled: canManageInventory),
-                        new ContextMenuAction("Scan Barcode…", () => setShowCameraScanner(true), IsSeparatorBefore: true)
+                        new ContextMenuAction("Scan Barcode…", () => SetState(s => s.ShowCameraScanner = true), IsSeparatorBefore: true)
                     )
                     .GridRow(4),
 
                 // Row 5: Pagination footer
-                itemsPage is not null
+                State.ItemsPage is not null
                     ? Grid("Auto", "Auto,*,Auto",
                         new ShinyButton()
                             .Text("Prev")
                             .Type(ButtonType.Secondary)
                             .Appearance(ButtonAppearance.Outlined)
-                            .IsEnabled(page > 1)
+                            .IsEnabled(State.Page > 1)
                             .HeightRequest(36)
-                            .OnClicked(() => ApplyFilter(Math.Max(1, page - 1), categoryId, supplierFilterId, locationFilterId, stockFilter, archiveFilter))
+                            .OnClicked(() => ApplyFilter(Math.Max(1, State.Page - 1), State.CategoryId, State.SupplierFilterId, State.LocationFilterId, State.StockFilter, State.ArchiveFilter))
                             .GridColumn(0),
-                        Label($"Page {page} of {totalPages} · {itemsPage.TotalCount} items")
+                        Label($"Page {State.Page} of {totalPages} · {State.ItemsPage.TotalCount} items")
                             .TextColor(BrandTheme.TextSecondary)
                             .FontSize(12)
                             .HCenter()
@@ -2359,9 +2488,9 @@ public sealed partial class StockView : HookComponent
                             .Text("Next")
                             .Type(ButtonType.Secondary)
                             .Appearance(ButtonAppearance.Outlined)
-                            .IsEnabled(page < totalPages)
+                            .IsEnabled(State.Page < totalPages)
                             .HeightRequest(36)
-                            .OnClicked(() => ApplyFilter(Math.Min(totalPages, page + 1), categoryId, supplierFilterId, locationFilterId, stockFilter, archiveFilter))
+                            .OnClicked(() => ApplyFilter(Math.Min(totalPages, State.Page + 1), State.CategoryId, State.SupplierFilterId, State.LocationFilterId, State.StockFilter, State.ArchiveFilter))
                             .GridColumn(2)
                     )
                     .GridRow(5)
@@ -2373,23 +2502,23 @@ public sealed partial class StockView : HookComponent
         VisualNode WrapStockOverlays(VisualNode root) =>
             Grid("*", "*",
                 root,
-                showCameraScanner
+                State.ShowCameraScanner
                     ? new BarcodeScannerModal()
                         .Title("Scan Product Barcode")
                         .ContinuousDefault(false)
                         .OnScanned(code =>
                         {
                             _sound.PlaySuccess();
-                            queryRef.Current = code;
-                            setShowCameraScanner(false);
-                            _ = LoadItemsAsync(code, 1, categoryId, supplierFilterId, locationFilterId, stockFilter, archiveFilter, CancellationToken.None);
+                            _query = code;
+                            SetState(s => s.ShowCameraScanner = false);
+                            _ = LoadItemsAsync(code, 1, State.CategoryId, State.SupplierFilterId, State.LocationFilterId, State.StockFilter, State.ArchiveFilter, CancellationToken.None);
                         })
-                        .OnClose(() => setShowCameraScanner(false))
+                        .OnClose(() => SetState(s => s.ShowCameraScanner = false))
                         .WithKey("stock:scanner")
                     : null,
-                quickEditItem is { } qe
+                State.QuickEditItem is { } qe
                     ? Grid("*", "*",
-                        BoxView().Color(Color.FromArgb("#80000000")).OnTapped(() => setQuickEditItem(null)),
+                        BoxView().Color(Color.FromArgb("#80000000")).OnTapped(() => SetState(s => s.QuickEditItem = null)),
                         Border(
                             VStack(10,
                                 Label($"Quick Edit · {qe.Name}")
@@ -2397,25 +2526,25 @@ public sealed partial class StockView : HookComponent
                                 Grid("Auto", "*,*",
                                     new ShinyTextEntry()
                                         .Placeholder($"Selling Price ({currency})")
-                                        .Text(quickPriceText)
+                                        .Text(State.QuickPriceText)
                                         .Keyboard(Keyboard.Numeric)
-                                        .OnTextChanged((_, e) => setQuickPriceText(e.NewTextValue ?? string.Empty))
+                                        .OnTextChanged((_, e) => SetState(s => s.QuickPriceText = e.NewTextValue ?? string.Empty))
                                         .HeightRequest(40)
                                         .GridColumn(0),
                                     new ShinyTextEntry()
                                         .Placeholder("Reorder Level")
-                                        .Text(quickReorderText)
+                                        .Text(State.QuickReorderText)
                                         .Keyboard(Keyboard.Numeric)
-                                        .OnTextChanged((_, e) => setQuickReorderText(e.NewTextValue ?? string.Empty))
+                                        .OnTextChanged((_, e) => SetState(s => s.QuickReorderText = e.NewTextValue ?? string.Empty))
                                         .HeightRequest(40)
                                         .GridColumn(1)
                                 ).ColumnSpacing(8),
                                 HStack(8,
                                     new ShinyButton()
-                                        .Text(updatingProduct ? "Saving…" : "Save")
+                                        .Text(State.UpdatingProduct ? "Saving…" : "Save")
                                         .Type(ButtonType.Primary)
                                         .Appearance(ButtonAppearance.Filled)
-                                        .IsBusy(updatingProduct)
+                                        .IsBusy(State.UpdatingProduct)
                                         .HeightRequest(38)
                                         .OnClicked(SaveQuickEditAsync),
                                     new ShinyButton()
@@ -2423,7 +2552,7 @@ public sealed partial class StockView : HookComponent
                                         .Type(ButtonType.Secondary)
                                         .Appearance(ButtonAppearance.Outlined)
                                         .HeightRequest(38)
-                                        .OnClicked(() => setQuickEditItem(null))
+                                        .OnClicked(() => SetState(s => s.QuickEditItem = null))
                                 )
                             ).Padding(18)
                         )
@@ -2439,38 +2568,38 @@ public sealed partial class StockView : HookComponent
                     : null
             );
 
-        if (drillSaleId.HasValue)
+        if (State.DrillSaleId.HasValue)
         {
             return Grid("*", "*",
                 new SaleBillPanel()
-                    .SaleId(drillSaleId.Value)
+                    .SaleId(State.DrillSaleId.Value)
                     .Tier(_tier)
-                    .OnClose(() => setDrillSaleId(null))
-            ).Padding(pagePad).WithKey($"stock:drill:sale:{drillSaleId.Value}");
+                    .OnClose(() => SetState(s => s.DrillSaleId = null))
+            ).Padding(pagePad).WithKey($"stock:drill:sale:{State.DrillSaleId.Value}");
         }
 
-        if (drillPurchaseId.HasValue)
+        if (State.DrillPurchaseId.HasValue)
         {
             return Grid("*", "*",
                 new PurchaseReceiptPanel()
-                    .ReceiptId(drillPurchaseId.Value)
+                    .ReceiptId(State.DrillPurchaseId.Value)
                     .Tier(_tier)
-                    .OnClose(() => setDrillPurchaseId(null))
-            ).Padding(pagePad).WithKey($"stock:drill:purchase:{drillPurchaseId.Value}");
+                    .OnClose(() => SetState(s => s.DrillPurchaseId = null))
+            ).Padding(pagePad).WithKey($"stock:drill:purchase:{State.DrillPurchaseId.Value}");
         }
 
-        if (showBatchLabelsPane)
+        if (State.ShowBatchLabelsPane)
         {
             return WrapStockOverlays(RenderBatchLabelsPane(new Thickness(pagePad))).WithKey("stock:batch-labels");
         }
 
-        if (selectedDetail is not null || detailLoading)
+        if (State.SelectedDetail is not null || State.DetailLoading)
         {
             return WrapStockOverlays(
                 ScrollView(
                     VStack(12, RenderInspector())
                         .Padding(pagePad)
-                )).WithKey($"stock:inspector:{selectedDetail?.Item.Id ?? 0}");
+                )).WithKey($"stock:inspector:{State.SelectedDetail?.Item.Id ?? 0}");
         }
 
         return WrapStockOverlays(RenderBoundedListPane(new Thickness(pagePad))).WithKey("stock:list");

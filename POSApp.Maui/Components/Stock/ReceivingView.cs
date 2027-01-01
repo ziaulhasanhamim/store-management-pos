@@ -1,6 +1,5 @@
 using System.Globalization;
 using MauiReactor;
-using static MauiReactor.Component;
 using MauiReactor.Shapes;
 using Microsoft.Maui;
 using Microsoft.Maui.Graphics;
@@ -28,7 +27,74 @@ using PillType = Shiny.Maui.Controls.PillType;
 
 namespace POSApp.Maui.Components;
 
-public sealed partial class ReceivingView : HookComponent
+public sealed class ReceivingViewState
+{
+    public string Mode { get; set; } = "receive"; // "receive" | "receipts"
+    public string EntryType { get; set; } = "purchase"; // "purchase" | "return"
+    public ReceivingOptions? Options { get; set; }
+    public IReadOnlyList<Lookup> Categories { get; set; } = [];
+
+    public int? SupplierId { get; set; }
+    public bool ShowNewSupplier { get; set; }
+    public string NewSupName { get; set; } = string.Empty;
+    public string NewSupPhone { get; set; } = string.Empty;
+    public string NewSupDueText { get; set; } = string.Empty;
+    public bool CreatingSupplier { get; set; }
+
+    // Inline + New Product
+    public bool ShowNewProduct { get; set; }
+    public string NewProdName { get; set; } = string.Empty;
+    public string NewProdBarcode { get; set; } = string.Empty;
+    public string NewProdUnit { get; set; } = "piece";
+    public string NewProdPrice { get; set; } = string.Empty;
+    public string NewProdCost { get; set; } = string.Empty;
+    public string NewProdReorder { get; set; } = string.Empty;
+    public bool NewProdFraction { get; set; }
+    public string NewProdDescription { get; set; } = string.Empty;
+    public int? NewProdCategoryId { get; set; }
+    public bool CreatingProduct { get; set; }
+
+    public int? LocationId { get; set; }
+    public string Invoice { get; set; } = string.Empty;
+    public bool AllowDuplicateInvoice { get; set; }
+    public string Notes { get; set; } = string.Empty;
+    public List<ReceivingView.PurchaseLine> Lines { get; set; } = [];
+
+    public string ExtraCostText { get; set; } = string.Empty;
+    public LandedCostStrategy LandedStrategy { get; set; } = LandedCostStrategy.ByValue;
+    public bool LandedExpanded { get; set; }
+
+    // Split payments
+    public List<ReceivingView.ReceivingPaymentRow> PaymentRows { get; set; } = [];
+
+    public IReadOnlyList<ItemRow> SearchResults { get; set; } = [];
+    public bool Searching { get; set; }
+    public string SearchQuery { get; set; } = string.Empty;
+    public bool SearchFocused { get; set; }
+    public bool DraftRestored { get; set; }
+    public string? PrefillBanner { get; set; }
+    public Guid RequestId { get; set; } = Guid.NewGuid();
+    public bool Submitting { get; set; }
+    public bool ShowCameraScanner { get; set; }
+    public ReceivingView.PostedLabelBatch? LastPostedLabels { get; set; }
+    public string? Error { get; set; }
+
+    public IReadOnlyList<ReceiptRow> RecentReceipts { get; set; } = [];
+    public string ReceiptSearch { get; set; } = string.Empty;
+    public bool LoadingReceipts { get; set; }
+    public int? SelectedReceiptId { get; set; }
+
+    // Admin backdating & working date
+    public bool BackdateEnabled { get; set; }
+    public string WorkingDateText { get; set; } = string.Empty;
+
+    // Inline + New Location
+    public bool ShowNewLocation { get; set; }
+    public string NewLocName { get; set; } = string.Empty;
+    public bool CreatingLocation { get; set; }
+}
+
+public sealed partial class ReceivingView : Component<ReceivingViewState>
 {
     [Inject] AppBrandConfig _brand;
     [Inject] SessionController _session;
@@ -45,13 +111,25 @@ public sealed partial class ReceivingView : HookComponent
 
     private const string DraftKey = "receiving-draft";
 
-    private sealed record PurchaseLine(Guid Key, ItemRow Product, string QuantityText, string CostText, bool IsReturn = false, string NewSellingPriceText = "");
+    public sealed record PurchaseLine(Guid Key, ItemRow Product, string QuantityText, string CostText, bool IsReturn = false, string NewSellingPriceText = "");
 
-    private sealed record PostedLabelBatch(string Number, IReadOnlyList<(int ProductId, decimal Qty, decimal? Price)> Lines);
+    public sealed record PostedLabelBatch(string Number, IReadOnlyList<(int ProductId, decimal Qty, decimal? Price)> Lines);
 
-    private sealed record ReceivingPaymentRow(Guid Key, PaymentMethod Method, string AmountText);
+    public sealed record ReceivingPaymentRow(Guid Key, PaymentMethod Method, string AmountText);
 
     private LayoutTier _tier = LayoutTier.Desktop;
+
+    private string _query = string.Empty;
+    private readonly Ref<CancellationTokenSource?> _searchCts = new(null);
+    private readonly Ref<CancellationTokenSource?> _receiptsCts = new(null);
+    private readonly Ref<CancellationTokenSource?> _blurCts = new(null);
+    private bool _mounted;
+
+    // Memoized landed cost totals
+    private List<PurchaseLine>? _memoLines;
+    private decimal _memoExtraCost = -1m;
+    private LandedCostStrategy _memoStrategy;
+    private (LandedCostAllocationResult Allocation, Dictionary<Guid, LandedCostLineAllocation> AllocMap, decimal BaseTotal, decimal GrandTotal) _memoResult;
 
     public ReceivingView Tier(LayoutTier tier)
     {
@@ -59,780 +137,799 @@ public sealed partial class ReceivingView : HookComponent
         return this;
     }
 
+    private string Currency => _session.CurrentSession?.CurrencyCode ?? _brand.Currency;
+    private bool CanViewCost => _session.CurrentSession?.HasPermission("ViewCostPrice") == true;
+    private bool IsReturnMode => State.EntryType == "return";
+
     private static decimal ParseDecimal(string? text) =>
         decimal.TryParse(text, NumberStyles.Any, CultureInfo.InvariantCulture, out var val) && val >= 0m ? val : 0m;
 
-    public override VisualNode Render()
+    private (LandedCostAllocationResult Allocation, Dictionary<Guid, LandedCostLineAllocation> AllocMap, decimal BaseTotal, decimal GrandTotal) GetTotals()
     {
-        var currency = _session.CurrentSession?.CurrencyCode ?? _brand.Currency;
-        var canViewCost = _session.CurrentSession?.HasPermission("ViewCostPrice") == true;
-        var pad = _tier == LayoutTier.Phone ? 12 : 18;
-        var sidebarWidth = _tier == LayoutTier.Tablet ? 330 : 360;
-
-        var (mode, setMode) = UseState("receive"); // "receive" | "receipts"
-        var (entryType, setEntryType) = UseState("purchase"); // "purchase" | "return"
-        var (options, setOptions) = UseState<ReceivingOptions?>(null);
-        var (categories, setCategories) = UseState<IReadOnlyList<Lookup>>([]);
-
-        var (supplierId, setSupplierId) = UseState<int?>(null);
-        var (showNewSupplier, setShowNewSupplier) = UseState(false);
-        var (newSupName, setNewSupName) = UseState(string.Empty);
-        var (newSupPhone, setNewSupPhone) = UseState(string.Empty);
-        var (newSupDueText, setNewSupDueText) = UseState(string.Empty);
-        var (creatingSupplier, setCreatingSupplier) = UseState(false);
-
-        // Inline + New Product
-        var (showNewProduct, setShowNewProduct) = UseState(false);
-        var (newProdName, setNewProdName) = UseState(string.Empty);
-        var (newProdBarcode, setNewProdBarcode) = UseState(string.Empty);
-        var (newProdUnit, setNewProdUnit) = UseState("piece");
-        var (newProdPrice, setNewProdPrice) = UseState(string.Empty);
-        var (newProdCost, setNewProdCost) = UseState(string.Empty);
-        var (newProdReorder, setNewProdReorder) = UseState(string.Empty);
-        var (newProdFraction, setNewProdFraction) = UseState(false);
-        var (newProdDescription, setNewProdDescription) = UseState(string.Empty);
-        var (newProdCategoryId, setNewProdCategoryId) = UseState<int?>(null);
-        var (creatingProduct, setCreatingProduct) = UseState(false);
-
-        var (locationId, setLocationId) = UseState<int?>(null);
-        var (invoice, setInvoice) = UseState(string.Empty);
-        var (allowDuplicateInvoice, setAllowDuplicateInvoice) = UseState(false);
-        var (notes, setNotes) = UseState(string.Empty);
-        var (lines, setLines) = UseState<List<PurchaseLine>>([]);
-
-        var (extraCostText, setExtraCostText) = UseState(string.Empty);
-        var (landedStrategy, setLandedStrategy) = UseState(LandedCostStrategy.ByValue);
-        var (landedExpanded, setLandedExpanded) = UseState(false);
-
-        // Split payments
-        var (paymentRows, setPaymentRows) = UseState<List<ReceivingPaymentRow>>([]);
-
-        var (searchResults, setSearchResults) = UseState<IReadOnlyList<ItemRow>>([]);
-        var (searching, setSearching) = UseState(false);
-        var (searchQuery, setSearchQuery) = UseState(string.Empty);
-        var (draftRestored, setDraftRestored) = UseState(false);
-        var (prefillBanner, setPrefillBanner) = UseState<string?>(null);
-        var (requestId, setRequestId) = UseState(Guid.NewGuid());
-        var (submitting, setSubmitting) = UseState(false);
-        var (showCameraScanner, setShowCameraScanner) = UseState(false);
-        var (lastPostedLabels, setLastPostedLabels) = UseState<PostedLabelBatch?>(null);
-        var (error, setError) = UseState<string?>(null);
-
-        var (recentReceipts, setRecentReceipts) = UseState<IReadOnlyList<ReceiptRow>>([]);
-        var (receiptSearch, setReceiptSearch) = UseState(string.Empty);
-        var (loadingReceipts, setLoadingReceipts) = UseState(false);
-        var (selectedReceiptId, setSelectedReceiptId) = UseState<int?>(null);
-
-        // Admin backdating & working date
-        var (backdateEnabled, setBackdateEnabled) = UseState(false);
-        var (workingDateText, setWorkingDateText) = UseState(string.Empty);
-
-        // Inline + New Location
-        var (showNewLocation, setShowNewLocation) = UseState(false);
-        var (newLocName, setNewLocName) = UseState(string.Empty);
-        var (creatingLocation, setCreatingLocation) = UseState(false);
-
-        var queryRef = UseRef(string.Empty);
-        var searchCtsRef = UseRef<CancellationTokenSource?>(null);
-        var receiptsCtsRef = UseRef<CancellationTokenSource?>(null);
-        var (searchFocused, setSearchFocused) = UseState(false);
-        var blurCtsRef = UseRef<CancellationTokenSource?>(null);
-        var isReturnMode = entryType == "return";
-
-        void HandleSearchFocus()
+        var extraCost = ParseDecimal(State.ExtraCostText);
+        if (ReferenceEquals(_memoLines, State.Lines) && _memoExtraCost == extraCost && _memoStrategy == State.LandedStrategy)
         {
-            RequestCancellation.CancelSlot(blurCtsRef);
-            setSearchFocused(true);
+            return _memoResult;
         }
 
-        async Task HandleSearchUnfocusAsync()
+        var purchaseInputs = State.Lines
+            .Where(l => !l.IsReturn)
+            .Select(l => new LandedCostLineInput(l.Key, ParseDecimal(l.QuantityText), ParseDecimal(l.CostText)))
+            .ToList();
+        var alloc = LandedCostAllocator.Allocate(purchaseInputs, extraCost, State.LandedStrategy);
+        var map = alloc.Lines.ToDictionary(a => a.Key);
+
+        decimal bTotal = 0m;
+        decimal gTotal = 0m;
+        foreach (var l in State.Lines)
         {
-            var cts = RequestCancellation.Replace(blurCtsRef, out var token);
-            var completed = await RequestCancellation.DelayAsync(180, token);
-            RequestCancellation.ReleaseOwned(blurCtsRef, cts);
-            if (completed && !token.IsCancellationRequested)
+            var qty = ParseDecimal(l.QuantityText);
+            var cost = ParseDecimal(l.CostText);
+            var lineVal = decimal.Round(qty * cost, 2, MidpointRounding.AwayFromZero);
+            if (l.IsReturn)
             {
-                setSearchFocused(false);
+                bTotal -= lineVal;
+                gTotal -= lineVal;
+            }
+            else
+            {
+                bTotal += lineVal;
+                gTotal += map.TryGetValue(l.Key, out var a) ? a.AdjustedLineTotal : lineVal;
             }
         }
 
-        var mountedRef = UseRef(true);
-        async Task LoadRecentReceiptsAsync()
+        _memoLines = State.Lines;
+        _memoExtraCost = extraCost;
+        _memoStrategy = State.LandedStrategy;
+        _memoResult = (alloc, map, bTotal, gTotal);
+        return _memoResult;
+    }
+
+    protected override void OnMounted()
+    {
+        base.OnMounted();
+        _mounted = true;
+        _ = LoadOptionsAsync();
+        _ = DebouncedSearchAsync(string.Empty, immediate: true, receivableOverride: true);
+
+        var prefill = _navState.ConsumeReceivingPrefill();
+        if (prefill is not null)
         {
-            var cts = RequestCancellation.Replace(receiptsCtsRef, out var ct);
-            setLoadingReceipts(true);
-            setError(null);
-            var res = await _receivingClient.ReceiptsAsync(ct).ToResultAsync(ct);
-            RequestCancellation.ReleaseOwned(receiptsCtsRef, cts);
-            if (!mountedRef.Current || ct.IsCancellationRequested) return;
-            if (res.IsFailure)
+            ApplyEditorState(prefill, $"Prefilled {prefill.Lines.Length} suggested line(s) from Order Intelligence.", false);
+        }
+        else
+        {
+            var saved = _draftStore.Load<ReceivingEditorState>(DraftKey);
+            if (saved is not null && (saved.Lines.Length > 0 || !string.IsNullOrWhiteSpace(saved.Invoice) || !string.IsNullOrWhiteSpace(saved.Notes)))
             {
-                if (!res.IsCanceled())
+                ApplyEditorState(saved, null, true);
+            }
+        }
+    }
+
+    protected override void OnPropsChanged()
+    {
+        base.OnPropsChanged();
+        if (_navState.ConsumeReceivingPrefill() is { } incoming)
+        {
+            ApplyEditorState(incoming, $"Prefilled {incoming.Lines.Length} suggested line(s) from Order Intelligence.", false);
+        }
+    }
+
+    protected override void OnWillUnmount()
+    {
+        _mounted = false;
+        RequestCancellation.CancelSlot(_searchCts);
+        RequestCancellation.CancelSlot(_receiptsCts);
+        RequestCancellation.CancelSlot(_blurCts);
+        base.OnWillUnmount();
+    }
+
+    private void HandleSearchFocus()
+    {
+        RequestCancellation.CancelSlot(_blurCts);
+        if (!State.SearchFocused)
+        {
+            SetState(s => s.SearchFocused = true);
+        }
+    }
+
+    private async Task HandleSearchUnfocusAsync()
+    {
+        var cts = RequestCancellation.Replace(_blurCts, out var token);
+        var completed = await RequestCancellation.DelayAsync(180, token);
+        RequestCancellation.ReleaseOwned(_blurCts, cts);
+        if (_mounted && completed && !token.IsCancellationRequested)
+        {
+            SetState(s => s.SearchFocused = false);
+        }
+    }
+
+    private async Task LoadRecentReceiptsAsync()
+    {
+        var cts = RequestCancellation.Replace(_receiptsCts, out var ct);
+        SetState(s =>
+        {
+            s.LoadingReceipts = true;
+            s.Error = null;
+        });
+        var res = await _receivingClient.ReceiptsAsync(ct).ToResultAsync(ct);
+        RequestCancellation.ReleaseOwned(_receiptsCts, cts);
+        if (!_mounted || ct.IsCancellationRequested) return;
+        if (res.IsFailure)
+        {
+            if (!res.IsCanceled())
+            {
+                SetState(s =>
                 {
-                    setLoadingReceipts(false);
-                    setError($"Unable to load recent receipts. {res.UserMessage()}");
-                }
-                return;
+                    s.LoadingReceipts = false;
+                    s.Error = $"Unable to load recent receipts. {res.UserMessage()}";
+                });
             }
-            setLoadingReceipts(false);
+            return;
+        }
+        SetState(s =>
+        {
+            s.LoadingReceipts = false;
             if (res.TryGetOk(out var receipts) && receipts is not null)
             {
-                setRecentReceipts(receipts);
+                s.RecentReceipts = receipts;
             }
+        });
+    }
+
+    private async Task LoadOptionsAsync()
+    {
+        var optsTask = _receivingClient.OptionsAsync().ToResultAsync();
+        var catsTask = _catalogClient.GetCategoriesAsync(CancellationToken.None).ToResultAsync();
+        await Task.WhenAll(optsTask, catsTask);
+        if (!_mounted) return;
+
+        var optsRes = await optsTask;
+        if (optsRes.IsFailure)
+        {
+            if (!optsRes.IsCanceled()) SetState(s => s.Error = $"Unable to load receiving options. {optsRes.UserMessage()}");
+            return;
+        }
+        var catsRes = await catsTask;
+        if (catsRes.IsFailure)
+        {
+            if (!catsRes.IsCanceled()) SetState(s => s.Error = $"Unable to load receiving options. {catsRes.UserMessage()}");
+            return;
         }
 
-        async Task LoadOptionsAsync()
+        if (!optsRes.TryGetOk(out var opts) || opts is null) return;
+        if (!catsRes.TryGetOk(out var cats) || cats is null) return;
+
+        SetState(s =>
         {
-            var optsTask = _receivingClient.OptionsAsync().ToResultAsync();
-            var catsTask = _catalogClient.GetCategoriesAsync(CancellationToken.None).ToResultAsync();
-            await Task.WhenAll(optsTask, catsTask);
-            if (!mountedRef.Current) return;
+            s.Options = opts;
+            s.Categories = cats;
+            if (!s.LocationId.HasValue && opts.Locations.Count > 0)
+            {
+                s.LocationId = opts.Locations[0].Id;
+            }
+            if (!s.SupplierId.HasValue && opts.Suppliers.Count > 0)
+            {
+                s.SupplierId = opts.Suppliers[0].Id;
+            }
+            if (!s.NewProdCategoryId.HasValue && cats.Count > 0)
+            {
+                s.NewProdCategoryId = cats[0].Id;
+            }
+            if (string.IsNullOrWhiteSpace(s.WorkingDateText) && opts.WorkingDate.HasValue)
+            {
+                s.WorkingDateText = opts.WorkingDate.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            }
+        });
+    }
 
-            var optsRes = await optsTask;
-            if (optsRes.IsFailure)
-            {
-                if (!optsRes.IsCanceled()) setError($"Unable to load receiving options. {optsRes.UserMessage()}");
-                return;
-            }
-            var catsRes = await catsTask;
-            if (catsRes.IsFailure)
-            {
-                if (!catsRes.IsCanceled()) setError($"Unable to load receiving options. {catsRes.UserMessage()}");
-                return;
-            }
-
-            if (!optsRes.TryGetOk(out var opts) || opts is null) return;
-            if (!catsRes.TryGetOk(out var cats) || cats is null) return;
-            setOptions(opts);
-            setCategories(cats);
-            if (!locationId.HasValue && opts.Locations.Count > 0)
-            {
-                setLocationId(opts.Locations[0].Id);
-            }
-            if (!supplierId.HasValue && opts.Suppliers.Count > 0)
-            {
-                setSupplierId(opts.Suppliers[0].Id);
-            }
-            if (!newProdCategoryId.HasValue && cats.Count > 0)
-            {
-                setNewProdCategoryId(cats[0].Id);
-            }
-            if (string.IsNullOrWhiteSpace(workingDateText) && opts.WorkingDate.HasValue)
-            {
-                setWorkingDateText(opts.WorkingDate.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
-            }
-        }
-
-        async Task SearchProductsAsync(string q, CancellationToken ct, bool receivableOnly)
+    private async Task SearchProductsAsync(string q, CancellationToken ct, bool receivableOnly)
+    {
+        SetState(s => s.Searching = true);
+        var res = await _receivingClient.SearchAsync(q.Trim(), ct, locationId: null, receivableOnly: receivableOnly).ToResultAsync(ct);
+        if (!_mounted || ct.IsCancellationRequested) return;
+        if (res.IsFailure)
         {
-            setSearching(true);
-            var res = await _receivingClient.SearchAsync(q.Trim(), ct, locationId: null, receivableOnly: receivableOnly).ToResultAsync(ct);
-            if (!mountedRef.Current || ct.IsCancellationRequested) return;
-            if (res.IsFailure)
+            if (!res.IsCanceled())
             {
-                if (!res.IsCanceled())
+                SetState(s =>
                 {
-                    setSearching(false);
-                    setError(res.UserMessage());
-                }
-                return;
+                    s.Searching = false;
+                    s.Error = res.UserMessage();
+                });
             }
-            setSearching(false);
+            return;
+        }
+        SetState(s =>
+        {
+            s.Searching = false;
             if (res.TryGetOk(out var results) && results is not null)
             {
-                setSearchResults(results);
+                s.SearchResults = results;
             }
-        }
+        });
+    }
 
-        async Task DebouncedSearchAsync(string q, bool immediate = false, bool? receivableOverride = null)
+    private async Task DebouncedSearchAsync(string q, bool immediate = false, bool? receivableOverride = null)
+    {
+        var cts = RequestCancellation.Replace(_searchCts, out var ct);
+        _ = await ResultTaskExtensions.TryAsync(async () =>
         {
-            var cts = RequestCancellation.Replace(searchCtsRef, out var ct);
-            _ = await ResultTaskExtensions.TryAsync(async () =>
-            {
-                if (!immediate && !await RequestCancellation.DelayAsync(220, ct)) return;
-                await SearchProductsAsync(q, ct, receivableOverride ?? !isReturnMode);
-            }, ct);
-            RequestCancellation.ReleaseOwned(searchCtsRef, cts);
-        }
+            if (!immediate && !await RequestCancellation.DelayAsync(220, ct)) return;
+            await SearchProductsAsync(q, ct, receivableOverride ?? !IsReturnMode);
+        }, ct);
+        RequestCancellation.ReleaseOwned(_searchCts, cts);
+    }
 
-        void ApplyEditorState(ReceivingEditorState state, string? bannerText, bool isRestoredDraft)
+    private void ApplyEditorState(ReceivingEditorState state, string? bannerText, bool isRestoredDraft)
+    {
+        SetState(s =>
         {
-            setRequestId(state.RequestId != Guid.Empty ? state.RequestId : Guid.NewGuid());
-            if (state.SupplierId > 0) setSupplierId(state.SupplierId);
-            if (state.LocationId > 0) setLocationId(state.LocationId);
-            setInvoice(state.Invoice ?? string.Empty);
-            setAllowDuplicateInvoice(state.AllowDuplicateInvoice);
-            setNotes(state.Notes ?? string.Empty);
-            setLines(state.Lines.Select(l => new PurchaseLine(
+            s.RequestId = state.RequestId != Guid.Empty ? state.RequestId : Guid.NewGuid();
+            if (state.SupplierId > 0) s.SupplierId = state.SupplierId;
+            if (state.LocationId > 0) s.LocationId = state.LocationId;
+            s.Invoice = state.Invoice ?? string.Empty;
+            s.AllowDuplicateInvoice = state.AllowDuplicateInvoice;
+            s.Notes = state.Notes ?? string.Empty;
+            s.Lines = state.Lines.Select(l => new PurchaseLine(
                 Guid.NewGuid(),
                 l.Product,
                 Math.Abs(l.Quantity).ToString("0.##", CultureInfo.InvariantCulture),
                 l.Cost.ToString("0.##", CultureInfo.InvariantCulture),
-                IsReturn: l.Quantity < 0m)).ToList());
+                IsReturn: l.Quantity < 0m)).ToList();
             if (state.Payments.Length > 0)
             {
-                setPaymentRows(state.Payments.Select(p => new ReceivingPaymentRow(
+                s.PaymentRows = state.Payments.Select(p => new ReceivingPaymentRow(
                     Guid.NewGuid(),
                     p.Method,
-                    p.Amount > 0m ? p.Amount.ToString("0.##", CultureInfo.InvariantCulture) : string.Empty)).ToList());
+                    p.Amount > 0m ? p.Amount.ToString("0.##", CultureInfo.InvariantCulture) : string.Empty)).ToList();
             }
-            setDraftRestored(isRestoredDraft);
-            setPrefillBanner(bannerText);
+            s.DraftRestored = isRestoredDraft;
+            s.PrefillBanner = bannerText;
+        });
+    }
+
+    private void PersistDraft(
+        int? supId,
+        int? locId,
+        string inv,
+        bool allowDup,
+        string nts,
+        List<PurchaseLine> curLines,
+        List<ReceivingPaymentRow> curPayments)
+    {
+        if (curLines.Count == 0 && string.IsNullOrWhiteSpace(inv) && string.IsNullOrWhiteSpace(nts))
+        {
+            _draftStore.Delete(DraftKey);
+            return;
+        }
+        var payments = curPayments
+            .Select(r => new PaymentInput(r.Method, ParseDecimal(r.AmountText)))
+            .Where(p => p.Amount > 0m)
+            .ToArray();
+
+        var state = new ReceivingEditorState(
+            RequestId: State.RequestId,
+            SupplierId: supId ?? 0,
+            LocationId: locId ?? 0,
+            WorkingDate: State.Options?.WorkingDate,
+            Invoice: string.IsNullOrWhiteSpace(inv) ? null : inv,
+            AllowDuplicateInvoice: allowDup,
+            Notes: string.IsNullOrWhiteSpace(nts) ? null : nts,
+            Payments: payments,
+            Lines: curLines.Select(l =>
+            {
+                var absQ = ParseDecimal(l.QuantityText);
+                var signedQ = l.IsReturn ? -absQ : absQ;
+                var c = ParseDecimal(l.CostText);
+                return new ReceivingEditorLine(l.Product, signedQ, c, absQ > 0m, c >= 0m);
+            }).ToArray());
+        _draftStore.ScheduleSave(DraftKey, state);
+    }
+
+    private void ClearDraftAndReset()
+    {
+        _draftStore.Delete(DraftKey);
+        SetState(s =>
+        {
+            s.DraftRestored = false;
+            s.PrefillBanner = null;
+            s.RequestId = Guid.NewGuid();
+            s.Invoice = string.Empty;
+            s.AllowDuplicateInvoice = false;
+            s.Notes = string.Empty;
+            s.Lines = [];
+            s.ExtraCostText = string.Empty;
+            s.PaymentRows = [];
+            s.Error = null;
+        });
+    }
+
+    private void AddLine(ItemRow item)
+    {
+        var isRet = IsReturnMode;
+        var next = new List<PurchaseLine>(State.Lines);
+        var idx = next.FindIndex(l => l.Product.Id == item.Id && l.IsReturn == isRet);
+        if (idx >= 0)
+        {
+            var q = ParseDecimal(next[idx].QuantityText) + 1m;
+            next[idx] = next[idx] with { QuantityText = q.ToString("0.##", CultureInfo.InvariantCulture) };
+        }
+        else
+        {
+            var initialCost = item.Cost ?? 0m;
+            next.Add(new PurchaseLine(
+                Guid.NewGuid(),
+                item,
+                "1",
+                initialCost.ToString("0.##", CultureInfo.InvariantCulture),
+                IsReturn: isRet));
+        }
+        SetState(s =>
+        {
+            s.Error = null;
+            s.Lines = next;
+        });
+        PersistDraft(State.SupplierId, State.LocationId, State.Invoice, State.AllowDuplicateInvoice, State.Notes, next, State.PaymentRows);
+        _essentials.HapticClick();
+    }
+
+    private void UpdateLine(Guid key, string? qtyText = null, string? costText = null, bool? isReturn = null, string? newSellingPriceText = null)
+    {
+        var next = State.Lines.Select(l => l.Key == key
+            ? l with
+            {
+                QuantityText = qtyText ?? l.QuantityText,
+                CostText = costText ?? l.CostText,
+                IsReturn = isReturn ?? l.IsReturn,
+                NewSellingPriceText = newSellingPriceText ?? l.NewSellingPriceText
+            }
+            : l).ToList();
+        SetState(s => s.Lines = next);
+        PersistDraft(State.SupplierId, State.LocationId, State.Invoice, State.AllowDuplicateInvoice, State.Notes, next, State.PaymentRows);
+    }
+
+    private void StepLineQty(Guid key, decimal delta)
+    {
+        var next = new List<PurchaseLine>(State.Lines);
+        var idx = next.FindIndex(l => l.Key == key);
+        if (idx < 0) return;
+        var updated = ParseDecimal(next[idx].QuantityText) + delta;
+        if (updated <= 0m) next.RemoveAt(idx);
+        else next[idx] = next[idx] with { QuantityText = updated.ToString("0.##", CultureInfo.InvariantCulture) };
+        SetState(s => s.Lines = next);
+        PersistDraft(State.SupplierId, State.LocationId, State.Invoice, State.AllowDuplicateInvoice, State.Notes, next, State.PaymentRows);
+    }
+
+    private void RemoveLine(Guid key)
+    {
+        var next = State.Lines.Where(l => l.Key != key).ToList();
+        SetState(s => s.Lines = next);
+        PersistDraft(State.SupplierId, State.LocationId, State.Invoice, State.AllowDuplicateInvoice, State.Notes, next, State.PaymentRows);
+    }
+
+    private async Task CreateSupplierAsync()
+    {
+        var name = State.NewSupName.Trim();
+        if (string.IsNullOrWhiteSpace(name) || State.CreatingSupplier)
+        {
+            SetState(s => s.Error = "Enter a supplier name.");
+            return;
+        }
+        SetState(s =>
+        {
+            s.CreatingSupplier = true;
+            s.Error = null;
+        });
+        var phone = string.IsNullOrWhiteSpace(State.NewSupPhone) ? null : State.NewSupPhone.Trim();
+        var opening = decimal.TryParse(State.NewSupDueText?.Trim(), NumberStyles.Number | NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var parsedDue)
+            ? parsedDue
+            : 0m;
+        var res = await _receivingClient.AddSupplierAsync(new SupplierInput(name, phone, opening)).ToResultAsync();
+        if (!_mounted) return;
+        if (res.IsFailure)
+        {
+            SetState(s =>
+            {
+                s.CreatingSupplier = false;
+                if (!res.IsCanceled()) s.Error = $"Unable to add supplier. {res.UserMessage()}";
+            });
+            return;
+        }
+        CacheInvalidator.InvalidateParties(_cache);
+        await LoadOptionsAsync();
+        if (!_mounted) return;
+        _essentials.HapticClick();
+        SetState(s =>
+        {
+            s.CreatingSupplier = false;
+            if (res.TryGetOk(out var newSupId)) s.SupplierId = newSupId;
+            s.ShowNewSupplier = false;
+            s.NewSupName = string.Empty;
+            s.NewSupPhone = string.Empty;
+            s.NewSupDueText = string.Empty;
+        });
+        if (_toaster is not null) await _toaster.SuccessAsync($"Supplier '{name}' added");
+    }
+
+    private async Task CreateLocationInlineAsync()
+    {
+        var name = State.NewLocName.Trim();
+        if (string.IsNullOrWhiteSpace(name) || State.CreatingLocation)
+        {
+            SetState(s => s.Error = "Enter a location name.");
+            return;
+        }
+        SetState(s =>
+        {
+            s.CreatingLocation = true;
+            s.Error = null;
+        });
+        var res = await _receivingClient.AddLocationAsync(new LocationInput(name)).ToResultAsync();
+        if (!_mounted) return;
+        if (res.IsFailure)
+        {
+            SetState(s =>
+            {
+                s.CreatingLocation = false;
+                if (!res.IsCanceled()) s.Error = $"Unable to add location. {res.UserMessage()}";
+            });
+            return;
+        }
+        CacheInvalidator.InvalidateStock(_cache);
+        await LoadOptionsAsync();
+        if (!_mounted) return;
+        _essentials.HapticClick();
+        SetState(s =>
+        {
+            s.CreatingLocation = false;
+            if (res.TryGetOk(out var newLocId)) s.LocationId = newLocId;
+            s.ShowNewLocation = false;
+            s.NewLocName = string.Empty;
+        });
+        if (_toaster is not null) await _toaster.SuccessAsync($"Location '{name}' added");
+    }
+
+    private async Task CreateProductInlineAsync()
+    {
+        if (State.CreatingProduct) return;
+        var name = State.NewProdName.Trim();
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            SetState(s => s.Error = "Enter a product name.");
+            return;
+        }
+        var catId = State.NewProdCategoryId ?? State.Categories.FirstOrDefault()?.Id ?? 0;
+        var supId = State.SupplierId ?? State.Options?.Suppliers.FirstOrDefault()?.Id ?? 0;
+        if (catId <= 0 || supId <= 0)
+        {
+            SetState(s => s.Error = "Choose a category and supplier for the new product.");
+            return;
+        }
+        SetState(s =>
+        {
+            s.CreatingProduct = true;
+            s.Error = null;
+        });
+        var barcode = string.IsNullOrWhiteSpace(State.NewProdBarcode) ? null : State.NewProdBarcode.Trim();
+        var reorder = int.TryParse(State.NewProdReorder?.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var rl) && rl >= 0 ? rl : 0;
+        var res = await _receivingClient.SaveProductAsync(new ProductInput
+        {
+            Name = name,
+            Barcode = barcode,
+            GenerateBarcodeWhenEmpty = barcode is null,
+            Unit = string.IsNullOrWhiteSpace(State.NewProdUnit) ? "piece" : State.NewProdUnit.Trim(),
+            SellingPrice = ParseDecimal(State.NewProdPrice),
+            CostPrice = ParseDecimal(State.NewProdCost),
+            ReorderLevel = reorder,
+            AllowFractionUnit = State.NewProdFraction,
+            Description = string.IsNullOrWhiteSpace(State.NewProdDescription) ? null : State.NewProdDescription.Trim(),
+            CategoryId = catId,
+            SupplierId = supId
+        }).ToResultAsync();
+        if (!_mounted) return;
+        if (res.IsFailure)
+        {
+            SetState(s =>
+            {
+                s.CreatingProduct = false;
+                if (!res.IsCanceled()) s.Error = $"Unable to create product. {res.UserMessage()}";
+            });
+            return;
+        }
+        CacheInvalidator.InvalidateStock(_cache);
+        _essentials.HapticClick();
+        SetState(s =>
+        {
+            s.CreatingProduct = false;
+            s.ShowNewProduct = false;
+            s.NewProdName = string.Empty;
+            s.NewProdBarcode = string.Empty;
+            s.NewProdUnit = "piece";
+            s.NewProdPrice = string.Empty;
+            s.NewProdCost = string.Empty;
+            s.NewProdReorder = string.Empty;
+            s.NewProdFraction = false;
+            s.NewProdDescription = string.Empty;
+        });
+        if (res.TryGetOk(out var createdProd) && createdProd is not null)
+        {
+            AddLine(createdProd);
+            if (_toaster is not null) await _toaster.SuccessAsync($"Added '{createdProd.Name}' to receipt");
+        }
+    }
+
+    private void AddPaymentTender(PaymentMethod method, decimal netPayable, decimal totalPaid)
+    {
+        var remaining = Math.Max(0m, netPayable - totalPaid);
+        var next = State.PaymentRows.ToList();
+        next.Add(new ReceivingPaymentRow(
+            Guid.NewGuid(),
+            method,
+            remaining > 0m ? remaining.ToString("0.##", CultureInfo.InvariantCulture) : string.Empty));
+        SetState(s => s.PaymentRows = next);
+        PersistDraft(State.SupplierId, State.LocationId, State.Invoice, State.AllowDuplicateInvoice, State.Notes, State.Lines, next);
+    }
+
+    private void SetSingleFullPayment(decimal netPayable, PaymentMethod method = PaymentMethod.Cash)
+    {
+        if (netPayable <= 0m)
+        {
+            SetState(s => s.PaymentRows = []);
+            PersistDraft(State.SupplierId, State.LocationId, State.Invoice, State.AllowDuplicateInvoice, State.Notes, State.Lines, []);
+            return;
+        }
+        var m = State.PaymentRows.FirstOrDefault()?.Method ?? method;
+        var next = new List<ReceivingPaymentRow>
+        {
+            new(Guid.NewGuid(), m, netPayable.ToString("0.##", CultureInfo.InvariantCulture))
+        };
+        SetState(s => s.PaymentRows = next);
+        PersistDraft(State.SupplierId, State.LocationId, State.Invoice, State.AllowDuplicateInvoice, State.Notes, State.Lines, next);
+    }
+
+    private async Task SubmitReceiveAsync()
+    {
+        if (State.Submitting) return;
+        if (!State.SupplierId.HasValue || State.SupplierId.Value <= 0)
+        {
+            SetState(s => s.Error = "Select a supplier.");
+            return;
+        }
+        if (!State.LocationId.HasValue || State.LocationId.Value <= 0)
+        {
+            SetState(s => s.Error = "Select a destination location.");
+            return;
+        }
+        if (State.Lines.Count == 0 || State.Lines.Any(l => ParseDecimal(l.QuantityText) <= 0m))
+        {
+            SetState(s => s.Error = "Add at least one line with quantity greater than 0.");
+            return;
         }
 
-        UseEffect(() =>
+        var (_, allocMap, _, grandTotal) = GetTotals();
+        var totalPaid = grandTotal < 0m ? 0m : State.PaymentRows.Sum(r => ParseDecimal(r.AmountText));
+        var netPayable = Math.Max(0m, grandTotal);
+        var addedToDue = grandTotal < 0m ? grandTotal : Math.Max(0m, netPayable - totalPaid);
+        var selectedSupplier = State.Options?.Suppliers.FirstOrDefault(s => s.Id == State.SupplierId);
+
+        if (grandTotal >= 0m && totalPaid > netPayable)
         {
-            mountedRef.Current = true;
-            _ = LoadOptionsAsync();
-            _ = DebouncedSearchAsync(string.Empty, immediate: true, receivableOverride: true);
-
-            var prefill = _navState.ConsumeReceivingPrefill();
-            if (prefill is not null)
-            {
-                ApplyEditorState(prefill, $"Prefilled {prefill.Lines.Length} suggested line(s) from Order Intelligence.", false);
-            }
-            else
-            {
-                var saved = _draftStore.Load<ReceivingEditorState>(DraftKey);
-                if (saved is not null && (saved.Lines.Length > 0 || !string.IsNullOrWhiteSpace(saved.Invoice) || !string.IsNullOrWhiteSpace(saved.Notes)))
-                {
-                    ApplyEditorState(saved, null, true);
-                }
-            }
-
-            return () =>
-            {
-                mountedRef.Current = false;
-                RequestCancellation.CancelSlot(searchCtsRef);
-                RequestCancellation.CancelSlot(receiptsCtsRef);
-                RequestCancellation.CancelSlot(blurCtsRef);
-            };
-        }, []);
-
-        UseEffect(() =>
+            SetState(s => s.Error = "Total payment cannot exceed the purchase total.");
+            return;
+        }
+        if (State.AllowDuplicateInvoice && !string.IsNullOrWhiteSpace(State.Invoice) && string.IsNullOrWhiteSpace(State.Notes))
         {
-            if (_navState.ConsumeReceivingPrefill() is { } incoming)
-            {
-                ApplyEditorState(incoming, $"Prefilled {incoming.Lines.Length} suggested line(s) from Order Intelligence.", false);
-            }
+            SetState(s => s.Error = "Add a note explaining the additional delivery when Allow Duplicate Invoice is checked.");
+            return;
+        }
+
+        var supName = selectedSupplier?.Name ?? "Supplier";
+        var locName = State.Options?.Locations.FirstOrDefault(l => l.Id == State.LocationId.Value)?.Name ?? "Location";
+        var labelVerb = grandTotal < 0m ? "Supplier Return" : "Purchase Receiving";
+
+        if (_dialogs is not null)
+        {
+            var ok = await _dialogs.Confirm(
+                $"Confirm {labelVerb}",
+                $"{State.Lines.Count} line(s) for {supName} at {locName}\nTotal: {UiHelpers.Money(grandTotal, Currency)}\nPaid: {UiHelpers.Money(totalPaid, Currency)}\nDue Change: {UiHelpers.Money(addedToDue, Currency)}",
+                grandTotal < 0m ? "Post Return" : "Post Receiving",
+                "Cancel");
+            if (!ok) return;
+        }
+
+        SetState(s =>
+        {
+            s.Submitting = true;
+            s.Error = null;
         });
 
-        UseEffect(() =>
+        var currentLines = State.Lines;
+        var receiveLines = currentLines.Select(l =>
         {
-            if (mode == "receipts")
-            {
-                _ = LoadRecentReceiptsAsync();
-            }
-        }, [mode]);
+            var absQty = ParseDecimal(l.QuantityText);
+            var signedQty = l.IsReturn ? -absQty : absQty;
+            var unitCost = !l.IsReturn && allocMap.TryGetValue(l.Key, out var alloc)
+                ? alloc.AdjustedUnitCost
+                : ParseDecimal(l.CostText);
+            return new ReceiveLine(l.Product.Id, signedQty, unitCost);
+        }).ToList();
 
-        void PersistDraft(
-            int? supId,
-            int? locId,
-            string inv,
-            bool allowDup,
-            string nts,
-            List<PurchaseLine> curLines,
-            List<ReceivingPaymentRow> curPayments)
-        {
-            if (curLines.Count == 0 && string.IsNullOrWhiteSpace(inv) && string.IsNullOrWhiteSpace(nts))
-            {
-                _draftStore.Delete(DraftKey);
-                return;
-            }
-            var payments = curPayments
+        var paymentsPayload = grandTotal < 0m
+            ? Array.Empty<PaymentInput>()
+            : State.PaymentRows
                 .Select(r => new PaymentInput(r.Method, ParseDecimal(r.AmountText)))
                 .Where(p => p.Amount > 0m)
                 .ToArray();
+        var primaryMethod = paymentsPayload.FirstOrDefault()?.Method ?? PaymentMethod.Cash;
 
-            var state = new ReceivingEditorState(
-                RequestId: requestId,
-                SupplierId: supId ?? 0,
-                LocationId: locId ?? 0,
-                WorkingDate: options?.WorkingDate,
-                Invoice: string.IsNullOrWhiteSpace(inv) ? null : inv,
-                AllowDuplicateInvoice: allowDup,
-                Notes: string.IsNullOrWhiteSpace(nts) ? null : nts,
-                Payments: payments,
-                Lines: curLines.Select(l =>
-                {
-                    var absQ = ParseDecimal(l.QuantityText);
-                    var signedQ = l.IsReturn ? -absQ : absQ;
-                    var c = ParseDecimal(l.CostText);
-                    return new ReceivingEditorLine(l.Product, signedQ, c, absQ > 0m, c >= 0m);
-                }).ToArray());
-            _draftStore.ScheduleSave(DraftKey, state);
+        DateOnly? effectiveWorkingDate = State.Options?.WorkingDate;
+        if (DateOnly.TryParseExact(State.WorkingDateText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedWd))
+        {
+            effectiveWorkingDate = parsedWd;
         }
 
-        void ClearDraftAndReset()
+        var cmd = new ReceiveCommand(
+            RequestId: State.RequestId,
+            SupplierId: State.SupplierId.Value,
+            LocationId: State.LocationId.Value,
+            Lines: receiveLines,
+            Payment: paymentsPayload.Sum(p => p.Amount),
+            Method: primaryMethod,
+            Invoice: string.IsNullOrWhiteSpace(State.Invoice) ? null : State.Invoice.Trim(),
+            Notes: string.IsNullOrWhiteSpace(State.Notes) ? null : State.Notes.Trim())
         {
-            _draftStore.Delete(DraftKey);
-            setDraftRestored(false);
-            setPrefillBanner(null);
-            setRequestId(Guid.NewGuid());
-            setInvoice(string.Empty);
-            setAllowDuplicateInvoice(false);
-            setNotes(string.Empty);
-            setLines([]);
-            setExtraCostText(string.Empty);
-            setPaymentRows([]);
-            setError(null);
-        }
+            WorkingDate = effectiveWorkingDate,
+            AllowDuplicateInvoice = State.AllowDuplicateInvoice,
+            Payments = paymentsPayload
+        };
 
-        void AddLine(ItemRow item)
+        var res = await _receivingClient.ReceiveAsync(cmd).ToResultAsync();
+        if (!_mounted) return;
+        if (res.IsFailure)
         {
-            setError(null);
-            var isRet = entryType == "return";
-            var next = new List<PurchaseLine>(lines);
-            var idx = next.FindIndex(l => l.Product.Id == item.Id && l.IsReturn == isRet);
-            if (idx >= 0)
+            SetState(s =>
             {
-                var q = ParseDecimal(next[idx].QuantityText) + 1m;
-                next[idx] = next[idx] with { QuantityText = q.ToString("0.##", CultureInfo.InvariantCulture) };
+                s.Submitting = false;
+                if (!res.IsCanceled()) s.Error = $"Receiving failed. {res.UserMessage()}";
+            });
+            return;
+        }
+
+        // Update optional inline New Selling Price overrides via ICatalogClient.UpdateProductAsync
+        var priceOverrides = currentLines
+            .Where(l => !l.IsReturn && !string.IsNullOrWhiteSpace(l.NewSellingPriceText))
+            .Select(l => (Line: l, Price: ParseDecimal(l.NewSellingPriceText)))
+            .Where(x => x.Price > 0m)
+            .ToArray();
+        if (priceOverrides.Length > 0)
+        {
+            var catsRes = await _catalogClient.GetCategoriesAsync().ToResultAsync();
+            var cats = catsRes.TryGetOk(out var catList) ? catList : [];
+            foreach (var (line, newSellPrice) in priceOverrides)
+            {
+                var catId = cats.FirstOrDefault(c => string.Equals(c.Name, line.Product.Category, StringComparison.OrdinalIgnoreCase))?.Id ?? 0;
+                if (catId <= 0 || line.Product.SupplierId <= 0) continue;
+                var adjUnit = allocMap.TryGetValue(line.Key, out var alloc) ? alloc.AdjustedUnitCost : ParseDecimal(line.CostText);
+                _ = await _catalogClient.UpdateProductAsync(line.Product.Id, new ProductInput
+                {
+                    Name = line.Product.Name,
+                    Barcode = line.Product.Barcode,
+                    Unit = line.Product.Unit,
+                    SellingPrice = newSellPrice,
+                    CostPrice = adjUnit > 0m ? adjUnit : (line.Product.Cost ?? 0m),
+                    ReorderLevel = line.Product.ReorderLevel,
+                    IsNonStocked = line.Product.IsNonStocked,
+                    AllowFractionUnit = line.Product.AllowFractionUnit,
+                    CategoryId = catId,
+                    SupplierId = line.Product.SupplierId
+                }).ToResultAsync();
+            }
+        }
+
+        var positiveBatch = currentLines
+            .Where(l => !l.IsReturn && ParseDecimal(l.QuantityText) > 0m)
+            .Select(l =>
+            {
+                var p = ParseDecimal(l.NewSellingPriceText);
+                return (l.Product.Id, ParseDecimal(l.QuantityText), (decimal?)(p > 0m ? p : l.Product.Price));
+            })
+            .ToArray();
+
+        CacheInvalidator.InvalidatePurchase(_cache);
+        _essentials.HapticLongPress();
+        ClearDraftAndReset();
+        await LoadOptionsAsync();
+        if (!_mounted) return;
+        SetState(s =>
+        {
+            s.Submitting = false;
+            if (res.TryGetOk(out var postedOk) && postedOk is not null && positiveBatch.Length > 0)
+            {
+                s.LastPostedLabels = new PostedLabelBatch(postedOk.Number, positiveBatch);
+            }
+        });
+        if (res.TryGetOk(out var posted) && posted is not null && _toaster is not null)
+        {
+            await _toaster.SuccessAsync($"Posted #{posted.Number} · {UiHelpers.Money(posted.Total, Currency)}");
+        }
+    }
+
+    private async Task PrintPostedLabelsAsync(PostedLabelBatch batch)
+    {
+        var res = await ResultTaskExtensions.TryAsync(async () =>
+        {
+            var ids = batch.Lines.Select(x => x.ProductId).Distinct().ToArray();
+            var labels = await _catalogClient.GetLabelsAsync(ids);
+            var labelMap = labels.ToDictionary(l => l.Id);
+            var items = batch.Lines
+                .Where(x => labelMap.ContainsKey(x.ProductId))
+                .Select(x => (
+                    Label: labelMap[x.ProductId],
+                    Price: x.Price,
+                    Copies: Math.Clamp((int)Math.Ceiling(x.Qty), 1, 500)))
+                .ToArray();
+            if (items.Length == 0) return false;
+            var pdf = InvoicePdfRenderer.RenderBarcodeLabelsPdf(items, 50, 30, _brand.StoreName, Currency);
+            return await _printer.PrintPdfAsync(pdf, $"Labels_{batch.Number}.pdf", $"Barcode Labels · {batch.Number}");
+        });
+        if (!_mounted) return;
+        if (res.IsFailure) SetState(s => s.Error = $"Unable to print labels. {res.UserMessage()}");
+        else if (_toaster is not null)
+        {
+            await _toaster.InfoAsync(res.TryGetOk(out var ok) && ok ? "Opened barcode label print dialog" : "No labels found");
+        }
+    }
+
+    private async Task HandleCameraBarcodeAsync(string code)
+    {
+        var findRes = await _catalogClient.FindByBarcodeAsync(code.Trim()).ToResultAsync();
+        if (!_mounted) return;
+        if (findRes.TryGetOk(out var item) && item is not null)
+        {
+            _sound.PlaySuccess();
+            var existing = State.Lines.FirstOrDefault(l => l.Product.Id == item.Id && l.IsReturn == IsReturnMode);
+            if (existing is not null)
+            {
+                StepLineQty(existing.Key, 1m);
             }
             else
             {
-                var initialCost = item.Cost ?? 0m;
+                var next = State.Lines.ToList();
                 next.Add(new PurchaseLine(
                     Guid.NewGuid(),
                     item,
                     "1",
-                    initialCost.ToString("0.##", CultureInfo.InvariantCulture),
-                    IsReturn: isRet));
+                    (item.Cost ?? 0m).ToString("0.##", CultureInfo.InvariantCulture),
+                    IsReturnMode));
+                SetState(s => s.Lines = next);
+                PersistDraft(State.SupplierId, State.LocationId, State.Invoice, State.AllowDuplicateInvoice, State.Notes, next, State.PaymentRows);
             }
-            setLines(next);
-            PersistDraft(supplierId, locationId, invoice, allowDuplicateInvoice, notes, next, paymentRows);
-            _essentials.HapticClick();
+            if (_toaster is not null) await _toaster.SuccessAsync($"Added {item.Name}");
         }
-
-        void UpdateLine(Guid key, string? qtyText = null, string? costText = null, bool? isReturn = null, string? newSellingPriceText = null)
+        else
         {
-            var next = lines.Select(l => l.Key == key
-                ? l with
-                {
-                    QuantityText = qtyText ?? l.QuantityText,
-                    CostText = costText ?? l.CostText,
-                    IsReturn = isReturn ?? l.IsReturn,
-                    NewSellingPriceText = newSellingPriceText ?? l.NewSellingPriceText
-                }
-                : l).ToList();
-            setLines(next);
-            PersistDraft(supplierId, locationId, invoice, allowDuplicateInvoice, notes, next, paymentRows);
+            _sound.PlayError();
+            SetState(s => s.Error = $"No item matched barcode '{code}'.");
         }
+    }
 
-        void StepLineQty(Guid key, decimal delta)
-        {
-            var next = new List<PurchaseLine>(lines);
-            var idx = next.FindIndex(l => l.Key == key);
-            if (idx < 0) return;
-            var updated = ParseDecimal(next[idx].QuantityText) + delta;
-            if (updated <= 0m) next.RemoveAt(idx);
-            else next[idx] = next[idx] with { QuantityText = updated.ToString("0.##", CultureInfo.InvariantCulture) };
-            setLines(next);
-            PersistDraft(supplierId, locationId, invoice, allowDuplicateInvoice, notes, next, paymentRows);
-        }
+    public override VisualNode Render()
+    {
+        var currency = Currency;
+        var canViewCost = CanViewCost;
+        var isReturnMode = IsReturnMode;
+        var pad = _tier == LayoutTier.Phone ? 12 : 18;
+        var sidebarWidth = _tier == LayoutTier.Tablet ? 330 : 360;
 
-        void RemoveLine(Guid key)
-        {
-            var next = lines.Where(l => l.Key != key).ToList();
-            setLines(next);
-            PersistDraft(supplierId, locationId, invoice, allowDuplicateInvoice, notes, next, paymentRows);
-        }
-
-        async Task CreateSupplierAsync()
-        {
-            var name = newSupName.Trim();
-            if (string.IsNullOrWhiteSpace(name) || creatingSupplier)
-            {
-                setError("Enter a supplier name.");
-                return;
-            }
-            setCreatingSupplier(true); setError(null);
-            var phone = string.IsNullOrWhiteSpace(newSupPhone) ? null : newSupPhone.Trim();
-            var opening = decimal.TryParse(newSupDueText?.Trim(), NumberStyles.Number | NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var parsedDue)
-                ? parsedDue
-                : 0m;
-            var res = await _receivingClient.AddSupplierAsync(new SupplierInput(name, phone, opening)).ToResultAsync();
-            if (!mountedRef.Current) return;
-            if (res.IsFailure)
-            {
-                setCreatingSupplier(false);
-                if (!res.IsCanceled()) setError($"Unable to add supplier. {res.UserMessage()}");
-                return;
-            }
-            CacheInvalidator.InvalidateParties(_cache);
-            await LoadOptionsAsync();
-            if (!mountedRef.Current) return;
-            setCreatingSupplier(false);
-            _essentials.HapticClick();
-            if (res.TryGetOk(out var newSupId)) setSupplierId(newSupId);
-            setShowNewSupplier(false);
-            setNewSupName(string.Empty);
-            setNewSupPhone(string.Empty);
-            setNewSupDueText(string.Empty);
-            if (_toaster is not null) await _toaster.SuccessAsync($"Supplier '{name}' added");
-        }
-
-        async Task CreateLocationInlineAsync()
-        {
-            var name = newLocName.Trim();
-            if (string.IsNullOrWhiteSpace(name) || creatingLocation)
-            {
-                setError("Enter a location name.");
-                return;
-            }
-            setCreatingLocation(true); setError(null);
-            var res = await _receivingClient.AddLocationAsync(new LocationInput(name)).ToResultAsync();
-            if (!mountedRef.Current) return;
-            if (res.IsFailure)
-            {
-                setCreatingLocation(false);
-                if (!res.IsCanceled()) setError($"Unable to add location. {res.UserMessage()}");
-                return;
-            }
-            CacheInvalidator.InvalidateStock(_cache);
-            await LoadOptionsAsync();
-            if (!mountedRef.Current) return;
-            setCreatingLocation(false);
-            _essentials.HapticClick();
-            if (res.TryGetOk(out var newLocId)) setLocationId(newLocId);
-            setShowNewLocation(false);
-            setNewLocName(string.Empty);
-            if (_toaster is not null) await _toaster.SuccessAsync($"Location '{name}' added");
-        }
-
-        async Task CreateProductInlineAsync()
-        {
-            if (creatingProduct) return;
-            var name = newProdName.Trim();
-            if (string.IsNullOrWhiteSpace(name))
-            {
-                setError("Enter a product name.");
-                return;
-            }
-            var catId = newProdCategoryId ?? categories.FirstOrDefault()?.Id ?? 0;
-            var supId = supplierId ?? options?.Suppliers.FirstOrDefault()?.Id ?? 0;
-            if (catId <= 0 || supId <= 0)
-            {
-                setError("Choose a category and supplier for the new product.");
-                return;
-            }
-            setCreatingProduct(true); setError(null);
-            var barcode = string.IsNullOrWhiteSpace(newProdBarcode) ? null : newProdBarcode.Trim();
-            var reorder = int.TryParse(newProdReorder?.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var rl) && rl >= 0 ? rl : 0;
-            var res = await _receivingClient.SaveProductAsync(new ProductInput
-            {
-                Name = name,
-                Barcode = barcode,
-                GenerateBarcodeWhenEmpty = barcode is null,
-                Unit = string.IsNullOrWhiteSpace(newProdUnit) ? "piece" : newProdUnit.Trim(),
-                SellingPrice = ParseDecimal(newProdPrice),
-                CostPrice = ParseDecimal(newProdCost),
-                ReorderLevel = reorder,
-                AllowFractionUnit = newProdFraction,
-                Description = string.IsNullOrWhiteSpace(newProdDescription) ? null : newProdDescription.Trim(),
-                CategoryId = catId,
-                SupplierId = supId
-            }).ToResultAsync();
-            if (!mountedRef.Current) return;
-            setCreatingProduct(false);
-            if (res.IsFailure)
-            {
-                if (!res.IsCanceled()) setError($"Unable to create product. {res.UserMessage()}");
-                return;
-            }
-            CacheInvalidator.InvalidateStock(_cache);
-            _essentials.HapticClick();
-            setShowNewProduct(false);
-            setNewProdName(string.Empty);
-            setNewProdBarcode(string.Empty);
-            setNewProdUnit("piece");
-            setNewProdPrice(string.Empty);
-            setNewProdCost(string.Empty);
-            setNewProdReorder(string.Empty);
-            setNewProdFraction(false);
-            setNewProdDescription(string.Empty);
-            if (res.TryGetOk(out var createdProd) && createdProd is not null)
-            {
-                AddLine(createdProd);
-                if (_toaster is not null) await _toaster.SuccessAsync($"Added '{createdProd.Name}' to receipt");
-            }
-        }
-
-        var extraCost = ParseDecimal(extraCostText);
-        var (allocation, allocMap, baseTotal, grandTotal) = UseMemo(() =>
-        {
-            var purchaseInputs = lines
-                .Where(l => !l.IsReturn)
-                .Select(l => new LandedCostLineInput(l.Key, ParseDecimal(l.QuantityText), ParseDecimal(l.CostText)))
-                .ToList();
-            var alloc = LandedCostAllocator.Allocate(purchaseInputs, extraCost, landedStrategy);
-            var map = alloc.Lines.ToDictionary(a => a.Key);
-
-            decimal bTotal = 0m;
-            decimal gTotal = 0m;
-            foreach (var l in lines)
-            {
-                var qty = ParseDecimal(l.QuantityText);
-                var cost = ParseDecimal(l.CostText);
-                var lineVal = decimal.Round(qty * cost, 2, MidpointRounding.AwayFromZero);
-                if (l.IsReturn)
-                {
-                    bTotal -= lineVal;
-                    gTotal -= lineVal;
-                }
-                else
-                {
-                    bTotal += lineVal;
-                    gTotal += map.TryGetValue(l.Key, out var a) ? a.AdjustedLineTotal : lineVal;
-                }
-            }
-            return (alloc, map, bTotal, gTotal);
-        }, lines, extraCost, landedStrategy);
-
-        var totalPaid = grandTotal < 0m ? 0m : paymentRows.Sum(r => ParseDecimal(r.AmountText));
+        var extraCost = ParseDecimal(State.ExtraCostText);
+        var (allocation, allocMap, baseTotal, grandTotal) = GetTotals();
+        var totalPaid = grandTotal < 0m ? 0m : State.PaymentRows.Sum(r => ParseDecimal(r.AmountText));
         var netPayable = Math.Max(0m, grandTotal);
         var addedToDue = grandTotal < 0m ? grandTotal : Math.Max(0m, netPayable - totalPaid);
-        var selectedSupplier = options?.Suppliers.FirstOrDefault(s => s.Id == supplierId);
+        var selectedSupplier = State.Options?.Suppliers.FirstOrDefault(s => s.Id == State.SupplierId);
         var supplierBalanceAfter = (selectedSupplier?.Balance ?? 0m) + grandTotal - totalPaid;
-
-        void AddPaymentTender(PaymentMethod method)
-        {
-            var remaining = Math.Max(0m, netPayable - totalPaid);
-            var next = paymentRows.ToList();
-            next.Add(new ReceivingPaymentRow(
-                Guid.NewGuid(),
-                method,
-                remaining > 0m ? remaining.ToString("0.##", CultureInfo.InvariantCulture) : string.Empty));
-            setPaymentRows(next);
-            PersistDraft(supplierId, locationId, invoice, allowDuplicateInvoice, notes, lines, next);
-        }
-
-        void SetSingleFullPayment(PaymentMethod method = PaymentMethod.Cash)
-        {
-            if (netPayable <= 0m)
-            {
-                setPaymentRows([]);
-                PersistDraft(supplierId, locationId, invoice, allowDuplicateInvoice, notes, lines, []);
-                return;
-            }
-            var m = paymentRows.FirstOrDefault()?.Method ?? method;
-            var next = new List<ReceivingPaymentRow>
-            {
-                new(Guid.NewGuid(), m, netPayable.ToString("0.##", CultureInfo.InvariantCulture))
-            };
-            setPaymentRows(next);
-            PersistDraft(supplierId, locationId, invoice, allowDuplicateInvoice, notes, lines, next);
-        }
-
-        async Task SubmitReceiveAsync()
-        {
-            if (submitting) return;
-            if (!supplierId.HasValue || supplierId.Value <= 0)
-            {
-                setError("Select a supplier.");
-                return;
-            }
-            if (!locationId.HasValue || locationId.Value <= 0)
-            {
-                setError("Select a destination location.");
-                return;
-            }
-            if (lines.Count == 0 || lines.Any(l => ParseDecimal(l.QuantityText) <= 0m))
-            {
-                setError("Add at least one line with quantity greater than 0.");
-                return;
-            }
-            if (grandTotal >= 0m && totalPaid > netPayable)
-            {
-                setError("Total payment cannot exceed the purchase total.");
-                return;
-            }
-            if (allowDuplicateInvoice && !string.IsNullOrWhiteSpace(invoice) && string.IsNullOrWhiteSpace(notes))
-            {
-                setError("Add a note explaining the additional delivery when Allow Duplicate Invoice is checked.");
-                return;
-            }
-
-            var supName = selectedSupplier?.Name ?? "Supplier";
-            var locName = options?.Locations.FirstOrDefault(l => l.Id == locationId.Value)?.Name ?? "Location";
-            var labelVerb = grandTotal < 0m ? "Supplier Return" : "Purchase Receiving";
-
-            if (_dialogs is not null)
-            {
-                var ok = await _dialogs.Confirm(
-                    $"Confirm {labelVerb}",
-                    $"{lines.Count} line(s) for {supName} at {locName}\nTotal: {UiHelpers.Money(grandTotal, currency)}\nPaid: {UiHelpers.Money(totalPaid, currency)}\nDue Change: {UiHelpers.Money(addedToDue, currency)}",
-                    grandTotal < 0m ? "Post Return" : "Post Receiving",
-                    "Cancel");
-                if (!ok) return;
-            }
-
-            setSubmitting(true); setError(null);
-            var receiveLines = lines.Select(l =>
-            {
-                var absQty = ParseDecimal(l.QuantityText);
-                var signedQty = l.IsReturn ? -absQty : absQty;
-                var unitCost = !l.IsReturn && allocMap.TryGetValue(l.Key, out var alloc)
-                    ? alloc.AdjustedUnitCost
-                    : ParseDecimal(l.CostText);
-                return new ReceiveLine(l.Product.Id, signedQty, unitCost);
-            }).ToList();
-
-            var paymentsPayload = grandTotal < 0m
-                ? Array.Empty<PaymentInput>()
-                : paymentRows
-                    .Select(r => new PaymentInput(r.Method, ParseDecimal(r.AmountText)))
-                    .Where(p => p.Amount > 0m)
-                    .ToArray();
-            var primaryMethod = paymentsPayload.FirstOrDefault()?.Method ?? PaymentMethod.Cash;
-
-            DateOnly? effectiveWorkingDate = options?.WorkingDate;
-            if (DateOnly.TryParseExact(workingDateText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedWd))
-            {
-                effectiveWorkingDate = parsedWd;
-            }
-
-            var cmd = new ReceiveCommand(
-                RequestId: requestId,
-                SupplierId: supplierId.Value,
-                LocationId: locationId.Value,
-                Lines: receiveLines,
-                Payment: paymentsPayload.Sum(p => p.Amount),
-                Method: primaryMethod,
-                Invoice: string.IsNullOrWhiteSpace(invoice) ? null : invoice.Trim(),
-                Notes: string.IsNullOrWhiteSpace(notes) ? null : notes.Trim())
-            {
-                WorkingDate = effectiveWorkingDate,
-                AllowDuplicateInvoice = allowDuplicateInvoice,
-                Payments = paymentsPayload
-            };
-
-            var res = await _receivingClient.ReceiveAsync(cmd).ToResultAsync();
-            if (!mountedRef.Current) return;
-            if (res.IsFailure)
-            {
-                setSubmitting(false);
-                if (!res.IsCanceled()) setError($"Receiving failed. {res.UserMessage()}");
-                return;
-            }
-
-            // Update optional inline New Selling Price overrides via ICatalogClient.UpdateProductAsync
-            var priceOverrides = lines
-                .Where(l => !l.IsReturn && !string.IsNullOrWhiteSpace(l.NewSellingPriceText))
-                .Select(l => (Line: l, Price: ParseDecimal(l.NewSellingPriceText)))
-                .Where(x => x.Price > 0m)
-                .ToArray();
-            if (priceOverrides.Length > 0)
-            {
-                var catsRes = await _catalogClient.GetCategoriesAsync().ToResultAsync();
-                var cats = catsRes.TryGetOk(out var catList) ? catList : [];
-                foreach (var (line, newSellPrice) in priceOverrides)
-                {
-                    var catId = cats.FirstOrDefault(c => string.Equals(c.Name, line.Product.Category, StringComparison.OrdinalIgnoreCase))?.Id ?? 0;
-                    if (catId <= 0 || line.Product.SupplierId <= 0) continue;
-                    var adjUnit = allocMap.TryGetValue(line.Key, out var alloc) ? alloc.AdjustedUnitCost : ParseDecimal(line.CostText);
-                    _ = await _catalogClient.UpdateProductAsync(line.Product.Id, new ProductInput
-                    {
-                        Name = line.Product.Name,
-                        Barcode = line.Product.Barcode,
-                        Unit = line.Product.Unit,
-                        SellingPrice = newSellPrice,
-                        CostPrice = adjUnit > 0m ? adjUnit : (line.Product.Cost ?? 0m),
-                        ReorderLevel = line.Product.ReorderLevel,
-                        IsNonStocked = line.Product.IsNonStocked,
-                        AllowFractionUnit = line.Product.AllowFractionUnit,
-                        CategoryId = catId,
-                        SupplierId = line.Product.SupplierId
-                    }).ToResultAsync();
-                }
-            }
-
-            var positiveBatch = lines
-                .Where(l => !l.IsReturn && ParseDecimal(l.QuantityText) > 0m)
-                .Select(l =>
-                {
-                    var p = ParseDecimal(l.NewSellingPriceText);
-                    return (l.Product.Id, ParseDecimal(l.QuantityText), (decimal?)(p > 0m ? p : l.Product.Price));
-                })
-                .ToArray();
-
-            CacheInvalidator.InvalidatePurchase(_cache);
-            _essentials.HapticLongPress();
-            ClearDraftAndReset();
-            await LoadOptionsAsync();
-            if (!mountedRef.Current) return;
-            setSubmitting(false);
-            if (res.TryGetOk(out var posted) && posted is not null)
-            {
-                if (positiveBatch.Length > 0)
-                {
-                    setLastPostedLabels(new PostedLabelBatch(posted.Number, positiveBatch));
-                }
-                if (_toaster is not null)
-                {
-                    await _toaster.SuccessAsync($"Posted #{posted.Number} · {UiHelpers.Money(posted.Total, currency)}");
-                }
-            }
-        }
-
-        async Task PrintPostedLabelsAsync(PostedLabelBatch batch)
-        {
-            var res = await ResultTaskExtensions.TryAsync(async () =>
-            {
-                var ids = batch.Lines.Select(x => x.ProductId).Distinct().ToArray();
-                var labels = await _catalogClient.GetLabelsAsync(ids);
-                var labelMap = labels.ToDictionary(l => l.Id);
-                var items = batch.Lines
-                    .Where(x => labelMap.ContainsKey(x.ProductId))
-                    .Select(x => (
-                        Label: labelMap[x.ProductId],
-                        Price: x.Price,
-                        Copies: Math.Clamp((int)Math.Ceiling(x.Qty), 1, 500)))
-                    .ToArray();
-                if (items.Length == 0) return false;
-                var pdf = InvoicePdfRenderer.RenderBarcodeLabelsPdf(items, 50, 30, _brand.StoreName, currency);
-                return await _printer.PrintPdfAsync(pdf, $"Labels_{batch.Number}.pdf", $"Barcode Labels · {batch.Number}");
-            });
-            if (!mountedRef.Current) return;
-            if (res.IsFailure) setError($"Unable to print labels. {res.UserMessage()}");
-            else if (_toaster is not null)
-            {
-                await _toaster.InfoAsync(res.TryGetOk(out var ok) && ok ? "Opened barcode label print dialog" : "No labels found");
-            }
-        }
-
-        async Task HandleCameraBarcodeAsync(string code)
-        {
-            var findRes = await _catalogClient.FindByBarcodeAsync(code.Trim()).ToResultAsync();
-            if (!mountedRef.Current) return;
-            if (findRes.TryGetOk(out var item) && item is not null)
-            {
-                _sound.PlaySuccess();
-                var existing = lines.FirstOrDefault(l => l.Product.Id == item.Id && l.IsReturn == isReturnMode);
-                if (existing is not null)
-                {
-                    StepLineQty(existing.Key, 1m);
-                }
-                else
-                {
-                    var next = lines.ToList();
-                    next.Add(new PurchaseLine(
-                        Guid.NewGuid(),
-                        item,
-                        "1",
-                        (item.Cost ?? 0m).ToString("0.##", CultureInfo.InvariantCulture),
-                        isReturnMode));
-                    setLines(next);
-                    PersistDraft(supplierId, locationId, invoice, allowDuplicateInvoice, notes, next, paymentRows);
-                }
-                if (_toaster is not null) await _toaster.SuccessAsync($"Added {item.Name}");
-            }
-            else
-            {
-                _sound.PlayError();
-                setError($"No item matched barcode '{code}'.");
-            }
-        }
 
         VisualNode RenderInlineNewProductCard() =>
             Border(
@@ -844,7 +941,7 @@ public sealed partial class ReceivingView : HookComponent
                             .FontAttributes(FontAttributes.Bold)
                             .VCenter()
                             .GridColumn(0),
-                        Button("×", () => setShowNewProduct(false))
+                        Button("×", () => SetState(s => s.ShowNewProduct = false))
                             .BackgroundColor(BrandTheme.SurfaceSubtle)
                             .TextColor(BrandTheme.TextSecondary)
                             .WidthRequest(26)
@@ -853,35 +950,35 @@ public sealed partial class ReceivingView : HookComponent
                             .GridColumn(1)
                     ),
                     Grid("Auto", "1.4*,1*",
-                        new ShinyTextEntry().Placeholder("Product name *").Text(newProdName).OnTextChanged((_, e) => setNewProdName(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(0),
-                        new ShinyTextEntry().Placeholder("Barcode (auto if empty)").Text(newProdBarcode).OnTextChanged((_, e) => setNewProdBarcode(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(1)
+                        new ShinyTextEntry().Placeholder("Product name *").Text(State.NewProdName).OnTextChanged((_, e) => SetState(s => s.NewProdName = e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(0),
+                        new ShinyTextEntry().Placeholder("Barcode (auto if empty)").Text(State.NewProdBarcode).OnTextChanged((_, e) => SetState(s => s.NewProdBarcode = e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(1)
                     ).ColumnSpacing(6),
                     Grid("Auto", canViewCost ? "*,*,*" : "*,*",
-                        new ShinyTextEntry().Placeholder("Unit (piece)").Text(newProdUnit).OnTextChanged((_, e) => setNewProdUnit(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(0),
-                        new ShinyTextEntry().Placeholder("Selling Price").Text(newProdPrice).OnTextChanged((_, e) => setNewProdPrice(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(1),
+                        new ShinyTextEntry().Placeholder("Unit (piece)").Text(State.NewProdUnit).OnTextChanged((_, e) => SetState(s => s.NewProdUnit = e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(0),
+                        new ShinyTextEntry().Placeholder("Selling Price").Text(State.NewProdPrice).OnTextChanged((_, e) => SetState(s => s.NewProdPrice = e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(1),
                         canViewCost
-                            ? new ShinyTextEntry().Placeholder("Cost Price").Text(newProdCost).OnTextChanged((_, e) => setNewProdCost(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(2)
+                            ? new ShinyTextEntry().Placeholder("Cost Price").Text(State.NewProdCost).OnTextChanged((_, e) => SetState(s => s.NewProdCost = e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(2)
                             : null
                     ).ColumnSpacing(6),
                     Grid("Auto", "*,Auto",
-                        new ShinyTextEntry().Placeholder("Reorder Level (e.g. 5)").Text(newProdReorder).OnTextChanged((_, e) => setNewProdReorder(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(0),
-                        UiHelpers.Chip(newProdFraction ? "Fractional ON" : "Allow Fractions", newProdFraction, () => setNewProdFraction(!newProdFraction)).VCenter().GridColumn(1)
+                        new ShinyTextEntry().Placeholder("Reorder Level (e.g. 5)").Text(State.NewProdReorder).OnTextChanged((_, e) => SetState(s => s.NewProdReorder = e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(0),
+                        UiHelpers.Chip(State.NewProdFraction ? "Fractional ON" : "Allow Fractions", State.NewProdFraction, () => SetState(s => s.NewProdFraction = !s.NewProdFraction)).VCenter().GridColumn(1)
                     ).ColumnSpacing(6),
-                    new ShinyTextEntry().Placeholder("Description (optional)").Text(newProdDescription).OnTextChanged((_, e) => setNewProdDescription(e.NewTextValue ?? string.Empty)).HeightRequest(40),
+                    new ShinyTextEntry().Placeholder("Description (optional)").Text(State.NewProdDescription).OnTextChanged((_, e) => SetState(s => s.NewProdDescription = e.NewTextValue ?? string.Empty)).HeightRequest(40),
                     new SearchablePicker<Lookup>()
-                        .Items(categories)
+                        .Items(State.Categories)
                         .IdSelector(c => c.Id)
                         .LabelSelector(c => c.Name)
-                        .SelectedId(newProdCategoryId)
+                        .SelectedId(State.NewProdCategoryId)
                         .Placeholder("Category *")
                         .SearchPlaceholder("Filter categories…")
-                        .OnSelectedId(id => setNewProdCategoryId(id)),
+                        .OnSelectedId(id => SetState(s => s.NewProdCategoryId = id)),
                     new ShinyButton()
-                        .Text(creatingProduct ? "Creating…" : "Create & Add Line")
+                        .Text(State.CreatingProduct ? "Creating…" : "Create & Add Line")
                         .Type(ButtonType.Primary)
                         .Appearance(ButtonAppearance.Filled)
-                        .IsBusy(creatingProduct)
-                        .IsEnabled(!string.IsNullOrWhiteSpace(newProdName) && !creatingProduct)
+                        .IsBusy(State.CreatingProduct)
+                        .IsEnabled(!string.IsNullOrWhiteSpace(State.NewProdName) && !State.CreatingProduct)
                         .HeightRequest(34)
                         .HFill()
                         .OnClicked(CreateProductInlineAsync)
@@ -894,8 +991,8 @@ public sealed partial class ReceivingView : HookComponent
 
         VisualNode RenderMatchList()
         {
-            var visible = searchResults.Take(30).ToList();
-            if (searching && visible.Count == 0)
+            var visible = State.SearchResults.Take(30).ToList();
+            if (State.Searching && visible.Count == 0)
             {
                 return Border(
                     Label("Searching products…")
@@ -913,7 +1010,7 @@ public sealed partial class ReceivingView : HookComponent
             {
                 return Border(
                     Grid("Auto", "*,Auto",
-                        Label(string.IsNullOrWhiteSpace(searchQuery) ? "Type to search receivable products" : "No matching products")
+                        Label(string.IsNullOrWhiteSpace(State.SearchQuery) ? "Type to search receivable products" : "No matching products")
                             .TextColor(BrandTheme.TextMuted)
                             .FontSize(12)
                             .VCenter()
@@ -924,7 +1021,7 @@ public sealed partial class ReceivingView : HookComponent
                             .Appearance(ButtonAppearance.Tonal)
                             .HeightRequest(28)
                             .FontSize(11)
-                            .OnClicked(() => setShowNewProduct(true))
+                            .OnClicked(() => SetState(s => s.ShowNewProduct = true))
                             .GridColumn(1)
                     ).Padding(10, 8)
                 )
@@ -1021,19 +1118,19 @@ public sealed partial class ReceivingView : HookComponent
                         () =>
                         {
                             var next = isReturnMode ? "purchase" : "return";
-                            setEntryType(next);
-                            _ = DebouncedSearchAsync(queryRef.Current, immediate: true, receivableOverride: next != "return");
+                            SetState(s => s.EntryType = next);
+                            _ = DebouncedSearchAsync(_query, immediate: true, receivableOverride: next != "return");
                         }),
 
                     new ShinyButton()
-                        .Text(showNewProduct ? "Close New Item" : "+ New Item")
+                        .Text(State.ShowNewProduct ? "Close New Item" : "+ New Item")
                         .Type(ButtonType.Secondary)
                         .Appearance(ButtonAppearance.Tonal)
                         .HeightRequest(32)
                         .FontSize(11)
-                        .OnClicked(() => setShowNewProduct(!showNewProduct)),
+                        .OnClicked(() => SetState(s => s.ShowNewProduct = !s.ShowNewProduct)),
 
-                    (draftRestored || lines.Count > 0)
+                    (State.DraftRestored || State.Lines.Count > 0)
                         ? new ShinyButton()
                             .Text("Clear Draft")
                             .Type(ButtonType.Secondary)
@@ -1049,12 +1146,12 @@ public sealed partial class ReceivingView : HookComponent
                 .RowSpacing(6),
 
                 // Prefill / Draft restored banner
-                prefillBanner is not null
+                State.PrefillBanner is not null
                     ? Border(
                         Grid("Auto", "*,Auto",
                             HStack(8,
                                 new PillView().Text("Order Intelligence").Type(PillType.Info).FontSize(10).VCenter(),
-                                Label(prefillBanner)
+                                Label(State.PrefillBanner)
                                     .TextColor(BrandTheme.SkySoftFg)
                                     .FontSize(11)
                                     .FontAttributes(FontAttributes.Bold)
@@ -1074,7 +1171,7 @@ public sealed partial class ReceivingView : HookComponent
                     .Stroke(BrandTheme.SkySoftBorder)
                     .StrokeThickness(1)
                     .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ControlRadius))
-                    : draftRestored
+                    : State.DraftRestored
                         ? Border(
                             Grid("Auto", "Auto,*,Auto",
                                 new PillView().Text("Draft Restored").Type(PillType.Warning).FontSize(10).VCenter().GridColumn(0),
@@ -1100,7 +1197,7 @@ public sealed partial class ReceivingView : HookComponent
                         : null,
 
                 // Inline quick-create product card
-                showNewProduct ? RenderInlineNewProductCard() : null,
+                State.ShowNewProduct ? RenderInlineNewProductCard() : null,
 
                 // Search & Select Item Card
                 UiHelpers.Card(
@@ -1112,7 +1209,7 @@ public sealed partial class ReceivingView : HookComponent
                                 .FontAttributes(FontAttributes.Bold)
                                 .VCenter()
                                 .GridColumn(0),
-                            Label($"{lines.Count} line(s)")
+                            Label($"{State.Lines.Count} line(s)")
                                 .TextColor(BrandTheme.TextMuted)
                                 .FontSize(11)
                                 .VCenter()
@@ -1121,19 +1218,23 @@ public sealed partial class ReceivingView : HookComponent
                         Grid("Auto", "*,Auto",
                             new ShinyTextEntry()
                                 .Placeholder("Search name, barcode, or ID…")
-                                .Text(searchQuery)
+                                .Text(State.SearchQuery)
                                 .OnFocused(HandleSearchFocus)
                                 .OnUnfocused(() => _ = HandleSearchUnfocusAsync())
                                 .OnTextChanged((_, e) =>
                                 {
                                     var q = e.NewTextValue ?? string.Empty;
-                                    var changed = q != queryRef.Current;
-                                    queryRef.Current = q;
-                                    setSearchQuery(q);
-                                    if (changed && !string.IsNullOrEmpty(q))
+                                    var changed = q != _query;
+                                    _query = q;
+                                    SetState(s =>
                                     {
-                                        HandleSearchFocus();
-                                    }
+                                        s.SearchQuery = q;
+                                        if (changed && !string.IsNullOrEmpty(q))
+                                        {
+                                            RequestCancellation.CancelSlot(_blurCts);
+                                            s.SearchFocused = true;
+                                        }
+                                    });
                                     _ = DebouncedSearchAsync(q);
                                 })
                                 .HeightRequest(40)
@@ -1144,10 +1245,10 @@ public sealed partial class ReceivingView : HookComponent
                                 .Appearance(ButtonAppearance.Outlined)
                                 .HeightRequest(40)
                                 .Margin(8, 0, 0, 0)
-                                .OnClicked(() => setShowCameraScanner(true))
+                                .OnClicked(() => SetState(s => s.ShowCameraScanner = true))
                                 .GridColumn(1)
                         ),
-                        searchFocused ? RenderMatchList() : null
+                        State.SearchFocused ? RenderMatchList() : null
                     ),
                     padding: 12),
 
@@ -1155,7 +1256,7 @@ public sealed partial class ReceivingView : HookComponent
                 UiHelpers.Card(
                     VStack(8,
                         Grid("Auto", "*,Auto",
-                            Label($"Purchase Lines ({lines.Count})")
+                            Label($"Purchase Lines ({State.Lines.Count})")
                                 .TextColor(BrandTheme.TextPrimary)
                                 .FontSize(14)
                                 .FontAttributes(FontAttributes.Bold)
@@ -1168,12 +1269,12 @@ public sealed partial class ReceivingView : HookComponent
                                 .VCenter()
                                 .GridColumn(1)
                         ),
-                        lines.Count == 0
+                        State.Lines.Count == 0
                             ? UiHelpers.EmptyState(
                                 "No items added yet",
                                 "Search or scan an item above. Mix buy (+) and return (−) lines on the same receipt.")
                             : VStack(8,
-                                lines.Select(line =>
+                                State.Lines.Select(line =>
                                 {
                                     var alloc = !line.IsReturn && allocMap.TryGetValue(line.Key, out var a) ? a : null;
                                     var baseLineTotal = ParseDecimal(line.QuantityText) * ParseDecimal(line.CostText);
@@ -1340,8 +1441,8 @@ public sealed partial class ReceivingView : HookComponent
                                 .GridColumn(0),
                             new ShinyTextEntry()
                                 .Placeholder("Freight, customs, labor…")
-                                .Text(extraCostText)
-                                .OnTextChanged((_, e) => setExtraCostText(e.NewTextValue ?? string.Empty))
+                                .Text(State.ExtraCostText)
+                                .OnTextChanged((_, e) => SetState(s => s.ExtraCostText = e.NewTextValue ?? string.Empty))
                                 .HeightRequest(40)
                                 .Margin(10, 0, 0, 0)
                                 .GridColumn(1)
@@ -1353,11 +1454,11 @@ public sealed partial class ReceivingView : HookComponent
                             new ShinyButton().Text("Equal / Line").HeightRequest(32).FontSize(11)
                         ])
                         .SelectionMode(ButtonGroupSelectionMode.Single)
-                        .SelectedIndex((int)landedStrategy)
+                        .SelectedIndex((int)State.LandedStrategy)
                         .SelectedAppearance(ButtonAppearance.Filled)
                         .UnselectedAppearance(ButtonAppearance.Outlined)
                         .CornerRadius(8)
-                        .OnSelectionChanged((_, e) => setLandedStrategy(e.SelectedIndex switch
+                        .OnSelectionChanged((_, e) => SetState(s => s.LandedStrategy = e.SelectedIndex switch
                         {
                             1 => LandedCostStrategy.ByQuantity,
                             2 => LandedCostStrategy.EqualPerLine,
@@ -1385,9 +1486,9 @@ public sealed partial class ReceivingView : HookComponent
                     .Padding(10)
                 )
                 .HeaderText("Landed Cost Allocation")
-                .HeaderDetail(extraCost > 0m ? $"+{UiHelpers.Money(allocation.EffectiveAppliedTotal, currency)} ({landedStrategy})" : "Optional freight / customs")
-                .IsExpanded(landedExpanded)
-                .OnExpandedChanged((_, e) => setLandedExpanded(e.IsExpanded))
+                .HeaderDetail(extraCost > 0m ? $"+{UiHelpers.Money(allocation.EffectiveAppliedTotal, currency)} ({State.LandedStrategy})" : "Optional freight / customs")
+                .IsExpanded(State.LandedExpanded)
+                .OnExpandedChanged((_, e) => SetState(s => s.LandedExpanded = e.IsExpanded))
                 .BorderColor(BrandTheme.CardBorder)
                 .HeaderBackgroundColor(BrandTheme.SurfaceSubtle)
                 .ContentBackgroundColor(BrandTheme.CardElevated)
@@ -1424,28 +1525,28 @@ public sealed partial class ReceivingView : HookComponent
                                 .VCenter()
                                 .GridColumn(0),
                             new ShinyButton()
-                                .Text(showNewSupplier ? "Cancel" : "+ New Supplier")
+                                .Text(State.ShowNewSupplier ? "Cancel" : "+ New Supplier")
                                 .Type(ButtonType.Secondary)
                                 .Appearance(ButtonAppearance.Tonal)
                                 .HeightRequest(26)
                                 .FontSize(10)
-                                .OnClicked(() => setShowNewSupplier(!showNewSupplier))
+                                .OnClicked(() => SetState(s => s.ShowNewSupplier = !s.ShowNewSupplier))
                                 .GridColumn(1)
                         ),
-                        showNewSupplier
+                        State.ShowNewSupplier
                             ? Border(
                                 VStack(6,
-                                    new ShinyTextEntry().Placeholder("Supplier Name *").Text(newSupName).OnTextChanged((_, e) => setNewSupName(e.NewTextValue ?? string.Empty)).HeightRequest(40),
+                                    new ShinyTextEntry().Placeholder("Supplier Name *").Text(State.NewSupName).OnTextChanged((_, e) => SetState(s => s.NewSupName = e.NewTextValue ?? string.Empty)).HeightRequest(40),
                                     Grid("Auto", "*,*",
-                                        new ShinyTextEntry().Placeholder("Phone").Text(newSupPhone).OnTextChanged((_, e) => setNewSupPhone(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(0),
-                                        new ShinyTextEntry().Placeholder("Opening Due (− for advance)").Text(newSupDueText).OnTextChanged((_, e) => setNewSupDueText(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(1)
+                                        new ShinyTextEntry().Placeholder("Phone").Text(State.NewSupPhone).OnTextChanged((_, e) => SetState(s => s.NewSupPhone = e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(0),
+                                        new ShinyTextEntry().Placeholder("Opening Due (− for advance)").Text(State.NewSupDueText).OnTextChanged((_, e) => SetState(s => s.NewSupDueText = e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(1)
                                     ).ColumnSpacing(6),
                                     new ShinyButton()
-                                        .Text(creatingSupplier ? "Saving…" : "Save Supplier")
+                                        .Text(State.CreatingSupplier ? "Saving…" : "Save Supplier")
                                         .Type(ButtonType.Primary)
                                         .Appearance(ButtonAppearance.Filled)
-                                        .IsBusy(creatingSupplier)
-                                        .IsEnabled(!string.IsNullOrWhiteSpace(newSupName) && !creatingSupplier)
+                                        .IsBusy(State.CreatingSupplier)
+                                        .IsEnabled(!string.IsNullOrWhiteSpace(State.NewSupName) && !State.CreatingSupplier)
                                         .HeightRequest(34)
                                         .HFill()
                                         .OnClicked(CreateSupplierAsync)
@@ -1456,17 +1557,17 @@ public sealed partial class ReceivingView : HookComponent
                             .StrokeThickness(1)
                             .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ControlRadius))
                             : new SearchablePicker<SupplierOption>()
-                                .Items(options?.Suppliers ?? [])
+                                .Items(State.Options?.Suppliers ?? [])
                                 .IdSelector(s => s.Id)
                                 .LabelSelector(s => s.Name)
                                 .SubtitleSelector(s => s.Balance != 0m ? $"Balance: {UiHelpers.Money(s.Balance, currency)}" : null)
-                                .SelectedId(supplierId)
+                                .SelectedId(State.SupplierId)
                                 .Placeholder("Select Supplier *")
                                 .SearchPlaceholder("Search all suppliers…")
                                 .OnSelectedId(id =>
                                 {
-                                    setSupplierId(id);
-                                    PersistDraft(id, locationId, invoice, allowDuplicateInvoice, notes, lines, paymentRows);
+                                    SetState(s => s.SupplierId = id);
+                                    PersistDraft(id, State.LocationId, State.Invoice, State.AllowDuplicateInvoice, State.Notes, State.Lines, State.PaymentRows);
                                 })
                     ),
 
@@ -1480,29 +1581,29 @@ public sealed partial class ReceivingView : HookComponent
                                 .VCenter()
                                 .GridColumn(0),
                             new ShinyButton()
-                                .Text(showNewLocation ? "Cancel" : "+ New Location")
+                                .Text(State.ShowNewLocation ? "Cancel" : "+ New Location")
                                 .Type(ButtonType.Secondary)
                                 .Appearance(ButtonAppearance.Tonal)
                                 .HeightRequest(26)
                                 .FontSize(10)
-                                .OnClicked(() => setShowNewLocation(!showNewLocation))
+                                .OnClicked(() => SetState(s => s.ShowNewLocation = !s.ShowNewLocation))
                                 .GridColumn(1)
                         ),
-                        showNewLocation
+                        State.ShowNewLocation
                             ? Border(
                                 Grid("Auto", "*,Auto",
                                     new ShinyTextEntry()
                                         .Placeholder("Location name…")
-                                        .Text(newLocName)
-                                        .OnTextChanged((_, e) => setNewLocName(e.NewTextValue ?? string.Empty))
+                                        .Text(State.NewLocName)
+                                        .OnTextChanged((_, e) => SetState(s => s.NewLocName = e.NewTextValue ?? string.Empty))
                                         .HeightRequest(40)
                                         .GridColumn(0),
                                     new ShinyButton()
-                                        .Text(creatingLocation ? "Adding…" : "Add")
+                                        .Text(State.CreatingLocation ? "Adding…" : "Add")
                                         .Type(ButtonType.Primary)
                                         .Appearance(ButtonAppearance.Filled)
-                                        .IsBusy(creatingLocation)
-                                        .IsEnabled(!string.IsNullOrWhiteSpace(newLocName) && !creatingLocation)
+                                        .IsBusy(State.CreatingLocation)
+                                        .IsEnabled(!string.IsNullOrWhiteSpace(State.NewLocName) && !State.CreatingLocation)
                                         .HeightRequest(36)
                                         .Margin(6, 0, 0, 0)
                                         .OnClicked(CreateLocationInlineAsync)
@@ -1514,16 +1615,16 @@ public sealed partial class ReceivingView : HookComponent
                             .StrokeThickness(1)
                             .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ControlRadius))
                             : new SearchablePicker<Lookup>()
-                                .Items(options?.Locations ?? [])
+                                .Items(State.Options?.Locations ?? [])
                                 .IdSelector(l => l.Id)
                                 .LabelSelector(l => l.Name)
-                                .SelectedId(locationId)
+                                .SelectedId(State.LocationId)
                                 .Placeholder("Select Location *")
                                 .SearchPlaceholder("Search locations…")
                                 .OnSelectedId(id =>
                                 {
-                                    setLocationId(id);
-                                    PersistDraft(supplierId, id, invoice, allowDuplicateInvoice, notes, lines, paymentRows);
+                                    SetState(s => s.LocationId = id);
+                                    PersistDraft(State.SupplierId, id, State.Invoice, State.AllowDuplicateInvoice, State.Notes, State.Lines, State.PaymentRows);
                                 })
                     ),
 
@@ -1535,14 +1636,14 @@ public sealed partial class ReceivingView : HookComponent
                             .FontAttributes(FontAttributes.Bold),
                         new ShinyTextEntry()
                             .Placeholder("YYYY-MM-DD")
-                            .Text(workingDateText)
-                            .OnTextChanged((_, e) => setWorkingDateText(e.NewTextValue ?? string.Empty))
+                            .Text(State.WorkingDateText)
+                            .OnTextChanged((_, e) => SetState(s => s.WorkingDateText = e.NewTextValue ?? string.Empty))
                             .HeightRequest(40),
-                        options?.CanBackdate == true
+                        State.Options?.CanBackdate == true
                             ? UiHelpers.Chip(
-                                backdateEnabled ? "☑ Record Historical Receipt (Backdate)" : "☐ Record Historical Receipt (Backdate)",
-                                backdateEnabled,
-                                () => setBackdateEnabled(!backdateEnabled))
+                                State.BackdateEnabled ? "☑ Record Historical Receipt (Backdate)" : "☐ Record Historical Receipt (Backdate)",
+                                State.BackdateEnabled,
+                                () => SetState(s => s.BackdateEnabled = !s.BackdateEnabled))
                             : null
                     ),
 
@@ -1554,22 +1655,22 @@ public sealed partial class ReceivingView : HookComponent
                             .FontAttributes(FontAttributes.Bold),
                         new ShinyTextEntry()
                             .Placeholder("Optional")
-                            .Text(invoice)
+                            .Text(State.Invoice)
                             .OnTextChanged((_, e) =>
                             {
                                 var v = e.NewTextValue ?? string.Empty;
-                                setInvoice(v);
-                                PersistDraft(supplierId, locationId, v, allowDuplicateInvoice, notes, lines, paymentRows);
+                                SetState(s => s.Invoice = v);
+                                PersistDraft(State.SupplierId, State.LocationId, v, State.AllowDuplicateInvoice, State.Notes, State.Lines, State.PaymentRows);
                             })
                             .HeightRequest(36),
                         UiHelpers.Chip(
-                            allowDuplicateInvoice ? "☑ Allow Duplicate Invoice" : "☐ Allow Duplicate Invoice",
-                            allowDuplicateInvoice,
+                            State.AllowDuplicateInvoice ? "☑ Allow Duplicate Invoice" : "☐ Allow Duplicate Invoice",
+                            State.AllowDuplicateInvoice,
                             () =>
                             {
-                                var next = !allowDuplicateInvoice;
-                                setAllowDuplicateInvoice(next);
-                                PersistDraft(supplierId, locationId, invoice, next, notes, lines, paymentRows);
+                                var next = !State.AllowDuplicateInvoice;
+                                SetState(s => s.AllowDuplicateInvoice = next);
+                                PersistDraft(State.SupplierId, State.LocationId, State.Invoice, next, State.Notes, State.Lines, State.PaymentRows);
                             }).HStart(),
                         Label("Notes")
                             .TextColor(BrandTheme.TextSecondary)
@@ -1577,13 +1678,13 @@ public sealed partial class ReceivingView : HookComponent
                             .FontAttributes(FontAttributes.Bold)
                             .Margin(0, 2, 0, 0),
                         new ShinyTextEntry()
-                            .Placeholder(allowDuplicateInvoice ? "Notes (required for duplicate)" : "Optional delivery or return notes")
-                            .Text(notes)
+                            .Placeholder(State.AllowDuplicateInvoice ? "Notes (required for duplicate)" : "Optional delivery or return notes")
+                            .Text(State.Notes)
                             .OnTextChanged((_, e) =>
                             {
                                 var v = e.NewTextValue ?? string.Empty;
-                                setNotes(v);
-                                PersistDraft(supplierId, locationId, invoice, allowDuplicateInvoice, v, lines, paymentRows);
+                                SetState(s => s.Notes = v);
+                                PersistDraft(State.SupplierId, State.LocationId, State.Invoice, State.AllowDuplicateInvoice, v, State.Lines, State.PaymentRows);
                             })
                             .HeightRequest(36)
                     ),
@@ -1615,20 +1716,20 @@ public sealed partial class ReceivingView : HookComponent
                                 .FontAttributes(FontAttributes.Bold),
                             new ShinyFlexLayout([
                                 ..PaymentMethods.Standard.Select(m =>
-                                    UiHelpers.Chip($"+ {PaymentMethods.DisplayName(m)}", false, () => AddPaymentTender(m))),
-                                UiHelpers.Chip("Pay Full", netPayable > 0m && totalPaid == netPayable, () => SetSingleFullPayment()),
+                                    UiHelpers.Chip($"+ {PaymentMethods.DisplayName(m)}", false, () => AddPaymentTender(m, netPayable, totalPaid))),
+                                UiHelpers.Chip("Pay Full", netPayable > 0m && totalPaid == netPayable, () => SetSingleFullPayment(netPayable)),
                                 UiHelpers.Chip("Credit 0", totalPaid == 0m, () =>
                                 {
-                                    setPaymentRows([]);
-                                    PersistDraft(supplierId, locationId, invoice, allowDuplicateInvoice, notes, lines, []);
+                                    SetState(s => s.PaymentRows = []);
+                                    PersistDraft(State.SupplierId, State.LocationId, State.Invoice, State.AllowDuplicateInvoice, State.Notes, State.Lines, []);
                                 })
                             ])
                             .Wrap(FlexWrap.Wrap)
                             .ColumnSpacing(6)
                             .RowSpacing(6),
-                            paymentRows.Count > 0
+                            State.PaymentRows.Count > 0
                                 ? VStack(5,
-                                    paymentRows.Select(p =>
+                                    State.PaymentRows.Select(p =>
                                         Grid("Auto", "Auto,*,Auto",
                                             new PillView()
                                                 .Text(PaymentMethods.DisplayName(p.Method))
@@ -1641,18 +1742,18 @@ public sealed partial class ReceivingView : HookComponent
                                                 .Text(p.AmountText)
                                                 .OnTextChanged((_, e) =>
                                                 {
-                                                    var next = paymentRows.Select(r => r.Key == p.Key ? r with { AmountText = e.NewTextValue ?? string.Empty } : r).ToList();
-                                                    setPaymentRows(next);
-                                                    PersistDraft(supplierId, locationId, invoice, allowDuplicateInvoice, notes, lines, next);
+                                                    var next = State.PaymentRows.Select(r => r.Key == p.Key ? r with { AmountText = e.NewTextValue ?? string.Empty } : r).ToList();
+                                                    SetState(s => s.PaymentRows = next);
+                                                    PersistDraft(State.SupplierId, State.LocationId, State.Invoice, State.AllowDuplicateInvoice, State.Notes, State.Lines, next);
                                                 })
                                                 .HeightRequest(34)
                                                 .Margin(6, 0)
                                                 .GridColumn(1),
                                             Button("×", () =>
                                             {
-                                                var next = paymentRows.Where(r => r.Key != p.Key).ToList();
-                                                setPaymentRows(next);
-                                                PersistDraft(supplierId, locationId, invoice, allowDuplicateInvoice, notes, lines, next);
+                                                var next = State.PaymentRows.Where(r => r.Key != p.Key).ToList();
+                                                SetState(s => s.PaymentRows = next);
+                                                PersistDraft(State.SupplierId, State.LocationId, State.Invoice, State.AllowDuplicateInvoice, State.Notes, State.Lines, next);
                                             })
                                                 .BackgroundColor(BrandTheme.DangerSoft)
                                                 .TextColor(BrandTheme.DangerSoftFg)
@@ -1731,15 +1832,15 @@ public sealed partial class ReceivingView : HookComponent
                     .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ControlRadius)),
 
                     new ShinyButton()
-                        .Text(submitting
+                        .Text(State.Submitting
                             ? "Posting…"
                             : grandTotal < 0m
                                 ? $"Post Return · {UiHelpers.Money(Math.Abs(grandTotal), currency)}"
                                 : $"Post Receiving · {UiHelpers.Money(grandTotal, currency)}")
                         .Type(grandTotal < 0m ? ButtonType.Critical : ButtonType.Primary)
                         .Appearance(ButtonAppearance.Filled)
-                        .IsBusy(submitting)
-                        .IsEnabled(lines.Count > 0 && supplierId.HasValue && locationId.HasValue && !submitting)
+                        .IsBusy(State.Submitting)
+                        .IsEnabled(State.Lines.Count > 0 && State.SupplierId.HasValue && State.LocationId.HasValue && !State.Submitting)
                         .HeightRequest(44)
                         .HFill()
                         .OnClicked(SubmitReceiveAsync)
@@ -1809,20 +1910,20 @@ public sealed partial class ReceivingView : HookComponent
                 return cols;
             }
 
-            if (!splitDesktop && selectedReceiptId.HasValue)
+            if (!splitDesktop && State.SelectedReceiptId.HasValue)
             {
                 return new PurchaseReceiptPanel()
-                    .ReceiptId(selectedReceiptId.Value)
+                    .ReceiptId(State.SelectedReceiptId.Value)
                     .Tier(_tier)
-                    .OnClose(() => setSelectedReceiptId(null))
-                    .WithKey($"receiving:receipts:detail:{selectedReceiptId.Value}");
+                    .OnClose(() => SetState(s => s.SelectedReceiptId = null))
+                    .WithKey($"receiving:receipts:detail:{State.SelectedReceiptId.Value}");
             }
 
-            var filteredReceipts = string.IsNullOrWhiteSpace(receiptSearch)
-                ? recentReceipts
-                : recentReceipts.Where(r =>
-                    r.Number.Contains(receiptSearch.Trim(), StringComparison.OrdinalIgnoreCase)
-                    || r.Supplier.Contains(receiptSearch.Trim(), StringComparison.OrdinalIgnoreCase)).ToList();
+            var filteredReceipts = string.IsNullOrWhiteSpace(State.ReceiptSearch)
+                ? State.RecentReceipts
+                : State.RecentReceipts.Where(r =>
+                    r.Number.Contains(State.ReceiptSearch.Trim(), StringComparison.OrdinalIgnoreCase)
+                    || r.Supplier.Contains(State.ReceiptSearch.Trim(), StringComparison.OrdinalIgnoreCase)).ToList();
             var recTotalSum = filteredReceipts.Sum(r => r.Total);
             var recPaidSum = filteredReceipts.Sum(r => r.Paid);
             var recDueSum = recTotalSum - recPaidSum;
@@ -1837,18 +1938,18 @@ public sealed partial class ReceivingView : HookComponent
                             .VCenter()
                             .GridColumn(0),
                         new ShinyButton()
-                            .Text(loadingReceipts ? "Refreshing…" : "Refresh")
+                            .Text(State.LoadingReceipts ? "Refreshing…" : "Refresh")
                             .Type(ButtonType.Secondary)
                             .Appearance(ButtonAppearance.Outlined)
-                            .IsBusy(loadingReceipts)
+                            .IsBusy(State.LoadingReceipts)
                             .HeightRequest(34)
                             .OnClicked(LoadRecentReceiptsAsync)
                             .GridColumn(1)
                     ),
                     new ShinyTextEntry()
                         .Placeholder("Search receipt # or supplier…")
-                        .Text(receiptSearch)
-                        .OnTextChanged((_, e) => setReceiptSearch(e.NewTextValue ?? string.Empty))
+                        .Text(State.ReceiptSearch)
+                        .OnTextChanged((_, e) => SetState(s => s.ReceiptSearch = e.NewTextValue ?? string.Empty))
                         .HeightRequest(40)
                 ).GridRow(0),
 
@@ -1867,25 +1968,25 @@ public sealed partial class ReceivingView : HookComponent
                     .Striped(true)
                     .Bordered(true)
                     .Dense(compact)
-                    .IsLoading(loadingReceipts)
+                    .IsLoading(State.LoadingReceipts)
                     .EmptyText("No purchase receipts match")
                     .OnItemSelected(row =>
                     {
-                        if (row is not null) setSelectedReceiptId(row.Id);
+                        if (row is not null) SetState(s => s.SelectedReceiptId = row.Id);
                     })
                     .GridRow(2)
             ).RowSpacing(10);
 
-            if (splitDesktop && selectedReceiptId.HasValue)
+            if (splitDesktop && State.SelectedReceiptId.HasValue)
             {
                 return Grid("*", "1.05*,1.15*",
                     gridNode.GridColumn(0),
                     new PurchaseReceiptPanel()
-                        .ReceiptId(selectedReceiptId.Value)
+                        .ReceiptId(State.SelectedReceiptId.Value)
                         .Tier(_tier)
-                        .OnClose(() => setSelectedReceiptId(null))
+                        .OnClose(() => SetState(s => s.SelectedReceiptId = null))
                         .GridColumn(1)
-                ).ColumnSpacing(14).WithKey($"receiving:receipts:split:{selectedReceiptId.Value}");
+                ).ColumnSpacing(14).WithKey($"receiving:receipts:split:{State.SelectedReceiptId.Value}");
             }
 
             return gridNode.WithKey("receiving:receipts:list");
@@ -1922,7 +2023,7 @@ public sealed partial class ReceivingView : HookComponent
                     new ShinyButton().Text("Recent Receipts").HeightRequest(38).FontSize(12)
                 ])
                 .SelectionMode(ButtonGroupSelectionMode.Single)
-                .SelectedIndex(mode == "receipts" ? 1 : 0)
+                .SelectedIndex(State.Mode == "receipts" ? 1 : 0)
                 .SelectedAppearance(ButtonAppearance.Filled)
                 .UnselectedAppearance(ButtonAppearance.Outlined)
                 .CornerRadius(10)
@@ -1930,11 +2031,18 @@ public sealed partial class ReceivingView : HookComponent
                 .OnSelectionChanged((_, e) =>
                 {
                     var next = e.SelectedIndex == 1 ? "receipts" : "receive";
-                    if (next != mode) setMode(next);
+                    if (next != State.Mode)
+                    {
+                        SetState(s => s.Mode = next);
+                        if (next == "receipts")
+                        {
+                            _ = LoadRecentReceiptsAsync();
+                        }
+                    }
                 })
                 .GridRow(0),
 
-                lastPostedLabels is { } labelBatch
+                State.LastPostedLabels is { } labelBatch
                     ? Border(
                         Grid("Auto", "*,Auto,Auto",
                             Label($"Posted #{labelBatch.Number} · Print barcode labels for {labelBatch.Lines.Count} line(s)?")
@@ -1950,7 +2058,7 @@ public sealed partial class ReceivingView : HookComponent
                                 .HeightRequest(32)
                                 .OnClicked(() => _ = PrintPostedLabelsAsync(labelBatch))
                                 .GridColumn(1),
-                            Button("×", () => setLastPostedLabels(null))
+                            Button("×", () => SetState(s => s.LastPostedLabels = null))
                                 .BackgroundColor(Colors.Transparent)
                                 .TextColor(BrandTheme.SuccessSoftFg)
                                 .WidthRequest(28)
@@ -1966,25 +2074,25 @@ public sealed partial class ReceivingView : HookComponent
                     .GridRow(1)
                     : BoxView().WidthRequest(0).HeightRequest(0).GridRow(1),
 
-                error is not null
-                    ? UiHelpers.ErrorBanner(error).Margin(0, 8, 0, 0).GridRow(2)
+                State.Error is not null
+                    ? UiHelpers.ErrorBanner(State.Error).Margin(0, 8, 0, 0).GridRow(2)
                     : BoxView().WidthRequest(0).HeightRequest(0).GridRow(2),
 
                 Grid("*", "*",
-                    (mode == "receipts" ? RenderRecentReceipts() : RenderPurchaseBody())
-                        .WithKey($"receiving:{mode}")
+                    (State.Mode == "receipts" ? RenderRecentReceipts() : RenderPurchaseBody())
+                        .WithKey($"receiving:{State.Mode}")
                 )
                 .Margin(0, 10, 0, 0)
                 .GridRow(3)
             )
             .Padding(pad),
 
-            showCameraScanner
+            State.ShowCameraScanner
                 ? new BarcodeScannerModal()
                     .Title("Scan Item to Receive")
                     .ContinuousDefault(true)
                     .OnScanned(code => _ = HandleCameraBarcodeAsync(code))
-                    .OnClose(() => setShowCameraScanner(false))
+                    .OnClose(() => SetState(s => s.ShowCameraScanner = false))
                     .WithKey("receiving:scanner")
                 : null
         );
