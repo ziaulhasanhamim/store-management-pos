@@ -256,13 +256,23 @@ public sealed partial class ExpenseReportPage : HookComponent
                     ? Label("No expense categories in this period")
                         .TextColor(BrandTheme.TextMuted)
                         .FontSize(12)
-                    : VStack(8,
-                        report!.Categories.Select(c =>
-                            ReportPageChrome.HorizontalBarRow(
-                                c.CategoryName,
-                                $"{UiHelpers.ShortMoney(c.TotalAmount, currency)} · {c.SharePercentage:0.0}%",
-                                (double)(c.SharePercentage / 100m),
-                                BrandTheme.Danger)).ToArray())
+                    : VStack(10,
+                        new SkiaDonutChart(
+                            report!.Categories
+                                .OrderByDescending(c => c.TotalAmount)
+                                .Take(7)
+                                .Select(c => new SkiaChartDatum(c.CategoryName, (double)c.TotalAmount))
+                                .ToArray(),
+                            height: 190,
+                            centerLabel: "Total",
+                            centerValue: UiHelpers.ShortMoney(report.TotalExpenses, currency)),
+                        VStack(8,
+                            report!.Categories.Select(c =>
+                                ReportPageChrome.HorizontalBarRow(
+                                    c.CategoryName,
+                                    $"{UiHelpers.ShortMoney(c.TotalAmount, currency)} · {c.SharePercentage:0.0}%",
+                                    (double)(c.SharePercentage / 100m),
+                                    BrandTheme.Danger)).ToArray()))
             ),
             padding: 14);
 

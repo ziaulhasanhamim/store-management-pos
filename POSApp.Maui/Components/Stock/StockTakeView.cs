@@ -41,6 +41,7 @@ public sealed partial class StockTakeView : HookComponent
     [Inject] IDraftClient _draftClient;
     [Inject] AppDataCache _cache;
     [Inject] DeviceEssentials _essentials;
+    [Inject] SoundFeedbackService _sound;
     [Inject] IDialogService? _dialogs;
     [Inject] IToaster? _toaster;
 
@@ -143,11 +144,18 @@ public sealed partial class StockTakeView : HookComponent
         var (addToCurrentMode, setAddToCurrentMode) = UseState(false);
         var (applyReason, setApplyReason) = UseState("Routine cycle count");
         var (showAdminEdit, setShowAdminEdit) = UseState(false);
+        var (showCameraScanner, setShowCameraScanner) = UseState(false);
+        var (lastScanned, setLastScanned) = UseState<(int ProductId, string Name, decimal PreviousCount, decimal Count)?>(null);
+        var (pendingDirtyCount, setPendingDirtyCount) = UseState(0);
         var (error, setError) = UseState<string?>(null);
         var canManageUsers = _session.CurrentSession?.HasPermission("ManageUsers") == true;
 
         var mountedRef = UseRef(true);
         var searchCtsRef = UseRef<CancellationTokenSource?>(null);
+        var flushCtsRef = UseRef<CancellationTokenSource?>(null);
+        var dirtyCountsRef = UseRef<Dictionary<int, StockTakeCount>>([]);
+        var activePageRef = UseRef<StockTakePage?>(null);
+        activePageRef.Current = activePage;
 
         async Task LoadHistoryAsync()
         {
@@ -334,10 +342,109 @@ public sealed partial class StockTakeView : HookComponent
             await SaveBatchCountsAsync([new StockTakeCount(productId, qty) { Snapshot = snapshotItem }], toastLabel);
         }
 
-        async Task HandleScanPlusOneAsync()
+        async Task FlushDirtyCountsAsync()
+        {
+            var pageSnapshot = activePageRef.Current;
+            if (!activeTakeId.HasValue || pageSnapshot is null || !pageSnapshot.CanEdit || dirtyCountsRef.Current.Count == 0)
+            {
+                return;
+            }
+
+            var batch = dirtyCountsRef.Current.Values.ToArray();
+            dirtyCountsRef.Current.Clear();
+            setPendingDirtyCount(0);
+
+            var merged = pageSnapshot.Items.ToDictionary(
+                item => item.ProductId,
+                item => new StockTakeCount(item.ProductId, item.Counted) { Snapshot = item });
+            foreach (var update in batch)
+            {
+                if (update.Snapshot is null && merged.TryGetValue(update.ProductId, out var existing))
+                {
+                    merged[update.ProductId] = update with { Snapshot = existing.Snapshot };
+                }
+                else
+                {
+                    merged[update.ProductId] = update;
+                }
+            }
+
+            var res = await _stockTakeClient.SaveAsync(
+                activeTakeId.Value,
+                new StockTakeSave(pageSnapshot.Revision, pageSnapshot.Reason, merged.Values.ToArray())).ToResultAsync();
+            if (!mountedRef.Current) return;
+            if (res.IsFailure)
+            {
+                // Re-queue failed dirty counts so user never loses scanned work
+                foreach (var item in batch)
+                {
+                    dirtyCountsRef.Current.TryAdd(item.ProductId, item);
+                }
+                setPendingDirtyCount(dirtyCountsRef.Current.Count);
+                if (!res.IsCanceled()) setError($"Background save failed. {res.UserMessage()}");
+                return;
+            }
+            if (res.TryGetOk(out var updated) && updated is not null)
+            {
+                setActivePage(updated);
+                activePageRef.Current = updated;
+            }
+        }
+
+        void ScheduleDirtyFlush()
+        {
+            var cts = RequestCancellation.Replace(flushCtsRef, out var ct);
+            _ = Task.Run(async () =>
+            {
+                var ok = await RequestCancellation.DelayAsync(2000, ct);
+                RequestCancellation.ReleaseOwned(flushCtsRef, cts);
+                if (ok && mountedRef.Current)
+                {
+                    UiHelpers.OnMainThread(() =>
+                    {
+                        if (mountedRef.Current) _ = FlushDirtyCountsAsync();
+                    });
+                }
+            });
+        }
+
+        void QueueLocalCount(StockTakeLine item, decimal prevCount, decimal nextQty)
+        {
+            // Immediately update local activePage & listData so UI stays 100% responsive
+            if (activePage is not null)
+            {
+                var updatedItems = activePage.Items
+                    .Select(i => i.ProductId == item.ProductId
+                        ? i with { Counted = nextQty }
+                        : i)
+                    .ToArray();
+                var nextPage = activePage with { Items = updatedItems };
+                setActivePage(nextPage);
+                activePageRef.Current = nextPage;
+            }
+            if (listData is not null)
+            {
+                var updatedRows = listData.Rows
+                    .Select(r => r.Item.ProductId == item.ProductId
+                        ? r with { Item = r.Item with { Counted = nextQty } }
+                        : r)
+                    .ToArray();
+                setListData(listData with { Rows = updatedRows });
+            }
+
+            dirtyCountsRef.Current[item.ProductId] = new StockTakeCount(item.ProductId, nextQty)
+            {
+                Snapshot = item with { Counted = nextQty }
+            };
+            setPendingDirtyCount(dirtyCountsRef.Current.Count);
+            setLastScanned((item.ProductId, item.Name, prevCount, nextQty));
+            ScheduleDirtyFlush();
+        }
+
+        async Task HandleScanPlusOneAsync(string? rawOverride = null)
         {
             if (!activeTakeId.HasValue || activePage is null || !activePage.CanEdit) return;
-            var code = searchText.Trim();
+            var code = (rawOverride ?? searchText).Trim();
             if (string.IsNullOrEmpty(code)) return;
 
             var match = listData?.Rows.Select(r => r.Item).FirstOrDefault(i =>
@@ -351,6 +458,7 @@ public sealed partial class StockTakeView : HookComponent
                 if (!mountedRef.Current) return;
                 if (searchRes.IsFailure)
                 {
+                    _sound.PlayError();
                     if (!searchRes.IsCanceled()) setError(searchRes.UserMessage());
                     return;
                 }
@@ -364,14 +472,18 @@ public sealed partial class StockTakeView : HookComponent
 
             if (match is null)
             {
+                _sound.PlayError();
                 setError($"No item matched barcode '{code}'.");
                 return;
             }
 
-            var nextQty = (match.Counted ?? 0m) + 1m;
+            _sound.PlaySuccess();
+            _essentials.HapticClick();
+            var prevQty = match.Counted ?? 0m;
+            var nextQty = prevQty + 1m;
             setSelectedProductId(match.ProductId);
             setSearchText(string.Empty);
-            await SaveCountAsync(match.ProductId, nextQty, $"{match.Name}: {nextQty:0.###}");
+            QueueLocalCount(match, prevQty, nextQty);
         }
 
         async Task RefreshTakeAsync()
@@ -1578,10 +1690,14 @@ public sealed partial class StockTakeView : HookComponent
                                         _ = BrowseAsync(activeTakeId.Value, searchText, effectiveStatus, id, 1, CancellationToken.None);
                                     }
                                 }),
-                            Grid("Auto", "*,Auto",
+                            Grid("Auto", "*,Auto,Auto",
                                 new ShinyTextEntry()
-                                    .Placeholder(inputMode == "scan" ? "Scan barcode for +1…" : "Search name or barcode…")
+                                    .Placeholder(inputMode == "scan" ? "Scan barcode for +1 (Enter)…" : "Search name or barcode…")
                                     .Text(searchText)
+                                    .OnCompleted(() =>
+                                    {
+                                        if (inputMode == "scan") _ = HandleScanPlusOneAsync();
+                                    })
                                     .OnTextChanged((_, e) =>
                                     {
                                         var val = e.NewTextValue ?? string.Empty;
@@ -1593,6 +1709,14 @@ public sealed partial class StockTakeView : HookComponent
                                     })
                                     .HeightRequest(38)
                                     .GridColumn(0),
+                                new ShinyButton()
+                                    .Text("Scan")
+                                    .Type(ButtonType.Secondary)
+                                    .Appearance(ButtonAppearance.Outlined)
+                                    .HeightRequest(38)
+                                    .Margin(6, 0, 0, 0)
+                                    .OnClicked(() => setShowCameraScanner(true))
+                                    .GridColumn(1),
                                 inputMode == "scan"
                                     ? new ShinyButton()
                                         .Text("+1")
@@ -1600,9 +1724,9 @@ public sealed partial class StockTakeView : HookComponent
                                         .Appearance(ButtonAppearance.Tonal)
                                         .HeightRequest(38)
                                         .Margin(6, 0, 0, 0)
-                                        .OnClicked(HandleScanPlusOneAsync)
-                                        .GridColumn(1)
-                                    : BoxView().WidthRequest(0).HeightRequest(0).GridColumn(1)
+                                        .OnClicked(() => _ = HandleScanPlusOneAsync())
+                                        .GridColumn(2)
+                                    : BoxView().WidthRequest(0).HeightRequest(0).GridColumn(2)
                             ),
                             new ButtonGroup(
                             [
@@ -1614,7 +1738,7 @@ public sealed partial class StockTakeView : HookComponent
                             .OnSelectionChanged((_, e) => setInputMode(e.SelectedIndex == 0 ? "scan" : "type"))
                             .HStart()
                         )
-                        : Grid("Auto", "210,*,Auto,Auto",
+                        : Grid("Auto", "210,*,Auto,Auto,Auto",
                             new SearchablePicker<Lookup>()
                                 .Items(listData?.Categories ?? [])
                                 .IdSelector(c => c.Id)
@@ -1633,8 +1757,12 @@ public sealed partial class StockTakeView : HookComponent
                                 })
                                 .GridColumn(0),
                             new ShinyTextEntry()
-                                .Placeholder(inputMode == "scan" ? "Scan barcode for +1…" : "Search name, barcode, or #ID…")
+                                .Placeholder(inputMode == "scan" ? "Scan barcode for +1 (Enter)…" : "Search name, barcode, or #ID…")
                                 .Text(searchText)
+                                .OnCompleted(() =>
+                                {
+                                    if (inputMode == "scan") _ = HandleScanPlusOneAsync();
+                                })
                                 .OnTextChanged((_, e) =>
                                 {
                                     var val = e.NewTextValue ?? string.Empty;
@@ -1647,16 +1775,24 @@ public sealed partial class StockTakeView : HookComponent
                                 .HeightRequest(38)
                                 .VCenter()
                                 .GridColumn(1),
+                            new ShinyButton()
+                                .Text("Scan")
+                                .Type(ButtonType.Secondary)
+                                .Appearance(ButtonAppearance.Outlined)
+                                .HeightRequest(38)
+                                .OnClicked(() => setShowCameraScanner(true))
+                                .VCenter()
+                                .GridColumn(2),
                             inputMode == "scan"
                                 ? new ShinyButton()
                                     .Text("Scan +1")
                                     .Type(ButtonType.Primary)
                                     .Appearance(ButtonAppearance.Tonal)
                                     .HeightRequest(38)
-                                    .OnClicked(HandleScanPlusOneAsync)
+                                    .OnClicked(() => _ = HandleScanPlusOneAsync())
                                     .VCenter()
-                                    .GridColumn(2)
-                                : BoxView().WidthRequest(0).HeightRequest(0).GridColumn(2),
+                                    .GridColumn(3)
+                                : BoxView().WidthRequest(0).HeightRequest(0).GridColumn(3),
                             new ButtonGroup(
                             [
                                 new ShinyButton().Text("Scan +1").HeightRequest(32),
@@ -1666,8 +1802,50 @@ public sealed partial class StockTakeView : HookComponent
                             .SelectedIndex(inputMode == "scan" ? 0 : 1)
                             .OnSelectionChanged((_, e) => setInputMode(e.SelectedIndex == 0 ? "scan" : "type"))
                             .VCenter()
-                            .GridColumn(3)
-                        ).ColumnSpacing(10)
+                            .GridColumn(4)
+                        ).ColumnSpacing(10),
+                    lastScanned is { } last
+                        ? Border(
+                            Grid("Auto", "*,Auto",
+                                HStack(8,
+                                    Label($"Last Scanned: {last.Name} → {last.Count:0.###}")
+                                        .TextColor(BrandTheme.SuccessSoftFg)
+                                        .FontSize(12)
+                                        .FontAttributes(FontAttributes.Bold)
+                                        .LineBreakMode(LineBreakMode.TailTruncation)
+                                        .VCenter(),
+                                    pendingDirtyCount > 0
+                                        ? new PillView().Text($"Syncing {pendingDirtyCount}…").Type(PillType.Info).FontSize(9).VCenter()
+                                        : new PillView().Text("Synced").Type(PillType.Success).FontSize(9).VCenter()
+                                ).GridColumn(0),
+                                HStack(6,
+                                    new ShinyButton().Text("Undo").Type(ButtonType.Secondary).Appearance(ButtonAppearance.Outlined).HeightRequest(28)
+                                        .OnClicked(() =>
+                                        {
+                                            var it = activePage?.Items.FirstOrDefault(i => i.ProductId == last.ProductId);
+                                            if (it is not null) QueueLocalCount(it, last.Count, last.PreviousCount);
+                                            setLastScanned(null);
+                                        }),
+                                    new ShinyButton().Text("+1").Type(ButtonType.Primary).Appearance(ButtonAppearance.Tonal).HeightRequest(28)
+                                        .OnClicked(() =>
+                                        {
+                                            var it = activePage?.Items.FirstOrDefault(i => i.ProductId == last.ProductId);
+                                            if (it is not null) QueueLocalCount(it, last.Count, last.Count + 1m);
+                                        }),
+                                    new ShinyButton().Text("-1").Type(ButtonType.Secondary).Appearance(ButtonAppearance.Tonal).HeightRequest(28)
+                                        .OnClicked(() =>
+                                        {
+                                            var it = activePage?.Items.FirstOrDefault(i => i.ProductId == last.ProductId);
+                                            if (it is not null) QueueLocalCount(it, last.Count, Math.Max(0m, last.Count - 1m));
+                                        })
+                                ).GridColumn(1)
+                            ).Padding(10, 6)
+                        )
+                        .BackgroundColor(BrandTheme.SuccessSoft)
+                        .Stroke(BrandTheme.SuccessSoftBorder)
+                        .StrokeThickness(1)
+                        .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ControlRadius))
+                        : null
                 ),
                 padding: 12,
                 radius: BrandTheme.TileRadius)
@@ -1695,7 +1873,17 @@ public sealed partial class StockTakeView : HookComponent
                         RenderTakeGrid().GridRow(0),
                         RenderPaginationBar().Margin(0, 6, 0, 0).GridRow(1)
                     ))
-                .GridRow(3)
+                .GridRow(3),
+
+            showCameraScanner
+                ? new BarcodeScannerModal()
+                    .Title("Scan Stock Take Item (+1)")
+                    .ContinuousDefault(true)
+                    .OnScanned(code => _ = HandleScanPlusOneAsync(code))
+                    .OnClose(() => setShowCameraScanner(false))
+                    .GridRowSpan(4)
+                    .WithKey("take:scanner")
+                : null
         )
         .Padding(pad)
         .WithKey($"take:active:{activeTakeId}");

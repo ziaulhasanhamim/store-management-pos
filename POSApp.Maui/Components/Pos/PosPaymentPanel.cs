@@ -85,6 +85,31 @@ internal static class PosPaymentPanel
         var splitRemaining = Math.Max(0m, payableTotal - splitPaid);
         var splitChange = Math.Max(0m, splitPaid - payableTotal);
 
+        decimal[] BuildSmartBdtDenominations(decimal target)
+        {
+            if (target <= 0m) return [];
+            var steps = new[] { 50m, 100m, 500m, 1000m, 2000m };
+            var results = new List<decimal>();
+            foreach (var step in steps)
+            {
+                var rounded = Math.Ceiling(target / step) * step;
+                if (rounded > target && !results.Contains(rounded))
+                {
+                    results.Add(rounded);
+                }
+            }
+            foreach (var fixedBill in steps)
+            {
+                if (fixedBill > target && !results.Contains(fixedBill))
+                {
+                    results.Add(fixedBill);
+                }
+            }
+            return results.OrderBy(v => v).Take(5).ToArray();
+        }
+
+        var smartBills = isRefund ? [] : BuildSmartBdtDenominations(payableTotal);
+
         void UpdateSplitRow(Guid id, string nextText)
         {
             var next = splitRows.Select(r => r.Id == id ? r with { AmountText = nextText } : r).ToList();
@@ -215,28 +240,37 @@ internal static class PosPaymentPanel
                     .ColumnSpacing(6)
                     .RowSpacing(6),
 
-                    new ShinyFlexLayout([
-                        UiHelpers.Chip(isRefund ? "Full Refund" : "This Invoice",
-                            !string.IsNullOrWhiteSpace(paymentText) && singleTendered == absInvoiceTotal,
-                            () => onSetPaymentText(absInvoiceTotal.ToString("0.##", CultureInfo.InvariantCulture))),
-                        !isRefund && previousDue > 0m
-                            ? UiHelpers.Chip("Total Due",
-                                !string.IsNullOrWhiteSpace(paymentText) && singleTendered == payableTotal,
-                                () => onSetPaymentText(payableTotal.ToString("0.##", CultureInfo.InvariantCulture)))
-                            : null,
-                        UiHelpers.Chip("0 (Due)",
-                            !string.IsNullOrWhiteSpace(paymentText) && singleTendered == 0m,
-                            () => onSetPaymentText("0")),
-                        UiHelpers.Chip("+100", false, () =>
-                            onSetPaymentText((singleTendered + 100m).ToString("0.##", CultureInfo.InvariantCulture))),
-                        UiHelpers.Chip("+500", false, () =>
-                            onSetPaymentText((singleTendered + 500m).ToString("0.##", CultureInfo.InvariantCulture))),
-                        UiHelpers.Chip("+1000", false, () =>
-                            onSetPaymentText((singleTendered + 1000m).ToString("0.##", CultureInfo.InvariantCulture))),
-                        !string.IsNullOrWhiteSpace(paymentText) && singleTendered > 0m
-                            ? UiHelpers.Chip("Clear", false, () => onSetPaymentText("0"))
-                            : null
-                    ])
+                    new ShinyFlexLayout(
+                        ((Func<VisualNode[]>)(() =>
+                        {
+                            var chips = new List<VisualNode>
+                            {
+                                UiHelpers.Chip(isRefund ? "Full Refund" : "Exact",
+                                    !string.IsNullOrWhiteSpace(paymentText) && singleTendered == absInvoiceTotal,
+                                    () => onSetPaymentText(absInvoiceTotal.ToString("0.##", CultureInfo.InvariantCulture)))
+                            };
+                            if (!isRefund && previousDue > 0m)
+                            {
+                                chips.Add(UiHelpers.Chip("Total Due",
+                                    !string.IsNullOrWhiteSpace(paymentText) && singleTendered == payableTotal,
+                                    () => onSetPaymentText(payableTotal.ToString("0.##", CultureInfo.InvariantCulture))));
+                            }
+                            chips.Add(UiHelpers.Chip("Due ৳0",
+                                !string.IsNullOrWhiteSpace(paymentText) && singleTendered == 0m,
+                                () => onSetPaymentText("0")));
+                            foreach (var billAmt in smartBills)
+                            {
+                                chips.Add(UiHelpers.Chip(
+                                    $"৳{billAmt:N0}",
+                                    !string.IsNullOrWhiteSpace(paymentText) && singleTendered == billAmt,
+                                    () => onSetPaymentText(billAmt.ToString("0.##", CultureInfo.InvariantCulture))));
+                            }
+                            if (!string.IsNullOrWhiteSpace(paymentText) && singleTendered > 0m)
+                            {
+                                chips.Add(UiHelpers.Chip("Clear", false, () => onSetPaymentText("0")));
+                            }
+                            return chips.ToArray();
+                        }))())
                     .Wrap(FlexWrap.Wrap)
                     .ColumnSpacing(6)
                     .RowSpacing(6),

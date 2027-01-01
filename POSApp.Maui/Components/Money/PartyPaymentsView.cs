@@ -39,6 +39,7 @@ public sealed partial class PartyPaymentsView : HookComponent
     [Inject] AppNavigationState _navState;
     [Inject] AppDataCache _cache;
     [Inject] DeviceEssentials _essentials;
+    [Inject] WhatsAppShareService _whatsApp;
     [Inject] IDialogService? _dialogs;
     [Inject] IToaster? _toaster;
 
@@ -770,6 +771,20 @@ public sealed partial class PartyPaymentsView : HookComponent
                                         var txt = $"{_brand.StoreName} — {lastReceipt.PartyKind} Payment Receipt\nDate: {lastReceipt.At:yyyy-MM-dd HH:mm}\nParty: {lastReceipt.PartyName}\nAmount: {UiHelpers.Money(lastReceipt.Amount, currency)}\nMethod: {lastReceipt.Method}\nPrevious Balance: {UiHelpers.Money(lastReceipt.PreviousBalance, currency)}\nNew Balance: {UiHelpers.Money(lastReceipt.NewBalance, currency)}{(string.IsNullOrWhiteSpace(lastReceipt.Reference) ? "" : $"\nRef: {lastReceipt.Reference}")}{(string.IsNullOrWhiteSpace(lastReceipt.Notes) ? "" : $"\nNotes: {lastReceipt.Notes}")}";
                                         var shared = await _essentials.ShareTextAsync("Payment Receipt", txt);
                                         if (_toaster is not null) await _toaster.InfoAsync(shared ? "Payment receipt shared" : "Receipt copied to clipboard");
+                                    }),
+                                new ShinyButton()
+                                    .Text("WhatsApp")
+                                    .Type(ButtonType.Secondary)
+                                    .Appearance(ButtonAppearance.Tonal)
+                                    .HeightRequest(32)
+                                    .OnClicked(async () =>
+                                    {
+                                        var txt = $"{_brand.StoreName} — {lastReceipt.PartyKind} Payment Receipt\nDate: {lastReceipt.At:yyyy-MM-dd HH:mm}\nParty: {lastReceipt.PartyName}\nAmount: {UiHelpers.Money(lastReceipt.Amount, currency)}\nMethod: {lastReceipt.Method}\nPrevious Balance: {UiHelpers.Money(lastReceipt.PreviousBalance, currency)}\nNew Balance: {UiHelpers.Money(lastReceipt.NewBalance, currency)}{(string.IsNullOrWhiteSpace(lastReceipt.Reference) ? "" : $"\nRef: {lastReceipt.Reference}")}";
+                                        var res = await _whatsApp.OpenWhatsAppAsync(null, txt);
+                                        if (res.IsFailure && _toaster is not null)
+                                        {
+                                            await _toaster.DangerAsync($"WhatsApp failed: {res.UserMessage()}");
+                                        }
                                     }),
                                 new ShinyButton()
                                     .Text("Dismiss")

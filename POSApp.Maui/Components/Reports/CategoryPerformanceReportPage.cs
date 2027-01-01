@@ -303,6 +303,23 @@ public sealed partial class CategoryPerformanceReportPage : HookComponent
                         showCost
                             ? UiHelpers.KpiTile("Gross Profit", UiHelpers.ShortMoney(report.TotalProfit, currency), $"{report.OverallMarginPercent:0.0}% margin", BrandTheme.Success, _tier == LayoutTier.Phone)
                             : UiHelpers.KpiTile("Net Flow (Units)", $"{report.NetUnitsFlow:0.##}", "Net bought − sold", BrandTheme.Success, _tier == LayoutTier.Phone))
+                    : null,
+
+                report is not null && report.Categories.Count > 0
+                    ? UiHelpers.Card(
+                        VStack(6,
+                            Label("Top Categories by Revenue")
+                                .TextColor(BrandTheme.TextPrimary).FontSize(13).FontAttributes(FontAttributes.Bold),
+                            new SkiaHorizontalBarChart(
+                                report.Categories
+                                    .OrderByDescending(c => c.TotalRevenue)
+                                    .Take(7)
+                                    .Select(c => new SkiaChartDatum(c.CategoryName, (double)c.TotalRevenue))
+                                    .ToArray(),
+                                height: 185,
+                                valuePrefix: UiHelpers.CurrencySymbol(currency))
+                        ),
+                        padding: 12)
                     : null
             )
             .Margin(0, 0, 0, 10)

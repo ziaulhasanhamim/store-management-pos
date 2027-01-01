@@ -6,7 +6,13 @@
     <Nullable>enable</Nullable>
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
+    <DefineConstants>$(DefineConstants);UNIT_TEST</DefineConstants>
   </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\..\POSApp.Maui\Services\BarcodeWedgeParser.cs" Link="LinkedServices\BarcodeWedgeParser.cs" />
+    <Compile Include="..\..\POSApp.Maui\Services\WhatsAppShareService.cs" Link="LinkedServices\WhatsAppShareService.cs" />
+  </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="Microsoft.EntityFrameworkCore.InMemory" Version="11.0.1" />

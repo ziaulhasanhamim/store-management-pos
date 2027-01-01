@@ -29,8 +29,31 @@ public sealed partial class MoneyView : HookComponent
     [Inject] IMoneyEntryClient _moneyClient;
     [Inject] AppDataCache _cache;
     [Inject] AppNavigationState _navState;
+    [Inject] NativePrintService _printer;
     [Inject] IDialogService? _dialogs;
     [Inject] IToaster? _toaster;
+
+    private static readonly int[] BdtDenominations = [1000, 500, 200, 100, 50, 20, 10, 5, 2, 1];
+    private static readonly string[] AdjustReasonPresets =
+    [
+        "Float Added",
+        "Bank Deposit",
+        "Owner Draw",
+        "Petty Cash",
+        "Change Return",
+        "Courier Cash"
+    ];
+    private static readonly string[] ExpenseTemplates =
+    [
+        "Tea & Snacks",
+        "Electricity",
+        "Internet",
+        "Rent",
+        "Staff Meal",
+        "Packaging",
+        "Transport",
+        "Cleaning"
+    ];
 
     private sealed record BatchExpenseLine(Guid Id, int CategoryId, string AmountText, PaymentMethod Method, string Notes);
 
@@ -66,6 +89,9 @@ public sealed partial class MoneyView : HookComponent
         var (countNotes, setCountNotes) = UseState(string.Empty);
         var (countBackdate, setCountBackdate) = UseState(false);
         var (countAtText, setCountAtText) = UseState(DateTime.Now.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture));
+        var (showDenomGrid, setShowDenomGrid) = UseState(false);
+        var (denomCounts, setDenomCounts) = UseState<Dictionary<int, int>>([]);
+        var (printingShift, setPrintingShift) = UseState(false);
         var (closeAmount, setCloseAmount) = UseState(string.Empty);
         var (closeNotes, setCloseNotes) = UseState(string.Empty);
         var (assignLocByDrawer, setAssignLocByDrawer) = UseState<Dictionary<int, int>>([]);
@@ -830,7 +856,52 @@ public sealed partial class MoneyView : HookComponent
                         setCountsToText,
                         sessionPage,
                         p => { setSessionPage(p); _ = LoadAsync(overrideSessionPage: p); },
-                        () => _navState.NavigateTo("admin"))).WithKey("money:drawer-tab")
+                        () => _navState.NavigateTo("admin"),
+                        showDenomGrid,
+                        setShowDenomGrid,
+                        denomCounts,
+                        setDenomCounts,
+                        printingShift,
+                        async (reportType, thermal) =>
+                        {
+                            if (drawer is null || printingShift) return;
+                            setPrintingShift(true);
+                            var res = await ResultTaskExtensions.TryAsync(async () =>
+                            {
+                                var locName = selectedLoc?.Name ?? "All Drawers";
+                                var openAmt = drawer.Current?.Opening ?? 0m;
+                                var counted = decimal.TryParse(countAmount, NumberStyles.Any, CultureInfo.InvariantCulture, out var cv) ? (decimal?)cv : null;
+                                var cashIn = Math.Max(0m, bookCash - openAmt);
+                                var cashOut = expenses?.Total ?? 0m;
+                                var breakdown = new List<(string Label, decimal Amount)>
+                                {
+                                    ("Expenses Today", expenses?.Total ?? 0m),
+                                    ("Current Drawer Book", bookCash)
+                                };
+                                var pdf = InvoicePdfRenderer.RenderShiftReportPdf(
+                                    reportType,
+                                    _brand.StoreName,
+                                    locName,
+                                    _session.CurrentSession?.Username ?? "Cashier",
+                                    DateTimeOffset.Now,
+                                    openAmt,
+                                    cashIn,
+                                    cashOut,
+                                    bookCash,
+                                    counted,
+                                    counted.HasValue ? counted.Value - bookCash : null,
+                                    breakdown,
+                                    currency,
+                                    thermal80mm: thermal);
+                                var fn = $"{(reportType ?? "Shift_Report").Replace(" ", "_")}_{(thermal ? "80mm" : "A4")}_{DateTime.Now:yyyyMMdd_HHmm}.pdf";
+                                return await _printer.PrintPdfAsync(pdf, fn, reportType ?? "Shift Report");
+                            });
+                            setPrintingShift(false);
+                            if (res.IsFailure && _toaster is not null)
+                            {
+                                await _toaster.DangerAsync($"Print failed: {res.UserMessage()}");
+                            }
+                        })).WithKey("money:drawer-tab")
             )
             .Padding(compact ? 14 : 20)
         );
@@ -906,7 +977,13 @@ public sealed partial class MoneyView : HookComponent
         Action<string> setCountsToText,
         int sessionPage,
         Action<int> onSessionPageChanged,
-        Action onOpenAdminReopen)
+        Action onOpenAdminReopen,
+        bool showDenomGrid,
+        Action<bool> setShowDenomGrid,
+        Dictionary<int, int> denomCounts,
+        Action<Dictionary<int, int>> setDenomCounts,
+        bool printingShift,
+        Func<string, bool, Task> onPrintShiftReport)
     {
         if (drawer is null)
         {
@@ -1122,6 +1199,12 @@ public sealed partial class MoneyView : HookComponent
                                     .Text(adjNotes)
                                     .OnTextChanged((_, e) => setAdjNotes(e.NewTextValue ?? string.Empty))
                                     .HeightRequest(42),
+                                new ShinyFlexLayout(
+                                    AdjustReasonPresets.Select(r => (VisualNode)UiHelpers.Chip(
+                                        r,
+                                        string.Equals(adjNotes.Trim(), r, StringComparison.OrdinalIgnoreCase),
+                                        () => setAdjNotes(r))).ToArray()
+                                ).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(4),
                                 new ShinyButton()
                                     .Text(saving ? "Posting…" : (adjIsPayout ? "Post Payout" : "Add Cash"))
                                     .Type(ButtonType.Primary)
@@ -1184,6 +1267,77 @@ public sealed partial class MoneyView : HookComponent
                                     .Text(countAmount)
                                     .OnTextChanged((_, e) => setCountAmount(e.NewTextValue ?? string.Empty))
                                     .HeightRequest(42),
+                                new ShinyFlexLayout([
+                                    UiHelpers.Chip(showDenomGrid ? "Hide BDT Denominations" : "BDT Denomination Counter", showDenomGrid, () => setShowDenomGrid(!showDenomGrid)),
+                                    UiHelpers.Chip("X-Report (80mm)", false, () => { if (!printingShift) _ = onPrintShiftReport("Shift X-Report", true); }),
+                                    UiHelpers.Chip("X-Report (A4)", false, () => { if (!printingShift) _ = onPrintShiftReport("Shift X-Report", false); }),
+                                    UiHelpers.Chip("Z-Report (80mm)", false, () => { if (!printingShift) _ = onPrintShiftReport("Shift Z-Report", true); })
+                                ]).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(4),
+                                showDenomGrid
+                                    ? Border(
+                                        VStack(6,
+                                            Grid("Auto", "*,Auto",
+                                                Label("BDT Note / Coin Counter")
+                                                    .TextColor(BrandTheme.TextSecondary)
+                                                    .FontSize(11)
+                                                    .FontAttributes(FontAttributes.Bold)
+                                                    .VCenter()
+                                                    .GridColumn(0),
+                                                UiHelpers.Chip("Reset", false, () =>
+                                                {
+                                                    setDenomCounts([]);
+                                                    setCountAmount("0");
+                                                }).GridColumn(1)
+                                            ),
+                                            new ShinyFlexLayout(
+                                                BdtDenominations.Select(d =>
+                                                {
+                                                    var qty = denomCounts.TryGetValue(d, out var q) ? q : 0;
+                                                    return (VisualNode)Border(
+                                                        Grid("Auto", "48,64,Auto",
+                                                            Label($"৳{d}")
+                                                                .TextColor(BrandTheme.TextPrimary)
+                                                                .FontSize(12)
+                                                                .FontAttributes(FontAttributes.Bold)
+                                                                .VCenter()
+                                                                .GridColumn(0),
+                                                            new ShinyTextEntry()
+                                                                .Placeholder("0")
+                                                                .Text(qty > 0 ? qty.ToString(CultureInfo.InvariantCulture) : string.Empty)
+                                                                .Keyboard(Keyboard.Numeric)
+                                                                .OnTextChanged((_, e) =>
+                                                                {
+                                                                    var parsed = int.TryParse(e.NewTextValue?.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) && n >= 0 ? n : 0;
+                                                                    var next = new Dictionary<int, int>(denomCounts);
+                                                                    if (parsed > 0) next[d] = parsed;
+                                                                    else next.Remove(d);
+                                                                    setDenomCounts(next);
+                                                                    var total = next.Sum(kv => (decimal)kv.Key * kv.Value);
+                                                                    setCountAmount(total.ToString("0.##", CultureInfo.InvariantCulture));
+                                                                })
+                                                                .HeightRequest(36)
+                                                                .GridColumn(1),
+                                                            Label($"= ৳{d * qty:N0}")
+                                                                .TextColor(BrandTheme.TextMuted)
+                                                                .FontSize(10)
+                                                                .Margin(6, 0, 0, 0)
+                                                                .VCenter()
+                                                                .GridColumn(2)
+                                                        ).Padding(6, 4)
+                                                    )
+                                                    .BackgroundColor(BrandTheme.CardSurface)
+                                                    .Stroke(BrandTheme.CardBorder)
+                                                    .StrokeThickness(1)
+                                                    .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ChipRadius));
+                                                }).ToArray()
+                                            ).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(6)
+                                        ).Padding(10)
+                                    )
+                                    .BackgroundColor(BrandTheme.CardElevated)
+                                    .Stroke(BrandTheme.CardBorder)
+                                    .StrokeThickness(1)
+                                    .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ControlRadius))
+                                    : null,
                                 hasCountInput
                                     ? Border(
                                         Label(varianceTitle)
@@ -1605,17 +1759,33 @@ public sealed partial class MoneyView : HookComponent
                             : null,
 
                         editingExpense is null
-                            ? new ShinyFlexLayout([
-                                UiHelpers.Chip("Single Entry", !batchMode, () => setBatchMode(false)),
-                                UiHelpers.Chip("Batch Multi-Line", batchMode, () =>
-                                {
-                                    setBatchMode(true);
-                                    if (batchLines.Count == 0 && categories.FirstOrDefault(c => !c.IsArchived) is { } fc)
+                            ? VStack(6,
+                                new ShinyFlexLayout([
+                                    UiHelpers.Chip("Single Entry", !batchMode, () => setBatchMode(false)),
+                                    UiHelpers.Chip("Batch Multi-Line", batchMode, () =>
                                     {
-                                        setBatchLines([new BatchExpenseLine(Guid.NewGuid(), fc.Id, string.Empty, PaymentMethod.Cash, string.Empty)]);
-                                    }
-                                })
-                            ]).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(6)
+                                        setBatchMode(true);
+                                        if (batchLines.Count == 0 && categories.FirstOrDefault(c => !c.IsArchived) is { } fc)
+                                        {
+                                            setBatchLines([new BatchExpenseLine(Guid.NewGuid(), fc.Id, string.Empty, PaymentMethod.Cash, string.Empty)]);
+                                        }
+                                    })
+                                ]).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(6),
+                                !batchMode
+                                    ? new ShinyFlexLayout(
+                                        ExpenseTemplates.Select(tpl => (VisualNode)UiHelpers.Chip(
+                                            tpl,
+                                            string.Equals(notes.Trim(), tpl, StringComparison.OrdinalIgnoreCase),
+                                            () =>
+                                            {
+                                                setNotes(tpl);
+                                                var matchingCat = categories.FirstOrDefault(c =>
+                                                    !c.IsArchived && c.Name.Contains(tpl.Split(' ')[0], StringComparison.OrdinalIgnoreCase));
+                                                if (matchingCat is not null) setCategoryId(matchingCat.Id);
+                                            })).ToArray()
+                                    ).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(4)
+                                    : null
+                            )
                             : null,
 
                         batchMode && editingExpense is null

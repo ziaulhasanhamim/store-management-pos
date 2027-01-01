@@ -15,6 +15,7 @@ namespace POSApp.Maui.Components.Reports;
 public sealed partial class ReportsHubView : HookComponent
 {
     [Inject] SessionController _session;
+    [Inject] AppNavigationState _navState;
 
     private sealed record ReportEntry(
         string Key,
@@ -56,6 +57,15 @@ public sealed partial class ReportsHubView : HookComponent
     {
         var (activeReport, setActiveReport) = UseState<string?>(ReadSnapshotSubTab());
         var (hubQuery, setHubQuery) = UseState(string.Empty);
+
+        UseEffect(() =>
+        {
+            var requested = _navState.ConsumeReportKey();
+            if (!string.IsNullOrEmpty(requested))
+            {
+                setActiveReport(requested);
+            }
+        }, []);
 
         if (activeReport is not null)
         {

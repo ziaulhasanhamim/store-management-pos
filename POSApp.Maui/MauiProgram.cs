@@ -106,6 +106,8 @@ public static class MauiProgram
         services.AddSingleton(_ => new AppNavigationState());
         services.AddSingleton(_ => new PosPreferences());
         services.AddSingleton(_ => new PrintCoordinator());
+        services.AddSingleton(_ => new SoundFeedbackService());
+        services.AddSingleton(_ => new WhatsAppShareService());
         services.AddSingleton(sp => new DeviceEssentials(sp));
         services.AddSingleton(sp => new NativePrintService(sp.GetRequiredService<DeviceEssentials>()));
         services.AddSingleton(_ => new CookieContainer());

@@ -11,9 +11,12 @@ public sealed class ShinyTextEntryState
     public Microsoft.Maui.Controls.Entry? InnerEntry { get; set; }
     public Action? OnFocused { get; set; }
     public Action? OnUnfocused { get; set; }
+    public Action? OnCompleted { get; set; }
+    public int LastFocusToken { get; set; }
 
     public void HandleFocused(object? sender, FocusEventArgs e) => OnFocused?.Invoke();
     public void HandleUnfocused(object? sender, FocusEventArgs e) => OnUnfocused?.Invoke();
+    public void HandleCompleted(object? sender, EventArgs e) => OnCompleted?.Invoke();
 }
 
 /// <summary>
@@ -31,7 +34,12 @@ public sealed partial class ShinyTextEntry : Component<ShinyTextEntryState>
     [Prop] private Action<object?, TextChangedEventArgs>? _onTextChanged;
     [Prop] private Action? _onFocused;
     [Prop] private Action? _onUnfocused;
+    [Prop] private Action? _onCompleted;
+    [Prop] private Keyboard? _keyboard;
+    [Prop] private bool _isEnabled = true;
+    [Prop] private bool _isReadOnly;
     [Prop] private bool _isPassword;
+    [Prop] private int _focusToken;
     [Prop] private double? _heightRequest;
     [Prop] private double? _widthRequest;
     [Prop] private Thickness? _margin;
@@ -58,7 +66,8 @@ public sealed partial class ShinyTextEntry : Component<ShinyTextEntryState>
     public override VisualNode Render()
     {
         var entry = new TextEntry(AttachControl)
-            .IsPassword(_isPassword);
+            .IsPassword(_isPassword)
+            .IsEnabled(_isEnabled);
 
         if (_placeholder is not null) entry.Placeholder(_placeholder);
         if (_text is not null) entry.Text(_text);
@@ -71,15 +80,33 @@ public sealed partial class ShinyTextEntry : Component<ShinyTextEntryState>
         return entry;
     }
 
+    public void FocusInput()
+    {
+        try
+        {
+            State.InnerEntry?.Focus();
+        }
+        catch
+        {
+            // Focus is best-effort on Skia platforms.
+        }
+    }
+
     protected override void OnUpdate()
     {
         base.OnUpdate();
         State.OnFocused = _onFocused;
         State.OnUnfocused = _onUnfocused;
+        State.OnCompleted = _onCompleted;
         if (State.Control is { } control)
         {
             NormalizeSkiaLayout(control);
             SyncFocusSubscription(control);
+            if (_focusToken > 0 && _focusToken != State.LastFocusToken)
+            {
+                State.LastFocusToken = _focusToken;
+                FocusInput();
+            }
         }
     }
 
@@ -88,6 +115,7 @@ public sealed partial class ShinyTextEntry : Component<ShinyTextEntryState>
         DetachFocusSubscription();
         State.OnFocused = null;
         State.OnUnfocused = null;
+        State.OnCompleted = null;
         State.Control = null;
         base.OnWillUnmount();
     }
@@ -101,6 +129,7 @@ public sealed partial class ShinyTextEntry : Component<ShinyTextEntryState>
         State.Control = control;
         State.OnFocused = _onFocused;
         State.OnUnfocused = _onUnfocused;
+        State.OnCompleted = _onCompleted;
         if (control is not null)
         {
             NormalizeSkiaLayout(control);
@@ -111,9 +140,24 @@ public sealed partial class ShinyTextEntry : Component<ShinyTextEntryState>
     private void SyncFocusSubscription(ShinyTextEntryControl control)
     {
         var inner = FindInnerEntry(control);
-        if (inner is not null && _horizontalTextAlignment is { } align && inner.HorizontalTextAlignment != align)
+        if (inner is not null)
         {
-            inner.HorizontalTextAlignment = align;
+            if (_horizontalTextAlignment is { } align && inner.HorizontalTextAlignment != align)
+            {
+                inner.HorizontalTextAlignment = align;
+            }
+            if (_keyboard is not null && !ReferenceEquals(inner.Keyboard, _keyboard))
+            {
+                inner.Keyboard = _keyboard;
+            }
+            if (inner.IsReadOnly != _isReadOnly)
+            {
+                inner.IsReadOnly = _isReadOnly;
+            }
+            if (inner.IsEnabled != _isEnabled)
+            {
+                inner.IsEnabled = _isEnabled;
+            }
         }
         if (ReferenceEquals(State.InnerEntry, inner))
         {
@@ -124,6 +168,7 @@ public sealed partial class ShinyTextEntry : Component<ShinyTextEntryState>
         {
             inner.Focused += State.HandleFocused;
             inner.Unfocused += State.HandleUnfocused;
+            inner.Completed += State.HandleCompleted;
             State.InnerEntry = inner;
         }
     }
@@ -134,6 +179,7 @@ public sealed partial class ShinyTextEntry : Component<ShinyTextEntryState>
         {
             prev.Focused -= State.HandleFocused;
             prev.Unfocused -= State.HandleUnfocused;
+            prev.Completed -= State.HandleCompleted;
             State.InnerEntry = null;
         }
     }

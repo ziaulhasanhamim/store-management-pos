@@ -259,6 +259,25 @@ public sealed partial class ProfitLossReportPage : HookComponent
 
                 report is not null
                     ? UiHelpers.Card(
+                        VStack(6,
+                            Label("Revenue vs Expenses & Net Profit")
+                                .TextColor(BrandTheme.TextPrimary).FontSize(13).FontAttributes(FontAttributes.Bold),
+                            new SkiaBarChart(
+                                [
+                                    new SkiaChartDatum("Revenue", (double)report.Revenue, BrandTheme.Primary),
+                                    new SkiaChartDatum("COGS", (double)report.Cogs, BrandTheme.Warning),
+                                    new SkiaChartDatum("Gross", (double)grossProfit, BrandTheme.Info),
+                                    new SkiaChartDatum("OpEx", (double)(report.Expenses + report.Salaries), BrandTheme.Danger),
+                                    new SkiaChartDatum("Net Profit", (double)netProfit, netProfit >= 0m ? BrandTheme.Success : BrandTheme.Danger)
+                                ],
+                                height: 200,
+                                valuePrefix: UiHelpers.CurrencySymbol(currency))
+                        ),
+                        padding: 14)
+                    : null,
+
+                report is not null
+                    ? UiHelpers.Card(
                         VStack(4,
                             Label("P&L Waterfall")
                                 .TextColor(BrandTheme.TextPrimary)

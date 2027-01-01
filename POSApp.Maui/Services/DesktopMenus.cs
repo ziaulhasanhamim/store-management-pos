@@ -105,6 +105,7 @@ public static class DesktopMenus
         Action<string> setPosMode,
         Action<string> setBillFormat,
         Action toggleAutoOpenBill,
+        Action openCommandPalette,
         Action copyServerUrl,
         Action openWebApp,
         Action signOut,
@@ -134,6 +135,8 @@ public static class DesktopMenus
 
         // Go
         var goMenu = new MenuBarItem { Text = "Go" };
+        goMenu.Add(Item("Command Palette…", openCommandPalette, modifiers: KeyboardAcceleratorModifiers.Ctrl, key: "K"));
+        goMenu.Add(new MenuFlyoutSeparator());
         goMenu.Add(Item("Pulse", () => navigate("pulse"), modifiers: KeyboardAcceleratorModifiers.Ctrl, key: "1"));
         goMenu.Add(Item("Express POS", () => navigate("pos"), modifiers: KeyboardAcceleratorModifiers.Ctrl, key: "2"));
         goMenu.Add(Item("Catalog & Items", () => navigate("catalog"), modifiers: KeyboardAcceleratorModifiers.Ctrl, key: "3"));

@@ -32,6 +32,7 @@ public sealed partial class CustomersView : HookComponent
     [Inject] AppNavigationState _navState;
     [Inject] AppDataCache _cache;
     [Inject] DeviceEssentials _essentials;
+    [Inject] WhatsAppShareService _whatsApp;
     [Inject] IDialogService? _dialogs;
     [Inject] IToaster? _toaster;
 
@@ -434,6 +435,25 @@ public sealed partial class CustomersView : HookComponent
                                             {
                                                 await _essentials.CopyTextAsync(selected.Customer.Phone!);
                                                 if (_toaster is not null) await _toaster.InfoAsync("Dialer unavailable — phone copied");
+                                            }
+                                        })
+                                    : null,
+                                !string.IsNullOrWhiteSpace(selected.Customer.Phone)
+                                    ? new ShinyButton()
+                                        .Text("WhatsApp")
+                                        .Type(ButtonType.Secondary)
+                                        .Appearance(ButtonAppearance.Tonal)
+                                        .HeightRequest(34)
+                                        .OnClicked(async () =>
+                                        {
+                                            var c = selected.Customer;
+                                            var msg = c.Balance > 0m
+                                                ? $"Hello {c.Name}, this is {_brand.StoreName}. Your current account balance due is {UiHelpers.Money(c.Balance, currency)}. Thank you!"
+                                                : $"Hello {c.Name}, greetings from {_brand.StoreName}!";
+                                            var res = await _whatsApp.OpenWhatsAppAsync(c.Phone, msg);
+                                            if (res.IsFailure && _toaster is not null)
+                                            {
+                                                await _toaster.DangerAsync($"WhatsApp failed: {res.UserMessage()}");
                                             }
                                         })
                                     : null

@@ -238,21 +238,30 @@ public sealed partial class SalesTimingReportPage : HookComponent
                 ),
                 hours.Count == 0
                     ? UiHelpers.EmptyState("No hourly data", "Hourly sales bars will appear here.")
-                    : VStack(8,
-                        hours.Select((b, i) =>
-                        {
-                            var frac = (double)(Math.Max(0m, b.NetSales) / maxHourNet);
-                            var color = frac >= 0.75 ? BrandTheme.Success
-                                : frac >= 0.45 ? BrandTheme.Primary
-                                : frac >= 0.15 ? BrandTheme.Info
-                                : BrandTheme.TextMuted;
-                            return ReportPageChrome.HorizontalBarRow(
-                                i == peakHourIdx && b.NetSales > 0m ? $"{HourLabel(i)} · Peak" : HourLabel(i),
-                                $"{UiHelpers.ShortMoney(b.NetSales, currency)} ({b.Sales})",
-                                frac,
-                                color,
-                                b.Returns > 0 ? $"{b.Returns} returns" : null);
-                        }).ToArray()
+                    : VStack(10,
+                        new SkiaBarChart(
+                            hours.Select((b, i) => new SkiaChartDatum(
+                                $"{i}h",
+                                (double)Math.Max(0m, b.NetSales),
+                                i == peakHourIdx && b.NetSales > 0m ? BrandTheme.Success : BrandTheme.Primary)).ToArray(),
+                            height: 190,
+                            valuePrefix: UiHelpers.CurrencySymbol(currency)),
+                        VStack(8,
+                            hours.Select((b, i) =>
+                            {
+                                var frac = (double)(Math.Max(0m, b.NetSales) / maxHourNet);
+                                var color = frac >= 0.75 ? BrandTheme.Success
+                                    : frac >= 0.45 ? BrandTheme.Primary
+                                    : frac >= 0.15 ? BrandTheme.Info
+                                    : BrandTheme.TextMuted;
+                                return ReportPageChrome.HorizontalBarRow(
+                                    i == peakHourIdx && b.NetSales > 0m ? $"{HourLabel(i)} · Peak" : HourLabel(i),
+                                    $"{UiHelpers.ShortMoney(b.NetSales, currency)} ({b.Sales})",
+                                    frac,
+                                    color,
+                                    b.Returns > 0 ? $"{b.Returns} returns" : null);
+                            }).ToArray()
+                        )
                     )
             ),
             padding: 16);

@@ -36,7 +36,9 @@ public sealed partial class StockView : HookComponent
     [Inject] IAttributeDefinitionClient _attrClient;
     [Inject] IReportsClient _reportsClient;
     [Inject] AppDataCache _cache;
+    [Inject] AppNavigationState _navState;
     [Inject] DeviceEssentials _essentials;
+    [Inject] SoundFeedbackService _sound;
     [Inject] NativePrintService _printer;
     [Inject] PrintCoordinator _printCoordinator;
     [Inject] IDialogService? _dialogs;
@@ -257,6 +259,15 @@ public sealed partial class StockView : HookComponent
         var (generatedLabels, setGeneratedLabels) = UseState<IReadOnlyList<BarcodeLabel>>([]);
         var (loadingLabels, setLoadingLabels) = UseState(false);
         var (bulkBusy, setBulkBusy) = UseState(false);
+        var (showCameraScanner, setShowCameraScanner) = UseState(false);
+        var (quickEditItem, setQuickEditItem) = UseState<ItemRow?>(null);
+        var (quickPriceText, setQuickPriceText) = UseState(string.Empty);
+        var (quickReorderText, setQuickReorderText) = UseState(string.Empty);
+        var (bulkMarkupText, setBulkMarkupText) = UseState(string.Empty);
+        var (bulkTargetCatId, setBulkTargetCatId) = UseState<int?>(null);
+        var (bulkTargetSupId, setBulkTargetSupId) = UseState<int?>(null);
+        var (drillSaleId, setDrillSaleId) = UseState<int?>(null);
+        var (drillPurchaseId, setDrillPurchaseId) = UseState<int?>(null);
 
         var queryRef = UseRef(string.Empty);
         var searchCtsRef = UseRef<CancellationTokenSource?>(null);
@@ -306,6 +317,13 @@ public sealed partial class StockView : HookComponent
 
         UseEffect(() =>
         {
+            var prefillBarcode = _navState.ConsumeNewItemBarcode();
+            if (!string.IsNullOrWhiteSpace(prefillBarcode) && canManageInventory)
+            {
+                setNewBarcode(prefillBarcode);
+                setNewAutoBarcode(false);
+                setShowNewProduct(true);
+            }
             var reg = _printCoordinator.Register(
                 () => printActiveRef.Current is not null
                     ? printActiveRef.Current()
@@ -1163,15 +1181,41 @@ public sealed partial class StockView : HookComponent
                     selectedDetail.History.Count == 0
                         ? UiHelpers.EmptyState("No stock movements", "Stock receipts, sales, and adjustments will appear here.")
                         : VStack(6,
-                            [
-                                ..selectedDetail.History.Select(ev =>
-                                    Border(
+                            ((Func<VisualNode[]>)(() =>
+                            {
+                                var startBal = detailHistoryLocId.HasValue
+                                    ? (selectedDetail.Locations.FirstOrDefault(l => l.Id == detailHistoryLocId.Value)?.Quantity ?? item.Stock)
+                                    : item.Stock;
+                                var running = startBal;
+                                var rows = new List<(StockEvent Event, decimal BalanceAfter)>(selectedDetail.History.Count);
+                                foreach (var ev in selectedDetail.History)
+                                {
+                                    rows.Add((ev, running));
+                                    running -= ev.Quantity;
+                                }
+                                var nodes = new List<VisualNode>();
+                                foreach (var row in rows)
+                                {
+                                    var ev = row.Event;
+                                    var refId = TryExtractRefId(ev.Receipt);
+                                    var typeName = ev.Type.ToString();
+                                    var isSale = typeName.Contains("Sale", StringComparison.OrdinalIgnoreCase);
+                                    var isPurchase = typeName.Contains("Purchase", StringComparison.OrdinalIgnoreCase)
+                                        || typeName.Contains("Receiv", StringComparison.OrdinalIgnoreCase);
+                                    var canOpenRef = refId.HasValue && (isSale || isPurchase);
+
+                                    var card = Border(
                                         Grid("Auto", "*,Auto",
                                             VStack(2,
-                                                Label($"{ev.Type} · {ev.Location}")
-                                                    .TextColor(BrandTheme.TextPrimary)
-                                                    .FontSize(12)
-                                                    .FontAttributes(FontAttributes.Bold),
+                                                HStack(6,
+                                                    Label($"{ev.Type} · {ev.Location}")
+                                                        .TextColor(BrandTheme.TextPrimary)
+                                                        .FontSize(12)
+                                                        .FontAttributes(FontAttributes.Bold),
+                                                    canOpenRef
+                                                        ? new PillView().Text("Open ↗").Type(PillType.Info).FontSize(9).VCenter()
+                                                        : null
+                                                ),
                                                 Label($"{ev.At.ToLocalTime():MMM d, yyyy HH:mm}{(string.IsNullOrWhiteSpace(ev.Receipt) ? "" : $" · {ev.Receipt}")}")
                                                     .TextColor(BrandTheme.TextMuted)
                                                     .FontSize(10),
@@ -1188,6 +1232,11 @@ public sealed partial class StockView : HookComponent
                                                     .FontSize(12)
                                                     .FontAttributes(FontAttributes.Bold)
                                                     .HorizontalTextAlignment(TextAlignment.End),
+                                                Label($"Bal: {row.BalanceAfter:0.##}")
+                                                    .TextColor(BrandTheme.TextSecondary)
+                                                    .FontSize(10)
+                                                    .FontAttributes(FontAttributes.Bold)
+                                                    .HorizontalTextAlignment(TextAlignment.End),
                                                 canViewCost && ev.Cost.HasValue
                                                     ? Label($"@{ev.Cost.Value:N2}")
                                                         .TextColor(BrandTheme.TextMuted)
@@ -1200,15 +1249,31 @@ public sealed partial class StockView : HookComponent
                                     .BackgroundColor(BrandTheme.CardElevated)
                                     .Stroke(BrandTheme.CardBorder)
                                     .StrokeThickness(1)
-                                    .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ChipRadius))),
-                                selectedDetail.HistoryPagination is { } hp && hp.Pages > 1
-                                    ? Grid("Auto", "Auto,*,Auto",
+                                    .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ChipRadius));
+
+                                    if (canOpenRef && refId is { } idVal)
+                                    {
+                                        nodes.Add(card.OnTapped(() =>
+                                        {
+                                            if (isSale) setDrillSaleId(idVal);
+                                            else if (isPurchase) setDrillPurchaseId(idVal);
+                                        }));
+                                    }
+                                    else
+                                    {
+                                        nodes.Add(card);
+                                    }
+                                }
+                                if (selectedDetail.HistoryPagination is { } hp && hp.Pages > 1)
+                                {
+                                    nodes.Add(Grid("Auto", "Auto,*,Auto",
                                         new ShinyButton().Text("← Prev").Type(ButtonType.Secondary).Appearance(ButtonAppearance.Outlined).HeightRequest(30).IsEnabled(detailHistoryPage > 1).OnClicked(() => _ = LoadDetailAsync(item.Id, detailHistoryLocId, detailHistoryPage - 1)).GridColumn(0),
                                         Label($"Page {detailHistoryPage} of {hp.Pages}").TextColor(BrandTheme.TextMuted).FontSize(10).HorizontalTextAlignment(TextAlignment.Center).VCenter().GridColumn(1),
                                         new ShinyButton().Text("Next →").Type(ButtonType.Secondary).Appearance(ButtonAppearance.Outlined).HeightRequest(30).IsEnabled(detailHistoryPage < hp.Pages).OnClicked(() => _ = LoadDetailAsync(item.Id, detailHistoryLocId, detailHistoryPage + 1)).GridColumn(2)
-                                    )
-                                    : null
-                            ]
+                                    ));
+                                }
+                                return nodes.ToArray();
+                            }))()
                         )
                 ),
 
@@ -1488,6 +1553,141 @@ public sealed partial class StockView : HookComponent
                     tabContent
                 ),
                 padding: 16);
+        }
+
+        static int? TryExtractRefId(string? receipt)
+        {
+            if (string.IsNullOrWhiteSpace(receipt)) return null;
+            var digits = new string(receipt.SkipWhile(c => c is < '0' or > '9').TakeWhile(c => c is >= '0' and <= '9').ToArray());
+            return int.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out var id) && id > 0 ? id : null;
+        }
+
+        async Task SaveQuickEditAsync()
+        {
+            if (quickEditItem is null || updatingProduct) return;
+            var target = quickEditItem;
+            var price = decimal.TryParse(quickPriceText.Trim(), NumberStyles.Any, CultureInfo.InvariantCulture, out var pv) && pv >= 0m ? pv : target.Price;
+            var reorder = int.TryParse(quickReorderText.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var rv) && rv >= 0 ? rv : target.ReorderLevel;
+            var catId = categories.FirstOrDefault(c => string.Equals(c.Name, target.Category, StringComparison.OrdinalIgnoreCase))?.Id ?? categories.FirstOrDefault()?.Id ?? 0;
+            var supId = target.SupplierId > 0 ? target.SupplierId : suppliers.FirstOrDefault()?.Id ?? 0;
+            if (catId <= 0 || supId <= 0)
+            {
+                setError("Category and supplier are required to update this item.");
+                return;
+            }
+            setUpdatingProduct(true);
+            setError(null);
+            var res = await _catalogClient.UpdateProductAsync(target.Id, new ProductInput
+            {
+                Name = target.Name,
+                Barcode = target.Barcode,
+                Unit = target.Unit,
+                SellingPrice = price,
+                CostPrice = target.Cost ?? 0m,
+                ReorderLevel = reorder,
+                IsNonStocked = target.IsNonStocked,
+                AllowFractionUnit = target.AllowFractionUnit,
+                CategoryId = catId,
+                SupplierId = supId
+            }).ToResultAsync();
+            if (!mountedRef.Current) return;
+            setUpdatingProduct(false);
+            if (res.IsFailure)
+            {
+                setError($"Quick edit failed. {res.UserMessage()}");
+                return;
+            }
+            CacheInvalidator.InvalidateStock(_cache);
+            setQuickEditItem(null);
+            if (_toaster is not null) await _toaster.SuccessAsync($"Updated {target.Name}");
+            _ = LoadItemsAsync(queryRef.Current, page, categoryId, supplierFilterId, locationFilterId, stockFilter, archiveFilter, CancellationToken.None);
+        }
+
+        async Task BulkApplyMarkupAsync()
+        {
+            if (bulkBusy || selectedForBatch.Count == 0) return;
+            if (!decimal.TryParse(bulkMarkupText.Trim(), NumberStyles.Number | NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var pct))
+            {
+                setError("Enter a valid markup/price change % (e.g. 10 or -5).");
+                return;
+            }
+            setBulkBusy(true);
+            setError(null);
+            var updated = 0;
+            foreach (var prod in selectedForBatch)
+            {
+                var catId = categories.FirstOrDefault(c => string.Equals(c.Name, prod.Category, StringComparison.OrdinalIgnoreCase))?.Id ?? categories.FirstOrDefault()?.Id ?? 0;
+                var supId = prod.SupplierId > 0 ? prod.SupplierId : suppliers.FirstOrDefault()?.Id ?? 0;
+                if (catId <= 0 || supId <= 0) continue;
+                var newPrice = Math.Max(0m, Math.Round(prod.Price * (1m + pct / 100m), 2));
+                var r = await _catalogClient.UpdateProductAsync(prod.Id, new ProductInput
+                {
+                    Name = prod.Name,
+                    Barcode = prod.Barcode,
+                    Unit = prod.Unit,
+                    SellingPrice = newPrice,
+                    CostPrice = prod.Cost ?? 0m,
+                    ReorderLevel = prod.ReorderLevel,
+                    IsNonStocked = prod.IsNonStocked,
+                    AllowFractionUnit = prod.AllowFractionUnit,
+                    CategoryId = catId,
+                    SupplierId = supId
+                }).ToResultAsync();
+                if (r.IsSuccess) updated++;
+            }
+            if (!mountedRef.Current) return;
+            setBulkBusy(false);
+            CacheInvalidator.InvalidateStock(_cache);
+            setBulkMarkupText(string.Empty);
+            if (_toaster is not null) await _toaster.SuccessAsync($"Updated price ({pct:+0.#;-0.#;0}%) on {updated} item(s)");
+            _ = LoadItemsAsync(queryRef.Current, page, categoryId, supplierFilterId, locationFilterId, stockFilter, archiveFilter, CancellationToken.None);
+        }
+
+        async Task BulkApplyCategorySupplierAsync()
+        {
+            if (bulkBusy || selectedForBatch.Count == 0 || (!bulkTargetCatId.HasValue && !bulkTargetSupId.HasValue)) return;
+            setBulkBusy(true);
+            setError(null);
+            var res = await _catalogClient.BulkUpdateProductsAsync(new BulkEditInput
+            {
+                ProductIds = selectedForBatch.Select(i => i.Id).ToList(),
+                TargetCategoryId = bulkTargetCatId,
+                TargetSupplierId = bulkTargetSupId
+            }).ToResultAsync();
+            if (!mountedRef.Current) return;
+            setBulkBusy(false);
+            if (res.IsFailure)
+            {
+                setError($"Bulk update failed. {res.UserMessage()}");
+                return;
+            }
+            CacheInvalidator.InvalidateStock(_cache);
+            setBulkTargetCatId(null);
+            setBulkTargetSupId(null);
+            if (_toaster is not null) await _toaster.SuccessAsync($"Updated {selectedForBatch.Count} product(s)");
+            _ = LoadItemsAsync(queryRef.Current, page, categoryId, supplierFilterId, locationFilterId, stockFilter, archiveFilter, CancellationToken.None);
+        }
+
+        void ReorderSelectedToReceiving()
+        {
+            if (selectedForBatch.Count == 0) return;
+            var firstSup = selectedForBatch.FirstOrDefault(i => i.SupplierId > 0)?.SupplierId ?? 0;
+            var firstLoc = locationFilterId ?? locations.FirstOrDefault()?.Id ?? 0;
+            var prefillLines = selectedForBatch.Select(i =>
+            {
+                var qty = i.ReorderLevel > 0 ? Math.Max(1m, i.ReorderLevel - Math.Max(0m, i.Stock)) : 1m;
+                return new ReceivingEditorLine(i, qty, i.Cost ?? 0m, true, true);
+            }).ToArray();
+            _navState.OpenReceivingWithPrefill(new ReceivingEditorState(
+                Guid.NewGuid(),
+                firstSup,
+                firstLoc,
+                null,
+                null,
+                false,
+                $"Reorder from Catalog ({selectedForBatch.Count} item(s))",
+                [],
+                prefillLines));
         }
 
         VisualNode RenderInspector() =>
@@ -1778,15 +1978,26 @@ public sealed partial class StockView : HookComponent
 
                 // Row 1: Search + Export + Batch + New Product
                 VStack(8,
-                    new ShinyTextEntry()
-                        .Placeholder("Search name, barcode, or supplier…")
-                        .Text(queryRef.Current)
-                        .OnTextChanged((_, e) =>
-                        {
-                            queryRef.Current = e.NewTextValue ?? string.Empty;
-                            _ = DebouncedLoadItemsAsync(queryRef.Current);
-                        })
-                        .HeightRequest(44),
+                    Grid("Auto", "*,Auto",
+                        new ShinyTextEntry()
+                            .Placeholder("Search name, barcode, or supplier…")
+                            .Text(queryRef.Current)
+                            .OnTextChanged((_, e) =>
+                            {
+                                queryRef.Current = e.NewTextValue ?? string.Empty;
+                                _ = DebouncedLoadItemsAsync(queryRef.Current);
+                            })
+                            .HeightRequest(44)
+                            .GridColumn(0),
+                        new ShinyButton()
+                            .Text("Scan")
+                            .Type(ButtonType.Secondary)
+                            .Appearance(ButtonAppearance.Outlined)
+                            .HeightRequest(44)
+                            .Margin(8, 0, 0, 0)
+                            .OnClicked(() => setShowCameraScanner(true))
+                            .GridColumn(1)
+                    ),
                     new ShinyFlexLayout([
                         canManageInventory
                             ? new ShinyButton()
@@ -2007,6 +2218,62 @@ public sealed partial class StockView : HookComponent
                                         .Appearance(ButtonAppearance.Tonal)
                                         .HeightRequest(34)
                                         .OnClicked(() => setShowBatchLabelsPane(!showBatchLabelsPane)),
+                                    canManageInventory
+                                        ? new ShinyButton()
+                                            .Text("Reorder Selected → Receiving")
+                                            .Type(ButtonType.Primary)
+                                            .Appearance(ButtonAppearance.Outlined)
+                                            .IsEnabled(selectedForBatch.Count > 0)
+                                            .HeightRequest(34)
+                                            .OnClicked(ReorderSelectedToReceiving)
+                                        : null,
+                                    canManageInventory
+                                        ? new ShinyTextEntry()
+                                            .Placeholder("Markup %")
+                                            .Text(bulkMarkupText)
+                                            .Keyboard(Keyboard.Numeric)
+                                            .OnTextChanged((_, e) => setBulkMarkupText(e.NewTextValue ?? string.Empty))
+                                            .WidthRequest(96)
+                                            .HeightRequest(34)
+                                        : null,
+                                    canManageInventory
+                                        ? new ShinyButton()
+                                            .Text("Apply %")
+                                            .Type(ButtonType.Secondary)
+                                            .Appearance(ButtonAppearance.Tonal)
+                                            .IsEnabled(selectedForBatch.Count > 0 && !bulkBusy && !string.IsNullOrWhiteSpace(bulkMarkupText))
+                                            .HeightRequest(34)
+                                            .OnClicked(BulkApplyMarkupAsync)
+                                        : null,
+                                    canManageInventory
+                                        ? new SearchablePicker<Lookup>()
+                                            .Items(categories)
+                                            .IdSelector(c => c.Id)
+                                            .LabelSelector(c => c.Name)
+                                            .SelectedId(bulkTargetCatId)
+                                            .Placeholder("Set Category…")
+                                            .AllowClear()
+                                            .OnSelectedId(setBulkTargetCatId)
+                                        : null,
+                                    canManageInventory
+                                        ? new SearchablePicker<SupplierOption>()
+                                            .Items(suppliers)
+                                            .IdSelector(s => s.Id)
+                                            .LabelSelector(s => s.Name)
+                                            .SelectedId(bulkTargetSupId)
+                                            .Placeholder("Set Supplier…")
+                                            .AllowClear()
+                                            .OnSelectedId(setBulkTargetSupId)
+                                        : null,
+                                    canManageInventory && (bulkTargetCatId.HasValue || bulkTargetSupId.HasValue)
+                                        ? new ShinyButton()
+                                            .Text("Apply Cat/Sup")
+                                            .Type(ButtonType.Primary)
+                                            .Appearance(ButtonAppearance.Filled)
+                                            .IsEnabled(selectedForBatch.Count > 0 && !bulkBusy)
+                                            .HeightRequest(34)
+                                            .OnClicked(BulkApplyCategorySupplierAsync)
+                                        : null,
                                     canManageUsers
                                         ? new ShinyButton()
                                             .Text(bulkBusy ? "Archiving…" : "Bulk Archive")
@@ -2034,7 +2301,7 @@ public sealed partial class StockView : HookComponent
                     .GridRow(3)
                     : null,
 
-                // Row 4: DataGrid
+                // Row 4: DataGrid (right-click context menu for Quick Edit Price / Reorder…)
                 new ShinyDataGrid<ItemRow>()
                     .ItemsSource(itemsPage?.Items ?? [])
                     .Columns($"stock:{_tier}:{canViewCost}:{currency}:{archiveFilter ?? "active"}:{stockFilter}:{locationFilterId ?? 0}:{batchMode}:{BrandTheme.IsDark}", BuildColumns)
@@ -2058,6 +2325,17 @@ public sealed partial class StockView : HookComponent
                     {
                         if (batchMode) setSelectedForBatch(items);
                     })
+                    .WithContextMenu(
+                        new ContextMenuAction("Quick Edit Price / Reorder…", () =>
+                        {
+                            var target = selectedDetail?.Item ?? selectedForBatch.FirstOrDefault() ?? itemsPage?.Items.FirstOrDefault();
+                            if (target is null) return;
+                            setQuickEditItem(target);
+                            setQuickPriceText(target.Price.ToString("0.##", CultureInfo.InvariantCulture));
+                            setQuickReorderText(target.ReorderLevel.ToString(CultureInfo.InvariantCulture));
+                        }, IsEnabled: canManageInventory),
+                        new ContextMenuAction("Scan Barcode…", () => setShowCameraScanner(true), IsSeparatorBefore: true)
+                    )
                     .GridRow(4),
 
                 // Row 5: Pagination footer
@@ -2092,20 +2370,110 @@ public sealed partial class StockView : HookComponent
             .RowSpacing(10)
             .Padding(padding);
 
+        VisualNode WrapStockOverlays(VisualNode root) =>
+            Grid("*", "*",
+                root,
+                showCameraScanner
+                    ? new BarcodeScannerModal()
+                        .Title("Scan Product Barcode")
+                        .ContinuousDefault(false)
+                        .OnScanned(code =>
+                        {
+                            _sound.PlaySuccess();
+                            queryRef.Current = code;
+                            setShowCameraScanner(false);
+                            _ = LoadItemsAsync(code, 1, categoryId, supplierFilterId, locationFilterId, stockFilter, archiveFilter, CancellationToken.None);
+                        })
+                        .OnClose(() => setShowCameraScanner(false))
+                        .WithKey("stock:scanner")
+                    : null,
+                quickEditItem is { } qe
+                    ? Grid("*", "*",
+                        BoxView().Color(Color.FromArgb("#80000000")).OnTapped(() => setQuickEditItem(null)),
+                        Border(
+                            VStack(10,
+                                Label($"Quick Edit · {qe.Name}")
+                                    .TextColor(BrandTheme.TextPrimary).FontSize(15).FontAttributes(FontAttributes.Bold),
+                                Grid("Auto", "*,*",
+                                    new ShinyTextEntry()
+                                        .Placeholder($"Selling Price ({currency})")
+                                        .Text(quickPriceText)
+                                        .Keyboard(Keyboard.Numeric)
+                                        .OnTextChanged((_, e) => setQuickPriceText(e.NewTextValue ?? string.Empty))
+                                        .HeightRequest(40)
+                                        .GridColumn(0),
+                                    new ShinyTextEntry()
+                                        .Placeholder("Reorder Level")
+                                        .Text(quickReorderText)
+                                        .Keyboard(Keyboard.Numeric)
+                                        .OnTextChanged((_, e) => setQuickReorderText(e.NewTextValue ?? string.Empty))
+                                        .HeightRequest(40)
+                                        .GridColumn(1)
+                                ).ColumnSpacing(8),
+                                HStack(8,
+                                    new ShinyButton()
+                                        .Text(updatingProduct ? "Saving…" : "Save")
+                                        .Type(ButtonType.Primary)
+                                        .Appearance(ButtonAppearance.Filled)
+                                        .IsBusy(updatingProduct)
+                                        .HeightRequest(38)
+                                        .OnClicked(SaveQuickEditAsync),
+                                    new ShinyButton()
+                                        .Text("Cancel")
+                                        .Type(ButtonType.Secondary)
+                                        .Appearance(ButtonAppearance.Outlined)
+                                        .HeightRequest(38)
+                                        .OnClicked(() => setQuickEditItem(null))
+                                )
+                            ).Padding(18)
+                        )
+                        .MaximumWidthRequest(420)
+                        .HFill()
+                        .VCenter()
+                        .Margin(16)
+                        .BackgroundColor(BrandTheme.CardSurface)
+                        .Stroke(BrandTheme.CardBorder)
+                        .StrokeThickness(1)
+                        .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.CardRadius))
+                    ).WithKey($"stock:quickedit:{qe.Id}")
+                    : null
+            );
+
+        if (drillSaleId.HasValue)
+        {
+            return Grid("*", "*",
+                new SaleBillPanel()
+                    .SaleId(drillSaleId.Value)
+                    .Tier(_tier)
+                    .OnClose(() => setDrillSaleId(null))
+            ).Padding(pagePad).WithKey($"stock:drill:sale:{drillSaleId.Value}");
+        }
+
+        if (drillPurchaseId.HasValue)
+        {
+            return Grid("*", "*",
+                new PurchaseReceiptPanel()
+                    .ReceiptId(drillPurchaseId.Value)
+                    .Tier(_tier)
+                    .OnClose(() => setDrillPurchaseId(null))
+            ).Padding(pagePad).WithKey($"stock:drill:purchase:{drillPurchaseId.Value}");
+        }
+
         if (showBatchLabelsPane)
         {
-            return RenderBatchLabelsPane(new Thickness(pagePad)).WithKey("stock:batch-labels");
+            return WrapStockOverlays(RenderBatchLabelsPane(new Thickness(pagePad))).WithKey("stock:batch-labels");
         }
 
         if (selectedDetail is not null || detailLoading)
         {
-            return ScrollView(
-                VStack(12, RenderInspector())
-                    .Padding(pagePad)
-            ).WithKey($"stock:inspector:{selectedDetail?.Item.Id ?? 0}");
+            return WrapStockOverlays(
+                ScrollView(
+                    VStack(12, RenderInspector())
+                        .Padding(pagePad)
+                )).WithKey($"stock:inspector:{selectedDetail?.Item.Id ?? 0}");
         }
 
-        return RenderBoundedListPane(new Thickness(pagePad)).WithKey("stock:list");
+        return WrapStockOverlays(RenderBoundedListPane(new Thickness(pagePad))).WithKey("stock:list");
     }
 
     private static VisualNode StepperBtn(string text, Action onTap) =>

@@ -129,7 +129,8 @@ public sealed partial class MoneyHubView : HookComponent
                     Label($"Out −{UiHelpers.ShortMoney(overview.CashOut, currency)}")
                         .TextColor(BrandTheme.Danger).FontSize(11).FontAttributes(FontAttributes.Bold).VCenter(),
                     Label($"Expected {UiHelpers.ShortMoney(overview.ExpectedCash, currency)}")
-                        .TextColor(BrandTheme.TextPrimary).FontSize(11).FontAttributes(FontAttributes.Bold).VCenter()
+                        .TextColor(BrandTheme.TextPrimary).FontSize(11).FontAttributes(FontAttributes.Bold).VCenter(),
+                    UiHelpers.Chip("EOD Checklist", false, () => _navState.OpenEodChecklist())
                 ]).Wrap(FlexWrap.Wrap).ColumnSpacing(12).RowSpacing(4).Padding(padH, 6)
             )
             .BackgroundColor(BrandTheme.CardElevated)

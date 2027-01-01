@@ -30,7 +30,10 @@ public sealed partial class PosView : HookComponent
     [Inject] ISalesClient _salesClient;
     [Inject] ICatalogClient _catalogClient;
     [Inject] AppDataCache _cache;
+    [Inject] AppNavigationState _navState;
     [Inject] DeviceEssentials _essentials;
+    [Inject] SoundFeedbackService _sound;
+    [Inject] WhatsAppShareService _whatsApp;
     [Inject] IDialogService? _dialogs;
     [Inject] IKeyboardShortcutService? _shortcuts;
     [Inject] PosPreferences _posPrefs;
@@ -42,7 +45,11 @@ public sealed partial class PosView : HookComponent
         decimal UnitPrice,
         string PriceText,
         string QtyText,
-        decimal? MaxReturnQty = null);
+        decimal? MaxReturnQty = null,
+        decimal BasePrice = 0m,
+        decimal LineDiscount = 0m,
+        bool LineDiscountIsPercent = false,
+        string LineDiscountText = "");
 
     private LayoutTier _tier = LayoutTier.Desktop;
 
@@ -90,6 +97,7 @@ public sealed partial class PosView : HookComponent
         var (saleNotes, setSaleNotes) = UseState(string.Empty);
         var (blindReturnMode, setBlindReturnMode) = UseState(false);
         var (discountText, setDiscountText) = UseState(string.Empty);
+        var (discountIsPercent, setDiscountIsPercent) = UseState(false);
         var (paymentText, setPaymentText) = UseState(string.Empty);
         var (paymentMethod, setPaymentMethod) = UseState(PaymentMethod.Cash);
         var (isSplitPayment, setIsSplitPayment) = UseState(false);
@@ -127,6 +135,12 @@ public sealed partial class PosView : HookComponent
         var (backdateText, setBackdateText) = UseState(string.Empty);
         var (searchFocused, setSearchFocused) = UseState(false);
         var (searchText, setSearchText) = UseState(string.Empty);
+        var (showCameraScanner, setShowCameraScanner) = UseState(false);
+        var (unknownBarcode, setUnknownBarcode) = UseState<string?>(null);
+        var (removedUndo, setRemovedUndo) = UseState<(CartItem Item, int Index)?>(null);
+        var (costByProductId, setCostByProductId) = UseState<Dictionary<int, decimal>>([]);
+        var (searchFocusToken, setSearchFocusToken) = UseState(0);
+        var (customerFocusToken, setCustomerFocusToken) = UseState(0);
         var (prefTick, setPrefTick) = UseState(0);
         _ = prefTick;
 
@@ -137,6 +151,11 @@ public sealed partial class PosView : HookComponent
         var searchCtsRef = UseRef<CancellationTokenSource?>(null);
         var customerCtsRef = UseRef<CancellationTokenSource?>(null);
         var blurCtsRef = UseRef<CancellationTokenSource?>(null);
+        var undoCtsRef = UseRef<CancellationTokenSource?>(null);
+        var fetchedCostIdsRef = UseRef<HashSet<int>>([]);
+        var searchFocusTickRef = UseRef(0);
+        var customerFocusTickRef = UseRef(0);
+        var canViewCost = _session.CurrentSession?.HasPermission("ViewCostPrice") == true;
 
         void HandleSearchFocus()
         {
@@ -164,6 +183,9 @@ public sealed partial class PosView : HookComponent
             setSaleNotes(string.Empty);
             setBlindReturnMode(false);
             setDiscountText(string.Empty);
+            setDiscountIsPercent(false);
+            setUnknownBarcode(null);
+            setRemovedUndo(null);
             setPaymentText(string.Empty);
             setPaymentMethod(PaymentMethod.Cash);
             setIsSplitPayment(false);
@@ -305,10 +327,26 @@ public sealed partial class PosView : HookComponent
             _ = LoadProductsNowAsync(locationId.Value, queryRef.Current);
         }
 
+        void EnsureProductCostLoaded(int productId)
+        {
+            if (!canViewCost || productId <= 0) return;
+            if (!fetchedCostIdsRef.Current.Add(productId)) return;
+            _ = ResultTaskExtensions.TryAsync(async () =>
+            {
+                var detail = await _catalogClient.GetItemAsync(productId, locationId);
+                if (!mountedRef.Current || detail?.Item.Cost is not { } cost || cost <= 0m) return false;
+                var next = new Dictionary<int, decimal>(costByProductId) { [productId] = cost };
+                setCostByProductId(next);
+                return true;
+            });
+        }
+
         void AddToCart(SalesProduct product, decimal qty = 1m, decimal? priceOverride = null, decimal? maxReturnQty = null)
         {
             setError(null);
             setLastReceipt(null);
+            setUnknownBarcode(null);
+            EnsureProductCostLoaded(product.Id);
             var effectiveQty = maxReturnQty.HasValue
                 ? qty
                 : (blindReturnMode && qty > 0m ? -qty : qty);
@@ -350,7 +388,8 @@ public sealed partial class PosView : HookComponent
                     unitPrice,
                     unitPrice.ToString("0.##", CultureInfo.InvariantCulture),
                     clampedQty.ToString("0.###", CultureInfo.InvariantCulture),
-                    maxReturnQty));
+                    maxReturnQty,
+                    BasePrice: unitPrice));
             }
             setCart(next);
         }
@@ -446,12 +485,61 @@ public sealed partial class PosView : HookComponent
             setCart(next);
         }
 
-        void RemoveLineAt(int lineIndex)
+        void UpdateLineDiscount(int lineIndex, string rawText, bool isPercent)
         {
             if (lineIndex < 0 || lineIndex >= cart.Count) return;
             var next = new List<CartItem>(cart);
+            var item = next[lineIndex];
+            var basePrice = item.BasePrice > 0m ? item.BasePrice : item.Product.Price;
+            var discVal = decimal.TryParse(rawText.Trim(), NumberStyles.Any, CultureInfo.InvariantCulture, out var parsed) && parsed >= 0m ? parsed : 0m;
+            var effectivePrice = isPercent
+                ? Math.Max(0m, basePrice * (1m - Math.Min(100m, discVal) / 100m))
+                : Math.Max(0m, basePrice - discVal);
+            next[lineIndex] = item with
+            {
+                BasePrice = basePrice,
+                LineDiscount = discVal,
+                LineDiscountIsPercent = isPercent,
+                LineDiscountText = rawText,
+                UnitPrice = effectivePrice,
+                PriceText = effectivePrice.ToString("0.##", CultureInfo.InvariantCulture)
+            };
+            setCart(next);
+        }
+
+        void RemoveLineAt(int lineIndex)
+        {
+            if (lineIndex < 0 || lineIndex >= cart.Count) return;
+            var removed = cart[lineIndex];
+            var next = new List<CartItem>(cart);
             next.RemoveAt(lineIndex);
             setCart(next);
+            setRemovedUndo((removed, lineIndex));
+            var cts = RequestCancellation.Replace(undoCtsRef, out var ct);
+            _ = Task.Run(async () =>
+            {
+                var ok = await RequestCancellation.DelayAsync(5000, ct);
+                RequestCancellation.ReleaseOwned(undoCtsRef, cts);
+                if (ok && mountedRef.Current)
+                {
+                    UiHelpers.OnMainThread(() =>
+                    {
+                        if (mountedRef.Current) setRemovedUndo(null);
+                    });
+                }
+            });
+        }
+
+        void UndoRemoveLine()
+        {
+            if (removedUndo is not { } undo) return;
+            RequestCancellation.CancelSlot(undoCtsRef);
+            var next = new List<CartItem>(cart);
+            var insertIdx = Math.Clamp(undo.Index, 0, next.Count);
+            next.Insert(insertIdx, undo.Item);
+            setCart(next);
+            setRemovedUndo(null);
+            _essentials.HapticClick();
         }
 
         async Task ConfirmClearCartAsync()
@@ -612,11 +700,48 @@ public sealed partial class PosView : HookComponent
             }
         }
 
-        async Task QuickBarcodeAddAsync()
+        async Task HandleBarcodeInputAsync(string? rawOverride = null)
         {
-            var code = queryRef.Current.Trim();
-            if (string.IsNullOrEmpty(code) || !locationId.HasValue) return;
+            var rawInput = (rawOverride ?? queryRef.Current).Trim();
+            if (string.IsNullOrEmpty(rawInput) || !locationId.HasValue) return;
             setError(null);
+            setUnknownBarcode(null);
+
+            var parsed = BarcodeWedgeParser.Parse(rawInput);
+            if (parsed is null) return;
+
+            if (parsed.Kind == BarcodeScanKind.Receipt && parsed.ReceiptId is { } receiptId)
+            {
+                _sound.PlaySuccess();
+                _essentials.HapticClick();
+                queryRef.Current = string.Empty;
+                setSearchText(string.Empty);
+                setShowReturnLookup(true);
+                setReceiptLookupText(receiptId.ToString(CultureInfo.InvariantCulture));
+                setLookupBusy(true);
+                var lookupRes = await _salesClient.FindReceiptAsync(receiptId.ToString(CultureInfo.InvariantCulture)).ToResultAsync();
+                if (!mountedRef.Current) return;
+                setLookupBusy(false);
+                if (lookupRes.TryGetOk(out var found) && found is not null)
+                {
+                    setFoundBill(found);
+                    if (found.CustomerId.HasValue && !string.IsNullOrWhiteSpace(found.Customer))
+                    {
+                        setSelectedCustomer(new CustomerOption(found.CustomerId.Value, found.Customer, found.PreviousDue) { Phone = found.CustomerPhone, Address = found.CustomerAddress });
+                    }
+                    if (_toaster is not null) await _toaster.SuccessAsync($"Opened receipt #{found.Number}");
+                }
+                else
+                {
+                    _sound.PlayError();
+                    setFoundBill(null);
+                    setError($"Receipt '{receiptId}' was not found.");
+                }
+                return;
+            }
+
+            var code = parsed.Code;
+            var qty = parsed.Quantity;
 
             var exact = products.FirstOrDefault(p =>
                 string.Equals(p.Barcode, code, StringComparison.OrdinalIgnoreCase));
@@ -624,40 +749,77 @@ public sealed partial class PosView : HookComponent
             {
                 queryRef.Current = string.Empty;
                 setSearchText(string.Empty);
+                setSearchFocused(false);
                 _essentials.HapticClick();
-                AddToCart(exact);
-                if (_toaster is not null) await _toaster.SuccessAsync($"Added {exact.Name}");
-                return;
-            }
-
-            try
-            {
-                var row = await _catalogClient.FindByBarcodeAsync(code);
-                if (row is not null)
+                if (!exact.IsNonStocked && exact.Available <= 0m && !blindReturnMode)
                 {
-                    var salesItem = new SalesProduct(row.Id, row.Name, row.Barcode, row.Unit, row.Price, row.Stock, row.AllowFractionUnit, row.IsNonStocked);
-                    queryRef.Current = string.Empty;
-                    setSearchText(string.Empty);
-                    _essentials.HapticClick();
-                    AddToCart(salesItem);
-                    if (_toaster is not null) await _toaster.SuccessAsync($"Added {row.Name}");
+                    _sound.PlayError();
                 }
                 else
                 {
-                    setError($"No item matched barcode '{code}'.");
+                    _sound.PlaySuccess();
                 }
+                AddToCart(exact, qty: qty);
+                if (_toaster is not null) await _toaster.SuccessAsync(qty == 1m ? $"Added {exact.Name}" : $"Added {qty:0.###}× {exact.Name}");
+                return;
             }
-            catch (Exception ex)
+
+            var findRes = await _catalogClient.FindByBarcodeAsync(code).ToResultAsync();
+            if (!mountedRef.Current) return;
+            if (findRes.IsFailure)
             {
-                setError(ex.Message);
+                _sound.PlayError();
+                setError(findRes.UserMessage());
+                return;
+            }
+            if (findRes.TryGetOk(out var row) && row is not null)
+            {
+                if (row.Cost is > 0m)
+                {
+                    var nextCosts = new Dictionary<int, decimal>(costByProductId) { [row.Id] = row.Cost.Value };
+                    setCostByProductId(nextCosts);
+                    fetchedCostIdsRef.Current.Add(row.Id);
+                }
+                var salesItem = new SalesProduct(row.Id, row.Name, row.Barcode, row.Unit, row.Price, row.Stock, row.AllowFractionUnit, row.IsNonStocked);
+                queryRef.Current = string.Empty;
+                setSearchText(string.Empty);
+                setSearchFocused(false);
+                _essentials.HapticClick();
+                if (!salesItem.IsNonStocked && salesItem.Available <= 0m && !blindReturnMode)
+                {
+                    _sound.PlayError();
+                }
+                else
+                {
+                    _sound.PlaySuccess();
+                }
+                AddToCart(salesItem, qty: qty);
+                if (_toaster is not null) await _toaster.SuccessAsync(qty == 1m ? $"Added {row.Name}" : $"Added {qty:0.###}× {row.Name}");
+            }
+            else
+            {
+                _sound.PlayError();
+                setUnknownBarcode(code);
+                setError($"No item matched barcode '{code}'.");
             }
         }
 
+        Task QuickBarcodeAddAsync() => HandleBarcodeInputAsync();
+
         var subtotal = cart.Sum(c => c.Quantity * c.UnitPrice);
-        var discount = decimal.TryParse(discountText, NumberStyles.Any, CultureInfo.InvariantCulture, out var dVal) && dVal > 0 ? dVal : 0m;
+        var rawDiscountInput = decimal.TryParse(discountText, NumberStyles.Any, CultureInfo.InvariantCulture, out var dVal) && dVal > 0 ? dVal : 0m;
+        var discount = discountIsPercent
+            ? Math.Round(Math.Max(0m, subtotal) * Math.Min(100m, rawDiscountInput) / 100m, 2)
+            : rawDiscountInput;
         var deliveryCharge = requiresDelivery ? PosPaymentPanel.ParseAmount(deliveryChargeText) : 0m;
         var rawTotal = subtotal - discount + deliveryCharge;
         var grandTotal = originalSaleId.HasValue && rawTotal < 0m ? rawTotal : Math.Max(0m, rawTotal);
+
+        var belowCostLines = canViewCost
+            ? cart.Where(c => c.Quantity > 0m && costByProductId.TryGetValue(c.Product.Id, out var cost) && cost > 0m && c.UnitPrice < cost)
+                .Select(c => (Name: c.Product.Name, Cost: costByProductId[c.Product.Id], Price: c.UnitPrice))
+                .ToArray()
+            : [];
 
         var previousDue = selectedCustomer?.Balance ?? 0m;
         var payableTotal = grandTotal < 0m
@@ -1156,6 +1318,16 @@ public sealed partial class PosView : HookComponent
                         Reg("Primary+S", () => parkRef.Current());
                         Reg("Primary+Shift+P", () => toggleParkedRef.Current());
                         Reg("Primary+F2", () => toggleSplitRef.Current());
+                        Reg("Primary+F", () =>
+                        {
+                            HandleSearchFocus();
+                            setSearchFocusToken(++searchFocusTickRef.Current);
+                        });
+                        Reg("Primary+U", () =>
+                        {
+                            setShowCustomerPicker(true);
+                            setCustomerFocusToken(++customerFocusTickRef.Current);
+                        });
                     }
                 }
                 catch
@@ -1171,6 +1343,7 @@ public sealed partial class PosView : HookComponent
                 RequestCancellation.CancelSlot(searchCtsRef);
                 RequestCancellation.CancelSlot(customerCtsRef);
                 RequestCancellation.CancelSlot(blurCtsRef);
+                RequestCancellation.CancelSlot(undoCtsRef);
                 foreach (var handle in shortcutHandles)
                 {
                     try { handle.Dispose(); } catch { }
@@ -1248,6 +1421,21 @@ public sealed partial class PosView : HookComponent
                             }),
 
                         new ShinyButton()
+                            .Text("WhatsApp")
+                            .Type(ButtonType.Secondary)
+                            .Appearance(ButtonAppearance.Tonal)
+                            .HeightRequest(32)
+                            .OnClicked(async () =>
+                            {
+                                var summary = $"{_brand.StoreName}\nReceipt #{receipt.Number}\nTotal: {UiHelpers.Money(receipt.Total, currency)}\nPaid: {UiHelpers.Money(receipt.Paid, currency)}\nDue: {UiHelpers.Money(receipt.Due, currency)}";
+                                var res = await _whatsApp.OpenWhatsAppAsync(selectedCustomer?.Phone, summary);
+                                if (res.IsFailure && _toaster is not null)
+                                {
+                                    await _toaster.DangerAsync($"WhatsApp failed: {res.UserMessage()}");
+                                }
+                            }),
+
+                        new ShinyButton()
                             .Text("Dismiss")
                             .Type(ButtonType.Secondary)
                             .Appearance(ButtonAppearance.Text)
@@ -1269,6 +1457,7 @@ public sealed partial class PosView : HookComponent
                         new ShinyTextEntry()
                             .Placeholder("Original receipt #…")
                             .Text(receiptLookupText)
+                            .OnCompleted(() => _ = LookupReceiptAsync())
                             .OnTextChanged((_, e) => setReceiptLookupText(e.NewTextValue ?? string.Empty))
                             .HeightRequest(40)
                             .GridColumn(0),
@@ -1430,12 +1619,14 @@ public sealed partial class PosView : HookComponent
                 : BoxView().HeightRequest(0);
 
         VisualNode RenderSearchBarRow(string addButtonText = "Add Code") =>
-            Grid("Auto", "*,Auto",
+            Grid("Auto", "*,Auto,Auto",
                 new ShinyTextEntry()
-                    .Placeholder("Search product or scan barcode…")
+                    .Placeholder("Search, scan, 5*BARCODE, or POS 1234…")
                     .Text(searchText)
+                    .FocusToken(searchFocusToken)
                     .OnFocused(HandleSearchFocus)
                     .OnUnfocused(() => _ = HandleSearchUnfocusAsync())
+                    .OnCompleted(() => _ = HandleBarcodeInputAsync())
                     .OnTextChanged((_, e) =>
                     {
                         var q = e.NewTextValue ?? string.Empty;
@@ -1453,18 +1644,96 @@ public sealed partial class PosView : HookComponent
                     .HeightRequest(46)
                     .GridColumn(0),
                 new ShinyButton()
+                    .Text("Scan")
+                    .Type(ButtonType.Secondary)
+                    .Appearance(ButtonAppearance.Outlined)
+                    .HeightRequest(46)
+                    .Margin(8, 0, 0, 0)
+                    .OnClicked(() => setShowCameraScanner(true))
+                    .GridColumn(1),
+                new ShinyButton()
                     .Text(addButtonText)
                     .Type(ButtonType.Secondary)
                     .Appearance(ButtonAppearance.Tonal)
                     .HeightRequest(46)
                     .Margin(8, 0, 0, 0)
                     .OnClicked(QuickBarcodeAddAsync)
-                    .GridColumn(1)
+                    .GridColumn(2)
             );
 
         VisualNode? RenderBannersSection() =>
-            showParkPrompt || blindReturnMode || showReturnLookup || lastReceipt is not null || error is not null
+            showParkPrompt || blindReturnMode || showReturnLookup || lastReceipt is not null || removedUndo is not null || unknownBarcode is not null || belowCostLines.Length > 0 || error is not null
                 ? VStack(8,
+                    removedUndo is { } undoItem
+                        ? Border(
+                            Grid("Auto", "*,Auto",
+                                Label($"Removed {undoItem.Item.Product.Name} from cart.")
+                                    .TextColor(BrandTheme.TextPrimary)
+                                    .FontSize(12)
+                                    .FontAttributes(FontAttributes.Bold)
+                                    .VCenter()
+                                    .GridColumn(0),
+                                new ShinyButton()
+                                    .Text("Undo")
+                                    .Type(ButtonType.Primary)
+                                    .Appearance(ButtonAppearance.Filled)
+                                    .HeightRequest(30)
+                                    .OnClicked(UndoRemoveLine)
+                                    .GridColumn(1)
+                            ).Padding(12, 8)
+                        )
+                        .BackgroundColor(BrandTheme.PrimarySoft)
+                        .Stroke(BrandTheme.PrimarySoftBorder)
+                        .StrokeThickness(1)
+                        .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ControlRadius))
+                        : null,
+                    unknownBarcode is { } missingCode
+                        ? Border(
+                            Grid("Auto", "*,Auto",
+                                Label($"Barcode '{missingCode}' not found in catalog.")
+                                    .TextColor(BrandTheme.WarningSoftFg)
+                                    .FontSize(12)
+                                    .FontAttributes(FontAttributes.Bold)
+                                    .VCenter()
+                                    .GridColumn(0),
+                                HStack(6,
+                                    new ShinyButton()
+                                        .Text("Create Item")
+                                        .Type(ButtonType.Primary)
+                                        .Appearance(ButtonAppearance.Filled)
+                                        .HeightRequest(30)
+                                        .OnClicked(() =>
+                                        {
+                                            setUnknownBarcode(null);
+                                            _navState.OpenCatalogNewItem(missingCode);
+                                        }),
+                                    Button("×", () => setUnknownBarcode(null))
+                                        .BackgroundColor(Colors.Transparent)
+                                        .TextColor(BrandTheme.WarningSoftFg)
+                                        .WidthRequest(28)
+                                        .HeightRequest(30)
+                                ).GridColumn(1)
+                            ).Padding(12, 8)
+                        )
+                        .BackgroundColor(BrandTheme.WarningSoft)
+                        .Stroke(BrandTheme.WarningSoftBorder)
+                        .StrokeThickness(1)
+                        .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ControlRadius))
+                        : null,
+                    belowCostLines.Length > 0
+                        ? Border(
+                            Label($"Below-cost warning: {string.Join(", ", belowCostLines.Take(3).Select(l => $"{l.Name} (cost {UiHelpers.Money(l.Cost, currency)} > sell {UiHelpers.Money(l.Price, currency)})"))}")
+                                .TextColor(BrandTheme.WarningSoftFg)
+                                .FontSize(11)
+                                .FontAttributes(FontAttributes.Bold)
+                                .LineBreakMode(LineBreakMode.WordWrap)
+                                .Padding(12, 8)
+                        )
+                        .BackgroundColor(BrandTheme.WarningSoft)
+                        .Stroke(BrandTheme.WarningSoftBorder)
+                        .StrokeThickness(1)
+                        .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ControlRadius))
+                        : null,
                     showParkPrompt
                         ? Border(
                             VStack(8,
@@ -1692,7 +1961,30 @@ public sealed partial class PosView : HookComponent
                             .VCenter()
                             .GridColumn(5)
                     )
-                    .ColumnSpacing(4)
+                    .ColumnSpacing(4),
+                    !isReturnLine
+                        ? Grid("Auto", "Auto,*,Auto,Auto",
+                            Label("Disc")
+                                .TextColor(BrandTheme.TextMuted)
+                                .FontSize(10)
+                                .VCenter()
+                                .GridColumn(0),
+                            new ShinyTextEntry()
+                                .Placeholder(item.LineDiscountIsPercent ? "0%" : "0")
+                                .Text(item.LineDiscountText)
+                                .Keyboard(Keyboard.Numeric)
+                                .OnTextChanged((_, e) => UpdateLineDiscount(idx, e.NewTextValue ?? string.Empty, item.LineDiscountIsPercent))
+                                .HeightRequest(40)
+                                .VCenter()
+                                .GridColumn(1),
+                            UiHelpers.Chip("৳", !item.LineDiscountIsPercent, () => UpdateLineDiscount(idx, item.LineDiscountText, false))
+                                .VCenter()
+                                .GridColumn(2),
+                            UiHelpers.Chip("%", item.LineDiscountIsPercent, () => UpdateLineDiscount(idx, item.LineDiscountText, true))
+                                .VCenter()
+                                .GridColumn(3)
+                        ).ColumnSpacing(4)
+                        : null
                 )
                 .Padding(10, 8)
             )
@@ -1735,11 +2027,23 @@ public sealed partial class PosView : HookComponent
 
         VisualNode RenderPaymentControls() =>
             VStack(10,
-                new ShinyTextEntry()
-                    .Placeholder("Discount")
-                    .Text(discountText)
-                    .OnTextChanged((_, e) => setDiscountText(e.NewTextValue ?? string.Empty))
-                    .HeightRequest(40),
+                Grid("Auto", "*,Auto,Auto",
+                    new ShinyTextEntry()
+                        .Placeholder(discountIsPercent ? "Order Discount (%)" : "Order Discount (৳)")
+                        .Text(discountText)
+                        .Keyboard(Keyboard.Numeric)
+                        .OnTextChanged((_, e) => setDiscountText(e.NewTextValue ?? string.Empty))
+                        .HeightRequest(40)
+                        .GridColumn(0),
+                    UiHelpers.Chip("৳", !discountIsPercent, () => setDiscountIsPercent(false))
+                        .Margin(6, 0, 0, 0)
+                        .VCenter()
+                        .GridColumn(1),
+                    UiHelpers.Chip("%", discountIsPercent, () => setDiscountIsPercent(true))
+                        .Margin(4, 0, 0, 0)
+                        .VCenter()
+                        .GridColumn(2)
+                ),
 
                 PosPaymentPanel.Render(
                     currency: currency,
@@ -1910,6 +2214,7 @@ public sealed partial class PosView : HookComponent
                     new ShinyTextEntry()
                         .Placeholder("Customer name or phone…")
                         .Text(customerQueryRef.Current)
+                        .FocusToken(customerFocusToken)
                         .OnTextChanged((_, e) =>
                         {
                             customerQueryRef.Current = e.NewTextValue ?? string.Empty;
@@ -2538,26 +2843,40 @@ public sealed partial class PosView : HookComponent
             .WithKey($"pos:bill:{viewingBillId.Value}");
         }
 
+        VisualNode WrapWithScanner(VisualNode content) =>
+            Grid("*", "*",
+                content,
+                showCameraScanner
+                    ? new BarcodeScannerModal()
+                        .Title("Scan Product or Receipt Barcode")
+                        .ContinuousDefault(true)
+                        .OnScanned(code => _ = HandleBarcodeInputAsync(code))
+                        .OnClose(() => setShowCameraScanner(false))
+                        .WithKey("pos:scanner")
+                    : null
+            );
+
         if (splitLayout)
         {
             if (!_posPrefs.IsExpressMode)
             {
-                return RenderWebStandardMode().WithKey("pos:standard");
+                return WrapWithScanner(RenderWebStandardMode()).WithKey("pos:standard");
             }
 
             var cartWidth = _tier == LayoutTier.Desktop ? 388 : 336;
-            return Grid("*", $"*,{cartWidth}",
-                RenderCatalogPane(new Thickness(20, 20, 8, 20))
-                    .GridColumn(0),
+            return WrapWithScanner(
+                Grid("*", $"*,{cartWidth}",
+                    RenderCatalogPane(new Thickness(20, 20, 8, 20))
+                        .GridColumn(0),
 
-                RenderCartPane()
-                    .Margin(8, 20, 20, 20)
-                    .GridColumn(1)
-            ).WithKey("pos:express");
+                    RenderCartPane()
+                        .Margin(8, 20, 20, 20)
+                        .GridColumn(1)
+                )).WithKey("pos:express");
         }
 
         // Phone layout: pinned segmented tabs (Cart wrapped in Shiny BadgeView) + active pane + sticky checkout bar
-        return Grid("Auto,*,Auto", "*",
+        return WrapWithScanner(Grid("Auto,*,Auto", "*",
             Border(
                 Grid("Auto", "*,*",
                     Border(
@@ -2644,7 +2963,7 @@ public sealed partial class PosView : HookComponent
                 .Margin(14, 0, 14, 12)
                 .GridRow(2)
                 : null
-        );
+        ));
     }
 
     private static VisualNode StepperBtn(string text, Action onTap) =>

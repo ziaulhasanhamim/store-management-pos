@@ -30,6 +30,7 @@ public sealed partial class PurchaseReceiptPanel : HookComponent
     [Inject] SessionController _session;
     [Inject] IReceivingClient _receivingClient;
     [Inject] ISalesClient _salesClient;
+    [Inject] ICatalogClient _catalogClient;
     [Inject] AppDataCache _cache;
     [Inject] DeviceEssentials _essentials;
     [Inject] NativePrintService _printer;
@@ -163,6 +164,43 @@ public sealed partial class PurchaseReceiptPanel : HookComponent
             finally
             {
                 setPrinting(false);
+            }
+        }
+
+        async Task PrintBarcodeLabelsAsync()
+        {
+            if (detail is null || printing) return;
+            var positiveLines = detail.Lines.Where(l => l.Quantity > 0m).ToArray();
+            if (positiveLines.Length == 0)
+            {
+                if (_toaster is not null) await _toaster.InfoAsync("No positive received lines to label.");
+                return;
+            }
+            setPrinting(true);
+            setError(null);
+            var res = await ResultTaskExtensions.TryAsync(async () =>
+            {
+                var items = positiveLines
+                    .Select((l, idx) => (
+                        Label: new BarcodeLabel(idx + 1, l.Name, string.IsNullOrWhiteSpace(l.Barcode) ? l.Name : l.Barcode),
+                        Price: (decimal?)null,
+                        Copies: Math.Clamp((int)Math.Ceiling(l.Quantity), 1, 500)))
+                    .ToArray();
+                if (items.Length == 0) return false;
+                var storeName = !string.IsNullOrWhiteSpace(profile?.StoreName) ? profile.StoreName.Trim() : _brand.StoreName;
+                var pdf = InvoicePdfRenderer.RenderBarcodeLabelsPdf(items, 50, 30, storeName, currency);
+                return await _printer.PrintPdfAsync(pdf, $"Labels_{detail.Receipt.Number}.pdf", $"Barcode Labels · {detail.Receipt.Number}");
+            });
+            if (!mountedRef.Current) return;
+            setPrinting(false);
+            if (res.IsFailure)
+            {
+                setError($"Unable to print barcode labels. {res.UserMessage()}");
+                return;
+            }
+            if (_toaster is not null)
+            {
+                await _toaster.InfoAsync(res.TryGetOk(out var ok) && ok ? "Opened barcode label print dialog" : "No printable labels found");
             }
         }
 
@@ -378,6 +416,13 @@ public sealed partial class PurchaseReceiptPanel : HookComponent
                                 .IsEnabled(!printing)
                                 .HeightRequest(34)
                                 .OnClicked(SavePdfAsync),
+                            new ShinyButton()
+                                .Text("Print Barcode Labels")
+                                .Type(ButtonType.Secondary)
+                                .Appearance(ButtonAppearance.Tonal)
+                                .IsEnabled(!printing)
+                                .HeightRequest(34)
+                                .OnClicked(PrintBarcodeLabelsAsync),
                             new ShinyButton()
                                 .Text("Share Summary")
                                 .Type(ButtonType.Secondary)

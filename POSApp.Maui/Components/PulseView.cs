@@ -23,6 +23,7 @@ public sealed partial class PulseView : HookComponent
     [Inject] IDashboardClient _dashboardClient;
     [Inject] IFinanceBookClient _financeClient;
     [Inject] AppDataCache _cache;
+    [Inject] AppNavigationState _navState;
 
     private LayoutTier _tier = LayoutTier.Desktop;
     private Action<string>? _onNavigate;
@@ -221,6 +222,12 @@ public sealed partial class PulseView : HookComponent
                     .GridColumn(0),
 
                     HStack(8,
+                        new ShinyButton()
+                            .Text("EOD Checklist")
+                            .Type(ButtonType.Secondary)
+                            .Appearance(ButtonAppearance.Tonal)
+                            .HeightRequest(38)
+                            .OnClicked(() => _navState.OpenEodChecklist()),
                         new ShinyButton()
                             .Text(loading ? "Refreshing…" : "Refresh")
                             .Type(ButtonType.Secondary)

@@ -32,6 +32,7 @@ public sealed partial class PartyLedgerView : HookComponent
     [Inject] ISalesClient _salesClient;
     [Inject] AppDataCache _cache;
     [Inject] DeviceEssentials _essentials;
+    [Inject] WhatsAppShareService _whatsApp;
     [Inject] NativePrintService _printer;
     [Inject] PrintCoordinator _printCoordinator;
     [Inject] IToaster? _toaster;
@@ -375,7 +376,23 @@ public sealed partial class PartyLedgerView : HookComponent
                         .Appearance(ButtonAppearance.Outlined)
                         .IsEnabled(report is not null)
                         .HeightRequest(34)
-                        .OnClicked(ShareLedgerAsync)
+                        .OnClicked(ShareLedgerAsync),
+                    new ShinyButton()
+                        .Text("WhatsApp")
+                        .Type(ButtonType.Secondary)
+                        .Appearance(ButtonAppearance.Tonal)
+                        .IsEnabled(report is not null)
+                        .HeightRequest(34)
+                        .OnClicked(async () =>
+                        {
+                            if (report is null) return;
+                            var msg = $"{_brand.StoreName} — Ledger Statement\nParty: {report.PartyName}\nPeriod: {report.Start:yyyy-MM-dd} to {report.End:yyyy-MM-dd}\nOpening: {UiHelpers.Money(report.OpeningBalance, currency)}\nClosing: {UiHelpers.Money(report.ClosingBalance, currency)}\nEntries: {report.Entries.Count}";
+                            var res = await _whatsApp.OpenWhatsAppAsync(null, msg);
+                            if (res.IsFailure && _toaster is not null)
+                            {
+                                await _toaster.DangerAsync($"WhatsApp failed: {res.UserMessage()}");
+                            }
+                        })
                 ]).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(6)
             ).GridRow(0),
 

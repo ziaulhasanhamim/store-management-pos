@@ -38,12 +38,16 @@ public sealed partial class ReceivingView : HookComponent
     [Inject] LocalDraftStore _draftStore;
     [Inject] AppDataCache _cache;
     [Inject] DeviceEssentials _essentials;
+    [Inject] NativePrintService _printer;
+    [Inject] SoundFeedbackService _sound;
     [Inject] IDialogService? _dialogs;
     [Inject] IToaster? _toaster;
 
     private const string DraftKey = "receiving-draft";
 
-    private sealed record PurchaseLine(Guid Key, ItemRow Product, string QuantityText, string CostText, bool IsReturn = false);
+    private sealed record PurchaseLine(Guid Key, ItemRow Product, string QuantityText, string CostText, bool IsReturn = false, string NewSellingPriceText = "");
+
+    private sealed record PostedLabelBatch(string Number, IReadOnlyList<(int ProductId, decimal Qty, decimal? Price)> Lines);
 
     private sealed record ReceivingPaymentRow(Guid Key, PaymentMethod Method, string AmountText);
 
@@ -110,6 +114,8 @@ public sealed partial class ReceivingView : HookComponent
         var (prefillBanner, setPrefillBanner) = UseState<string?>(null);
         var (requestId, setRequestId) = UseState(Guid.NewGuid());
         var (submitting, setSubmitting) = UseState(false);
+        var (showCameraScanner, setShowCameraScanner) = UseState(false);
+        var (lastPostedLabels, setLastPostedLabels) = UseState<PostedLabelBatch?>(null);
         var (error, setError) = UseState<string?>(null);
 
         var (recentReceipts, setRecentReceipts) = UseState<IReadOnlyList<ReceiptRow>>([]);
@@ -398,14 +404,15 @@ public sealed partial class ReceivingView : HookComponent
             _essentials.HapticClick();
         }
 
-        void UpdateLine(Guid key, string? qtyText = null, string? costText = null, bool? isReturn = null)
+        void UpdateLine(Guid key, string? qtyText = null, string? costText = null, bool? isReturn = null, string? newSellingPriceText = null)
         {
             var next = lines.Select(l => l.Key == key
                 ? l with
                 {
                     QuantityText = qtyText ?? l.QuantityText,
                     CostText = costText ?? l.CostText,
-                    IsReturn = isReturn ?? l.IsReturn
+                    IsReturn = isReturn ?? l.IsReturn,
+                    NewSellingPriceText = newSellingPriceText ?? l.NewSellingPriceText
                 }
                 : l).ToList();
             setLines(next);
@@ -708,15 +715,122 @@ public sealed partial class ReceivingView : HookComponent
                 if (!res.IsCanceled()) setError($"Receiving failed. {res.UserMessage()}");
                 return;
             }
+
+            // Update optional inline New Selling Price overrides via ICatalogClient.UpdateProductAsync
+            var priceOverrides = lines
+                .Where(l => !l.IsReturn && !string.IsNullOrWhiteSpace(l.NewSellingPriceText))
+                .Select(l => (Line: l, Price: ParseDecimal(l.NewSellingPriceText)))
+                .Where(x => x.Price > 0m)
+                .ToArray();
+            if (priceOverrides.Length > 0)
+            {
+                var catsRes = await _catalogClient.GetCategoriesAsync().ToResultAsync();
+                var cats = catsRes.TryGetOk(out var catList) ? catList : [];
+                foreach (var (line, newSellPrice) in priceOverrides)
+                {
+                    var catId = cats.FirstOrDefault(c => string.Equals(c.Name, line.Product.Category, StringComparison.OrdinalIgnoreCase))?.Id ?? 0;
+                    if (catId <= 0 || line.Product.SupplierId <= 0) continue;
+                    var adjUnit = allocMap.TryGetValue(line.Key, out var alloc) ? alloc.AdjustedUnitCost : ParseDecimal(line.CostText);
+                    _ = await _catalogClient.UpdateProductAsync(line.Product.Id, new ProductInput
+                    {
+                        Name = line.Product.Name,
+                        Barcode = line.Product.Barcode,
+                        Unit = line.Product.Unit,
+                        SellingPrice = newSellPrice,
+                        CostPrice = adjUnit > 0m ? adjUnit : (line.Product.Cost ?? 0m),
+                        ReorderLevel = line.Product.ReorderLevel,
+                        IsNonStocked = line.Product.IsNonStocked,
+                        AllowFractionUnit = line.Product.AllowFractionUnit,
+                        CategoryId = catId,
+                        SupplierId = line.Product.SupplierId
+                    }).ToResultAsync();
+                }
+            }
+
+            var positiveBatch = lines
+                .Where(l => !l.IsReturn && ParseDecimal(l.QuantityText) > 0m)
+                .Select(l =>
+                {
+                    var p = ParseDecimal(l.NewSellingPriceText);
+                    return (l.Product.Id, ParseDecimal(l.QuantityText), (decimal?)(p > 0m ? p : l.Product.Price));
+                })
+                .ToArray();
+
             CacheInvalidator.InvalidatePurchase(_cache);
             _essentials.HapticLongPress();
             ClearDraftAndReset();
             await LoadOptionsAsync();
             if (!mountedRef.Current) return;
             setSubmitting(false);
-            if (_toaster is not null && res.TryGetOk(out var posted) && posted is not null)
+            if (res.TryGetOk(out var posted) && posted is not null)
             {
-                await _toaster.SuccessAsync($"Posted #{posted.Number} · {UiHelpers.Money(posted.Total, currency)}");
+                if (positiveBatch.Length > 0)
+                {
+                    setLastPostedLabels(new PostedLabelBatch(posted.Number, positiveBatch));
+                }
+                if (_toaster is not null)
+                {
+                    await _toaster.SuccessAsync($"Posted #{posted.Number} · {UiHelpers.Money(posted.Total, currency)}");
+                }
+            }
+        }
+
+        async Task PrintPostedLabelsAsync(PostedLabelBatch batch)
+        {
+            var res = await ResultTaskExtensions.TryAsync(async () =>
+            {
+                var ids = batch.Lines.Select(x => x.ProductId).Distinct().ToArray();
+                var labels = await _catalogClient.GetLabelsAsync(ids);
+                var labelMap = labels.ToDictionary(l => l.Id);
+                var items = batch.Lines
+                    .Where(x => labelMap.ContainsKey(x.ProductId))
+                    .Select(x => (
+                        Label: labelMap[x.ProductId],
+                        Price: x.Price,
+                        Copies: Math.Clamp((int)Math.Ceiling(x.Qty), 1, 500)))
+                    .ToArray();
+                if (items.Length == 0) return false;
+                var pdf = InvoicePdfRenderer.RenderBarcodeLabelsPdf(items, 50, 30, _brand.StoreName, currency);
+                return await _printer.PrintPdfAsync(pdf, $"Labels_{batch.Number}.pdf", $"Barcode Labels · {batch.Number}");
+            });
+            if (!mountedRef.Current) return;
+            if (res.IsFailure) setError($"Unable to print labels. {res.UserMessage()}");
+            else if (_toaster is not null)
+            {
+                await _toaster.InfoAsync(res.TryGetOk(out var ok) && ok ? "Opened barcode label print dialog" : "No labels found");
+            }
+        }
+
+        async Task HandleCameraBarcodeAsync(string code)
+        {
+            var findRes = await _catalogClient.FindByBarcodeAsync(code.Trim()).ToResultAsync();
+            if (!mountedRef.Current) return;
+            if (findRes.TryGetOk(out var item) && item is not null)
+            {
+                _sound.PlaySuccess();
+                var existing = lines.FirstOrDefault(l => l.Product.Id == item.Id && l.IsReturn == isReturnMode);
+                if (existing is not null)
+                {
+                    StepLineQty(existing.Key, 1m);
+                }
+                else
+                {
+                    var next = lines.ToList();
+                    next.Add(new PurchaseLine(
+                        Guid.NewGuid(),
+                        item,
+                        "1",
+                        (item.Cost ?? 0m).ToString("0.##", CultureInfo.InvariantCulture),
+                        isReturnMode));
+                    setLines(next);
+                    PersistDraft(supplierId, locationId, invoice, allowDuplicateInvoice, notes, next, paymentRows);
+                }
+                if (_toaster is not null) await _toaster.SuccessAsync($"Added {item.Name}");
+            }
+            else
+            {
+                _sound.PlayError();
+                setError($"No item matched barcode '{code}'.");
             }
         }
 
@@ -1014,24 +1128,35 @@ public sealed partial class ReceivingView : HookComponent
                                 .VCenter()
                                 .GridColumn(1)
                         ),
-                        new ShinyTextEntry()
-                            .Placeholder("Search name, barcode, or ID…")
-                            .Text(searchQuery)
-                            .OnFocused(HandleSearchFocus)
-                            .OnUnfocused(() => _ = HandleSearchUnfocusAsync())
-                            .OnTextChanged((_, e) =>
-                            {
-                                var q = e.NewTextValue ?? string.Empty;
-                                var changed = q != queryRef.Current;
-                                queryRef.Current = q;
-                                setSearchQuery(q);
-                                if (changed && !string.IsNullOrEmpty(q))
+                        Grid("Auto", "*,Auto",
+                            new ShinyTextEntry()
+                                .Placeholder("Search name, barcode, or ID…")
+                                .Text(searchQuery)
+                                .OnFocused(HandleSearchFocus)
+                                .OnUnfocused(() => _ = HandleSearchUnfocusAsync())
+                                .OnTextChanged((_, e) =>
                                 {
-                                    HandleSearchFocus();
-                                }
-                                _ = DebouncedSearchAsync(q);
-                            })
-                            .HeightRequest(40),
+                                    var q = e.NewTextValue ?? string.Empty;
+                                    var changed = q != queryRef.Current;
+                                    queryRef.Current = q;
+                                    setSearchQuery(q);
+                                    if (changed && !string.IsNullOrEmpty(q))
+                                    {
+                                        HandleSearchFocus();
+                                    }
+                                    _ = DebouncedSearchAsync(q);
+                                })
+                                .HeightRequest(40)
+                                .GridColumn(0),
+                            new ShinyButton()
+                                .Text("Scan")
+                                .Type(ButtonType.Secondary)
+                                .Appearance(ButtonAppearance.Outlined)
+                                .HeightRequest(40)
+                                .Margin(8, 0, 0, 0)
+                                .OnClicked(() => setShowCameraScanner(true))
+                                .GridColumn(1)
+                        ),
                         searchFocused ? RenderMatchList() : null
                     ),
                     padding: 12),
@@ -1146,6 +1271,54 @@ public sealed partial class ReceivingView : HookComponent
                                                     .HeightRequest(36)
                                                     .GridColumn(4)
                                             ),
+                                            !line.IsReturn && canViewCost
+                                                ? ((Func<VisualNode>)(() =>
+                                                {
+                                                    var prevCost = line.Product.Cost ?? 0m;
+                                                    var sellPrice = ParseDecimal(line.NewSellingPriceText) > 0m
+                                                        ? ParseDecimal(line.NewSellingPriceText)
+                                                        : line.Product.Price;
+                                                    var costDeltaPct = prevCost > 0m && adjUnit > 0m
+                                                        ? Math.Round((adjUnit - prevCost) / prevCost * 100m, 1)
+                                                        : 0m;
+                                                    var marginNeg = sellPrice > 0m && adjUnit > sellPrice;
+                                                    return Grid("Auto", "*,130",
+                                                        new ShinyFlexLayout(
+                                                            new VisualNode?[]
+                                                            {
+                                                                prevCost > 0m && costDeltaPct != 0m
+                                                                    ? new PillView()
+                                                                        .Text(costDeltaPct > 0m ? $"+{costDeltaPct:0.#}% ↑" : $"{costDeltaPct:0.#}% ↓")
+                                                                        .Type(costDeltaPct > 0m ? PillType.Warning : PillType.Success)
+                                                                        .FontSize(9)
+                                                                        .VCenter()
+                                                                    : null,
+                                                                marginNeg
+                                                                    ? new PillView()
+                                                                        .Text($"Margin < 0 (Sell {UiHelpers.Money(sellPrice, currency)})")
+                                                                        .Type(PillType.Critical)
+                                                                        .FontSize(9)
+                                                                        .VCenter()
+                                                                    : Label($"Sell {UiHelpers.Money(sellPrice, currency)} · Prev Cost {UiHelpers.Money(prevCost, currency)}")
+                                                                        .TextColor(BrandTheme.TextMuted)
+                                                                        .FontSize(10)
+                                                                        .VCenter()
+                                                            }.OfType<VisualNode>().ToArray())
+                                                        .Wrap(FlexWrap.Wrap)
+                                                        .ColumnSpacing(6)
+                                                        .RowSpacing(4)
+                                                        .VCenter()
+                                                        .GridColumn(0),
+                                                        new ShinyTextEntry()
+                                                            .Placeholder("New Sell Price")
+                                                            .Text(line.NewSellingPriceText)
+                                                            .Keyboard(Keyboard.Numeric)
+                                                            .OnTextChanged((_, e) => UpdateLine(line.Key, newSellingPriceText: e.NewTextValue ?? string.Empty))
+                                                            .HeightRequest(36)
+                                                            .GridColumn(1)
+                                                    ).ColumnSpacing(6);
+                                                }))()
+                                                : null,
                                             hasExtra
                                                 ? HStack(6,
                                                     new PillView().Text($"Adj {UiHelpers.Money(adjUnit, currency)}/u").Type(PillType.Info).FontSize(9),
@@ -1751,36 +1924,79 @@ public sealed partial class ReceivingView : HookComponent
             ).ColumnSpacing(14);
         }
 
-        return Grid("Auto,Auto,*", "*",
-            new ButtonGroup(
-            [
-                new ShinyButton().Text("New Purchase").HeightRequest(38).FontSize(12),
-                new ShinyButton().Text("Recent Receipts").HeightRequest(38).FontSize(12)
-            ])
-            .SelectionMode(ButtonGroupSelectionMode.Single)
-            .SelectedIndex(mode == "receipts" ? 1 : 0)
-            .SelectedAppearance(ButtonAppearance.Filled)
-            .UnselectedAppearance(ButtonAppearance.Outlined)
-            .CornerRadius(10)
-            .HFill()
-            .OnSelectionChanged((_, e) =>
-            {
-                var next = e.SelectedIndex == 1 ? "receipts" : "receive";
-                if (next != mode) setMode(next);
-            })
-            .GridRow(0),
+        return Grid("*", "*",
+            Grid("Auto,Auto,Auto,*", "*",
+                new ButtonGroup(
+                [
+                    new ShinyButton().Text("New Purchase").HeightRequest(38).FontSize(12),
+                    new ShinyButton().Text("Recent Receipts").HeightRequest(38).FontSize(12)
+                ])
+                .SelectionMode(ButtonGroupSelectionMode.Single)
+                .SelectedIndex(mode == "receipts" ? 1 : 0)
+                .SelectedAppearance(ButtonAppearance.Filled)
+                .UnselectedAppearance(ButtonAppearance.Outlined)
+                .CornerRadius(10)
+                .HFill()
+                .OnSelectionChanged((_, e) =>
+                {
+                    var next = e.SelectedIndex == 1 ? "receipts" : "receive";
+                    if (next != mode) setMode(next);
+                })
+                .GridRow(0),
 
-            error is not null
-                ? UiHelpers.ErrorBanner(error).Margin(0, 8, 0, 0).GridRow(1)
-                : BoxView().WidthRequest(0).HeightRequest(0).GridRow(1),
+                lastPostedLabels is { } labelBatch
+                    ? Border(
+                        Grid("Auto", "*,Auto,Auto",
+                            Label($"Posted #{labelBatch.Number} · Print barcode labels for {labelBatch.Lines.Count} line(s)?")
+                                .TextColor(BrandTheme.SuccessSoftFg)
+                                .FontSize(12)
+                                .FontAttributes(FontAttributes.Bold)
+                                .VCenter()
+                                .GridColumn(0),
+                            new ShinyButton()
+                                .Text("Print Barcode Labels")
+                                .Type(ButtonType.Primary)
+                                .Appearance(ButtonAppearance.Filled)
+                                .HeightRequest(32)
+                                .OnClicked(() => _ = PrintPostedLabelsAsync(labelBatch))
+                                .GridColumn(1),
+                            Button("×", () => setLastPostedLabels(null))
+                                .BackgroundColor(Colors.Transparent)
+                                .TextColor(BrandTheme.SuccessSoftFg)
+                                .WidthRequest(28)
+                                .HeightRequest(32)
+                                .GridColumn(2)
+                        ).Padding(12, 8)
+                    )
+                    .BackgroundColor(BrandTheme.SuccessSoft)
+                    .Stroke(BrandTheme.SuccessSoftBorder)
+                    .StrokeThickness(1)
+                    .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ControlRadius))
+                    .Margin(0, 8, 0, 0)
+                    .GridRow(1)
+                    : BoxView().WidthRequest(0).HeightRequest(0).GridRow(1),
 
-            Grid("*", "*",
-                (mode == "receipts" ? RenderRecentReceipts() : RenderPurchaseBody())
-                    .WithKey($"receiving:{mode}")
+                error is not null
+                    ? UiHelpers.ErrorBanner(error).Margin(0, 8, 0, 0).GridRow(2)
+                    : BoxView().WidthRequest(0).HeightRequest(0).GridRow(2),
+
+                Grid("*", "*",
+                    (mode == "receipts" ? RenderRecentReceipts() : RenderPurchaseBody())
+                        .WithKey($"receiving:{mode}")
+                )
+                .Margin(0, 10, 0, 0)
+                .GridRow(3)
             )
-            .Margin(0, 10, 0, 0)
-            .GridRow(2)
-        )
-        .Padding(pad);
+            .Padding(pad),
+
+            showCameraScanner
+                ? new BarcodeScannerModal()
+                    .Title("Scan Item to Receive")
+                    .ContinuousDefault(true)
+                    .OnScanned(code => _ = HandleCameraBarcodeAsync(code))
+                    .OnClose(() => setShowCameraScanner(false))
+                    .WithKey("receiving:scanner")
+                : null
+        );
     }
 }

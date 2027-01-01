@@ -31,6 +31,7 @@ public sealed partial class SaleBillPanel : HookComponent
     [Inject] ISalesClient _salesClient;
     [Inject] AppDataCache _cache;
     [Inject] DeviceEssentials _essentials;
+    [Inject] WhatsAppShareService _whatsApp;
     [Inject] NativePrintService _printer;
     [Inject] PrintCoordinator _printCoordinator;
     [Inject] PosPreferences _posPrefs;
@@ -941,6 +942,20 @@ public sealed partial class SaleBillPanel : HookComponent
                                     if (_toaster is not null)
                                     {
                                         await _toaster.InfoAsync(shared ? "Receipt text shared" : "Receipt text copied to clipboard");
+                                    }
+                                }),
+
+                            new ShinyButton()
+                                .Text("WhatsApp")
+                                .Type(ButtonType.Secondary)
+                                .Appearance(ButtonAppearance.Tonal)
+                                .HeightRequest(36)
+                                .OnClicked(async () =>
+                                {
+                                    var res = await _whatsApp.OpenWhatsAppAsync(bill.CustomerPhone, FormatReceipt80mm(bill));
+                                    if (res.IsFailure && _toaster is not null)
+                                    {
+                                        await _toaster.DangerAsync($"WhatsApp failed: {res.UserMessage()}");
                                     }
                                 }),
 

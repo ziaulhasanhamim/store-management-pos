@@ -98,6 +98,8 @@ public sealed partial class AppShell : HookComponent
         var pageRef = UseRef<Microsoft.Maui.Controls.ContentPage?>(null);
         var (prefTick, setPrefTick) = UseState(0);
         var (themeMode, setThemeMode) = UseState(_connection.ThemeMode);
+        var (showPalette, setShowPalette) = UseState(false);
+        var (showEod, setShowEod) = UseState(false);
 
         void ToggleTheme()
         {
@@ -239,6 +241,24 @@ public sealed partial class AppShell : HookComponent
                     }
                 });
             };
+            _navState.OpenEodChecklistHandler = () =>
+            {
+                if (!mountedRef.Current) return;
+                UiHelpers.OnMainThread(() =>
+                {
+                    if (mountedRef.Current) setShowEod(true);
+                });
+            };
+            var cmdKHandle = _shortcuts is not null && _shortcuts.IsSupported
+                ? _shortcuts.Register("Primary+K", _ =>
+                {
+                    if (!mountedRef.Current || !_session.IsAuthenticated) return;
+                    UiHelpers.OnMainThread(() =>
+                    {
+                        if (mountedRef.Current) setShowPalette(true);
+                    });
+                }, configure: null, window: null)
+                : null;
             _ = _session.ValidateSessionAsync();
 
             return () =>
@@ -248,6 +268,8 @@ public sealed partial class AppShell : HookComponent
                 _posPrefs.Changed -= OnPosPrefsChanged;
                 _essentials.ConnectivityChanged -= OnConnectivityChanged;
                 _navState.NavigateHandler = null;
+                _navState.OpenEodChecklistHandler = null;
+                try { cmdKHandle?.Dispose(); } catch { }
             };
         }, []);
 
@@ -345,17 +367,20 @@ public sealed partial class AppShell : HookComponent
                 setPosMode: m => { _posPrefs.PosMode = m; },
                 setBillFormat: f => { _posPrefs.DefaultBillFormat = f; },
                 toggleAutoOpenBill: () => { _posPrefs.AutoOpenBillOnSale = !_posPrefs.AutoOpenBillOnSale; },
+                openCommandPalette: () => setShowPalette(!showPalette),
                 copyServerUrl: () => _ = _essentials.CopyTextAsync(_connection.ServerUrl),
                 openWebApp: () => _ = _essentials.OpenUrlAsync(_connection.ServerUri),
                 signOut: () => _ = ConfirmSignOutAsync(),
-                showShortcuts: () =>
+                        showShortcuts: () =>
                 {
                     if (_dialogs is not null)
                     {
                         _ = _dialogs.Alert(
                             "Keyboard Shortcuts",
+                            "⌘K — Open Command Palette\n" +
                             "⌘P — Print active bill / receipt / labels / statement\n" +
                             "⌘⇧P — Toggle Parked carts (POS)\n" +
+                            "⌘F / ⌘U — Focus POS Search / Customer\n" +
                             "⌘N — Express POS\n" +
                             "⌘1–⌘6 — Jump between main workspaces\n" +
                             "⌘T — Toggle Dark / Light theme\n" +
@@ -371,11 +396,27 @@ public sealed partial class AppShell : HookComponent
 
         VisualNode shellContent = showLogin
             ? new LoginView().WithKey("shell:login")
-            : (isDesktop
-                ? RenderDesktopLayout(_brand, _session, visibleNavItems, activeKey, Navigate, activeItem, ToggleTheme, () => _ = ConfirmSignOutAsync(), isOnline, connLabel, RenderBody())
-                : isTablet
-                    ? RenderTabletRailLayout(_brand, currency, visibleNavItems, activeKey, Navigate, activeItem, ToggleTheme, () => _ = ConfirmSignOutAsync(), isOnline, connLabel, RenderBody())
-                    : RenderPhoneLayout(_brand, activeKey, setActiveKey, setMoreSection, Navigate, activeItem, ToggleTheme, isOnline, connLabel, RenderBody())).WithKey($"shell:{tier}");
+            : Grid("*", "*",
+                (isDesktop
+                    ? RenderDesktopLayout(_brand, _session, visibleNavItems, activeKey, Navigate, activeItem, ToggleTheme, () => _ = ConfirmSignOutAsync(), isOnline, connLabel, () => setShowPalette(true), RenderBody())
+                    : isTablet
+                        ? RenderTabletRailLayout(_brand, currency, visibleNavItems, activeKey, Navigate, activeItem, ToggleTheme, () => _ = ConfirmSignOutAsync(), isOnline, connLabel, () => setShowPalette(true), RenderBody())
+                        : RenderPhoneLayout(_brand, activeKey, setActiveKey, setMoreSection, Navigate, activeItem, ToggleTheme, isOnline, connLabel, RenderBody())),
+                showPalette
+                    ? new CommandPaletteModal()
+                        .OnNavigate(Navigate)
+                        .OnToggleTheme(ToggleTheme)
+                        .OnOpenEod(() => setShowEod(true))
+                        .OnClose(() => setShowPalette(false))
+                        .WithKey("shell:palette")
+                    : null,
+                showEod
+                    ? new EodChecklistModal()
+                        .OnNavigate(Navigate)
+                        .OnClose(() => setShowEod(false))
+                        .WithKey("shell:eod")
+                    : null
+            ).WithKey($"shell:{tier}");
 
         return Window(
             new ContentPage(p =>
@@ -455,6 +496,7 @@ public sealed partial class AppShell : HookComponent
         Action onSignOut,
         bool isOnline,
         string connLabel,
+        Action openPalette,
         VisualNode body)
     {
         var groups = navItems.Select(i => i.Group).Distinct().ToArray();
@@ -643,6 +685,19 @@ public sealed partial class AppShell : HookComponent
                     .GridColumn(0),
 
                     HStack(8,
+                        Border(
+                            Label("⌘K  Search…")
+                                .TextColor(BrandTheme.TextMuted)
+                                .FontSize(11)
+                                .FontAttributes(FontAttributes.Bold)
+                                .Padding(10, 5)
+                        )
+                        .BackgroundColor(BrandTheme.SurfaceSubtle)
+                        .Stroke(BrandTheme.CardBorder)
+                        .StrokeThickness(1)
+                        .StrokeShape(RoundRectangle().CornerRadius(8))
+                        .VCenter()
+                        .OnTapped(openPalette),
                         new PillView().Text(session.CurrentSession?.CurrencyCode ?? brand.Currency).Type(PillType.Info).FontSize(10).VCenter(),
                         RenderConnectivityPill(isOnline, connLabel)
                     )
@@ -683,6 +738,7 @@ public sealed partial class AppShell : HookComponent
         Action onSignOut,
         bool isOnline,
         string connLabel,
+        Action openPalette,
         VisualNode body)
     {
         var railItems = TabletRailKeys
@@ -800,6 +856,19 @@ public sealed partial class AppShell : HookComponent
                         .VCenter()
                         .GridColumn(0),
                     HStack(8,
+                        Border(
+                            Label("⌘K")
+                                .TextColor(BrandTheme.TextMuted)
+                                .FontSize(11)
+                                .FontAttributes(FontAttributes.Bold)
+                                .Padding(10, 5)
+                        )
+                        .BackgroundColor(BrandTheme.SurfaceSubtle)
+                        .Stroke(BrandTheme.CardBorder)
+                        .StrokeThickness(1)
+                        .StrokeShape(RoundRectangle().CornerRadius(8))
+                        .VCenter()
+                        .OnTapped(openPalette),
                         new PillView().Text(currency).Type(PillType.Info).FontSize(10).VCenter(),
                         RenderConnectivityPill(isOnline, connLabel)
                     )

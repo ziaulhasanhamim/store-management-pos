@@ -19,9 +19,43 @@ public sealed class AppNavigationState
 
     public decimal? PendingPartyDue { get; set; }
 
+    public string? PendingNewItemBarcode { get; set; }
+
+    public string? PendingReportKey { get; set; }
+
     public Action<string>? NavigateHandler { get; set; }
 
+    public Action? OpenEodChecklistHandler { get; set; }
+
     public void NavigateTo(string key) => NavigateHandler?.Invoke(key);
+
+    public void OpenReport(string reportKey)
+    {
+        PendingReportKey = reportKey.Trim().ToLowerInvariant();
+        NavigateHandler?.Invoke("reports");
+    }
+
+    public string? ConsumeReportKey()
+    {
+        var value = PendingReportKey;
+        PendingReportKey = null;
+        return value;
+    }
+
+    public void OpenEodChecklist() => OpenEodChecklistHandler?.Invoke();
+
+    public void OpenCatalogNewItem(string barcode)
+    {
+        PendingNewItemBarcode = barcode.Trim();
+        NavigateHandler?.Invoke("catalog");
+    }
+
+    public string? ConsumeNewItemBarcode()
+    {
+        var value = PendingNewItemBarcode;
+        PendingNewItemBarcode = null;
+        return value;
+    }
 
     public void OpenReceivingWithPrefill(ReceivingEditorState prefill)
     {
