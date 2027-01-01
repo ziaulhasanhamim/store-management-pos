@@ -125,7 +125,26 @@ public sealed partial class ReceivingView : HookComponent
         var queryRef = UseRef(string.Empty);
         var searchCtsRef = UseRef<CancellationTokenSource?>(null);
         var receiptsCtsRef = UseRef<CancellationTokenSource?>(null);
+        var (searchFocused, setSearchFocused) = UseState(false);
+        var blurCtsRef = UseRef<CancellationTokenSource?>(null);
         var isReturnMode = entryType == "return";
+
+        void HandleSearchFocus()
+        {
+            RequestCancellation.CancelSlot(blurCtsRef);
+            setSearchFocused(true);
+        }
+
+        async Task HandleSearchUnfocusAsync()
+        {
+            var cts = RequestCancellation.Replace(blurCtsRef, out var token);
+            var completed = await RequestCancellation.DelayAsync(180, token);
+            RequestCancellation.ReleaseOwned(blurCtsRef, cts);
+            if (completed && !token.IsCancellationRequested)
+            {
+                setSearchFocused(false);
+            }
+        }
 
         async Task LoadRecentReceiptsAsync()
         {
@@ -264,6 +283,7 @@ public sealed partial class ReceivingView : HookComponent
             {
                 RequestCancellation.CancelSlot(searchCtsRef);
                 RequestCancellation.CancelSlot(receiptsCtsRef);
+                RequestCancellation.CancelSlot(blurCtsRef);
             };
         }, []);
 
@@ -944,15 +964,22 @@ public sealed partial class ReceivingView : HookComponent
                         new ShinyTextEntry()
                             .Placeholder("Search name, barcode, or ID…")
                             .Text(searchQuery)
+                            .OnFocused(HandleSearchFocus)
+                            .OnUnfocused(() => _ = HandleSearchUnfocusAsync())
                             .OnTextChanged((_, e) =>
                             {
                                 var q = e.NewTextValue ?? string.Empty;
+                                var changed = q != queryRef.Current;
                                 queryRef.Current = q;
                                 setSearchQuery(q);
+                                if (changed && !string.IsNullOrEmpty(q))
+                                {
+                                    HandleSearchFocus();
+                                }
                                 _ = DebouncedSearchAsync(q);
                             })
                             .HeightRequest(40),
-                        RenderMatchList()
+                        searchFocused ? RenderMatchList() : null
                     ),
                     padding: 12),
 

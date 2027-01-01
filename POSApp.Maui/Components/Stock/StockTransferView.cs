@@ -75,6 +75,25 @@ public sealed partial class StockTransferView : HookComponent
         var queryRef = UseRef(string.Empty);
         var searchCtsRef = UseRef<CancellationTokenSource?>(null);
         var historyCtsRef = UseRef<CancellationTokenSource?>(null);
+        var (searchFocused, setSearchFocused) = UseState(false);
+        var blurCtsRef = UseRef<CancellationTokenSource?>(null);
+
+        void HandleSearchFocus()
+        {
+            RequestCancellation.CancelSlot(blurCtsRef);
+            setSearchFocused(true);
+        }
+
+        async Task HandleSearchUnfocusAsync()
+        {
+            var cts = RequestCancellation.Replace(blurCtsRef, out var token);
+            var completed = await RequestCancellation.DelayAsync(180, token);
+            RequestCancellation.ReleaseOwned(blurCtsRef, cts);
+            if (completed && !token.IsCancellationRequested)
+            {
+                setSearchFocused(false);
+            }
+        }
 
         var effectiveFromId = fromLocationId ?? locations.FirstOrDefault()?.Id;
         var effectiveToId = toLocationId ?? locations.Skip(1).FirstOrDefault()?.Id ?? locations.FirstOrDefault()?.Id;
@@ -185,6 +204,7 @@ public sealed partial class StockTransferView : HookComponent
             {
                 RequestCancellation.CancelSlot(searchCtsRef);
                 RequestCancellation.CancelSlot(historyCtsRef);
+                RequestCancellation.CancelSlot(blurCtsRef);
             };
         }, []);
 
@@ -352,74 +372,95 @@ public sealed partial class StockTransferView : HookComponent
                 new ShinyTextEntry()
                     .Placeholder("Search source stock by name or barcode…")
                     .Text(queryRef.Current)
+                    .OnFocused(HandleSearchFocus)
+                    .OnUnfocused(() => _ = HandleSearchUnfocusAsync())
                     .OnTextChanged((_, e) =>
                     {
-                        queryRef.Current = e.NewTextValue ?? string.Empty;
+                        var q = e.NewTextValue ?? string.Empty;
+                        var changed = q != queryRef.Current;
+                        queryRef.Current = q;
+                        if (changed && !string.IsNullOrEmpty(q))
+                        {
+                            HandleSearchFocus();
+                        }
                         if (effectiveFromId.HasValue)
                         {
-                            _ = DebouncedSearchAsync(effectiveFromId.Value, queryRef.Current);
+                            _ = DebouncedSearchAsync(effectiveFromId.Value, q);
                         }
                     })
                     .HeightRequest(44)
                     .GridRow(2),
 
-                new ShinyVirtualizedGrid<ItemRow>()
-                    .ItemsSource(searchResults)
-                    .ColumnCount(1)
-                    .ItemSpacing(8)
-                    .CellPadding(new Thickness(0))
-                    .EmptyText(searching ? "Loading source stock…" : "No matching stock items")
-                    .RenderItem(item =>
-                    {
-                        var meta = string.IsNullOrWhiteSpace(item.Barcode) ? item.Unit : $"{item.Barcode} · {item.Unit}";
-                        var oos = item.Stock <= 0m;
-                        return Border(
-                            Grid("Auto", "*,Auto",
-                                VStack(2,
-                                    Label(item.Name)
-                                        .TextColor(BrandTheme.TextPrimary)
-                                        .FontSize(13)
-                                        .FontAttributes(FontAttributes.Bold)
-                                        .LineBreakMode(LineBreakMode.TailTruncation),
-                                    Label(meta)
-                                        .TextColor(BrandTheme.TextMuted)
-                                        .FontSize(11)
-                                        .LineBreakMode(LineBreakMode.TailTruncation)
-                                )
-                                .VCenter()
-                                .GridColumn(0),
-                                VStack(3,
-                                    Border(
-                                        Label($"{item.Stock:0.##} avail")
-                                            .TextColor(oos ? BrandTheme.DangerSoftFg : BrandTheme.SuccessSoftFg)
-                                            .FontSize(10)
+                (searchFocused
+                    ? (VisualNode)new ShinyVirtualizedGrid<ItemRow>()
+                        .ItemsSource(searchResults)
+                        .ColumnCount(1)
+                        .ItemSpacing(8)
+                        .CellPadding(new Thickness(0))
+                        .EmptyText(searching ? "Loading source stock…" : "No matching stock items")
+                        .RenderItem(item =>
+                        {
+                            var meta = string.IsNullOrWhiteSpace(item.Barcode) ? item.Unit : $"{item.Barcode} · {item.Unit}";
+                            var oos = item.Stock <= 0m;
+                            return Border(
+                                Grid("Auto", "*,Auto",
+                                    VStack(2,
+                                        Label(item.Name)
+                                            .TextColor(BrandTheme.TextPrimary)
+                                            .FontSize(13)
                                             .FontAttributes(FontAttributes.Bold)
+                                            .LineBreakMode(LineBreakMode.TailTruncation),
+                                        Label(meta)
+                                            .TextColor(BrandTheme.TextMuted)
+                                            .FontSize(11)
+                                            .LineBreakMode(LineBreakMode.TailTruncation)
                                     )
-                                    .Padding(7, 2)
-                                    .BackgroundColor(oos ? BrandTheme.DangerSoft : BrandTheme.SuccessSoft)
-                                    .Stroke(oos ? BrandTheme.DangerSoftBorder : BrandTheme.SuccessSoftBorder)
-                                    .StrokeThickness(1)
-                                    .StrokeShape(RoundRectangle().CornerRadius(99))
-                                    .VCenter(),
-                                    Label("+ Add")
-                                        .TextColor(BrandTheme.PrimaryText)
-                                        .FontSize(11)
-                                        .FontAttributes(FontAttributes.Bold)
-                                        .HorizontalTextAlignment(TextAlignment.End)
+                                    .VCenter()
+                                    .GridColumn(0),
+                                    VStack(3,
+                                        Border(
+                                            Label($"{item.Stock:0.##} avail")
+                                                .TextColor(oos ? BrandTheme.DangerSoftFg : BrandTheme.SuccessSoftFg)
+                                                .FontSize(10)
+                                                .FontAttributes(FontAttributes.Bold)
+                                        )
+                                        .Padding(7, 2)
+                                        .BackgroundColor(oos ? BrandTheme.DangerSoft : BrandTheme.SuccessSoft)
+                                        .Stroke(oos ? BrandTheme.DangerSoftBorder : BrandTheme.SuccessSoftBorder)
+                                        .StrokeThickness(1)
+                                        .StrokeShape(RoundRectangle().CornerRadius(99))
+                                        .VCenter(),
+                                        Label("+ Add")
+                                            .TextColor(BrandTheme.PrimaryText)
+                                            .FontSize(11)
+                                            .FontAttributes(FontAttributes.Bold)
+                                            .HorizontalTextAlignment(TextAlignment.End)
+                                    )
+                                    .VCenter()
+                                    .HEnd()
+                                    .GridColumn(1)
                                 )
-                                .VCenter()
-                                .HEnd()
-                                .GridColumn(1)
+                                .ColumnSpacing(10)
+                                .Padding(12, 9)
                             )
-                            .ColumnSpacing(10)
-                            .Padding(12, 9)
-                        )
-                        .BackgroundColor(BrandTheme.CardSurface)
-                        .Stroke(BrandTheme.CardBorder)
-                        .StrokeThickness(1)
-                        .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.TileRadius));
-                    })
-                    .OnItemSelected(AddLine)
+                            .BackgroundColor(BrandTheme.CardSurface)
+                            .Stroke(BrandTheme.CardBorder)
+                            .StrokeThickness(1)
+                            .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.TileRadius));
+                        })
+                        .OnItemSelected(AddLine)
+                    : Border(
+                        Label("Focus search box to find & add items")
+                            .TextColor(BrandTheme.TextMuted)
+                            .FontSize(12)
+                            .HorizontalTextAlignment(TextAlignment.Center)
+                            .Padding(12, 14)
+                    )
+                    .BackgroundColor(BrandTheme.SurfaceSubtle)
+                    .Stroke(BrandTheme.CardBorder)
+                    .StrokeThickness(1)
+                    .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ControlRadius))
+                    .VStart())
                     .GridRow(3)
             )
             .RowSpacing(10);

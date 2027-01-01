@@ -129,7 +129,26 @@ public sealed partial class StockAdjustmentView : HookComponent
 
         var searchCtsRef = UseRef<CancellationTokenSource?>(null);
         var detailCtsRef = UseRef<CancellationTokenSource?>(null);
+        var (searchFocused, setSearchFocused) = UseState(false);
+        var blurCtsRef = UseRef<CancellationTokenSource?>(null);
         var locationLocked = lines.Count > 0;
+
+        void HandleSearchFocus()
+        {
+            RequestCancellation.CancelSlot(blurCtsRef);
+            setSearchFocused(true);
+        }
+
+        async Task HandleSearchUnfocusAsync()
+        {
+            var cts = RequestCancellation.Replace(blurCtsRef, out var token);
+            var completed = await RequestCancellation.DelayAsync(180, token);
+            RequestCancellation.ReleaseOwned(blurCtsRef, cts);
+            if (completed && !token.IsCancellationRequested)
+            {
+                setSearchFocused(false);
+            }
+        }
 
         async Task LoadLocationsAsync()
         {
@@ -225,6 +244,7 @@ public sealed partial class StockAdjustmentView : HookComponent
             {
                 RequestCancellation.CancelSlot(searchCtsRef);
                 RequestCancellation.CancelSlot(detailCtsRef);
+                RequestCancellation.CancelSlot(blurCtsRef);
             };
         }, []);
 
@@ -422,7 +442,7 @@ public sealed partial class StockAdjustmentView : HookComponent
         VisualNode RenderItemsPane()
         {
             var hasQuery = !string.IsNullOrWhiteSpace(searchText);
-            var showMatches = hasQuery || (lines.Count == 0 && searchResults.Count > 0);
+            var showMatches = searchFocused;
             var matchHeight = hasQuery
                 ? Math.Min(230d, Math.Max(64d, searchResults.Count * 54d + 8d))
                 : Math.Min(200d, Math.Max(64d, searchResults.Count * 54d + 8d));
@@ -460,10 +480,16 @@ public sealed partial class StockAdjustmentView : HookComponent
                         new ShinyTextEntry()
                             .Placeholder(locationId.HasValue ? "Search name, barcode or ID" : "Select a location first")
                             .Text(searchText)
+                            .OnFocused(HandleSearchFocus)
+                            .OnUnfocused(() => _ = HandleSearchUnfocusAsync())
                             .OnTextChanged((_, e) =>
                             {
                                 if (!locationId.HasValue) return;
                                 var q = e.NewTextValue ?? string.Empty;
+                                if (q != searchText && !string.IsNullOrEmpty(q))
+                                {
+                                    HandleSearchFocus();
+                                }
                                 setSearchText(q);
                                 _ = SearchProductsAsync(locationId.Value, q, immediate: false);
                             })

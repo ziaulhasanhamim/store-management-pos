@@ -8,6 +8,12 @@ namespace POSApp.Maui.Controls;
 public sealed class ShinyTextEntryState
 {
     public ShinyTextEntryControl? Control { get; set; }
+    public Microsoft.Maui.Controls.Entry? InnerEntry { get; set; }
+    public Action? OnFocused { get; set; }
+    public Action? OnUnfocused { get; set; }
+
+    public void HandleFocused(object? sender, FocusEventArgs e) => OnFocused?.Invoke();
+    public void HandleUnfocused(object? sender, FocusEventArgs e) => OnUnfocused?.Invoke();
 }
 
 /// <summary>
@@ -23,6 +29,8 @@ public sealed partial class ShinyTextEntry : Component<ShinyTextEntryState>
     [Prop] private string? _placeholder;
     [Prop] private string? _text;
     [Prop] private Action<object?, TextChangedEventArgs>? _onTextChanged;
+    [Prop] private Action? _onFocused;
+    [Prop] private Action? _onUnfocused;
     [Prop] private bool _isPassword;
     [Prop] private double? _heightRequest;
     [Prop] private double? _widthRequest;
@@ -65,25 +73,89 @@ public sealed partial class ShinyTextEntry : Component<ShinyTextEntryState>
     protected override void OnUpdate()
     {
         base.OnUpdate();
+        State.OnFocused = _onFocused;
+        State.OnUnfocused = _onUnfocused;
         if (State.Control is { } control)
         {
             NormalizeSkiaLayout(control);
+            SyncFocusSubscription(control);
         }
     }
 
     protected override void OnWillUnmount()
     {
+        DetachFocusSubscription();
+        State.OnFocused = null;
+        State.OnUnfocused = null;
         State.Control = null;
         base.OnWillUnmount();
     }
 
     private void AttachControl(ShinyTextEntryControl? control)
     {
+        if (!ReferenceEquals(State.Control, control))
+        {
+            DetachFocusSubscription();
+        }
         State.Control = control;
+        State.OnFocused = _onFocused;
+        State.OnUnfocused = _onUnfocused;
         if (control is not null)
         {
             NormalizeSkiaLayout(control);
+            SyncFocusSubscription(control);
         }
+    }
+
+    private void SyncFocusSubscription(ShinyTextEntryControl control)
+    {
+        var inner = FindInnerEntry(control);
+        if (ReferenceEquals(State.InnerEntry, inner))
+        {
+            return;
+        }
+        DetachFocusSubscription();
+        if (inner is not null)
+        {
+            inner.Focused += State.HandleFocused;
+            inner.Unfocused += State.HandleUnfocused;
+            State.InnerEntry = inner;
+        }
+    }
+
+    private void DetachFocusSubscription()
+    {
+        if (State.InnerEntry is { } prev)
+        {
+            prev.Focused -= State.HandleFocused;
+            prev.Unfocused -= State.HandleUnfocused;
+            State.InnerEntry = null;
+        }
+    }
+
+    private static Microsoft.Maui.Controls.Entry? FindInnerEntry(Microsoft.Maui.Controls.Element? root)
+    {
+        if (root is null) return null;
+        if (root is Microsoft.Maui.Controls.Entry e) return e;
+        if (root is Microsoft.Maui.Controls.ContentView cv && cv.Content is not null)
+        {
+            return FindInnerEntry(cv.Content);
+        }
+        if (root is Microsoft.Maui.Controls.Border b && b.Content is not null)
+        {
+            return FindInnerEntry(b.Content);
+        }
+        if (root is Microsoft.Maui.Controls.Layout layout)
+        {
+            foreach (var child in layout.Children)
+            {
+                if (child is Microsoft.Maui.Controls.Element el && FindInnerEntry(el) is { } found)
+                {
+                    return found;
+                }
+            }
+        }
+        return null;
     }
 
     private static void NormalizeSkiaLayout(ShinyTextEntryControl control)

@@ -102,7 +102,26 @@ public sealed partial class StockWasteView : HookComponent
         var queryRef = UseRef(string.Empty);
         var searchCtsRef = UseRef<CancellationTokenSource?>(null);
         var detailCtsRef = UseRef<CancellationTokenSource?>(null);
+        var (searchFocused, setSearchFocused) = UseState(false);
+        var blurCtsRef = UseRef<CancellationTokenSource?>(null);
         var locationLocked = lines.Count > 0;
+
+        void HandleSearchFocus()
+        {
+            RequestCancellation.CancelSlot(blurCtsRef);
+            setSearchFocused(true);
+        }
+
+        async Task HandleSearchUnfocusAsync()
+        {
+            var cts = RequestCancellation.Replace(blurCtsRef, out var token);
+            var completed = await RequestCancellation.DelayAsync(180, token);
+            RequestCancellation.ReleaseOwned(blurCtsRef, cts);
+            if (completed && !token.IsCancellationRequested)
+            {
+                setSearchFocused(false);
+            }
+        }
 
         DateOnly ParseWorkingDate() =>
             DateOnly.TryParseExact(dateText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d)
@@ -206,6 +225,7 @@ public sealed partial class StockWasteView : HookComponent
             {
                 RequestCancellation.CancelSlot(searchCtsRef);
                 RequestCancellation.CancelSlot(detailCtsRef);
+                RequestCancellation.CancelSlot(blurCtsRef);
             };
         }, []);
 
@@ -433,18 +453,25 @@ public sealed partial class StockWasteView : HookComponent
                         new ShinyTextEntry()
                             .Placeholder("Type product name or scan barcode…")
                             .Text(searchQuery)
+                            .OnFocused(HandleSearchFocus)
+                            .OnUnfocused(() => _ = HandleSearchUnfocusAsync())
                             .OnTextChanged((_, e) =>
                             {
                                 var q = e.NewTextValue ?? string.Empty;
+                                var changed = q != queryRef.Current;
                                 queryRef.Current = q;
                                 setSearchQuery(q);
+                                if (changed && !string.IsNullOrEmpty(q))
+                                {
+                                    HandleSearchFocus();
+                                }
                                 if (locationId.HasValue)
                                 {
                                     _ = DebouncedSearchAsync(locationId.Value, q);
                                 }
                             })
                             .HeightRequest(40),
-                        RenderMatchList()
+                        searchFocused ? RenderMatchList() : null
                     ),
                     padding: 12),
 
