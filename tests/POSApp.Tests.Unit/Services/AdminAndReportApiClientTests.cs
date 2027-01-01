@@ -19,7 +19,7 @@ using POSApp.Shared.Services;
 namespace POSApp.Tests.Unit.Services;
 
 [NotInParallel]
-public class Phase2AApiWrapperTests
+public class AdminAndReportApiClientTests
 {
     private static (IServiceScopeFactory Scopes, IConfiguration Config, AppDbContext Db) CreateTestEnvironment(string dbName)
     {
