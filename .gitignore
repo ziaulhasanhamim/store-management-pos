@@ -503,3 +503,6 @@ Library/
 .vscode/
 **/.local/
 .neon
+
+# Local agent skills
+.agents/
