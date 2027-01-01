@@ -75,18 +75,11 @@ public sealed partial class ExpenseReportPage : HookComponent
         async Task DebounceSearchAsync(string next)
         {
             var cts = RequestCancellation.Replace(searchCtsRef, out var token);
-            try
+            if (await RequestCancellation.DelayAsync(220, token) && mountedRef.Current && !token.IsCancellationRequested)
             {
-                if (!await RequestCancellation.DelayAsync(220, token)) return;
-                if (!mountedRef.Current || token.IsCancellationRequested) return;
                 setAppliedSearch(next.Trim());
             }
-            catch (OperationCanceledException) { }
-            catch (ObjectDisposedException) { }
-            finally
-            {
-                RequestCancellation.ReleaseOwned(searchCtsRef, cts);
-            }
+            RequestCancellation.ReleaseOwned(searchCtsRef, cts);
         }
 
         async Task LoadAsync(bool useCache = true)
@@ -104,7 +97,7 @@ public sealed partial class ExpenseReportPage : HookComponent
             var cts = RequestCancellation.Replace(ctsRef, out var token);
             setLoading(true);
             setError(null);
-            try
+            var loadRes = await ResultTaskExtensions.TryAsync(async () =>
             {
                 var data = await _reportsClient.GetExpensesReportAsync(
                     period: isCustom ? null : period,
@@ -118,18 +111,13 @@ public sealed partial class ExpenseReportPage : HookComponent
                     _cache.Set(key, data);
                     setReport(data);
                 }
-            }
-            catch (OperationCanceledException) { }
-            catch (ObjectDisposedException) { }
-            catch (Exception ex)
+            }, token);
+            if (mountedRef.Current && !token.IsCancellationRequested)
             {
-                if (mountedRef.Current && !token.IsCancellationRequested) setError(ex.Message);
+                if (loadRes.IsFailure && !loadRes.IsCanceled()) setError(loadRes.UserMessage());
+                setLoading(false);
             }
-            finally
-            {
-                if (mountedRef.Current && !token.IsCancellationRequested) setLoading(false);
-                RequestCancellation.ReleaseOwned(ctsRef, cts);
-            }
+            RequestCancellation.ReleaseOwned(ctsRef, cts);
         }
 
         UseEffect(() =>
@@ -302,8 +290,10 @@ public sealed partial class ExpenseReportPage : HookComponent
 
         var label = ReportPageChrome.PeriodLabel(period, customStart, customEnd);
 
-        return ScrollView(
-            VStack(12,
+        var (viewTab, setViewTab) = UseState("overview");
+
+        return Grid("Auto,*,Auto", "*",
+            VStack(10,
                 ReportPageChrome.Header(
                     "Expense Analysis",
                     $"Categories, location comparison & processing fees · {label}",
@@ -340,58 +330,67 @@ public sealed partial class ExpenseReportPage : HookComponent
                     ? ReportPageChrome.ErrorBanner(error, () => _ = LoadAsync(useCache: false))
                     : null,
 
-                report is not null
-                    ? ReportPageChrome.KpiGrid(_tier,
-                        UiHelpers.KpiTile("Total Expenses", UiHelpers.ShortMoney(report.TotalExpenses, currency), $"{report.Items.Count} entries", BrandTheme.Danger, _tier == LayoutTier.Phone),
-                        UiHelpers.KpiTile("Top Category", report.TopCategoryName ?? "—", $"{report.TopCategoryPercentage:0.0}% share", BrandTheme.Warning, _tier == LayoutTier.Phone),
-                        UiHelpers.KpiTile("Top Location", report.TopLocationName ?? "—", $"{report.TopLocationPercentage:0.0}% share", BrandTheme.Info, _tier == LayoutTier.Phone),
-                        UiHelpers.KpiTile("Card Fees", UiHelpers.ShortMoney(report.ProcessingFeesTotal, currency), "Payment processing", BrandTheme.Primary, _tier == LayoutTier.Phone))
-                    : null,
-
-                _tier == LayoutTier.Desktop
-                    ? Grid("Auto", "*,*",
-                        catBreakdownCard.VStart().GridColumn(0),
-                        locComparisonCard.VStart().GridColumn(1)
-                    ).ColumnSpacing(12)
-                    : VStack(10, catBreakdownCard, locComparisonCard),
-
-                VStack(6,
-                    Label($"Expense Entries ({report?.Items.Count ?? 0})")
-                        .TextColor(BrandTheme.TextPrimary)
-                        .FontSize(14)
-                        .FontAttributes(FontAttributes.Bold),
-                    ContentView(
-                        new ShinyDataGrid<ExpenseReportItemDto>()
-                            .ItemsSource((report?.Items ?? []).Skip((entriesPage - 1) * ReportPageChrome.DefaultPageSize).Take(ReportPageChrome.DefaultPageSize).ToList())
-                            .Columns($"report:expenses:{_tier}:{BrandTheme.IsDark}:{currency}", () =>
-                            {
-                                var cols = new List<DataGridColumn>
-                                {
-                                    new() { Title = "Category", Width = new GridLength(1.25, GridUnitType.Star), ValueGetter = x => ((ExpenseReportItemDto)x).CategoryName },
-                                    new() { Title = "Notes", Width = new GridLength(1.6, GridUnitType.Star), ValueGetter = x => ((ExpenseReportItemDto)x).Notes }
-                                };
-                                if (_tier != LayoutTier.Phone)
-                                {
-                                    cols.Add(new() { Title = "Date", Width = new GridLength(0.9, GridUnitType.Star), ValueGetter = x => ((ExpenseReportItemDto)x).OccurredAt, TextFormatter = v => v is DateTimeOffset dt ? dt.LocalDateTime.ToString("dd MMM") : "—" });
-                                    cols.Add(new() { Title = "Location", Width = new GridLength(1.0, GridUnitType.Star), ValueGetter = x => ((ExpenseReportItemDto)x).LocationName });
-                                    cols.Add(new() { Title = "Method", Width = new GridLength(0.85, GridUnitType.Star), ValueGetter = x => ((ExpenseReportItemDto)x).Method.ToString() });
-                                }
-                                cols.Add(new() { Title = "Amount", Width = new GridLength(1.05, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((ExpenseReportItemDto)x).Amount, TextFormatter = v => v is decimal a ? UiHelpers.Money(a, currency) : "—" });
-                                return cols;
-                            })
-                            .SortMode(DataGridSortMode.Single)
-                            .FilterMode(DataGridFilterMode.Menu)
-                            .Striped(true)
-                            .Bordered(true)
-                            .Dense(_tier == LayoutTier.Phone)
-                            .IsLoading(loading)
-                            .EmptyText("No expenses recorded in this period")
-                    )
-                    .HeightRequest(380),
-                    ReportPageChrome.PaginationFooter(entriesPage, report?.Items.Count ?? 0, ReportPageChrome.DefaultPageSize, setEntriesPage, loading)
-                )
+                UiHelpers.SegmentedTabs(
+                    [("overview", "Overview"), ("entries", $"Entries ({report?.Items.Count ?? 0})")],
+                    viewTab,
+                    setViewTab)
             )
-            .Padding(0, 0, 0, 24)
-        );
+            .GridRow(0),
+
+            viewTab == "entries"
+                ? new ShinyDataGrid<ExpenseReportItemDto>()
+                    .ItemsSource((report?.Items ?? []).Skip((entriesPage - 1) * ReportPageChrome.DefaultPageSize).Take(ReportPageChrome.DefaultPageSize).ToList())
+                    .Columns($"report:expenses:{_tier}:{BrandTheme.IsDark}:{currency}", () =>
+                    {
+                        var cols = new List<DataGridColumn>
+                        {
+                            new() { Title = "Category", Width = new GridLength(1.25, GridUnitType.Star), ValueGetter = x => ((ExpenseReportItemDto)x).CategoryName },
+                            new() { Title = "Notes", Width = new GridLength(1.6, GridUnitType.Star), ValueGetter = x => ((ExpenseReportItemDto)x).Notes }
+                        };
+                        if (_tier != LayoutTier.Phone)
+                        {
+                            cols.Add(new() { Title = "Date", Width = new GridLength(0.9, GridUnitType.Star), ValueGetter = x => ((ExpenseReportItemDto)x).OccurredAt, TextFormatter = v => v is DateTimeOffset dt ? dt.LocalDateTime.ToString("dd MMM") : "—" });
+                            cols.Add(new() { Title = "Location", Width = new GridLength(1.0, GridUnitType.Star), ValueGetter = x => ((ExpenseReportItemDto)x).LocationName });
+                            cols.Add(new() { Title = "Method", Width = new GridLength(0.85, GridUnitType.Star), ValueGetter = x => ((ExpenseReportItemDto)x).Method.ToString() });
+                        }
+                        cols.Add(new() { Title = "Amount", Width = new GridLength(1.05, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((ExpenseReportItemDto)x).Amount, TextFormatter = v => v is decimal a ? UiHelpers.Money(a, currency) : "—" });
+                        return cols;
+                    })
+                    .SortMode(DataGridSortMode.Single)
+                    .FilterMode(DataGridFilterMode.Menu)
+                    .Striped(true)
+                    .Bordered(true)
+                    .Dense(_tier == LayoutTier.Phone)
+                    .IsLoading(loading)
+                    .EmptyText("No expenses recorded in this period")
+                    .GridRow(1)
+                : ScrollView(
+                    VStack(12,
+                        report is not null
+                            ? ReportPageChrome.KpiGrid(_tier,
+                                UiHelpers.KpiTile("Total Expenses", UiHelpers.ShortMoney(report.TotalExpenses, currency), $"{report.Items.Count} entries", BrandTheme.Danger, _tier == LayoutTier.Phone),
+                                UiHelpers.KpiTile("Top Category", report.TopCategoryName ?? "—", $"{report.TopCategoryPercentage:0.0}% share", BrandTheme.Warning, _tier == LayoutTier.Phone),
+                                UiHelpers.KpiTile("Top Location", report.TopLocationName ?? "—", $"{report.TopLocationPercentage:0.0}% share", BrandTheme.Info, _tier == LayoutTier.Phone),
+                                UiHelpers.KpiTile("Card Fees", UiHelpers.ShortMoney(report.ProcessingFeesTotal, currency), "Payment processing", BrandTheme.Primary, _tier == LayoutTier.Phone))
+                            : null,
+
+                        _tier == LayoutTier.Desktop
+                            ? Grid("Auto", "*,*",
+                                catBreakdownCard.VStart().GridColumn(0),
+                                locComparisonCard.VStart().GridColumn(1)
+                            ).ColumnSpacing(12)
+                            : VStack(10, catBreakdownCard, locComparisonCard)
+                    )
+                    .Padding(0, 0, 0, 24)
+                )
+                .GridRow(1),
+
+            viewTab == "entries"
+                ? ReportPageChrome.PaginationFooter(entriesPage, report?.Items.Count ?? 0, ReportPageChrome.DefaultPageSize, setEntriesPage, loading)
+                    .Margin(0, 8, 0, 0)
+                    .GridRow(2)
+                : BoxView().HeightRequest(0).GridRow(2)
+        )
+        .RowSpacing(10);
     }
 }

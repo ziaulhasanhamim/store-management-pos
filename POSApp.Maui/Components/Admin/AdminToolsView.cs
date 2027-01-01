@@ -99,23 +99,24 @@ public sealed partial class AdminToolsView : HookComponent
             if (busy) return;
             var cts = RequestCancellation.Replace(opCtsRef, out var ct);
             setBusy(true); setError(null); setSelectedIds([]);
-            try
+            var res = await _adminClient.SearchDateCorrectionsAsync(
+                recordType: recordType,
+                query: string.IsNullOrWhiteSpace(query) ? null : query.Trim(),
+                limit: 50,
+                ct: ct).ToResultAsync(ct);
+            if (mountedRef.Current && !ct.IsCancellationRequested)
             {
-                var found = await _adminClient.SearchDateCorrectionsAsync(
-                    recordType: recordType,
-                    query: string.IsNullOrWhiteSpace(query) ? null : query.Trim(),
-                    limit: 50,
-                    ct: ct);
-                if (mountedRef.Current && !ct.IsCancellationRequested) setCandidates(found);
+                if (res.IsFailure)
+                {
+                    if (!res.IsCanceled()) setError(res.UserMessage());
+                }
+                else if (res.TryGetOk(out var found) && found is not null)
+                {
+                    setCandidates(found);
+                }
+                setBusy(false);
             }
-            catch (OperationCanceledException) { }
-            catch (ObjectDisposedException) { }
-            catch (Exception ex) { if (mountedRef.Current && !ct.IsCancellationRequested) setError(ex.Message); }
-            finally
-            {
-                if (mountedRef.Current && !ct.IsCancellationRequested) setBusy(false);
-                RequestCancellation.ReleaseOwned(opCtsRef, cts);
-            }
+            RequestCancellation.ReleaseOwned(opCtsRef, cts);
         }
 
         void ToggleCandidate(int id)
@@ -153,20 +154,23 @@ public sealed partial class AdminToolsView : HookComponent
                 if (!ok) return;
             }
             setBusy(true); setError(null);
-            try
+            var res = await _adminClient.BulkDateCorrectionsAsync(new BulkDateCorrectionInput(
+                recordType,
+                selectedIds.ToArray(),
+                newTs,
+                corrReason.Trim()), CancellationToken.None).ToResultAsync();
+            if (res.IsFailure)
             {
-                var updated = await _adminClient.BulkDateCorrectionsAsync(new BulkDateCorrectionInput(
-                    recordType,
-                    selectedIds.ToArray(),
-                    newTs,
-                    corrReason.Trim()), CancellationToken.None);
-                _essentials.HapticLongPress();
-                if (_toaster is not null) await _toaster.SuccessAsync($"Updated {updated} record timestamp(s).");
-                setSelectedIds([]); setCorrReason(string.Empty);
-                await SearchCandidatesAsync();
+                if (!res.IsCanceled()) setError(res.UserMessage());
+                setBusy(false);
+                return;
             }
-            catch (Exception ex) { setError(ex.Message); }
-            finally { setBusy(false); }
+            var updated = res.TryGetOk(out var cnt) ? cnt : 0;
+            _essentials.HapticLongPress();
+            if (_toaster is not null) await _toaster.SuccessAsync($"Updated {updated} record timestamp(s).");
+            setSelectedIds([]); setCorrReason(string.Empty);
+            setBusy(false);
+            await SearchCandidatesAsync();
         }
 
         async Task RunBalanceChecksAsync()
@@ -174,25 +178,25 @@ public sealed partial class AdminToolsView : HookComponent
             if (busy) return;
             var cts = RequestCancellation.Replace(opCtsRef, out var ct);
             setBusy(true); setError(null);
-            try
+            var res = await _financeClient.GetBalanceChecksAsync(ct).ToResultAsync(ct);
+            if (mountedRef.Current && !ct.IsCancellationRequested)
             {
-                var found = await _financeClient.GetBalanceChecksAsync(ct);
-                if (!mountedRef.Current || ct.IsCancellationRequested) return;
-                setIssues(found); setChecksRun(true);
-                if (_toaster is not null)
+                if (res.IsFailure)
                 {
-                    if (found.Count == 0) await _toaster.SuccessAsync("All balances passed integrity checks.");
-                    else await _toaster.DangerAsync($"{found.Count} balance issue(s) detected.");
+                    if (!res.IsCanceled()) setError(res.UserMessage());
                 }
+                else if (res.TryGetOk(out var found) && found is not null)
+                {
+                    setIssues(found); setChecksRun(true);
+                    if (_toaster is not null)
+                    {
+                        if (found.Count == 0) await _toaster.SuccessAsync("All balances passed integrity checks.");
+                        else await _toaster.DangerAsync($"{found.Count} balance issue(s) detected.");
+                    }
+                }
+                setBusy(false);
             }
-            catch (OperationCanceledException) { }
-            catch (ObjectDisposedException) { }
-            catch (Exception ex) { if (mountedRef.Current && !ct.IsCancellationRequested) setError(ex.Message); }
-            finally
-            {
-                if (mountedRef.Current && !ct.IsCancellationRequested) setBusy(false);
-                RequestCancellation.ReleaseOwned(opCtsRef, cts);
-            }
+            RequestCancellation.ReleaseOwned(opCtsRef, cts);
         }
 
         async Task LookupReopenTargetAsync()
@@ -210,19 +214,20 @@ public sealed partial class AdminToolsView : HookComponent
             }
             var cts = RequestCancellation.Replace(opCtsRef, out var ct);
             setBusy(true); setError(null); setReopenTarget(null);
-            try
+            var res = await _financeClient.GetReopenTargetAsync("drawer", id, date, ct).ToResultAsync(ct);
+            if (mountedRef.Current && !ct.IsCancellationRequested)
             {
-                var target = await _financeClient.GetReopenTargetAsync("drawer", id, date, ct);
-                if (mountedRef.Current && !ct.IsCancellationRequested) setReopenTarget(target);
+                if (res.IsFailure)
+                {
+                    if (!res.IsCanceled()) setError(res.UserMessage());
+                }
+                else if (res.TryGetOk(out var target))
+                {
+                    setReopenTarget(target);
+                }
+                setBusy(false);
             }
-            catch (OperationCanceledException) { }
-            catch (ObjectDisposedException) { }
-            catch (Exception ex) { if (mountedRef.Current && !ct.IsCancellationRequested) setError(ex.Message); }
-            finally
-            {
-                if (mountedRef.Current && !ct.IsCancellationRequested) setBusy(false);
-                RequestCancellation.ReleaseOwned(opCtsRef, cts);
-            }
+            RequestCancellation.ReleaseOwned(opCtsRef, cts);
         }
 
         async Task ConfirmReopenAsync()
@@ -243,24 +248,27 @@ public sealed partial class AdminToolsView : HookComponent
                 if (!ok) return;
             }
             setBusy(true); setError(null);
-            try
+            var res = await _financeClient.ReopenAsync(new ReopenInput
             {
-                await _financeClient.ReopenAsync(new ReopenInput
-                {
-                    RequestId = Guid.NewGuid(),
-                    Kind = reopenTarget.Kind,
-                    Id = reopenTarget.Id,
-                    Date = reopenTarget.Date,
-                    Revision = reopenTarget.Revision,
-                    Reason = reopenReason.Trim(),
-                    Confirmed = true
-                }, CancellationToken.None);
+                RequestId = Guid.NewGuid(),
+                Kind = reopenTarget.Kind,
+                Id = reopenTarget.Id,
+                Date = reopenTarget.Date,
+                Revision = reopenTarget.Revision,
+                Reason = reopenReason.Trim(),
+                Confirmed = true
+            }, CancellationToken.None).ToResultAsync();
+            if (res.IsFailure)
+            {
+                if (!res.IsCanceled()) setError(res.UserMessage());
+            }
+            else
+            {
                 _essentials.HapticLongPress();
                 if (_toaster is not null) await _toaster.SuccessAsync($"Reopened {reopenTarget.Title}.");
                 setReopenTarget(null); setReopenReason(string.Empty); setReopenIdText(string.Empty);
             }
-            catch (Exception ex) { setError(ex.Message); }
-            finally { setBusy(false); }
+            setBusy(false);
         }
 
         if (editingRecord is { } rec)

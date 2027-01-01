@@ -771,32 +771,33 @@ public sealed partial class StockTakeView : HookComponent
                     .RowSpacing(12);
             }
 
-            return ScrollView(
-                VStack(16,
-                    Grid("Auto", "*,Auto",
-                        VStack(2,
-                            Label("Stock Takes")
-                                .TextColor(BrandTheme.TextPrimary)
-                                .FontSize(18)
-                                .FontAttributes(FontAttributes.Bold),
-                            Label("Physical count sessions and inventory variance reconciliation.")
-                                .TextColor(BrandTheme.TextMuted)
-                                .FontSize(12)
-                        ).VCenter().GridColumn(0),
-                        new ShinyButton()
-                            .Text("Refresh")
-                            .Type(ButtonType.Secondary)
-                            .Appearance(ButtonAppearance.Outlined)
-                            .HeightRequest(34)
-                            .OnClicked(() => _ = LoadHistoryAsync())
-                            .VCenter()
-                            .GridColumn(1)
-                    ),
+            return Grid("Auto,Auto,Auto,*", "*",
+                Grid("Auto", "*,Auto",
+                    VStack(2,
+                        Label("Stock Takes")
+                            .TextColor(BrandTheme.TextPrimary)
+                            .FontSize(18)
+                            .FontAttributes(FontAttributes.Bold),
+                        Label("Physical count sessions and inventory variance reconciliation.")
+                            .TextColor(BrandTheme.TextMuted)
+                            .FontSize(12)
+                    ).VCenter().GridColumn(0),
+                    new ShinyButton()
+                        .Text("Refresh")
+                        .Type(ButtonType.Secondary)
+                        .Appearance(ButtonAppearance.Outlined)
+                        .HeightRequest(34)
+                        .OnClicked(() => _ = LoadHistoryAsync())
+                        .VCenter()
+                        .GridColumn(1)
+                )
+                .GridRow(0),
 
-                    error is not null ? UiHelpers.ErrorBanner(error) : BoxView().WidthRequest(0).HeightRequest(0),
+                VStack(10,
+                    error is not null ? UiHelpers.ErrorBanner(error) : null,
 
                     activeDrafts.Count > 0
-                        ? VStack(10,
+                        ? VStack(8,
                             Grid("Auto", "Auto,*,Auto",
                                 Label("Active drafts")
                                     .TextColor(BrandTheme.TextPrimary)
@@ -816,143 +817,148 @@ public sealed partial class StockTakeView : HookComponent
                                         .GridColumn(2)
                                     : BoxView().WidthRequest(0).HeightRequest(0).GridColumn(2)
                             ),
-                            RenderDraftsGrid()
+                            ScrollView(RenderDraftsGrid()).MaximumHeightRequest(isPhone ? 180 : 210)
                         )
-                        : BoxView().WidthRequest(0).HeightRequest(0),
-
-                    // Compact Start a physical count card
-                    UiHelpers.Card(
-                        VStack(12,
-                            VStack(2,
-                                Label("Start a physical count")
-                                    .TextColor(BrandTheme.TextPrimary)
-                                    .FontSize(15)
-                                    .FontAttributes(FontAttributes.Bold),
-                                Label("Count items one by one at the selected location. Any items you don't count stay marked as uncounted and remain unchanged.")
-                                    .TextColor(BrandTheme.TextMuted)
-                                    .FontSize(12)
-                                    .LineBreakMode(LineBreakMode.WordWrap)
-                            ),
-                            isPhone
-                                ? VStack(10,
-                                    new SearchablePicker<Lookup>()
-                                        .Items(locations)
-                                        .IdSelector(l => l.Id)
-                                        .LabelSelector(l => l.Name)
-                                        .SelectedId(startLocId)
-                                        .Placeholder("Select location…")
-                                        .SearchPlaceholder("Filter locations…")
-                                        .OnSelectedId(id => setStartLocId(id)),
-                                    new ShinyButton()
-                                        .Text(starting ? "Preparing count…" : "+ Start stock take")
-                                        .Type(ButtonType.Primary)
-                                        .Appearance(ButtonAppearance.Filled)
-                                        .IsBusy(starting)
-                                        .IsEnabled(startLocId.HasValue && startLocId.Value > 0 && !starting)
-                                        .HeightRequest(40)
-                                        .HFill()
-                                        .OnClicked(StartNewTakeAsync)
-                                )
-                                : Grid("Auto", "300,Auto,*",
-                                    new SearchablePicker<Lookup>()
-                                        .Items(locations)
-                                        .IdSelector(l => l.Id)
-                                        .LabelSelector(l => l.Name)
-                                        .SelectedId(startLocId)
-                                        .Placeholder("Select location…")
-                                        .SearchPlaceholder("Filter locations…")
-                                        .OnSelectedId(id => setStartLocId(id))
-                                        .GridColumn(0),
-                                    new ShinyButton()
-                                        .Text(starting ? "Preparing count…" : "+ Start stock take")
-                                        .Type(ButtonType.Primary)
-                                        .Appearance(ButtonAppearance.Filled)
-                                        .IsBusy(starting)
-                                        .IsEnabled(startLocId.HasValue && startLocId.Value > 0 && !starting)
-                                        .HeightRequest(40)
-                                        .Margin(12, 0, 0, 0)
-                                        .VCenter()
-                                        .OnClicked(StartNewTakeAsync)
-                                        .GridColumn(1),
-                                    BoxView().WidthRequest(0).HeightRequest(0).GridColumn(2)
-                                )
-                        ),
-                        padding: 16,
-                        radius: BrandTheme.TileRadius),
-
-                    // Stock take history (100% full width)
-                    UiHelpers.Card(
-                        VStack(10,
-                            Grid("Auto", "*,Auto",
-                                Label(activeDrafts.Count > 0 ? "Completed stock takes" : "Stock take history")
-                                    .TextColor(BrandTheme.TextPrimary)
-                                    .FontSize(15)
-                                    .FontAttributes(FontAttributes.Bold)
-                                    .VCenter()
-                                    .GridColumn(0),
-                                Label("Click any record to view its count sheet")
-                                    .TextColor(BrandTheme.TextMuted)
-                                    .FontSize(11)
-                                    .VCenter()
-                                    .GridColumn(1)
-                            ),
-                            Grid(
-                                new ShinyDataGrid<StockTakeRow>()
-                                    .ItemsSource(completedRows)
-                                    .Columns($"stock-takes:{_tier}:{currency}:{BrandTheme.IsDark}", () =>
-                                    [
-                                        new DataGridColumn { Title = "Reference", PropertyName = nameof(StockTakeRow.Id), Width = new GridLength(1.1, GridUnitType.Star), ValueGetter = x => $"Stock take #{((StockTakeRow)x).Id}" },
-                                        new DataGridColumn { Title = "Working date", PropertyName = nameof(StockTakeRow.Date), Width = new GridLength(1.0, GridUnitType.Star), ValueGetter = x => ((StockTakeRow)x).Date.ToString("dd MMM yyyy") },
-                                        new DataGridColumn { Title = "Location", PropertyName = nameof(StockTakeRow.Location), Width = new GridLength(1.3, GridUnitType.Star), ValueGetter = x => ((StockTakeRow)x).Location },
-                                        new DataGridColumn
-                                        {
-                                            Title = "Status",
-                                            PropertyName = nameof(StockTakeRow.CompletedAt),
-                                            Width = new GridLength(0.85, GridUnitType.Star),
-                                            Alignment = DataGridCellAlignment.Center,
-                                            ValueGetter = _ => "Applied",
-                                            CellStyle = _ => new DataGridCellStyle { TextColor = BrandTheme.SuccessSoftFg, FontAttributes = FontAttributes.Bold }
-                                        },
-                                    new DataGridColumn { Title = "Counted items", PropertyName = "Progress", Width = new GridLength(0.95, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => $"{((StockTakeRow)x).Counted} / {((StockTakeRow)x).Items}" },
-                                    canViewCost
-                                        ? new DataGridColumn
-                                        {
-                                            Title = "Net value change",
-                                            PropertyName = nameof(StockTakeRow.VarianceValue),
-                                            Width = new GridLength(1.2, GridUnitType.Star),
-                                            Alignment = DataGridCellAlignment.End,
-                                            ValueGetter = x => ((StockTakeRow)x).VarianceValue,
-                                            TextFormatter = v => v is decimal d ? $"{(d > 0m ? "+" : "")}{UiHelpers.Money(d, currency)}" : "—",
-                                            CellStyle = x =>
-                                            {
-                                                var val = ((StockTakeRow)x).VarianceValue;
-                                                return val < 0m
-                                                    ? new DataGridCellStyle { TextColor = BrandTheme.DangerSoftFg, FontAttributes = FontAttributes.Bold }
-                                                    : val > 0m
-                                                        ? new DataGridCellStyle { TextColor = BrandTheme.SuccessSoftFg, FontAttributes = FontAttributes.Bold }
-                                                        : new DataGridCellStyle { TextColor = BrandTheme.TextSecondary };
-                                            }
-                                        }
-                                        : new DataGridColumn { Title = "Shortages / Extras", PropertyName = nameof(StockTakeRow.VarianceValue), Width = new GridLength(1.0, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = _ => "—" }
-                                    ])
-                                    .SortMode(DataGridSortMode.Single)
-                                    .FilterMode(DataGridFilterMode.Menu)
-                                    .SelectionMode(DataGridSelectionMode.Single)
-                                    .Striped(true)
-                                    .Bordered(true)
-                                    .Dense(isPhone)
-                                    .IsLoading(loadingHistory)
-                                    .EmptyText(activeDrafts.Count > 0 ? "No completed stock takes yet." : "No stock takes yet. Start your first physical count above.")
-                                    .OnItemSelected(row =>
-                                    {
-                                        if (row is not null) _ = OpenTakeAsync(row.Id);
-                                    })
-                            ).HeightRequest(Math.Max(220d, Math.Min(480d, completedRows.Count * 42d + 110d)))
-                        ),
-                        padding: 16,
-                        radius: BrandTheme.TileRadius)
+                        : null
                 )
+                .GridRow(1),
+
+                // Compact Start a physical count card
+                UiHelpers.Card(
+                    VStack(12,
+                        VStack(2,
+                            Label("Start a physical count")
+                                .TextColor(BrandTheme.TextPrimary)
+                                .FontSize(15)
+                                .FontAttributes(FontAttributes.Bold),
+                            Label("Count items one by one at the selected location. Any items you don't count stay marked as uncounted and remain unchanged.")
+                                .TextColor(BrandTheme.TextMuted)
+                                .FontSize(12)
+                                .LineBreakMode(LineBreakMode.WordWrap)
+                        ),
+                        isPhone
+                            ? VStack(10,
+                                new SearchablePicker<Lookup>()
+                                    .Items(locations)
+                                    .IdSelector(l => l.Id)
+                                    .LabelSelector(l => l.Name)
+                                    .SelectedId(startLocId)
+                                    .Placeholder("Select location…")
+                                    .SearchPlaceholder("Filter locations…")
+                                    .OnSelectedId(id => setStartLocId(id)),
+                                new ShinyButton()
+                                    .Text(starting ? "Preparing count…" : "+ Start stock take")
+                                    .Type(ButtonType.Primary)
+                                    .Appearance(ButtonAppearance.Filled)
+                                    .IsBusy(starting)
+                                    .IsEnabled(startLocId.HasValue && startLocId.Value > 0 && !starting)
+                                    .HeightRequest(40)
+                                    .HFill()
+                                    .OnClicked(StartNewTakeAsync)
+                            )
+                            : Grid("Auto", "300,Auto,*",
+                                new SearchablePicker<Lookup>()
+                                    .Items(locations)
+                                    .IdSelector(l => l.Id)
+                                    .LabelSelector(l => l.Name)
+                                    .SelectedId(startLocId)
+                                    .Placeholder("Select location…")
+                                    .SearchPlaceholder("Filter locations…")
+                                    .OnSelectedId(id => setStartLocId(id))
+                                    .GridColumn(0),
+                                new ShinyButton()
+                                    .Text(starting ? "Preparing count…" : "+ Start stock take")
+                                    .Type(ButtonType.Primary)
+                                    .Appearance(ButtonAppearance.Filled)
+                                    .IsBusy(starting)
+                                    .IsEnabled(startLocId.HasValue && startLocId.Value > 0 && !starting)
+                                    .HeightRequest(40)
+                                    .Margin(12, 0, 0, 0)
+                                    .VCenter()
+                                    .OnClicked(StartNewTakeAsync)
+                                    .GridColumn(1),
+                                BoxView().WidthRequest(0).HeightRequest(0).GridColumn(2)
+                            )
+                    ),
+                    padding: 16,
+                    radius: BrandTheme.TileRadius)
+                .GridRow(2),
+
+                // Stock take history (bounded '*' row — zero nested ScrollView)
+                UiHelpers.Card(
+                    Grid("Auto,*", "*",
+                        Grid("Auto", "*,Auto",
+                            Label(activeDrafts.Count > 0 ? "Completed stock takes" : "Stock take history")
+                                .TextColor(BrandTheme.TextPrimary)
+                                .FontSize(15)
+                                .FontAttributes(FontAttributes.Bold)
+                                .VCenter()
+                                .GridColumn(0),
+                            Label("Click any record to view its count sheet")
+                                .TextColor(BrandTheme.TextMuted)
+                                .FontSize(11)
+                                .VCenter()
+                                .GridColumn(1)
+                        )
+                        .GridRow(0),
+                        new ShinyDataGrid<StockTakeRow>()
+                            .ItemsSource(completedRows)
+                            .Columns($"stock-takes:{_tier}:{currency}:{BrandTheme.IsDark}", () =>
+                            [
+                                new DataGridColumn { Title = "Reference", PropertyName = nameof(StockTakeRow.Id), Width = new GridLength(1.1, GridUnitType.Star), ValueGetter = x => $"Stock take #{((StockTakeRow)x).Id}" },
+                                new DataGridColumn { Title = "Working date", PropertyName = nameof(StockTakeRow.Date), Width = new GridLength(1.0, GridUnitType.Star), ValueGetter = x => ((StockTakeRow)x).Date.ToString("dd MMM yyyy") },
+                                new DataGridColumn { Title = "Location", PropertyName = nameof(StockTakeRow.Location), Width = new GridLength(1.3, GridUnitType.Star), ValueGetter = x => ((StockTakeRow)x).Location },
+                                new DataGridColumn
+                                {
+                                    Title = "Status",
+                                    PropertyName = nameof(StockTakeRow.CompletedAt),
+                                    Width = new GridLength(0.85, GridUnitType.Star),
+                                    Alignment = DataGridCellAlignment.Center,
+                                    ValueGetter = _ => "Applied",
+                                    CellStyle = _ => new DataGridCellStyle { TextColor = BrandTheme.SuccessSoftFg, FontAttributes = FontAttributes.Bold }
+                                },
+                                new DataGridColumn { Title = "Counted items", PropertyName = "Progress", Width = new GridLength(0.95, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => $"{((StockTakeRow)x).Counted} / {((StockTakeRow)x).Items}" },
+                                canViewCost
+                                    ? new DataGridColumn
+                                    {
+                                        Title = "Net value change",
+                                        PropertyName = nameof(StockTakeRow.VarianceValue),
+                                        Width = new GridLength(1.2, GridUnitType.Star),
+                                        Alignment = DataGridCellAlignment.End,
+                                        ValueGetter = x => ((StockTakeRow)x).VarianceValue,
+                                        TextFormatter = v => v is decimal d ? $"{(d > 0m ? "+" : "")}{UiHelpers.Money(d, currency)}" : "—",
+                                        CellStyle = x =>
+                                        {
+                                            var val = ((StockTakeRow)x).VarianceValue;
+                                            return val < 0m
+                                                ? new DataGridCellStyle { TextColor = BrandTheme.DangerSoftFg, FontAttributes = FontAttributes.Bold }
+                                                : val > 0m
+                                                    ? new DataGridCellStyle { TextColor = BrandTheme.SuccessSoftFg, FontAttributes = FontAttributes.Bold }
+                                                    : new DataGridCellStyle { TextColor = BrandTheme.TextSecondary };
+                                        }
+                                    }
+                                    : new DataGridColumn { Title = "Shortages / Extras", PropertyName = nameof(StockTakeRow.VarianceValue), Width = new GridLength(1.0, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = _ => "—" }
+                            ])
+                            .SortMode(DataGridSortMode.Single)
+                            .FilterMode(DataGridFilterMode.Menu)
+                            .SelectionMode(DataGridSelectionMode.Single)
+                            .Striped(true)
+                            .Bordered(true)
+                            .Dense(isPhone)
+                            .IsLoading(loadingHistory)
+                            .EmptyText(activeDrafts.Count > 0 ? "No completed stock takes yet." : "No stock takes yet. Start your first physical count above.")
+                            .OnItemSelected(row =>
+                            {
+                                if (row is not null) _ = OpenTakeAsync(row.Id);
+                            })
+                            .GridRow(1)
+                    )
+                    .RowSpacing(10),
+                    padding: 16,
+                    radius: BrandTheme.TileRadius)
+                .GridRow(3)
             )
+            .RowSpacing(12)
             .Padding(pad)
             .WithKey("take:directory");
         }
@@ -996,7 +1002,7 @@ public sealed partial class StockTakeView : HookComponent
             HStack(6,
                 Border(
                     Label(done ? "✓" : num)
-                        .TextColor(done ? BrandTheme.SuccessSoftFg : active ? Colors.White : BrandTheme.TextMuted)
+                        .TextColor(done ? BrandTheme.SuccessSoftFg : active ? BrandTheme.OnPrimary : BrandTheme.TextMuted)
                         .FontSize(10)
                         .FontAttributes(FontAttributes.Bold)
                         .HCenter()
@@ -1556,7 +1562,7 @@ public sealed partial class StockTakeView : HookComponent
                                 .Placeholder("Enter stock take reason…")
                                 .Text(applyReason)
                                 .OnTextChanged((_, e) => setApplyReason(e.NewTextValue ?? string.Empty))
-                                .HeightRequest(38),
+                                .HeightRequest(40),
                             HStack(8,
                                 new ShinyButton()
                                     .Text("← Back to counting")

@@ -579,7 +579,7 @@ public sealed partial class StockWasteView : HookComponent
                                                     .Placeholder($"Qty ({line.Product.Unit})")
                                                     .Text(line.QtyText)
                                                     .OnTextChanged((_, e) => setLines(lines.Select(l => l.Product.Id == line.Product.Id ? l with { QtyText = e.NewTextValue ?? string.Empty } : l).ToList()))
-                                                    .HeightRequest(34)
+                                                    .HeightRequest(40)
                                                     .Margin(4, 0)
                                                     .GridColumn(1),
                                                 Button("+", () => StepLineQty(line.Product.Id, 1m))
@@ -594,7 +594,7 @@ public sealed partial class StockWasteView : HookComponent
                                                         .Placeholder($"Unit Cost ({currency})")
                                                         .Text(line.CostText)
                                                         .OnTextChanged((_, e) => setLines(lines.Select(l => l.Product.Id == line.Product.Id ? l with { CostText = e.NewTextValue ?? string.Empty } : l).ToList()))
-                                                        .HeightRequest(34)
+                                                        .HeightRequest(40)
                                                         .Margin(8, 0, 4, 0)
                                                         .GridColumn(3)
                                                     : null,
@@ -696,7 +696,7 @@ public sealed partial class StockWasteView : HookComponent
                             .Placeholder("YYYY-MM-DD")
                             .Text(dateText)
                             .OnTextChanged((_, e) => setDateText(e.NewTextValue ?? string.Empty))
-                            .HeightRequest(36),
+                            .HeightRequest(40),
                         new ShinyFlexLayout([
                             UiHelpers.Chip("Today", ParseWorkingDate() == DateOnly.FromDateTime(DateTime.Today), () =>
                                 setDateText(DateOnly.FromDateTime(DateTime.Today).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture))),
@@ -733,7 +733,7 @@ public sealed partial class StockWasteView : HookComponent
                             .Placeholder("e.g. Broken in storage, batch expired…")
                             .Text(notes)
                             .OnTextChanged((_, e) => setNotes(e.NewTextValue ?? string.Empty))
-                            .HeightRequest(38)
+                            .HeightRequest(40)
                     ),
 
                     BoxView().HeightRequest(1).Color(BrandTheme.CardBorder),
@@ -967,8 +967,8 @@ public sealed partial class StockWasteView : HookComponent
                 .GridRow(0),
 
                 new ShinyFlexLayout([
-                    new ShinyTextEntry().Placeholder("From YYYY-MM-DD").Text(histFromText).OnTextChanged((_, e) => { setHistFromText(e.NewTextValue ?? string.Empty); setHistoryPage(1); }).WidthRequest(132).HeightRequest(34),
-                    new ShinyTextEntry().Placeholder("To YYYY-MM-DD").Text(histToText).OnTextChanged((_, e) => { setHistToText(e.NewTextValue ?? string.Empty); setHistoryPage(1); }).WidthRequest(132).HeightRequest(34),
+                    new ShinyTextEntry().Placeholder("From YYYY-MM-DD").Text(histFromText).OnTextChanged((_, e) => { setHistFromText(e.NewTextValue ?? string.Empty); setHistoryPage(1); }).WidthRequest(132).HeightRequest(40),
+                    new ShinyTextEntry().Placeholder("To YYYY-MM-DD").Text(histToText).OnTextChanged((_, e) => { setHistToText(e.NewTextValue ?? string.Empty); setHistoryPage(1); }).WidthRequest(132).HeightRequest(40),
                     UiHelpers.Chip("All Locations", histLocFilter is null, () => { setHistLocFilter(null); setHistoryPage(1); }),
                     ..history.Select(h => h.Location).Distinct().OrderBy(n => n).Select(loc => UiHelpers.Chip(loc, histLocFilter == loc, () => { setHistLocFilter(loc); setHistoryPage(1); })),
                     UiHelpers.Chip("All Reasons", !histReasonFilter.HasValue, () => { setHistReasonFilter(null); setHistoryPage(1); }),

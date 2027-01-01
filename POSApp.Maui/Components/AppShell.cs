@@ -140,20 +140,18 @@ public sealed partial class AppShell : HookComponent
 
         async Task TriggerGlobalPrintAsync()
         {
-            try
+            var res = await ResultTaskExtensions.TryAsync(() => _printCoordinator.InvokeAsync());
+            if (res.IsFailure)
             {
-                var invoked = await _printCoordinator.InvokeAsync();
-                if (!invoked && _toaster is not null)
+                if (!res.IsCanceled() && _toaster is not null)
                 {
-                    await _toaster.InfoAsync("Nothing printable on this screen");
+                    await _toaster.DangerAsync($"Print failed: {res.UserMessage()}");
                 }
+                return;
             }
-            catch (Exception ex)
+            if (res.TryGetOk(out var invoked) && !invoked && _toaster is not null)
             {
-                if (_toaster is not null)
-                {
-                    await _toaster.DangerAsync($"Print failed: {ex.Message}");
-                }
+                await _toaster.InfoAsync("Nothing printable on this screen");
             }
         }
 
@@ -269,7 +267,7 @@ public sealed partial class AppShell : HookComponent
                 _essentials.ConnectivityChanged -= OnConnectivityChanged;
                 _navState.NavigateHandler = null;
                 _navState.OpenEodChecklistHandler = null;
-                try { cmdKHandle?.Dispose(); } catch { }
+                UiDispatch.SafeDispose(cmdKHandle);
             };
         }, []);
 
@@ -524,7 +522,7 @@ public sealed partial class AppShell : HookComponent
 
                         VStack(1,
                             Label(brand.AppName)
-                                .TextColor(Colors.White)
+                                .TextColor(BrandTheme.OnSidebar)
                                 .FontSize(15)
                                 .FontAttributes(FontAttributes.Bold),
                             Label("Store Command")
@@ -577,7 +575,7 @@ public sealed partial class AppShell : HookComponent
                                                         .VCenter(),
 
                                                         Label(item.Label)
-                                                            .TextColor(selected ? Colors.White : BrandTheme.SidebarInactiveText)
+                                                            .TextColor(selected ? BrandTheme.OnSidebar : BrandTheme.SidebarInactiveText)
                                                             .FontSize(13)
                                                             .FontAttributes(selected ? FontAttributes.Bold : FontAttributes.None)
                                                             .LineBreakMode(LineBreakMode.TailTruncation)
@@ -621,7 +619,7 @@ public sealed partial class AppShell : HookComponent
                                     .VCenter(),
                                 VStack(1,
                                     Label(user?.Username ?? "Operator")
-                                        .TextColor(Colors.White)
+                                        .TextColor(BrandTheme.OnSidebar)
                                         .FontSize(12)
                                         .FontAttributes(FontAttributes.Bold)
                                         .LineBreakMode(LineBreakMode.TailTruncation),
@@ -635,7 +633,7 @@ public sealed partial class AppShell : HookComponent
                             Grid("Auto", "*,*",
                                 Button(BrandTheme.IsDark ? "Light" : "Dark", toggleTheme)
                                     .BackgroundColor(BrandTheme.SidebarChipBg)
-                                    .TextColor(Colors.White)
+                                    .TextColor(BrandTheme.OnSidebar)
                                     .FontSize(11)
                                     .CornerRadius(7)
                                     .HeightRequest(36)
@@ -785,7 +783,7 @@ public sealed partial class AppShell : HookComponent
 
                                         VStack(3,
                                             Label(item.Code)
-                                                .TextColor(selected ? Colors.White : BrandTheme.SidebarInactiveText)
+                                                .TextColor(selected ? BrandTheme.OnSidebar : BrandTheme.SidebarInactiveText)
                                                 .FontSize(12)
                                                 .FontAttributes(FontAttributes.Bold)
                                                 .HCenter(),
@@ -818,7 +816,7 @@ public sealed partial class AppShell : HookComponent
                             .Margin(0, 0, 0, 4),
                         Button(BrandTheme.IsDark ? "Lt" : "Dk", toggleTheme)
                             .BackgroundColor(BrandTheme.SidebarChipBg)
-                            .TextColor(Colors.White)
+                            .TextColor(BrandTheme.OnSidebar)
                             .FontSize(11)
                             .CornerRadius(8)
                             .HeightRequest(44)

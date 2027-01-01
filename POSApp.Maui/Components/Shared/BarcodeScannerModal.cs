@@ -6,6 +6,7 @@ using Microsoft.Maui.Graphics;
 using POSApp.Maui.Controls;
 using POSApp.Maui.Resources.Styles;
 using POSApp.Maui.Services;
+using POSApp.Shared.Services;
 using Shiny.Maui.Controls.Analysis.Barcode;
 using Shiny.Maui.Controls.Camera;
 using ButtonAppearance = Shiny.Maui.Controls.ButtonAppearance;
@@ -112,7 +113,7 @@ public sealed partial class BarcodeScannerModal : HookComponent
 
         async Task InitCameraAsync(CameraView cam)
         {
-            try
+            var res = await ResultTaskExtensions.TryAsync(async () =>
             {
                 var analyzer = new BarcodeAnalyzer();
                 analyzer.BarcodesDetected += (_, args) =>
@@ -165,14 +166,11 @@ public sealed partial class BarcodeScannerModal : HookComponent
                     setCameraUnavailable(false);
                     setStatus("Point camera at a barcode or QR code");
                 }
-            }
-            catch (Exception ex)
+            });
+            if (res.IsFailure && !res.IsCanceled() && mountedRef.Current)
             {
-                if (mountedRef.Current)
-                {
-                    setCameraUnavailable(true);
-                    setStatus($"Camera unavailable ({ex.Message}). Enter a barcode manually below.");
-                }
+                setCameraUnavailable(true);
+                setStatus($"Camera unavailable ({res.UserMessage()}). Enter a barcode manually below.");
             }
         }
 
@@ -182,13 +180,13 @@ public sealed partial class BarcodeScannerModal : HookComponent
             return () =>
             {
                 mountedRef.Current = false;
-                try
+                if (cameraRef.Current is { } cam)
                 {
-                    cameraRef.Current?.StopScanning();
-                    _ = cameraRef.Current?.StopAsync();
-                }
-                catch
-                {
+                    _ = ResultTaskExtensions.TryAsync(async () =>
+                    {
+                        cam.StopScanning();
+                        await cam.StopAsync();
+                    });
                 }
             };
         }, []);
@@ -238,7 +236,10 @@ public sealed partial class BarcodeScannerModal : HookComponent
                             var next = !continuous;
                             setContinuous(next);
                             continuousRef.Current = next;
-                            try { cameraRef.Current?.Scan(); } catch { }
+                            if (cameraRef.Current is { } cam)
+                            {
+                                _ = ResultTaskExtensions.TryAsync(() => { cam.Scan(); return Task.CompletedTask; });
+                            }
                         }),
                         UiHelpers.Chip(torchOn ? "Torch ON" : "Torch OFF", torchOn, () => setTorchOn(!torchOn)),
                         lastCode is not null

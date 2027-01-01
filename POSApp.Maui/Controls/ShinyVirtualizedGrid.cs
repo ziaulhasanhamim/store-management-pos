@@ -1,7 +1,7 @@
 using MauiReactor;
 using Microsoft.Maui;
 using Microsoft.Maui.Controls;
-using Microsoft.Maui.Graphics;
+using POSApp.Maui.Resources.Styles;
 using ShinyGridControl = Shiny.Maui.Controls.VirtualizedGrid.VirtualizedGrid;
 
 namespace POSApp.Maui.Controls;
@@ -9,6 +9,7 @@ namespace POSApp.Maui.Controls;
 public sealed class ShinyVirtualizedGridState
 {
     public string? AppliedEmptyText { get; set; }
+    public bool AppliedIsDark { get; set; }
     public bool AppliedHasCustomEmptyView { get; set; }
     public Func<VisualNode>? EmptyViewFactory { get; set; }
     public DataTemplate? EmptyTemplate { get; set; }
@@ -22,7 +23,6 @@ public sealed class ShinyVirtualizedGridState
 /// </summary>
 public sealed partial class ShinyVirtualizedGrid<T> : Component<ShinyVirtualizedGridState> where T : class
 {
-    private static readonly Color EmptyTextColor = Color.FromArgb("#94A3B8");
     private Func<T, VisualNode>? _renderItem;
 
     [Prop] private IReadOnlyList<T> _itemsSource = [];
@@ -102,18 +102,23 @@ public sealed partial class ShinyVirtualizedGrid<T> : Component<ShinyVirtualized
         }
 
         State.EmptyViewFactory = null;
-        if (State.AppliedHasCustomEmptyView || !string.Equals(State.AppliedEmptyText, _emptyText, StringComparison.Ordinal))
+        var isDark = BrandTheme.IsDark;
+        if (State.AppliedHasCustomEmptyView
+            || State.AppliedIsDark != isDark
+            || !string.Equals(State.AppliedEmptyText, _emptyText, StringComparison.Ordinal))
         {
             State.AppliedHasCustomEmptyView = false;
+            State.AppliedIsDark = isDark;
             State.AppliedEmptyText = _emptyText;
             var emptyText = _emptyText;
+            var emptyColor = BrandTheme.TextMuted;
             State.EmptyTemplate = string.IsNullOrWhiteSpace(emptyText)
                 ? null
                 : new DataTemplate(() => new Microsoft.Maui.Controls.Label
                 {
                     Text = emptyText,
                     FontSize = 13,
-                    TextColor = EmptyTextColor,
+                    TextColor = emptyColor,
                     HorizontalTextAlignment = TextAlignment.Center,
                     VerticalTextAlignment = TextAlignment.Center,
                     Padding = new Thickness(24)

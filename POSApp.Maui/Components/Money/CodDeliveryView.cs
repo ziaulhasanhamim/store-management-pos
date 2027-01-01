@@ -90,44 +90,51 @@ public sealed partial class CodDeliveryView : HookComponent
 
             setLoading(true);
             setError(null);
-            try
+            var res = await _client.ReadAsync(locationFilter, CancellationToken.None).ToResultAsync(ct);
+            if (!ct.IsCancellationRequested)
             {
-                var res = await _client.ReadAsync(locationFilter, CancellationToken.None);
-                if (ct.IsCancellationRequested) return;
-                if (!locationFilter.HasValue) _cache.Set("money:cod", res);
-                setData(res);
-                setSelectedCod([]);
-                codNetDirtyRef.Current = false;
-                setCodNetInput(string.Empty);
-                if (selectedOrder is not null)
+                if (res.IsFailure)
                 {
-                    var refreshed = res.PendingDeliveries.FirstOrDefault(o => o.SaleId == selectedOrder.SaleId);
-                    setSelectedOrder(refreshed);
+                    if (!res.IsCanceled()) setError(res.UserMessage("Unable to load COD delivery data."));
+                    setLoading(false);
                 }
+                else if (res.TryGetOk(out var dataRes) && dataRes is not null)
+                {
+                    if (!locationFilter.HasValue) _cache.Set("money:cod", dataRes);
+                    setData(dataRes);
+                    setSelectedCod([]);
+                    codNetDirtyRef.Current = false;
+                    setCodNetInput(string.Empty);
+                    if (selectedOrder is not null)
+                    {
+                        var refreshed = dataRes.PendingDeliveries.FirstOrDefault(o => o.SaleId == selectedOrder.SaleId);
+                        setSelectedOrder(refreshed);
+                    }
 
-                if (subView == "margin")
+                    if (subView == "margin")
+                    {
+                        var mRes = await _client.GetDeliveryMarginReportAsync(locationId: locationFilter, ct: CancellationToken.None).ToResultAsync(ct);
+                        if (!ct.IsCancellationRequested)
+                        {
+                            if (mRes.IsFailure && !mRes.IsCanceled())
+                            {
+                                setError(mRes.UserMessage("Unable to load delivery margin report."));
+                            }
+                            else if (mRes.TryGetOk(out var m) && m is not null)
+                            {
+                                if (!locationFilter.HasValue) _cache.Set("money:cod:margin", m);
+                                setMarginReport(m);
+                            }
+                        }
+                    }
+                    if (!ct.IsCancellationRequested) setLoading(false);
+                }
+                else
                 {
-                    var m = await _client.GetDeliveryMarginReportAsync(locationId: locationFilter, ct: CancellationToken.None);
-                    if (ct.IsCancellationRequested) return;
-                    if (!locationFilter.HasValue) _cache.Set("money:cod:margin", m);
-                    setMarginReport(m);
+                    setLoading(false);
                 }
             }
-            catch (OperationCanceledException) { }
-            catch (ObjectDisposedException) { }
-            catch (InventoryRequestException ex)
-            {
-                if (!ct.IsCancellationRequested) setError(ex.Message);
-            }
-            catch (Exception ex)
-            {
-                if (!ct.IsCancellationRequested) setError($"Unable to load COD delivery data. {ex.Message}");
-            }
-            finally
-            {
-                if (!ct.IsCancellationRequested) setLoading(false);
-                RequestCancellation.ReleaseOwned(loadCtsRef, cts);
-            }
+            RequestCancellation.ReleaseOwned(loadCtsRef, cts);
         }
 
         UseEffect(() =>
@@ -157,35 +164,31 @@ public sealed partial class CodDeliveryView : HookComponent
 
             setSaving(true);
             setError(null);
-            try
+            var res = await _client.MarkDeliveredAsync(new MarkDeliveredInput
             {
-                await _client.MarkDeliveredAsync(new MarkDeliveredInput
-                {
-                    SaleId = selectedOrder.SaleId,
-                    DeliveryDate = data.WorkingDate,
-                    SettleCodNow = settleCodNow,
-                    CodNetAmount = settleCodNow ? selectedOrder.PendingCodAmount : null,
-                    Reference = string.IsNullOrWhiteSpace(deliverRef) ? null : deliverRef.Trim(),
-                    Notes = string.IsNullOrWhiteSpace(deliverNotes) ? null : deliverNotes.Trim()
-                });
-                _essentials.HapticClick();
-                if (_toaster is not null) await _toaster.SuccessAsync($"{selectedOrder.SaleNumber} marked delivered.");
-                CacheInvalidator.InvalidateMoney(_cache);
-                setSelectedOrder(null);
-                setSettleCodNow(false);
-                setDeliverRef(string.Empty);
-                setDeliverNotes(string.Empty);
-                setShowReturnForm(false);
-                await LoadAsync();
-            }
-            catch (Exception ex)
+                SaleId = selectedOrder.SaleId,
+                DeliveryDate = data.WorkingDate,
+                SettleCodNow = settleCodNow,
+                CodNetAmount = settleCodNow ? selectedOrder.PendingCodAmount : null,
+                Reference = string.IsNullOrWhiteSpace(deliverRef) ? null : deliverRef.Trim(),
+                Notes = string.IsNullOrWhiteSpace(deliverNotes) ? null : deliverNotes.Trim()
+            }).ToResultAsync();
+            if (res.IsFailure)
             {
-                setError(ex.Message);
-            }
-            finally
-            {
+                if (!res.IsCanceled()) setError(res.UserMessage());
                 setSaving(false);
+                return;
             }
+            _essentials.HapticClick();
+            if (_toaster is not null) await _toaster.SuccessAsync($"{selectedOrder.SaleNumber} marked delivered.");
+            CacheInvalidator.InvalidateMoney(_cache);
+            setSelectedOrder(null);
+            setSettleCodNow(false);
+            setDeliverRef(string.Empty);
+            setDeliverNotes(string.Empty);
+            setShowReturnForm(false);
+            setSaving(false);
+            await LoadAsync();
         }
 
         async Task RecordReturnAsync()
@@ -219,36 +222,32 @@ public sealed partial class CodDeliveryView : HookComponent
 
             setSaving(true);
             setError(null);
-            try
+            var res = await _client.ReturnDeliveryAsync(new ReturnDeliveryInput
             {
-                await _client.ReturnDeliveryAsync(new ReturnDeliveryInput
-                {
-                    SaleId = selectedOrder.SaleId,
-                    ReturnDate = data.WorkingDate,
-                    RefundAmount = refund,
-                    CourierChargeExpense = courierCost,
-                    CustomerFineAmount = fine,
-                    Notes = returnNotes.Trim()
-                });
-                _essentials.HapticClick();
-                if (_toaster is not null) await _toaster.SuccessAsync($"{selectedOrder.SaleNumber} returned.");
-                CacheInvalidator.InvalidateSale(_cache);
-                setSelectedOrder(null);
-                setShowReturnForm(false);
-                setRefundText("0");
-                setCourierCostText("0");
-                setFineText("0");
-                setReturnNotes(string.Empty);
-                await LoadAsync();
-            }
-            catch (Exception ex)
+                SaleId = selectedOrder.SaleId,
+                ReturnDate = data.WorkingDate,
+                RefundAmount = refund,
+                CourierChargeExpense = courierCost,
+                CustomerFineAmount = fine,
+                Notes = returnNotes.Trim()
+            }).ToResultAsync();
+            if (res.IsFailure)
             {
-                setError(ex.Message);
-            }
-            finally
-            {
+                if (!res.IsCanceled()) setError(res.UserMessage());
                 setSaving(false);
+                return;
             }
+            _essentials.HapticClick();
+            if (_toaster is not null) await _toaster.SuccessAsync($"{selectedOrder.SaleNumber} returned.");
+            CacheInvalidator.InvalidateSale(_cache);
+            setSelectedOrder(null);
+            setShowReturnForm(false);
+            setRefundText("0");
+            setCourierCostText("0");
+            setFineText("0");
+            setReturnNotes(string.Empty);
+            setSaving(false);
+            await LoadAsync();
         }
 
         void HandleCodSelectionChanged(IReadOnlyList<ClearingSaleItemDto> items)
@@ -291,38 +290,34 @@ public sealed partial class CodDeliveryView : HookComponent
 
             setSaving(true);
             setError(null);
-            try
+            var res = await _client.RecordCodPayoutAsync(new RecordPayoutInput
             {
-                await _client.RecordCodPayoutAsync(new RecordPayoutInput
-                {
-                    StockLocationId = first.StockLocationId,
-                    Method = PaymentMethod.CashOnDelivery,
-                    ClearingEntryIds = selectedCod.Select(x => x.Id).ToList(),
-                    GrossAmount = codGross,
-                    NetAmount = codNet,
-                    BankAccountId = 0,
-                    BusinessDate = data.WorkingDate,
-                    Reference = string.IsNullOrWhiteSpace(codReference) ? null : codReference.Trim(),
-                    Notes = codNotes.Trim()
-                });
-                _essentials.HapticClick();
-                if (_toaster is not null) await _toaster.SuccessAsync($"COD payout settled · {UiHelpers.Money(codNet, currency)}");
-                CacheInvalidator.InvalidateMoney(_cache);
-                setSelectedCod([]);
-                setCodNetInput(string.Empty);
-                setCodReference(string.Empty);
-                setCodNotes(string.Empty);
-                codNetDirtyRef.Current = false;
-                await LoadAsync();
-            }
-            catch (Exception ex)
+                StockLocationId = first.StockLocationId,
+                Method = PaymentMethod.CashOnDelivery,
+                ClearingEntryIds = selectedCod.Select(x => x.Id).ToList(),
+                GrossAmount = codGross,
+                NetAmount = codNet,
+                BankAccountId = 0,
+                BusinessDate = data.WorkingDate,
+                Reference = string.IsNullOrWhiteSpace(codReference) ? null : codReference.Trim(),
+                Notes = codNotes.Trim()
+            }).ToResultAsync();
+            if (res.IsFailure)
             {
-                setError(ex.Message);
-            }
-            finally
-            {
+                if (!res.IsCanceled()) setError(res.UserMessage());
                 setSaving(false);
+                return;
             }
+            _essentials.HapticClick();
+            if (_toaster is not null) await _toaster.SuccessAsync($"COD payout settled · {UiHelpers.Money(codNet, currency)}");
+            CacheInvalidator.InvalidateMoney(_cache);
+            setSelectedCod([]);
+            setCodNetInput(string.Empty);
+            setCodReference(string.Empty);
+            setCodNotes(string.Empty);
+            codNetDirtyRef.Current = false;
+            setSaving(false);
+            await LoadAsync();
         }
 
         var subViewIndex = subView switch

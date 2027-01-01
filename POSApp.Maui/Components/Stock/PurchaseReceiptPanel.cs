@@ -84,11 +84,14 @@ public sealed partial class PurchaseReceiptPanel : HookComponent
             var cts = RequestCancellation.Replace(loadCtsRef, out var ct);
             setLoading(true);
             setError(null);
-            try
+            var res = await _receivingClient.GetReceiptAsync(id, ct).ToResultAsync(ct);
+            if (mountedRef.Current && !ct.IsCancellationRequested)
             {
-                var loaded = await _receivingClient.GetReceiptAsync(id, ct);
-                if (!mountedRef.Current || ct.IsCancellationRequested) return;
-                if (loaded is null)
+                if (res.IsFailure)
+                {
+                    if (!res.IsCanceled()) setError($"Unable to load receipt #{id}. {res.UserMessage()}");
+                }
+                else if (!res.TryGetOk(out var loaded) || loaded is null)
                 {
                     setError($"Purchase receipt #{id} was not found.");
                 }
@@ -96,24 +99,9 @@ public sealed partial class PurchaseReceiptPanel : HookComponent
                 {
                     setDetail(loaded);
                 }
+                setLoading(false);
             }
-            catch (OperationCanceledException) { }
-            catch (ObjectDisposedException) { }
-            catch (Exception ex)
-            {
-                if (mountedRef.Current && !ct.IsCancellationRequested)
-                {
-                    setError($"Unable to load receipt #{id}. {ex.Message}");
-                }
-            }
-            finally
-            {
-                if (mountedRef.Current && !ct.IsCancellationRequested)
-                {
-                    setLoading(false);
-                }
-                RequestCancellation.ReleaseOwned(loadCtsRef, cts);
-            }
+            RequestCancellation.ReleaseOwned(loadCtsRef, cts);
         }
 
         async Task PrintA4Async()
@@ -121,24 +109,22 @@ public sealed partial class PurchaseReceiptPanel : HookComponent
             if (detail is null || printing) return;
             setPrinting(true);
             setError(null);
-            try
+            var fileName = $"PurchaseReceipt_{detail.Receipt.Number}.pdf";
+            var res = await ResultTaskExtensions.TryAsync(async () =>
             {
                 var pdf = InvoicePdfRenderer.RenderPurchaseReceiptA4(detail, profile, _brand, currency);
-                var fileName = $"PurchaseReceipt_{detail.Receipt.Number}.pdf";
-                var ok = await _printer.PrintPdfAsync(pdf, fileName, $"Purchase Receipt {detail.Receipt.Number}");
-                if (_toaster is not null)
-                {
-                    if (ok) await _toaster.SuccessAsync($"Opened print dialog for {detail.Receipt.Number}");
-                    else await _toaster.InfoAsync("Print cancelled or unavailable");
-                }
-            }
-            catch (Exception ex)
+                return await _printer.PrintPdfAsync(pdf, fileName, $"Purchase Receipt {detail.Receipt.Number}");
+            });
+            setPrinting(false);
+            if (res.IsFailure)
             {
-                setError($"Unable to print receipt. {ex.Message}");
+                if (!res.IsCanceled()) setError($"Unable to print receipt. {res.UserMessage()}");
+                return;
             }
-            finally
+            if (_toaster is not null && res.TryGetOk(out var ok))
             {
-                setPrinting(false);
+                if (ok) await _toaster.SuccessAsync($"Opened print dialog for {detail.Receipt.Number}");
+                else await _toaster.InfoAsync("Print cancelled or unavailable");
             }
         }
 
@@ -147,23 +133,21 @@ public sealed partial class PurchaseReceiptPanel : HookComponent
             if (detail is null || printing) return;
             setPrinting(true);
             setError(null);
-            try
+            var fileName = $"PurchaseReceipt_{detail.Receipt.Number}.pdf";
+            var res = await ResultTaskExtensions.TryAsync(async () =>
             {
                 var pdf = InvoicePdfRenderer.RenderPurchaseReceiptA4(detail, profile, _brand, currency);
-                var fileName = $"PurchaseReceipt_{detail.Receipt.Number}.pdf";
-                var shared = await _printer.SaveOrSharePdfAsync(pdf, fileName, $"Purchase Receipt {detail.Receipt.Number}");
-                if (_toaster is not null)
-                {
-                    await _toaster.InfoAsync(shared ? $"Saved/shared {fileName}" : $"Could not share {fileName}");
-                }
-            }
-            catch (Exception ex)
+                return await _printer.SaveOrSharePdfAsync(pdf, fileName, $"Purchase Receipt {detail.Receipt.Number}");
+            });
+            setPrinting(false);
+            if (res.IsFailure)
             {
-                setError($"Unable to save PDF. {ex.Message}");
+                if (!res.IsCanceled()) setError($"Unable to save PDF. {res.UserMessage()}");
+                return;
             }
-            finally
+            if (_toaster is not null && res.TryGetOk(out var shared))
             {
-                setPrinting(false);
+                await _toaster.InfoAsync(shared ? $"Saved/shared {fileName}" : $"Could not share {fileName}");
             }
         }
 
@@ -224,18 +208,13 @@ public sealed partial class PurchaseReceiptPanel : HookComponent
         {
             if (profile is not null) return;
             var cts = RequestCancellation.Replace(profileCtsRef, out var ct);
-            try
+            var res = await _salesClient.GetStoreProfileAsync(ct).ToResultAsync(ct);
+            if (mountedRef.Current && !ct.IsCancellationRequested && res.TryGetOk(out var loaded) && loaded is not null)
             {
-                var loaded = await _salesClient.GetStoreProfileAsync(ct);
-                if (!mountedRef.Current || ct.IsCancellationRequested) return;
                 _cache.Set("store:profile", loaded);
                 setProfile(loaded);
             }
-            catch { }
-            finally
-            {
-                RequestCancellation.ReleaseOwned(profileCtsRef, cts);
-            }
+            RequestCancellation.ReleaseOwned(profileCtsRef, cts);
         }
 
         UseEffect(() =>

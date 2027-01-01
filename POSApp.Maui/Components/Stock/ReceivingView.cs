@@ -853,21 +853,21 @@ public sealed partial class ReceivingView : HookComponent
                             .GridColumn(1)
                     ),
                     Grid("Auto", "1.4*,1*",
-                        new ShinyTextEntry().Placeholder("Product name *").Text(newProdName).OnTextChanged((_, e) => setNewProdName(e.NewTextValue ?? string.Empty)).HeightRequest(36).GridColumn(0),
-                        new ShinyTextEntry().Placeholder("Barcode (auto if empty)").Text(newProdBarcode).OnTextChanged((_, e) => setNewProdBarcode(e.NewTextValue ?? string.Empty)).HeightRequest(36).GridColumn(1)
+                        new ShinyTextEntry().Placeholder("Product name *").Text(newProdName).OnTextChanged((_, e) => setNewProdName(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(0),
+                        new ShinyTextEntry().Placeholder("Barcode (auto if empty)").Text(newProdBarcode).OnTextChanged((_, e) => setNewProdBarcode(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(1)
                     ).ColumnSpacing(6),
                     Grid("Auto", canViewCost ? "*,*,*" : "*,*",
-                        new ShinyTextEntry().Placeholder("Unit (piece)").Text(newProdUnit).OnTextChanged((_, e) => setNewProdUnit(e.NewTextValue ?? string.Empty)).HeightRequest(36).GridColumn(0),
-                        new ShinyTextEntry().Placeholder("Selling Price").Text(newProdPrice).OnTextChanged((_, e) => setNewProdPrice(e.NewTextValue ?? string.Empty)).HeightRequest(36).GridColumn(1),
+                        new ShinyTextEntry().Placeholder("Unit (piece)").Text(newProdUnit).OnTextChanged((_, e) => setNewProdUnit(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(0),
+                        new ShinyTextEntry().Placeholder("Selling Price").Text(newProdPrice).OnTextChanged((_, e) => setNewProdPrice(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(1),
                         canViewCost
-                            ? new ShinyTextEntry().Placeholder("Cost Price").Text(newProdCost).OnTextChanged((_, e) => setNewProdCost(e.NewTextValue ?? string.Empty)).HeightRequest(36).GridColumn(2)
+                            ? new ShinyTextEntry().Placeholder("Cost Price").Text(newProdCost).OnTextChanged((_, e) => setNewProdCost(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(2)
                             : null
                     ).ColumnSpacing(6),
                     Grid("Auto", "*,Auto",
-                        new ShinyTextEntry().Placeholder("Reorder Level (e.g. 5)").Text(newProdReorder).OnTextChanged((_, e) => setNewProdReorder(e.NewTextValue ?? string.Empty)).HeightRequest(36).GridColumn(0),
+                        new ShinyTextEntry().Placeholder("Reorder Level (e.g. 5)").Text(newProdReorder).OnTextChanged((_, e) => setNewProdReorder(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(0),
                         UiHelpers.Chip(newProdFraction ? "Fractional ON" : "Allow Fractions", newProdFraction, () => setNewProdFraction(!newProdFraction)).VCenter().GridColumn(1)
                     ).ColumnSpacing(6),
-                    new ShinyTextEntry().Placeholder("Description (optional)").Text(newProdDescription).OnTextChanged((_, e) => setNewProdDescription(e.NewTextValue ?? string.Empty)).HeightRequest(36),
+                    new ShinyTextEntry().Placeholder("Description (optional)").Text(newProdDescription).OnTextChanged((_, e) => setNewProdDescription(e.NewTextValue ?? string.Empty)).HeightRequest(40),
                     new SearchablePicker<Lookup>()
                         .Items(categories)
                         .IdSelector(c => c.Id)
@@ -1246,7 +1246,7 @@ public sealed partial class ReceivingView : HookComponent
                                                     .Placeholder($"Qty ({line.Product.Unit})")
                                                     .Text(line.QuantityText)
                                                     .OnTextChanged((_, e) => UpdateLine(line.Key, qtyText: e.NewTextValue ?? string.Empty))
-                                                    .HeightRequest(36)
+                                                    .HeightRequest(40)
                                                     .Margin(4, 0)
                                                     .GridColumn(1),
                                                 Button("+", () => StepLineQty(line.Key, 1m))
@@ -1260,7 +1260,7 @@ public sealed partial class ReceivingView : HookComponent
                                                     .Placeholder($"Unit Cost ({currency})")
                                                     .Text(line.CostText)
                                                     .OnTextChanged((_, e) => UpdateLine(line.Key, costText: e.NewTextValue ?? string.Empty))
-                                                    .HeightRequest(36)
+                                                    .HeightRequest(40)
                                                     .Margin(8, 0, 4, 0)
                                                     .GridColumn(3),
                                                 Button("×", () => RemoveLine(line.Key))
@@ -1314,7 +1314,7 @@ public sealed partial class ReceivingView : HookComponent
                                                             .Text(line.NewSellingPriceText)
                                                             .Keyboard(Keyboard.Numeric)
                                                             .OnTextChanged((_, e) => UpdateLine(line.Key, newSellingPriceText: e.NewTextValue ?? string.Empty))
-                                                            .HeightRequest(36)
+                                                            .HeightRequest(40)
                                                             .GridColumn(1)
                                                     ).ColumnSpacing(6);
                                                 }))()
@@ -1352,7 +1352,7 @@ public sealed partial class ReceivingView : HookComponent
                                 .Placeholder("Freight, customs, labor…")
                                 .Text(extraCostText)
                                 .OnTextChanged((_, e) => setExtraCostText(e.NewTextValue ?? string.Empty))
-                                .HeightRequest(36)
+                                .HeightRequest(40)
                                 .Margin(10, 0, 0, 0)
                                 .GridColumn(1)
                         ),
@@ -1445,10 +1445,10 @@ public sealed partial class ReceivingView : HookComponent
                         showNewSupplier
                             ? Border(
                                 VStack(6,
-                                    new ShinyTextEntry().Placeholder("Supplier Name *").Text(newSupName).OnTextChanged((_, e) => setNewSupName(e.NewTextValue ?? string.Empty)).HeightRequest(36),
+                                    new ShinyTextEntry().Placeholder("Supplier Name *").Text(newSupName).OnTextChanged((_, e) => setNewSupName(e.NewTextValue ?? string.Empty)).HeightRequest(40),
                                     Grid("Auto", "*,*",
-                                        new ShinyTextEntry().Placeholder("Phone").Text(newSupPhone).OnTextChanged((_, e) => setNewSupPhone(e.NewTextValue ?? string.Empty)).HeightRequest(36).GridColumn(0),
-                                        new ShinyTextEntry().Placeholder("Opening Due (− for advance)").Text(newSupDueText).OnTextChanged((_, e) => setNewSupDueText(e.NewTextValue ?? string.Empty)).HeightRequest(36).GridColumn(1)
+                                        new ShinyTextEntry().Placeholder("Phone").Text(newSupPhone).OnTextChanged((_, e) => setNewSupPhone(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(0),
+                                        new ShinyTextEntry().Placeholder("Opening Due (− for advance)").Text(newSupDueText).OnTextChanged((_, e) => setNewSupDueText(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(1)
                                     ).ColumnSpacing(6),
                                     new ShinyButton()
                                         .Text(creatingSupplier ? "Saving…" : "Save Supplier")
@@ -1505,7 +1505,7 @@ public sealed partial class ReceivingView : HookComponent
                                         .Placeholder("Location name…")
                                         .Text(newLocName)
                                         .OnTextChanged((_, e) => setNewLocName(e.NewTextValue ?? string.Empty))
-                                        .HeightRequest(36)
+                                        .HeightRequest(40)
                                         .GridColumn(0),
                                     new ShinyButton()
                                         .Text(creatingLocation ? "Adding…" : "Add")
@@ -1547,7 +1547,7 @@ public sealed partial class ReceivingView : HookComponent
                             .Placeholder("YYYY-MM-DD")
                             .Text(workingDateText)
                             .OnTextChanged((_, e) => setWorkingDateText(e.NewTextValue ?? string.Empty))
-                            .HeightRequest(36),
+                            .HeightRequest(40),
                         options?.CanBackdate == true
                             ? UiHelpers.Chip(
                                 backdateEnabled ? "☑ Record Historical Receipt (Backdate)" : "☐ Record Historical Receipt (Backdate)",

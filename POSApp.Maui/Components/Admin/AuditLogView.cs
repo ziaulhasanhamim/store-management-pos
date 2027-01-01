@@ -47,23 +47,21 @@ public sealed partial class AuditLogView : HookComponent
             var cts = RequestCancellation.Replace(loadCtsRef, out var ct);
             var targetPage = overridePage ?? pageNum;
             setLoading(true); setError(null);
-            try
+            var q = string.IsNullOrWhiteSpace(search) ? null : search.Trim();
+            var res = await _adminClient.GetAuditLogAsync(q, page: targetPage, pageSize: 30, ct: CancellationToken.None).ToResultAsync(ct);
+            if (!ct.IsCancellationRequested)
             {
-                var q = string.IsNullOrWhiteSpace(search) ? null : search.Trim();
-                var res = await _adminClient.GetAuditLogAsync(q, page: targetPage, pageSize: 30, ct: CancellationToken.None);
-                if (!ct.IsCancellationRequested) setResult(res);
+                if (res.IsFailure)
+                {
+                    if (!res.IsCanceled()) setError($"Unable to load audit log. {res.UserMessage()}");
+                }
+                else if (res.TryGetOk(out var data))
+                {
+                    setResult(data);
+                }
+                setLoading(false);
             }
-            catch (OperationCanceledException) { }
-            catch (ObjectDisposedException) { }
-            catch (Exception ex)
-            {
-                if (!ct.IsCancellationRequested) setError($"Unable to load audit log. {ex.Message}");
-            }
-            finally
-            {
-                if (!ct.IsCancellationRequested) setLoading(false);
-                RequestCancellation.ReleaseOwned(loadCtsRef, cts);
-            }
+            RequestCancellation.ReleaseOwned(loadCtsRef, cts);
         }
 
         UseEffect(() =>

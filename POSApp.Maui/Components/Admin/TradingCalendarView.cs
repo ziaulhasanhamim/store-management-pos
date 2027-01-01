@@ -56,22 +56,20 @@ public sealed partial class TradingCalendarView : HookComponent
         {
             var cts = RequestCancellation.Replace(loadCtsRef, out var ct);
             setLoading(true); setError(null);
-            try
+            var res = await _adminClient.GetCalendarAsync(year, CancellationToken.None).ToResultAsync(ct);
+            if (!ct.IsCancellationRequested)
             {
-                var res = await _adminClient.GetCalendarAsync(year, CancellationToken.None);
-                if (!ct.IsCancellationRequested) setData(res);
+                if (res.IsFailure)
+                {
+                    if (!res.IsCanceled()) setError($"Unable to load trading calendar. {res.UserMessage()}");
+                }
+                else if (res.TryGetOk(out var calendar))
+                {
+                    setData(calendar);
+                }
+                setLoading(false);
             }
-            catch (OperationCanceledException) { }
-            catch (ObjectDisposedException) { }
-            catch (Exception ex)
-            {
-                if (!ct.IsCancellationRequested) setError($"Unable to load trading calendar. {ex.Message}");
-            }
-            finally
-            {
-                if (!ct.IsCancellationRequested) setLoading(false);
-                RequestCancellation.ReleaseOwned(loadCtsRef, cts);
-            }
+            RequestCancellation.ReleaseOwned(loadCtsRef, cts);
         }
 
         UseEffect(() =>
@@ -96,22 +94,25 @@ public sealed partial class TradingCalendarView : HookComponent
                 return;
             }
             setSaving(true); setError(null);
-            try
+            var res = await _adminClient.MarkClosedDayAsync(new MarkNonTradingDayInput
             {
-                await _adminClient.MarkClosedDayAsync(new MarkNonTradingDayInput
-                {
-                    Date = date,
-                    StockLocationId = locationId,
-                    Reason = string.IsNullOrWhiteSpace(reason) ? null : reason.Trim()
-                }, CancellationToken.None);
+                Date = date,
+                StockLocationId = locationId,
+                Reason = string.IsNullOrWhiteSpace(reason) ? null : reason.Trim()
+            }, CancellationToken.None).ToResultAsync();
+            if (res.IsFailure)
+            {
+                if (!res.IsCanceled()) setError(res.UserMessage());
+            }
+            else
+            {
                 _essentials.HapticClick();
                 if (_toaster is not null) await _toaster.SuccessAsync($"Marked {date:MMM d, yyyy} as non-trading.");
                 setReason(string.Empty);
                 if (date.Year != year) setYear(date.Year);
                 else await LoadAsync();
             }
-            catch (Exception ex) { setError(ex.Message); }
-            finally { setSaving(false); }
+            setSaving(false);
         }
 
         async Task RemoveClosureAsync(NonTradingDayDto row)
@@ -127,15 +128,18 @@ public sealed partial class TradingCalendarView : HookComponent
                 if (!ok) return;
             }
             setSaving(true); setError(null);
-            try
+            var res = await _adminClient.RemoveClosedDayAsync(row.Id, CancellationToken.None).ToResultAsync();
+            if (res.IsFailure)
             {
-                await _adminClient.RemoveClosedDayAsync(row.Id, CancellationToken.None);
+                if (!res.IsCanceled()) setError(res.UserMessage());
+            }
+            else
+            {
                 _essentials.HapticClick();
                 if (_toaster is not null) await _toaster.InfoAsync($"Removed closure for {row.Date:MMM d, yyyy}.");
                 await LoadAsync();
             }
-            catch (Exception ex) { setError(ex.Message); }
-            finally { setSaving(false); }
+            setSaving(false);
         }
 
         return ScrollView(

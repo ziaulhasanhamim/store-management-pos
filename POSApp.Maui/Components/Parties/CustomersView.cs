@@ -79,45 +79,40 @@ public sealed partial class CustomersView : HookComponent
             var cts = RequestCancellation.Replace(loadCtsRef, out var ct);
             var targetPage = overridePage ?? pageNum;
             setLoading(true); setError(null);
-            try
+            var q = string.IsNullOrWhiteSpace(searchRef.Current) ? null : searchRef.Current.Trim();
+            var res = await _customerClient.GetCustomersAsync(q, page: targetPage, pageSize: 30, archived: showArchived, ct: CancellationToken.None).ToResultAsync(ct);
+            if (!ct.IsCancellationRequested)
             {
-                var q = string.IsNullOrWhiteSpace(searchRef.Current) ? null : searchRef.Current.Trim();
-                var res = await _customerClient.GetCustomersAsync(q, page: targetPage, pageSize: 30, archived: showArchived, ct: CancellationToken.None);
-                if (ct.IsCancellationRequested) return;
-                if (q is null && !showArchived && targetPage == 1) _cache.Set("more:customers", res);
-                setDirectory(res);
+                if (res.IsFailure)
+                {
+                    if (!res.IsCanceled()) setError(res.UserMessage());
+                }
+                else if (res.TryGetOk(out var data) && data is not null)
+                {
+                    if (q is null && !showArchived && targetPage == 1) _cache.Set("more:customers", data);
+                    setDirectory(data);
+                }
+                setLoading(false);
             }
-            catch (OperationCanceledException) { }
-            catch (ObjectDisposedException) { }
-            catch (Exception ex)
-            {
-                if (!ct.IsCancellationRequested) setError(ex.Message);
-            }
-            finally
-            {
-                if (!ct.IsCancellationRequested) setLoading(false);
-                RequestCancellation.ReleaseOwned(loadCtsRef, cts);
-            }
+            RequestCancellation.ReleaseOwned(loadCtsRef, cts);
         }
 
         async Task InspectAsync(int id)
         {
             var cts = RequestCancellation.Replace(detailCtsRef, out var ct);
-            try
+            var res = await _customerClient.GetCustomerAsync(id, ct: CancellationToken.None).ToResultAsync(ct);
+            if (!ct.IsCancellationRequested)
             {
-                var detail = await _customerClient.GetCustomerAsync(id, ct: CancellationToken.None);
-                if (!ct.IsCancellationRequested) setSelected(detail);
+                if (res.IsFailure)
+                {
+                    if (!res.IsCanceled()) setError(res.UserMessage());
+                }
+                else if (res.TryGetOk(out var detail))
+                {
+                    setSelected(detail);
+                }
             }
-            catch (OperationCanceledException) { }
-            catch (ObjectDisposedException) { }
-            catch (Exception ex)
-            {
-                if (!ct.IsCancellationRequested) setError(ex.Message);
-            }
-            finally
-            {
-                RequestCancellation.ReleaseOwned(detailCtsRef, cts);
-            }
+            RequestCancellation.ReleaseOwned(detailCtsRef, cts);
         }
 
         UseEffect(() =>
@@ -145,20 +140,22 @@ public sealed partial class CustomersView : HookComponent
             }
             if (!decimal.TryParse(newBalance, NumberStyles.Any, CultureInfo.InvariantCulture, out var opening)) opening = 0m;
             setSaving(true); setError(null);
-            try
+            var res = await _salesClient.AddCustomerAsync(new CustomerInput(name, string.IsNullOrWhiteSpace(newPhone) ? null : newPhone.Trim(), opening)).ToResultAsync();
+            if (res.IsFailure)
             {
-                await _salesClient.AddCustomerAsync(new CustomerInput(name, string.IsNullOrWhiteSpace(newPhone) ? null : newPhone.Trim(), opening));
-                _essentials.HapticClick();
-                if (_toaster is not null) await _toaster.SuccessAsync($"Customer \"{name}\" added.");
-                setNewName(string.Empty);
-                setNewPhone(string.Empty);
-                setNewBalance("0");
-                setShowAdd(false);
-                await LoadAsync(1);
-                setPageNum(1);
+                if (!res.IsCanceled()) setError(res.UserMessage());
+                setSaving(false);
+                return;
             }
-            catch (Exception ex) { setError(ex.Message); }
-            finally { setSaving(false); }
+            _essentials.HapticClick();
+            if (_toaster is not null) await _toaster.SuccessAsync($"Customer \"{name}\" added.");
+            setNewName(string.Empty);
+            setNewPhone(string.Empty);
+            setNewBalance("0");
+            setShowAdd(false);
+            setSaving(false);
+            await LoadAsync(1);
+            setPageNum(1);
         }
 
         async Task SaveEditAsync()
@@ -171,23 +168,32 @@ public sealed partial class CustomersView : HookComponent
                 return;
             }
             setSaving(true); setError(null);
-            try
+            var res = await _customerClient.UpdateCustomerAsync(
+                editingCustomer.Id,
+                new PartyUpdateInput(name, string.IsNullOrWhiteSpace(editPhone) ? null : editPhone.Trim())
+                {
+                    Address = editAddress.Trim()
+                },
+                CancellationToken.None).ToResultAsync();
+            if (res.IsFailure)
             {
-                var updated = await _customerClient.UpdateCustomerAsync(
-                    editingCustomer.Id,
-                    new PartyUpdateInput(name, string.IsNullOrWhiteSpace(editPhone) ? null : editPhone.Trim())
-                    {
-                        Address = editAddress.Trim()
-                    },
-                    CancellationToken.None);
+                if (!res.IsCanceled()) setError(res.UserMessage());
+                setSaving(false);
+                return;
+            }
+            if (res.TryGetOk(out var updated) && updated is not null)
+            {
                 _essentials.HapticClick();
                 if (_toaster is not null) await _toaster.SuccessAsync($"Updated \"{updated.Name}\".");
                 setEditingCustomer(null);
+                setSaving(false);
                 await LoadAsync();
                 await InspectAsync(updated.Id);
             }
-            catch (Exception ex) { setError(ex.Message); }
-            finally { setSaving(false); }
+            else
+            {
+                setSaving(false);
+            }
         }
 
         async Task ArchiveActionAsync(CustomerRow row, string action)
@@ -199,16 +205,18 @@ public sealed partial class CustomersView : HookComponent
                 if (!ok) return;
             }
             setSaving(true); setError(null);
-            try
+            var res = await _customerClient.SetArchiveAsync(row.Id, action, CancellationToken.None).ToResultAsync();
+            if (res.IsFailure)
             {
-                await _customerClient.SetArchiveAsync(row.Id, action, CancellationToken.None);
-                _essentials.HapticLongPress();
-                if (_toaster is not null) await _toaster.SuccessAsync($"{label}: {row.Name}");
-                setSelected(null); setEditingCustomer(null);
-                await LoadAsync();
+                if (!res.IsCanceled()) setError(res.UserMessage());
+                setSaving(false);
+                return;
             }
-            catch (Exception ex) { setError(ex.Message); }
-            finally { setSaving(false); }
+            _essentials.HapticLongPress();
+            if (_toaster is not null) await _toaster.SuccessAsync($"{label}: {row.Name}");
+            setSelected(null); setEditingCustomer(null);
+            setSaving(false);
+            await LoadAsync();
         }
 
         if (ledgerParty is { } lp)
@@ -368,9 +376,9 @@ public sealed partial class CustomersView : HookComponent
                         editingCustomer?.Id == selected.Customer.Id
                             ? VStack(8,
                                 Grid(compact ? "Auto,Auto,Auto" : "Auto", compact ? "*" : "*,*,*",
-                                    new ShinyTextEntry().Placeholder("Name *").Text(editName).OnTextChanged((_, e) => setEditName(e.NewTextValue ?? string.Empty)).HeightRequest(38).GridRow(0).GridColumn(0),
-                                    new ShinyTextEntry().Placeholder("Phone").Text(editPhone).OnTextChanged((_, e) => setEditPhone(e.NewTextValue ?? string.Empty)).HeightRequest(38).GridRow(compact ? 1 : 0).GridColumn(compact ? 0 : 1),
-                                    new ShinyTextEntry().Placeholder("Address").Text(editAddress).OnTextChanged((_, e) => setEditAddress(e.NewTextValue ?? string.Empty)).HeightRequest(38).GridRow(compact ? 2 : 0).GridColumn(compact ? 0 : 2)
+                                    new ShinyTextEntry().Placeholder("Name *").Text(editName).OnTextChanged((_, e) => setEditName(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridRow(0).GridColumn(0),
+                                    new ShinyTextEntry().Placeholder("Phone").Text(editPhone).OnTextChanged((_, e) => setEditPhone(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridRow(compact ? 1 : 0).GridColumn(compact ? 0 : 1),
+                                    new ShinyTextEntry().Placeholder("Address").Text(editAddress).OnTextChanged((_, e) => setEditAddress(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridRow(compact ? 2 : 0).GridColumn(compact ? 0 : 2)
                                 ).ColumnSpacing(8).RowSpacing(8),
                                 new ShinyFlexLayout([
                                     new ShinyButton().Text(saving ? "Saving…" : "Save Changes").Type(ButtonType.Primary).Appearance(ButtonAppearance.Filled).IsBusy(saving).HeightRequest(34).OnClicked(SaveEditAsync),

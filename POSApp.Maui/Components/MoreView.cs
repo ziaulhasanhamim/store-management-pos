@@ -116,17 +116,20 @@ public sealed partial class MoreView : HookComponent
             }
 
             setSavingPwd(true); setError(null);
-            try
+            var res = await ResultTaskExtensions.TryAsync(() => _session.ChangePasswordAsync(currentPwd, newPwd));
+            if (res.IsFailure)
             {
-                await _session.ChangePasswordAsync(currentPwd, newPwd);
+                if (!res.IsCanceled()) setError(res.UserMessage());
+            }
+            else
+            {
                 _essentials.HapticClick();
                 setCurrentPwd(string.Empty);
                 setNewPwd(string.Empty);
                 setConfirmPwd(string.Empty);
                 if (_toaster is not null) await _toaster.SuccessAsync("Password changed successfully.");
             }
-            catch (Exception ex) { setError(ex.Message); }
-            finally { setSavingPwd(false); }
+            setSavingPwd(false);
         }
 
         async Task HandleSignOutAsync()
@@ -217,7 +220,7 @@ public sealed partial class MoreView : HookComponent
                 error is not null ? UiHelpers.ErrorBanner(error) : null,
                 RenderAccount(_brand, _connection, _session, _posPrefs, () => setPrefTick(prefTick + 1), _themeMode, _onThemeChanged, HandleSignOutAsync,
                     currentPwd, setCurrentPwd, newPwd, setNewPwd, confirmPwd, setConfirmPwd, savingPwd, HandleChangePasswordAsync,
-                    _essentials, _toaster)
+                    _essentials, _toaster, compact)
             )
             .Padding(pad)
         );
@@ -230,7 +233,7 @@ public sealed partial class MoreView : HookComponent
                 Grid("Auto", "Auto,*,Auto",
                     Border(
                         Label(code)
-                            .TextColor(Colors.White)
+                            .TextColor(BrandTheme.OnPrimary)
                             .FontSize(12)
                             .FontAttributes(FontAttributes.Bold)
                             .HCenter()
@@ -321,7 +324,8 @@ public sealed partial class MoreView : HookComponent
         bool savingPwd,
         Func<Task> onChangePassword,
         DeviceEssentials essentials,
-        IToaster? toaster)
+        IToaster? toaster,
+        bool compact)
     {
         var user = session.CurrentSession;
         var roleLabel = user?.Roles.FirstOrDefault() ?? "Staff";
@@ -336,19 +340,21 @@ public sealed partial class MoreView : HookComponent
 
         return VStack(14,
             UiHelpers.Card(
-                Grid("Auto", "Auto,*,Auto",
+                Grid(compact ? "Auto,Auto" : "Auto", compact ? "Auto,*" : "Auto,*,Auto",
                     new Avatar()
                         .Name(user?.Username ?? "User")
                         .Size(52)
                         .ColorFromName(true)
                         .VCenter()
+                        .GridRow(0)
                         .GridColumn(0),
 
                     VStack(3,
                         Label(user?.Username ?? "Operator")
                             .TextColor(BrandTheme.TextPrimary)
                             .FontSize(17)
-                            .FontAttributes(FontAttributes.Bold),
+                            .FontAttributes(FontAttributes.Bold)
+                            .LineBreakMode(LineBreakMode.TailTruncation),
                         HStack(8,
                             new PillView().Text(roleLabel).Type(PillType.Info).FontSize(10),
                             new PillView().Text(brand.Currency).Type(PillType.Success).FontSize(10)
@@ -356,6 +362,7 @@ public sealed partial class MoreView : HookComponent
                     )
                     .Margin(12, 0, 0, 0)
                     .VCenter()
+                    .GridRow(0)
                     .GridColumn(1),
 
                     new ShinyButton()
@@ -364,9 +371,12 @@ public sealed partial class MoreView : HookComponent
                         .Appearance(ButtonAppearance.Outlined)
                         .HeightRequest(44)
                         .Padding(16, 0)
+                        .Margin(0, compact ? 12 : 0, 0, 0)
                         .VCenter()
                         .OnClicked(onSignOut)
-                        .GridColumn(2)
+                        .GridRow(compact ? 1 : 0)
+                        .GridColumn(compact ? 0 : 2)
+                        .GridColumnSpan(compact ? 2 : 1)
                 ),
                 padding: 18),
 

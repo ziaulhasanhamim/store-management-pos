@@ -78,73 +78,76 @@ public sealed partial class PartyLedgerView : HookComponent
         {
             var cts = RequestCancellation.Replace(loadCtsRef, out var ct);
             setLoading(true); setError(null);
-            try
+            DateOnly? reqStart = start;
+            DateOnly? reqEnd = end;
+            string? reqPeriod = targetPeriod;
+            if (targetPeriod == "custom")
             {
-                DateOnly? reqStart = start;
-                DateOnly? reqEnd = end;
-                string? reqPeriod = targetPeriod;
-                if (targetPeriod == "custom")
+                if (!reqStart.HasValue && DateOnly.TryParseExact(customStartText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var s)) reqStart = s;
+                if (!reqEnd.HasValue && DateOnly.TryParseExact(customEndText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var e)) reqEnd = e;
+                reqPeriod = null;
+            }
+            var res = await (_isSupplier
+                ? _supplierClient.GetLedgerAsync(_partyId, period: reqPeriod, start: reqStart, end: reqEnd, includeVoided: withVoided, ct: ct)
+                : _customerClient.GetLedgerAsync(_partyId, period: reqPeriod, start: reqStart, end: reqEnd, includeVoided: withVoided, ct: ct)).ToResultAsync(ct);
+            if (mountedRef.Current && !ct.IsCancellationRequested)
+            {
+                if (res.IsFailure)
                 {
-                    if (!reqStart.HasValue && DateOnly.TryParseExact(customStartText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var s)) reqStart = s;
-                    if (!reqEnd.HasValue && DateOnly.TryParseExact(customEndText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var e)) reqEnd = e;
-                    reqPeriod = null;
+                    if (!res.IsCanceled()) setError($"Unable to load ledger. {res.UserMessage()}");
                 }
-                var res = _isSupplier
-                    ? await _supplierClient.GetLedgerAsync(_partyId, period: reqPeriod, start: reqStart, end: reqEnd, includeVoided: withVoided, ct: ct)
-                    : await _customerClient.GetLedgerAsync(_partyId, period: reqPeriod, start: reqStart, end: reqEnd, includeVoided: withVoided, ct: ct);
-                if (mountedRef.Current && !ct.IsCancellationRequested)
+                else if (res.TryGetOk(out var ledger))
                 {
-                    setReport(res);
+                    setReport(ledger);
                 }
+                setLoading(false);
             }
-            catch (OperationCanceledException) { }
-            catch (ObjectDisposedException) { }
-            catch (Exception ex)
-            {
-                if (mountedRef.Current && !ct.IsCancellationRequested) setError($"Unable to load ledger. {ex.Message}");
-            }
-            finally
-            {
-                if (mountedRef.Current && !ct.IsCancellationRequested) setLoading(false);
-                RequestCancellation.ReleaseOwned(loadCtsRef, cts);
-            }
+            RequestCancellation.ReleaseOwned(loadCtsRef, cts);
         }
 
         async Task PrintStatementAsync()
         {
             if (report is null || printing) return;
             setPrinting(true); setError(null);
-            try
+            var res = await ResultTaskExtensions.TryAsync(async () =>
             {
                 var pdf = InvoicePdfRenderer.RenderPartyLedgerA4(report, profile, _brand, currency);
                 var fileName = $"Ledger_{(_isSupplier ? "Supplier" : "Customer")}_{_partyId}_{report.Start:yyyyMMdd}_{report.End:yyyyMMdd}.pdf";
-                var ok = await _printer.PrintPdfAsync(pdf, fileName, $"{report.PartyName} Ledger Statement");
-                if (_toaster is not null)
-                {
-                    if (ok) await _toaster.SuccessAsync("Opened print dialog for statement");
-                    else await _toaster.InfoAsync("Print cancelled or unavailable");
-                }
+                return await _printer.PrintPdfAsync(pdf, fileName, $"{report.PartyName} Ledger Statement");
+            });
+            setPrinting(false);
+            if (res.IsFailure)
+            {
+                if (!res.IsCanceled()) setError($"Unable to print statement. {res.UserMessage()}");
+                return;
             }
-            catch (Exception ex) { setError($"Unable to print statement. {ex.Message}"); }
-            finally { setPrinting(false); }
+            if (_toaster is not null && res.TryGetOk(out var ok))
+            {
+                if (ok) await _toaster.SuccessAsync("Opened print dialog for statement");
+                else await _toaster.InfoAsync("Print cancelled or unavailable");
+            }
         }
 
         async Task SavePdfAsync()
         {
             if (report is null || printing) return;
             setPrinting(true); setError(null);
-            try
+            var fileName = $"Ledger_{(_isSupplier ? "Supplier" : "Customer")}_{_partyId}_{report.Start:yyyyMMdd}_{report.End:yyyyMMdd}.pdf";
+            var res = await ResultTaskExtensions.TryAsync(async () =>
             {
                 var pdf = InvoicePdfRenderer.RenderPartyLedgerA4(report, profile, _brand, currency);
-                var fileName = $"Ledger_{(_isSupplier ? "Supplier" : "Customer")}_{_partyId}_{report.Start:yyyyMMdd}_{report.End:yyyyMMdd}.pdf";
-                var shared = await _printer.SaveOrSharePdfAsync(pdf, fileName, $"{report.PartyName} Statement");
-                if (_toaster is not null)
-                {
-                    await _toaster.InfoAsync(shared ? $"Saved/shared {fileName}" : $"Could not share {fileName}");
-                }
+                return await _printer.SaveOrSharePdfAsync(pdf, fileName, $"{report.PartyName} Statement");
+            });
+            setPrinting(false);
+            if (res.IsFailure)
+            {
+                if (!res.IsCanceled()) setError($"Unable to save PDF. {res.UserMessage()}");
+                return;
             }
-            catch (Exception ex) { setError($"Unable to save PDF. {ex.Message}"); }
-            finally { setPrinting(false); }
+            if (_toaster is not null && res.TryGetOk(out var shared))
+            {
+                await _toaster.InfoAsync(shared ? $"Saved/shared {fileName}" : $"Could not share {fileName}");
+            }
         }
 
         async Task ExportCsvAsync()
@@ -196,18 +199,13 @@ public sealed partial class PartyLedgerView : HookComponent
         {
             if (profile is not null) return;
             var cts = RequestCancellation.Replace(profileCtsRef, out var ct);
-            try
+            var res = await _salesClient.GetStoreProfileAsync(ct).ToResultAsync(ct);
+            if (mountedRef.Current && !ct.IsCancellationRequested && res.TryGetOk(out var loaded) && loaded is not null)
             {
-                var loaded = await _salesClient.GetStoreProfileAsync(ct);
-                if (!mountedRef.Current || ct.IsCancellationRequested) return;
                 _cache.Set("store:profile", loaded);
                 setProfile(loaded);
             }
-            catch { }
-            finally
-            {
-                RequestCancellation.ReleaseOwned(profileCtsRef, cts);
-            }
+            RequestCancellation.ReleaseOwned(profileCtsRef, cts);
         }
 
         UseEffect(() =>
@@ -408,8 +406,8 @@ public sealed partial class PartyLedgerView : HookComponent
                 ]).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(6),
                 period == "custom"
                     ? new ShinyFlexLayout([
-                        new ShinyTextEntry().Placeholder("Start YYYY-MM-DD").Text(customStartText).OnTextChanged((_, e) => setCustomStartText(e.NewTextValue ?? string.Empty)).WidthRequest(148).HeightRequest(34),
-                        new ShinyTextEntry().Placeholder("End YYYY-MM-DD").Text(customEndText).OnTextChanged((_, e) => setCustomEndText(e.NewTextValue ?? string.Empty)).WidthRequest(148).HeightRequest(34),
+                        new ShinyTextEntry().Placeholder("Start YYYY-MM-DD").Text(customStartText).OnTextChanged((_, e) => setCustomStartText(e.NewTextValue ?? string.Empty)).WidthRequest(148).HeightRequest(40),
+                        new ShinyTextEntry().Placeholder("End YYYY-MM-DD").Text(customEndText).OnTextChanged((_, e) => setCustomEndText(e.NewTextValue ?? string.Empty)).WidthRequest(148).HeightRequest(40),
                         new ShinyButton().Text("Apply").Type(ButtonType.Primary).Appearance(ButtonAppearance.Filled).HeightRequest(34).OnClicked(() => _ = LoadAsync("custom", includeVoided))
                     ]).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(6)
                     : null

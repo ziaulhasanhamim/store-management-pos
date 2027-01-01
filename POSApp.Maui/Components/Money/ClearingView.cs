@@ -78,34 +78,27 @@ public sealed partial class ClearingView : HookComponent
 
             setLoading(true);
             setError(null);
-            try
+            var res = await _client.ReadAsync(locationFilter, methodFilter, CancellationToken.None).ToResultAsync(ct);
+            if (!ct.IsCancellationRequested)
             {
-                var res = await _client.ReadAsync(locationFilter, methodFilter, CancellationToken.None);
-                if (ct.IsCancellationRequested) return;
-                if (!locationFilter.HasValue && !methodFilter.HasValue)
+                if (res.IsFailure)
                 {
-                    _cache.Set("money:clearing", res);
+                    if (!res.IsCanceled()) setError(res.UserMessage("Unable to load clearing queue."));
                 }
-                setData(res);
-                setSelectedItems([]);
-                netDirtyRef.Current = false;
-                setNetInput(string.Empty);
+                else if (res.TryGetOk(out var dataResult) && dataResult is not null)
+                {
+                    if (!locationFilter.HasValue && !methodFilter.HasValue)
+                    {
+                        _cache.Set("money:clearing", dataResult);
+                    }
+                    setData(dataResult);
+                    setSelectedItems([]);
+                    netDirtyRef.Current = false;
+                    setNetInput(string.Empty);
+                }
+                setLoading(false);
             }
-            catch (OperationCanceledException) { }
-            catch (ObjectDisposedException) { }
-            catch (InventoryRequestException ex)
-            {
-                if (!ct.IsCancellationRequested) setError(ex.Message);
-            }
-            catch (Exception ex)
-            {
-                if (!ct.IsCancellationRequested) setError($"Unable to load clearing queue. {ex.Message}");
-            }
-            finally
-            {
-                if (!ct.IsCancellationRequested) setLoading(false);
-                RequestCancellation.ReleaseOwned(loadCtsRef, cts);
-            }
+            RequestCancellation.ReleaseOwned(loadCtsRef, cts);
         }
 
         UseEffect(() =>
@@ -174,39 +167,35 @@ public sealed partial class ClearingView : HookComponent
 
             setSaving(true);
             setError(null);
-            try
+            var input = new RecordPayoutInput
             {
-                var input = new RecordPayoutInput
-                {
-                    StockLocationId = first.StockLocationId,
-                    Method = first.Method,
-                    ClearingEntryIds = selectedItems.Select(x => x.Id).ToList(),
-                    GrossAmount = grossTotal,
-                    NetAmount = netAmount,
-                    BankAccountId = 0,
-                    BusinessDate = data.WorkingDate,
-                    Reference = string.IsNullOrWhiteSpace(reference) ? null : reference.Trim(),
-                    Notes = notes.Trim()
-                };
-                await _client.RecordPayoutAsync(input);
-                CacheInvalidator.InvalidateMoney(_cache);
-                _essentials.HapticClick();
-                if (_toaster is not null) await _toaster.SuccessAsync($"Payout settled · {UiHelpers.Money(netAmount, currency)}");
-                setSelectedItems([]);
-                setNetInput(string.Empty);
-                setReference(string.Empty);
-                setNotes(string.Empty);
-                netDirtyRef.Current = false;
-                await LoadAsync();
-            }
-            catch (Exception ex)
+                StockLocationId = first.StockLocationId,
+                Method = first.Method,
+                ClearingEntryIds = selectedItems.Select(x => x.Id).ToList(),
+                GrossAmount = grossTotal,
+                NetAmount = netAmount,
+                BankAccountId = 0,
+                BusinessDate = data.WorkingDate,
+                Reference = string.IsNullOrWhiteSpace(reference) ? null : reference.Trim(),
+                Notes = notes.Trim()
+            };
+            var res = await _client.RecordPayoutAsync(input).ToResultAsync();
+            if (res.IsFailure)
             {
-                setError(ex.Message);
-            }
-            finally
-            {
+                if (!res.IsCanceled()) setError(res.UserMessage());
                 setSaving(false);
+                return;
             }
+            CacheInvalidator.InvalidateMoney(_cache);
+            _essentials.HapticClick();
+            if (_toaster is not null) await _toaster.SuccessAsync($"Payout settled · {UiHelpers.Money(netAmount, currency)}");
+            setSelectedItems([]);
+            setNetInput(string.Empty);
+            setReference(string.Empty);
+            setNotes(string.Empty);
+            netDirtyRef.Current = false;
+            setSaving(false);
+            await LoadAsync();
         }
 
         var methodIndex = methodFilter switch

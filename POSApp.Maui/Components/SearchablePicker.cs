@@ -5,6 +5,8 @@ using Microsoft.Maui;
 using Microsoft.Maui.Graphics;
 using POSApp.Maui.Controls;
 using POSApp.Maui.Resources.Styles;
+using ButtonAppearance = Shiny.Maui.Controls.ButtonAppearance;
+using ButtonType = Shiny.Maui.Controls.ButtonType;
 using FontAttributes = Microsoft.Maui.Controls.FontAttributes;
 using LineBreakMode = Microsoft.Maui.LineBreakMode;
 
@@ -12,10 +14,12 @@ namespace POSApp.Maui.Components;
 
 /// <summary>
 /// Reusable searchable dropdown picker with selected chip, optional clear button,
-/// and untruncated filtered list using ShinyTextEntry + BrandTheme tokens.
+/// and virtualized filtered list using ShinyTextEntry + ShinyVirtualizedGrid + BrandTheme tokens.
 /// </summary>
 public sealed class SearchablePicker<T> : HookComponent
 {
+    private sealed record PickerRow(bool IsAll, int Id, string Label, string? Subtitle, T? Item, bool IsSelected);
+
     private IReadOnlyList<T> _items = [];
     private Func<T, int>? _idSelector;
     private Func<T, string>? _labelSelector;
@@ -125,13 +129,32 @@ public sealed class SearchablePicker<T> : HookComponent
             }
         }
 
-        var trimmed = query.Trim();
-        var filtered = string.IsNullOrEmpty(trimmed)
-            ? _items
-            : _items.Where(item =>
-                labelFn(item).Contains(trimmed, StringComparison.OrdinalIgnoreCase)
-                || (subFn is not null && (subFn(item)?.Contains(trimmed, StringComparison.OrdinalIgnoreCase) == true)))
-              .ToList();
+        var rows = UseMemo<IReadOnlyList<PickerRow>>(() =>
+        {
+            var trimmed = query.Trim();
+            var list = new List<PickerRow>();
+            if (!string.IsNullOrEmpty(_allLabel) && string.IsNullOrEmpty(trimmed))
+            {
+                list.Add(new PickerRow(true, 0, _allLabel!, null, default, !_selectedId.HasValue));
+            }
+
+            foreach (var item in _items)
+            {
+                var label = labelFn(item);
+                var sub = subFn?.Invoke(item);
+                if (!string.IsNullOrEmpty(trimmed)
+                    && !label.Contains(trimmed, StringComparison.OrdinalIgnoreCase)
+                    && !(sub?.Contains(trimmed, StringComparison.OrdinalIgnoreCase) == true))
+                {
+                    continue;
+                }
+
+                var itemId = idFn(item);
+                list.Add(new PickerRow(false, itemId, label, sub, item, _selectedId == itemId));
+            }
+
+            return list;
+        }, _items, query, _selectedId, _allLabel);
 
         var displayLabel = hasSelected
             ? labelFn(selectedItem!)
@@ -145,17 +168,37 @@ public sealed class SearchablePicker<T> : HookComponent
             _onSelectedItem?.Invoke(item);
         }
 
+        var rowHeight = subFn is not null ? 44 : 36;
+        var listHeight = Math.Min(_maxListHeight, Math.Max(rowHeight, rows.Count * rowHeight + 8));
+
         return VStack(4,
             Border(
-                Grid("*", "*,Auto,Auto",
-                    Label(displayLabel)
-                        .TextColor(hasSelected ? BrandTheme.TextPrimary : BrandTheme.TextMuted)
-                        .FontSize(13)
-                        .FontAttributes(FontAttributes.None)
-                        .LineBreakMode(LineBreakMode.TailTruncation)
-                        .MaxLines(1)
-                        .VCenter()
-                        .GridColumn(0),
+                Grid("*", "*,Auto",
+                    // Separate inner tap region so tapping clear '×' never bubbles into toggle
+                    Border(
+                        Grid("*", "*,Auto",
+                            Label(displayLabel)
+                                .TextColor(hasSelected ? BrandTheme.TextPrimary : BrandTheme.TextMuted)
+                                .FontSize(13)
+                                .FontAttributes(FontAttributes.None)
+                                .LineBreakMode(LineBreakMode.TailTruncation)
+                                .MaxLines(1)
+                                .VCenter()
+                                .GridColumn(0),
+
+                            Label(expanded ? "▴" : "▾")
+                                .TextColor(expanded ? BrandTheme.Primary : BrandTheme.TextMuted)
+                                .FontSize(12)
+                                .Margin(6, 0, 0, 0)
+                                .VCenter()
+                                .GridColumn(1)
+                        )
+                        .Padding(12, 0, (hasSelected && _allowClear) ? 6 : 12, 0)
+                    )
+                    .BackgroundColor(Colors.Transparent)
+                    .StrokeThickness(0)
+                    .OnTapped(() => setExpanded(!expanded))
+                    .GridColumn(0),
 
                     (hasSelected && _allowClear)
                         ? Border(
@@ -166,110 +209,91 @@ public sealed class SearchablePicker<T> : HookComponent
                                 .HCenter()
                                 .VCenter()
                         )
-                        .WidthRequest(24)
-                        .HeightRequest(24)
+                        .WidthRequest(26)
+                        .HeightRequest(26)
                         .StrokeThickness(0)
                         .BackgroundColor(BrandTheme.SurfaceSubtle)
-                        .StrokeShape(RoundRectangle().CornerRadius(12))
-                        .Margin(4, 0)
+                        .StrokeShape(RoundRectangle().CornerRadius(13))
+                        .Margin(0, 0, 8, 0)
                         .VCenter()
                         .OnTapped(() => Select(null, default))
                         .GridColumn(1)
-                        : null,
-
-                    Label(expanded ? "▴" : "▾")
-                        .TextColor(expanded ? BrandTheme.Primary : BrandTheme.TextMuted)
-                        .FontSize(12)
-                        .Margin(6, 0, 0, 0)
-                        .VCenter()
-                        .GridColumn(2)
+                        : null
                 )
-                .Padding(12, 0)
             )
             .BackgroundColor(expanded ? BrandTheme.CardElevated : BrandTheme.CardSurface)
             .Stroke(expanded ? BrandTheme.Primary : BrandTheme.CardBorder)
             .StrokeThickness(expanded ? 1.5 : 1)
             .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ControlRadius))
-            .HeightRequest(42)
-            .OnTapped(() => setExpanded(!expanded)),
+            .HeightRequest(42),
 
             expanded
                 ? Border(
-                    VStack(6,
+                    Grid("Auto,*,Auto", "*",
                         new ShinyTextEntry()
                             .Placeholder(_searchPlaceholder)
                             .Text(query)
                             .OnTextChanged((_, e) => setQuery(e.NewTextValue ?? string.Empty))
-                            .HeightRequest(40),
+                            .HeightRequest(40)
+                            .GridRow(0),
 
-                        ScrollView(
-                            VStack(3,
-                                [
-                                    !string.IsNullOrEmpty(_allLabel) && string.IsNullOrEmpty(trimmed)
-                                        ? Border(
-                                            Label(_allLabel!)
-                                                .TextColor(!_selectedId.HasValue ? BrandTheme.PrimarySoftFg : BrandTheme.TextPrimary)
-                                                .FontSize(12)
-                                                .FontAttributes(!_selectedId.HasValue ? FontAttributes.Bold : FontAttributes.None)
-                                                .Padding(10, 8)
-                                        )
-                                        .BackgroundColor(!_selectedId.HasValue ? BrandTheme.PrimarySoft : Colors.Transparent)
-                                        .StrokeThickness(0)
-                                        .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ChipRadius))
-                                        .OnTapped(() => Select(null, default))
-                                        : null,
-
-                                    ..filtered.Select(item =>
-                                    {
-                                        var itemId = idFn(item);
-                                        var isSel = _selectedId == itemId;
-                                        var sub = subFn?.Invoke(item);
-                                        return Border(
-                                            Grid("Auto", "*,Auto",
-                                                VStack(1,
-                                                    Label(labelFn(item))
-                                                        .TextColor(isSel ? BrandTheme.PrimarySoftFg : BrandTheme.TextPrimary)
-                                                        .FontSize(12)
-                                                        .FontAttributes(isSel ? FontAttributes.Bold : FontAttributes.None)
-                                                        .LineBreakMode(LineBreakMode.TailTruncation),
-                                                    !string.IsNullOrWhiteSpace(sub)
-                                                        ? Label(sub)
-                                                            .TextColor(BrandTheme.TextMuted)
-                                                            .FontSize(10)
-                                                            .LineBreakMode(LineBreakMode.TailTruncation)
-                                                        : null
-                                                )
-                                                .VCenter()
-                                                .GridColumn(0),
-                                                isSel
-                                                    ? Label("✓")
-                                                        .TextColor(BrandTheme.PrimarySoftFg)
-                                                        .FontSize(12)
-                                                        .FontAttributes(FontAttributes.Bold)
-                                                        .VCenter()
-                                                        .GridColumn(1)
+                        ContentView(
+                            new ShinyVirtualizedGrid<PickerRow>()
+                                .ItemsSource(rows)
+                                .ColumnCount(1)
+                                .ItemSpacing(2)
+                                .EmptyText("No matches")
+                                .RenderItem(row =>
+                                    Border(
+                                        Grid("Auto", "*,Auto",
+                                            VStack(1,
+                                                Label(row.Label)
+                                                    .TextColor(row.IsSelected ? BrandTheme.PrimarySoftFg : BrandTheme.TextPrimary)
+                                                    .FontSize(12)
+                                                    .FontAttributes(row.IsSelected ? FontAttributes.Bold : FontAttributes.None)
+                                                    .LineBreakMode(LineBreakMode.TailTruncation),
+                                                !string.IsNullOrWhiteSpace(row.Subtitle)
+                                                    ? Label(row.Subtitle)
+                                                        .TextColor(BrandTheme.TextMuted)
+                                                        .FontSize(10)
+                                                        .LineBreakMode(LineBreakMode.TailTruncation)
                                                     : null
                                             )
-                                            .Padding(10, 7)
+                                            .VCenter()
+                                            .GridColumn(0),
+                                            row.IsSelected
+                                                ? Label("✓")
+                                                    .TextColor(BrandTheme.PrimarySoftFg)
+                                                    .FontSize(12)
+                                                    .FontAttributes(FontAttributes.Bold)
+                                                    .VCenter()
+                                                    .GridColumn(1)
+                                                : null
                                         )
-                                        .BackgroundColor(isSel ? BrandTheme.PrimarySoft : Colors.Transparent)
-                                        .StrokeThickness(0)
-                                        .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ChipRadius))
-                                        .OnTapped(() => Select(itemId, item));
-                                    }),
-
-                                    filtered.Count == 0
-                                        ? Label("No matches")
-                                            .TextColor(BrandTheme.TextMuted)
-                                            .FontSize(12)
-                                            .HCenter()
-                                            .Padding(0, 10)
-                                        : null
-                                ]
-                            )
+                                        .Padding(10, 7)
+                                    )
+                                    .BackgroundColor(row.IsSelected ? BrandTheme.PrimarySoft : Colors.Transparent)
+                                    .StrokeThickness(0)
+                                    .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ChipRadius))
+                                    .OnTapped(() => Select(row.IsAll ? null : row.Id, row.Item)))
                         )
-                        .MaximumHeightRequest(_maxListHeight)
+                        .HeightRequest(rows.Count == 0 ? 52 : listHeight)
+                        .GridRow(1),
+
+                        new ShinyButton()
+                            .Text("Close")
+                            .Type(ButtonType.Secondary)
+                            .Appearance(ButtonAppearance.Outlined)
+                            .HeightRequest(34)
+                            .HEnd()
+                            .OnClicked(() =>
+                            {
+                                setExpanded(false);
+                                setQuery(string.Empty);
+                            })
+                            .GridRow(2)
                     )
+                    .RowSpacing(6)
                     .Padding(8)
                 )
                 .BackgroundColor(BrandTheme.CardSurfaceElevated)

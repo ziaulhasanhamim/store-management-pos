@@ -109,85 +109,57 @@ public sealed partial class StockTransferView : HookComponent
 
             setLoadingHistory(true);
             setError(null);
-            try
+            var res = await _receivingClient.TransferHistoryAsync(page: pageNum, pageSize: 30, ct: CancellationToken.None).ToResultAsync(ct);
+            if (!ct.IsCancellationRequested)
             {
-                var res = await _receivingClient.TransferHistoryAsync(page: pageNum, pageSize: 30, ct: CancellationToken.None);
-                if (!ct.IsCancellationRequested)
+                if (res.IsFailure)
+                {
+                    if (!res.IsCanceled()) setError($"Unable to load transfer history. {res.UserMessage()}");
+                }
+                else if (res.TryGetOk(out var hist))
                 {
                     setHistoryPageNum(pageNum);
-                    setHistoryPage(res);
+                    setHistoryPage(hist);
                 }
+                setLoadingHistory(false);
             }
-            catch (OperationCanceledException) { }
-            catch (ObjectDisposedException) { }
-            catch (Exception ex)
-            {
-                if (!ct.IsCancellationRequested)
-                {
-                    setError($"Unable to load transfer history. {ex.Message}");
-                }
-            }
-            finally
-            {
-                if (!ct.IsCancellationRequested)
-                {
-                    setLoadingHistory(false);
-                }
-                RequestCancellation.ReleaseOwned(historyCtsRef, cts);
-            }
+            RequestCancellation.ReleaseOwned(historyCtsRef, cts);
         }
 
         async Task LoadSourceItemsAsync(int locId, string query, CancellationToken ct)
         {
             setSearching(true);
-            try
+            var res = await _receivingClient.SearchAsync(query.Trim(), CancellationToken.None, locationId: locId, receivableOnly: false).ToResultAsync(ct);
+            if (!ct.IsCancellationRequested)
             {
-                var found = await _receivingClient.SearchAsync(query.Trim(), CancellationToken.None, locationId: locId, receivableOnly: false);
-                if (!ct.IsCancellationRequested)
+                if (res.IsFailure)
+                {
+                    if (!res.IsCanceled()) setError(res.UserMessage());
+                }
+                else if (res.TryGetOk(out var found) && found is not null)
                 {
                     setSearchResults(found);
                 }
-            }
-            catch (OperationCanceledException) { }
-            catch (ObjectDisposedException) { }
-            catch (Exception ex)
-            {
-                if (!ct.IsCancellationRequested)
-                {
-                    setError(ex.Message);
-                }
-            }
-            finally
-            {
-                if (!ct.IsCancellationRequested)
-                {
-                    setSearching(false);
-                }
+                setSearching(false);
             }
         }
 
         async Task DebouncedSearchAsync(int locId, string query)
         {
             var cts = RequestCancellation.Replace(searchCtsRef, out var ct);
-            try
+            if (await RequestCancellation.DelayAsync(220, ct))
             {
-                if (!await RequestCancellation.DelayAsync(220, ct)) return;
                 await LoadSourceItemsAsync(locId, query, ct);
             }
-            catch (OperationCanceledException) { }
-            catch (ObjectDisposedException) { }
-            finally
-            {
-                RequestCancellation.ReleaseOwned(searchCtsRef, cts);
-            }
+            RequestCancellation.ReleaseOwned(searchCtsRef, cts);
         }
 
         async Task LoadOptionsIfNeededAsync()
         {
             if (_options is not null) return;
-            try
+            var res = await _receivingClient.OptionsAsync().ToResultAsync();
+            if (res.TryGetOk(out var opts) && opts is not null)
             {
-                var opts = await _receivingClient.OptionsAsync();
                 setLoadedOptions(opts);
                 if (!fromLocationId.HasValue && opts.Locations.Count > 0)
                 {
@@ -198,7 +170,6 @@ public sealed partial class StockTransferView : HookComponent
                     setToLocationId(opts.Locations.Skip(1).FirstOrDefault()?.Id ?? opts.Locations[0].Id);
                 }
             }
-            catch { }
         }
 
         UseEffect(() =>
@@ -295,19 +266,25 @@ public sealed partial class StockTransferView : HookComponent
 
             setSubmitting(true);
             setError(null);
-            try
+            var cmd = new TransferCommand(
+                RequestId: Guid.NewGuid(),
+                SourceLocationId: effectiveFromId.Value,
+                DestinationLocationId: effectiveToId.Value,
+                Lines: lines.Select(l => new TransferLine(l.Product.Id, ParseDecimal(l.QuantityText))).ToList(),
+                Notes: notes.Trim())
             {
-                var cmd = new TransferCommand(
-                    RequestId: Guid.NewGuid(),
-                    SourceLocationId: effectiveFromId.Value,
-                    DestinationLocationId: effectiveToId.Value,
-                    Lines: lines.Select(l => new TransferLine(l.Product.Id, ParseDecimal(l.QuantityText))).ToList(),
-                    Notes: notes.Trim())
-                {
-                    WorkingDate = (_options ?? loadedOptions)?.WorkingDate
-                };
+                WorkingDate = (_options ?? loadedOptions)?.WorkingDate
+            };
 
-                var result = await _receivingClient.TransferAsync(cmd);
+            var res = await _receivingClient.TransferAsync(cmd).ToResultAsync();
+            setSubmitting(false);
+            if (res.IsFailure)
+            {
+                if (!res.IsCanceled()) setError($"Transfer failed. {res.UserMessage()}");
+                return;
+            }
+            if (res.TryGetOk(out var result) && result is not null)
+            {
                 CacheInvalidator.InvalidateStock(_cache);
                 _essentials.HapticLongPress();
                 setLines([]);
@@ -317,14 +294,6 @@ public sealed partial class StockTransferView : HookComponent
                 {
                     await _toaster.SuccessAsync($"Transfer #{result.Id} completed ({result.ItemCount} items)");
                 }
-            }
-            catch (Exception ex)
-            {
-                setError($"Transfer failed. {ex.Message}");
-            }
-            finally
-            {
-                setSubmitting(false);
             }
         }
 
@@ -532,7 +501,7 @@ public sealed partial class StockTransferView : HookComponent
                                                         .Text(line.QuantityText)
                                                         .OnTextChanged((_, e) => UpdateLineQty(line.Product.Id, e.NewTextValue ?? string.Empty))
                                                         .WidthRequest(84)
-                                                        .HeightRequest(36),
+                                                        .HeightRequest(40),
                                                     StepperBtn("+", () => StepLineQty(line.Product.Id, 1)),
                                                     over
                                                         ? new PillView()

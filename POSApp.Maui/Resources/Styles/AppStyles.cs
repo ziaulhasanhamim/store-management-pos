@@ -138,6 +138,8 @@ public static class BrandTheme
     // Theme-invariant cached colors (zero hex parsing after startup)
     public static Color Primary { get; } = Color.FromArgb(PrimaryHex);
     public static Color PrimaryHover { get; } = Color.FromArgb(PrimaryHoverHex);
+    public static Color OnPrimary { get; } = Color.FromArgb("#FFFFFF");
+    public static Color OnSidebar { get; } = Color.FromArgb("#FFFFFF");
     public static Color SidebarHover { get; } = Color.FromArgb("#111B2E");
     public static Color SidebarMutedText { get; } = Color.FromArgb("#94A3B8");
     public static Color SidebarActiveSurface { get; } = Color.FromArgb("#172554");

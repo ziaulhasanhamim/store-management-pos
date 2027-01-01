@@ -68,28 +68,21 @@ public sealed partial class FinanceReportView : HookComponent
             var cts = RequestCancellation.Replace(loadCtsRef, out var ct);
             setLoading(true);
             setError(null);
-            try
+            var res = await _financeClient.GetMonthRangeAsync(f, t, locationId: effectiveLoc, ct: CancellationToken.None).ToResultAsync(ct);
+            if (!ct.IsCancellationRequested)
             {
-                var res = await _financeClient.GetMonthRangeAsync(f, t, locationId: effectiveLoc, ct: CancellationToken.None);
-                if (ct.IsCancellationRequested) return;
-                if (!effectiveLoc.HasValue) _cache.Set("money:report", res);
-                setReport(res);
+                if (res.IsFailure)
+                {
+                    if (!res.IsCanceled()) setError(res.UserMessage("Unable to load finance report."));
+                }
+                else if (res.TryGetOk(out var data) && data is not null)
+                {
+                    if (!effectiveLoc.HasValue) _cache.Set("money:report", data);
+                    setReport(data);
+                }
+                setLoading(false);
             }
-            catch (OperationCanceledException) { }
-            catch (ObjectDisposedException) { }
-            catch (InventoryRequestException ex)
-            {
-                if (!ct.IsCancellationRequested) setError(ex.Message);
-            }
-            catch (Exception ex)
-            {
-                if (!ct.IsCancellationRequested) setError($"Unable to load finance report. {ex.Message}");
-            }
-            finally
-            {
-                if (!ct.IsCancellationRequested) setLoading(false);
-                RequestCancellation.ReleaseOwned(loadCtsRef, cts);
-            }
+            RequestCancellation.ReleaseOwned(loadCtsRef, cts);
         }
 
         UseEffect(() =>
@@ -131,24 +124,23 @@ public sealed partial class FinanceReportView : HookComponent
             }
             setExporting(true);
             setError(null);
-            try
+            var res = await ResultTaskExtensions.TryAsync(async () =>
             {
                 var locQuery = locationId.HasValue ? $"&locationId={locationId.Value.ToString(CultureInfo.InvariantCulture)}" : string.Empty;
                 var path = $"api/finance/report.xlsx?from={Uri.EscapeDataString(f)}&to={Uri.EscapeDataString(t)}{locQuery}";
                 var (bytes, fileName) = await _financeClient.DownloadExcelAsync(path, CancellationToken.None);
                 var shared = await _essentials.SaveAndShareFileAsync(fileName, bytes, "Finance Report");
-                if (_toaster is not null)
-                {
-                    await _toaster.SuccessAsync(shared ? $"Exported {fileName}" : $"Saved {fileName} to cache");
-                }
-            }
-            catch (Exception ex)
+                return (fileName, shared);
+            });
+            setExporting(false);
+            if (res.IsFailure)
             {
-                setError($"Export failed. {ex.Message}");
+                if (!res.IsCanceled()) setError($"Export failed. {res.UserMessage()}");
+                return;
             }
-            finally
+            if (_toaster is not null && res.TryGetOk(out var info))
             {
-                setExporting(false);
+                await _toaster.SuccessAsync(info.shared ? $"Exported {info.fileName}" : $"Saved {info.fileName} to cache");
             }
         }
 
@@ -177,8 +169,8 @@ public sealed partial class FinanceReportView : HookComponent
                             : null,
 
                         new ShinyFlexLayout([
-                            new ShinyTextEntry().Placeholder("From YYYY-MM").Text(fromText).OnTextChanged((_, e) => setFromText(e.NewTextValue ?? string.Empty)).WidthRequest(118).HeightRequest(36),
-                            new ShinyTextEntry().Placeholder("To YYYY-MM").Text(toText).OnTextChanged((_, e) => setToText(e.NewTextValue ?? string.Empty)).WidthRequest(118).HeightRequest(36),
+                            new ShinyTextEntry().Placeholder("From YYYY-MM").Text(fromText).OnTextChanged((_, e) => setFromText(e.NewTextValue ?? string.Empty)).WidthRequest(118).HeightRequest(40),
+                            new ShinyTextEntry().Placeholder("To YYYY-MM").Text(toText).OnTextChanged((_, e) => setToText(e.NewTextValue ?? string.Empty)).WidthRequest(118).HeightRequest(40),
                             new ShinyButton().Text(loading ? "Loading…" : "Run Report").Type(ButtonType.Primary).Appearance(ButtonAppearance.Tonal).IsBusy(loading).HeightRequest(36).OnClicked(() => _ = LoadAsync()),
                             new ShinyButton().Text(exporting ? "Exporting…" : "Export Excel").Type(ButtonType.Primary).Appearance(ButtonAppearance.Filled).IsBusy(exporting).HeightRequest(36).OnClicked(ExportExcelAsync)
                         ]).Wrap(FlexWrap.Wrap).ColumnSpacing(8).RowSpacing(6)

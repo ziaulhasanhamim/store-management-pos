@@ -82,7 +82,7 @@ public sealed partial class ProfitLossReportPage : HookComponent
             var cts = RequestCancellation.Replace(ctsRef, out var token);
             setLoading(true);
             setError(null);
-            try
+            var loadRes = await ResultTaskExtensions.TryAsync(async () =>
             {
                 var data = await _reportsClient.GetProfitLossAsync(
                     period: isCustom ? null : period,
@@ -95,18 +95,13 @@ public sealed partial class ProfitLossReportPage : HookComponent
                     _cache.Set(key, data);
                     setReport(data);
                 }
-            }
-            catch (OperationCanceledException) { }
-            catch (ObjectDisposedException) { }
-            catch (Exception ex)
+            }, token);
+            if (mountedRef.Current && !token.IsCancellationRequested)
             {
-                if (mountedRef.Current && !token.IsCancellationRequested) setError(ex.Message);
+                if (loadRes.IsFailure && !loadRes.IsCanceled()) setError(loadRes.UserMessage());
+                setLoading(false);
             }
-            finally
-            {
-                if (mountedRef.Current && !token.IsCancellationRequested) setLoading(false);
-                RequestCancellation.ReleaseOwned(ctsRef, cts);
-            }
+            RequestCancellation.ReleaseOwned(ctsRef, cts);
         }
 
         UseEffect(() =>
@@ -217,8 +212,10 @@ public sealed partial class ProfitLossReportPage : HookComponent
 
         var label = ReportPageChrome.PeriodLabel(period, customStart, customEnd);
 
-        return ScrollView(
-            VStack(12,
+        var (viewTab, setViewTab) = UseState("statement");
+
+        return Grid("Auto,*,Auto", "*",
+            VStack(10,
                 ReportPageChrome.Header(
                     "Profit & Loss (P&L)",
                     $"Structured income statement & period breakdown · {label}",
@@ -236,10 +233,16 @@ public sealed partial class ProfitLossReportPage : HookComponent
                     setPeriod(next);
                 }),
 
-                UiHelpers.SegmentedTabs(
-                    [("day", "By Day"), ("week", "By Week"), ("month", "By Month")],
-                    groupBy,
-                    setGroupBy),
+                new ShinyFlexLayout([
+                    UiHelpers.SegmentedTabs(
+                        [("day", "By Day"), ("week", "By Week"), ("month", "By Month")],
+                        groupBy,
+                        setGroupBy),
+                    UiHelpers.SegmentedTabs(
+                        [("statement", "Statement"), ("periods", $"Periods ({report?.Periods.Count ?? 0})")],
+                        viewTab,
+                        setViewTab)
+                ]).Wrap(Microsoft.Maui.Layouts.FlexWrap.Wrap).ColumnSpacing(8).RowSpacing(6),
 
                 period == "custom"
                     ? ReportPageChrome.CustomDateBar(startInput, endInput, setStartInput, setEndInput, ApplyCustomDates, dateError, _tier)
@@ -247,120 +250,121 @@ public sealed partial class ProfitLossReportPage : HookComponent
 
                 error is not null
                     ? ReportPageChrome.ErrorBanner(error, () => _ = LoadAsync(useCache: false))
-                    : null,
-
-                report is not null
-                    ? ReportPageChrome.KpiGrid(_tier,
-                        UiHelpers.KpiTile("Net Revenue", UiHelpers.ShortMoney(report.Revenue, currency), $"Gross {UiHelpers.ShortMoney(report.GrossSales, currency)}", BrandTheme.Primary, _tier == LayoutTier.Phone),
-                        UiHelpers.KpiTile("Gross Profit", UiHelpers.ShortMoney(grossProfit, currency), $"COGS {UiHelpers.ShortMoney(report.Cogs, currency)}", BrandTheme.Info, _tier == LayoutTier.Phone),
-                        UiHelpers.KpiTile("OpEx & Salaries", UiHelpers.ShortMoney(report.Expenses + report.Salaries, currency), $"Adv. paid {UiHelpers.ShortMoney(report.AdvancesPaid, currency)}", BrandTheme.Warning, _tier == LayoutTier.Phone),
-                        UiHelpers.KpiTile("Net Profit", UiHelpers.ShortMoney(netProfit, currency), $"{netMarginPct:0.0}% net margin", netProfit >= 0m ? BrandTheme.Success : BrandTheme.Danger, _tier == LayoutTier.Phone))
-                    : null,
-
-                report is not null
-                    ? UiHelpers.Card(
-                        VStack(6,
-                            Label("Revenue vs Expenses & Net Profit")
-                                .TextColor(BrandTheme.TextPrimary).FontSize(13).FontAttributes(FontAttributes.Bold),
-                            new SkiaBarChart(
-                                [
-                                    new SkiaChartDatum("Revenue", (double)report.Revenue, BrandTheme.Primary),
-                                    new SkiaChartDatum("COGS", (double)report.Cogs, BrandTheme.Warning),
-                                    new SkiaChartDatum("Gross", (double)grossProfit, BrandTheme.Info),
-                                    new SkiaChartDatum("OpEx", (double)(report.Expenses + report.Salaries), BrandTheme.Danger),
-                                    new SkiaChartDatum("Net Profit", (double)netProfit, netProfit >= 0m ? BrandTheme.Success : BrandTheme.Danger)
-                                ],
-                                height: 200,
-                                valuePrefix: UiHelpers.CurrencySymbol(currency))
-                        ),
-                        padding: 14)
-                    : null,
-
-                report is not null
-                    ? UiHelpers.Card(
-                        VStack(4,
-                            Label("P&L Waterfall")
-                                .TextColor(BrandTheme.TextPrimary)
-                                .FontSize(15)
-                                .FontAttributes(FontAttributes.Bold)
-                                .Margin(0, 0, 0, 6),
-                            WaterfallRow("Gross Sales", report.GrossSales, accent: BrandTheme.TextPrimary),
-                            WaterfallRow("Less: Returns", -Math.Abs(report.Returns), emphasizeNegative: true),
-                            WaterfallRow("Less: Discounts", -Math.Abs(report.Discount), emphasizeNegative: true),
-                            Divider(),
-                            WaterfallRow("Net Revenue", report.Revenue, isTotal: true, accent: BrandTheme.PrimaryText),
-                            WaterfallRow("Less: Cost of Goods Sold (COGS)", -Math.Abs(report.Cogs), emphasizeNegative: true),
-                            Divider(),
-                            WaterfallRow("Gross Profit", grossProfit, isTotal: true, accent: grossProfit >= 0m ? BrandTheme.Success : BrandTheme.Danger),
-                            report.DeliveryIncome != 0m ? WaterfallRow("Add: Delivery Income", report.DeliveryIncome, accent: BrandTheme.Success) : null,
-                            report.DeliveryFines != 0m ? WaterfallRow("Add: Delivery Fines", report.DeliveryFines, accent: BrandTheme.Success) : null,
-                            report.StockVariance != 0m ? WaterfallRow("Stock Variance", report.StockVariance, accent: report.StockVariance >= 0m ? BrandTheme.Info : BrandTheme.Danger) : null,
-                            WaterfallRow("Less: Operating Expenses", -Math.Abs(report.Expenses), emphasizeNegative: true),
-                            WaterfallRow("Less: Salaries & Payroll", -Math.Abs(report.Salaries), emphasizeNegative: true),
-                            Divider(),
-                            WaterfallRow("Net Profit", netProfit, isTotal: true, accent: netProfit >= 0m ? BrandTheme.Success : BrandTheme.Danger),
-                            report.AdvancesPaid != 0m
-                                ? Label($"Note: Cash advances paid in period ({UiHelpers.Money(report.AdvancesPaid, currency)}) are tracked separately from salary expense.")
-                                    .TextColor(BrandTheme.TextMuted)
-                                    .FontSize(11)
-                                    .Margin(0, 6, 0, 0)
-                                : null
-                        ),
-                        padding: 18)
-                    : null,
-
-                VStack(6,
-                    Label("Period Breakdown")
-                        .TextColor(BrandTheme.TextPrimary)
-                        .FontSize(14)
-                        .FontAttributes(FontAttributes.Bold),
-                    ContentView(
-                        new ShinyDataGrid<ProfitPeriod>()
-                            .ItemsSource(report?.Periods ?? [])
-                            .Columns($"report:pnl:{_tier}:{BrandTheme.IsDark}:{currency}", () =>
-                            {
-                                var cols = new List<DataGridColumn>
-                                {
-                                    new() { Title = "Period", Width = new GridLength(1.2, GridUnitType.Star), ValueGetter = x => ((ProfitPeriod)x).Label },
-                                    new() { Title = "Revenue", Width = new GridLength(1.05, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((ProfitPeriod)x).Revenue, TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—" }
-                                };
-                                if (_tier != LayoutTier.Phone)
-                                {
-                                    cols.Add(new() { Title = "COGS", Width = new GridLength(1.0, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((ProfitPeriod)x).Cogs, TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—" });
-                                    cols.Add(new() { Title = "Expenses", Width = new GridLength(1.0, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((ProfitPeriod)x).Expenses, TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—" });
-                                    cols.Add(new() { Title = "Salaries", Width = new GridLength(1.0, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((ProfitPeriod)x).Salaries, TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—" });
-                                }
-                                cols.Add(new()
-                                {
-                                    Title = "Net Profit",
-                                    Width = new GridLength(1.1, GridUnitType.Star),
-                                    Alignment = DataGridCellAlignment.End,
-                                    ValueGetter = x => ProfitLossCalculator.NetProfit((ProfitPeriod)x),
-                                    TextFormatter = v => v is decimal np ? UiHelpers.Money(np, currency) : "—",
-                                    CellStyle = x =>
-                                    {
-                                        var np = ProfitLossCalculator.NetProfit((ProfitPeriod)x);
-                                        return new DataGridCellStyle
-                                        {
-                                            TextColor = np >= 0m ? BrandTheme.Success : BrandTheme.Danger,
-                                            FontAttributes = FontAttributes.Bold
-                                        };
-                                    }
-                                });
-                                return cols;
-                            })
-                            .SortMode(DataGridSortMode.Single)
-                            .FilterMode(DataGridFilterMode.Menu)
-                            .Striped(true)
-                            .Bordered(true)
-                            .Dense(_tier == LayoutTier.Phone)
-                            .IsLoading(loading)
-                            .EmptyText("No period breakdown available")
-                    )
-                    .HeightRequest(280)
-                )
+                    : null
             )
-            .Padding(0, 0, 0, 24)
-        );
+            .GridRow(0),
+
+            viewTab == "periods"
+                ? new ShinyDataGrid<ProfitPeriod>()
+                    .ItemsSource(report?.Periods ?? [])
+                    .Columns($"report:pnl:{_tier}:{BrandTheme.IsDark}:{currency}", () =>
+                    {
+                        var cols = new List<DataGridColumn>
+                        {
+                            new() { Title = "Period", Width = new GridLength(1.2, GridUnitType.Star), ValueGetter = x => ((ProfitPeriod)x).Label },
+                            new() { Title = "Revenue", Width = new GridLength(1.05, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((ProfitPeriod)x).Revenue, TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—" }
+                        };
+                        if (_tier != LayoutTier.Phone)
+                        {
+                            cols.Add(new() { Title = "COGS", Width = new GridLength(1.0, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((ProfitPeriod)x).Cogs, TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—" });
+                            cols.Add(new() { Title = "Expenses", Width = new GridLength(1.0, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((ProfitPeriod)x).Expenses, TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—" });
+                            cols.Add(new() { Title = "Salaries", Width = new GridLength(1.0, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((ProfitPeriod)x).Salaries, TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—" });
+                        }
+                        cols.Add(new()
+                        {
+                            Title = "Net Profit",
+                            Width = new GridLength(1.1, GridUnitType.Star),
+                            Alignment = DataGridCellAlignment.End,
+                            ValueGetter = x => ProfitLossCalculator.NetProfit((ProfitPeriod)x),
+                            TextFormatter = v => v is decimal np ? UiHelpers.Money(np, currency) : "—",
+                            CellStyle = x =>
+                            {
+                                var np = ProfitLossCalculator.NetProfit((ProfitPeriod)x);
+                                return new DataGridCellStyle
+                                {
+                                    TextColor = np >= 0m ? BrandTheme.Success : BrandTheme.Danger,
+                                    FontAttributes = FontAttributes.Bold
+                                };
+                            }
+                        });
+                        return cols;
+                    })
+                    .SortMode(DataGridSortMode.Single)
+                    .FilterMode(DataGridFilterMode.Menu)
+                    .Striped(true)
+                    .Bordered(true)
+                    .Dense(_tier == LayoutTier.Phone)
+                    .IsLoading(loading)
+                    .EmptyText("No period breakdown available")
+                    .GridRow(1)
+                : ScrollView(
+                    VStack(12,
+                        report is not null
+                            ? ReportPageChrome.KpiGrid(_tier,
+                                UiHelpers.KpiTile("Net Revenue", UiHelpers.ShortMoney(report.Revenue, currency), $"Gross {UiHelpers.ShortMoney(report.GrossSales, currency)}", BrandTheme.Primary, _tier == LayoutTier.Phone),
+                                UiHelpers.KpiTile("Gross Profit", UiHelpers.ShortMoney(grossProfit, currency), $"COGS {UiHelpers.ShortMoney(report.Cogs, currency)}", BrandTheme.Info, _tier == LayoutTier.Phone),
+                                UiHelpers.KpiTile("OpEx & Salaries", UiHelpers.ShortMoney(report.Expenses + report.Salaries, currency), $"Adv. paid {UiHelpers.ShortMoney(report.AdvancesPaid, currency)}", BrandTheme.Warning, _tier == LayoutTier.Phone),
+                                UiHelpers.KpiTile("Net Profit", UiHelpers.ShortMoney(netProfit, currency), $"{netMarginPct:0.0}% net margin", netProfit >= 0m ? BrandTheme.Success : BrandTheme.Danger, _tier == LayoutTier.Phone))
+                            : null,
+
+                        report is not null
+                            ? UiHelpers.Card(
+                                VStack(6,
+                                    Label("Revenue vs Expenses & Net Profit")
+                                        .TextColor(BrandTheme.TextPrimary).FontSize(13).FontAttributes(FontAttributes.Bold),
+                                    new SkiaBarChart(
+                                        [
+                                            new SkiaChartDatum("Revenue", (double)report.Revenue, BrandTheme.Primary),
+                                            new SkiaChartDatum("COGS", (double)report.Cogs, BrandTheme.Warning),
+                                            new SkiaChartDatum("Gross", (double)grossProfit, BrandTheme.Info),
+                                            new SkiaChartDatum("OpEx", (double)(report.Expenses + report.Salaries), BrandTheme.Danger),
+                                            new SkiaChartDatum("Net Profit", (double)netProfit, netProfit >= 0m ? BrandTheme.Success : BrandTheme.Danger)
+                                        ],
+                                        height: 200,
+                                        valuePrefix: UiHelpers.CurrencySymbol(currency))
+                                ),
+                                padding: 14)
+                            : null,
+
+                        report is not null
+                            ? UiHelpers.Card(
+                                VStack(4,
+                                    Label("P&L Waterfall")
+                                        .TextColor(BrandTheme.TextPrimary)
+                                        .FontSize(15)
+                                        .FontAttributes(FontAttributes.Bold)
+                                        .Margin(0, 0, 0, 6),
+                                    WaterfallRow("Gross Sales", report.GrossSales, accent: BrandTheme.TextPrimary),
+                                    WaterfallRow("Less: Returns", -Math.Abs(report.Returns), emphasizeNegative: true),
+                                    WaterfallRow("Less: Discounts", -Math.Abs(report.Discount), emphasizeNegative: true),
+                                    Divider(),
+                                    WaterfallRow("Net Revenue", report.Revenue, isTotal: true, accent: BrandTheme.PrimaryText),
+                                    WaterfallRow("Less: Cost of Goods Sold (COGS)", -Math.Abs(report.Cogs), emphasizeNegative: true),
+                                    Divider(),
+                                    WaterfallRow("Gross Profit", grossProfit, isTotal: true, accent: grossProfit >= 0m ? BrandTheme.Success : BrandTheme.Danger),
+                                    report.DeliveryIncome != 0m ? WaterfallRow("Add: Delivery Income", report.DeliveryIncome, accent: BrandTheme.Success) : null,
+                                    report.DeliveryFines != 0m ? WaterfallRow("Add: Delivery Fines", report.DeliveryFines, accent: BrandTheme.Success) : null,
+                                    report.StockVariance != 0m ? WaterfallRow("Stock Variance", report.StockVariance, accent: report.StockVariance >= 0m ? BrandTheme.Info : BrandTheme.Danger) : null,
+                                    WaterfallRow("Less: Operating Expenses", -Math.Abs(report.Expenses), emphasizeNegative: true),
+                                    WaterfallRow("Less: Salaries & Payroll", -Math.Abs(report.Salaries), emphasizeNegative: true),
+                                    Divider(),
+                                    WaterfallRow("Net Profit", netProfit, isTotal: true, accent: netProfit >= 0m ? BrandTheme.Success : BrandTheme.Danger),
+                                    report.AdvancesPaid != 0m
+                                        ? Label($"Note: Cash advances paid in period ({UiHelpers.Money(report.AdvancesPaid, currency)}) are tracked separately from salary expense.")
+                                            .TextColor(BrandTheme.TextMuted)
+                                            .FontSize(11)
+                                            .Margin(0, 6, 0, 0)
+                                        : null
+                                ),
+                                padding: 18)
+                            : null
+                    )
+                    .Padding(0, 0, 0, 24)
+                )
+                .GridRow(1),
+
+            BoxView().HeightRequest(0).GridRow(2)
+        )
+        .RowSpacing(10);
     }
 }

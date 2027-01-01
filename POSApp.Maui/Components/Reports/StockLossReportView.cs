@@ -84,19 +84,12 @@ public sealed partial class StockLossReportView : HookComponent
         async Task DebounceSearchAsync(string next)
         {
             var cts = RequestCancellation.Replace(searchCtsRef, out var token);
-            try
+            if (await RequestCancellation.DelayAsync(220, token) && mountedRef.Current && !token.IsCancellationRequested)
             {
-                if (!await RequestCancellation.DelayAsync(220, token)) return;
-                if (!mountedRef.Current || token.IsCancellationRequested) return;
                 setPage(1);
                 setAppliedSearch(next.Trim());
             }
-            catch (OperationCanceledException) { }
-            catch (ObjectDisposedException) { }
-            finally
-            {
-                RequestCancellation.ReleaseOwned(searchCtsRef, cts);
-            }
+            RequestCancellation.ReleaseOwned(searchCtsRef, cts);
         }
 
         async Task LoadAsync(bool useCache = true)
@@ -114,7 +107,7 @@ public sealed partial class StockLossReportView : HookComponent
             var cts = RequestCancellation.Replace(ctsRef, out var token);
             setLoading(true);
             setError(null);
-            try
+            var loadRes = await ResultTaskExtensions.TryAsync(async () =>
             {
                 var data = await _reportsClient.GetStockLossReportAsync(
                     period: isCustom ? null : period,
@@ -133,18 +126,13 @@ public sealed partial class StockLossReportView : HookComponent
                     _cache.Set(key, data);
                     setReport(data);
                 }
-            }
-            catch (OperationCanceledException) { }
-            catch (ObjectDisposedException) { }
-            catch (Exception ex)
+            }, token);
+            if (mountedRef.Current && !token.IsCancellationRequested)
             {
-                if (mountedRef.Current && !token.IsCancellationRequested) setError(ex.Message);
+                if (loadRes.IsFailure && !loadRes.IsCanceled()) setError(loadRes.UserMessage());
+                setLoading(false);
             }
-            finally
-            {
-                if (mountedRef.Current && !token.IsCancellationRequested) setLoading(false);
-                RequestCancellation.ReleaseOwned(ctsRef, cts);
-            }
+            RequestCancellation.ReleaseOwned(ctsRef, cts);
         }
 
         UseEffect(() =>

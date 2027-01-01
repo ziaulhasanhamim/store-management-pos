@@ -75,41 +75,34 @@ public sealed partial class DebtsView : HookComponent
             var cts = RequestCancellation.Replace(loadCtsRef, out var ct);
             setLoading(true);
             setError(null);
-            try
+            var res = await _financeClient.GetDebtsAsync(
+                lenderId: selectedLenderId,
+                page: lenderPage,
+                pageSize: 25,
+                historyPage: historyPage,
+                ct: CancellationToken.None).ToResultAsync(ct);
+            if (!ct.IsCancellationRequested)
             {
-                var res = await _financeClient.GetDebtsAsync(
-                    lenderId: selectedLenderId,
-                    page: lenderPage,
-                    pageSize: 25,
-                    historyPage: historyPage,
-                    ct: CancellationToken.None);
-                if (ct.IsCancellationRequested) return;
-                _cache.Set("money:debts", res);
-                setDebtPage(res);
-                if (!cashLocationId.HasValue && res.Locations.FirstOrDefault() is { } loc)
+                if (res.IsFailure)
                 {
-                    setCashLocationId(loc.Id);
+                    if (!res.IsCanceled()) setError(res.UserMessage("Unable to load debts & loans."));
                 }
-                if (!selectedLenderId.HasValue && res.Lenders.FirstOrDefault() is { } firstLender)
+                else if (res.TryGetOk(out var data) && data is not null)
                 {
-                    setSelectedLenderId(firstLender.Id);
+                    _cache.Set("money:debts", data);
+                    setDebtPage(data);
+                    if (!cashLocationId.HasValue && data.Locations.FirstOrDefault() is { } loc)
+                    {
+                        setCashLocationId(loc.Id);
+                    }
+                    if (!selectedLenderId.HasValue && data.Lenders.FirstOrDefault() is { } firstLender)
+                    {
+                        setSelectedLenderId(firstLender.Id);
+                    }
                 }
+                setLoading(false);
             }
-            catch (OperationCanceledException) { }
-            catch (ObjectDisposedException) { }
-            catch (InventoryRequestException ex)
-            {
-                if (!ct.IsCancellationRequested) setError(ex.Message);
-            }
-            catch (Exception ex)
-            {
-                if (!ct.IsCancellationRequested) setError($"Unable to load debts & loans. {ex.Message}");
-            }
-            finally
-            {
-                if (!ct.IsCancellationRequested) setLoading(false);
-                RequestCancellation.ReleaseOwned(loadCtsRef, cts);
-            }
+            RequestCancellation.ReleaseOwned(loadCtsRef, cts);
         }
 
         UseEffect(() =>
@@ -141,34 +134,31 @@ public sealed partial class DebtsView : HookComponent
             }
             setSaving(true);
             setError(null);
-            try
+            var res = await _financeClient.AddLenderAsync(new LenderInput
             {
-                var id = await _financeClient.AddLenderAsync(new LenderInput
-                {
-                    RequestId = Guid.NewGuid(),
-                    WorkingDate = debtPage.WorkingDate,
-                    Name = name,
-                    Phone = string.IsNullOrWhiteSpace(newLenderPhone) ? null : newLenderPhone.Trim(),
-                    OpeningBalance = opening
-                });
-                _essentials.HapticClick();
-                if (_toaster is not null) await _toaster.SuccessAsync($"Lender \"{name}\" added.");
-                CacheInvalidator.InvalidateMoney(_cache);
-                setNewLenderName(string.Empty);
-                setNewLenderPhone(string.Empty);
-                setNewLenderOpening("0");
-                setShowAddLender(false);
-                setSelectedLenderId(id);
-                await LoadAsync();
-            }
-            catch (Exception ex)
+                RequestId = Guid.NewGuid(),
+                WorkingDate = debtPage.WorkingDate,
+                Name = name,
+                Phone = string.IsNullOrWhiteSpace(newLenderPhone) ? null : newLenderPhone.Trim(),
+                OpeningBalance = opening
+            }).ToResultAsync();
+            if (res.IsFailure)
             {
-                setError(ex.Message);
-            }
-            finally
-            {
+                if (!res.IsCanceled()) setError(res.UserMessage());
                 setSaving(false);
+                return;
             }
+            var id = res.TryGetOk(out var newId) ? newId : 0;
+            _essentials.HapticClick();
+            if (_toaster is not null) await _toaster.SuccessAsync($"Lender \"{name}\" added.");
+            CacheInvalidator.InvalidateMoney(_cache);
+            setNewLenderName(string.Empty);
+            setNewLenderPhone(string.Empty);
+            setNewLenderOpening("0");
+            setShowAddLender(false);
+            if (id > 0) setSelectedLenderId(id);
+            setSaving(false);
+            await LoadAsync();
         }
 
         async Task PostEntryAsync()
@@ -186,37 +176,33 @@ public sealed partial class DebtsView : HookComponent
             }
             setSaving(true);
             setError(null);
-            try
+            var res = await _financeClient.PostDebtPaymentAsync(new DebtPaymentInput
             {
-                await _financeClient.PostDebtPaymentAsync(new DebtPaymentInput
-                {
-                    RequestId = Guid.NewGuid(),
-                    WorkingDate = debtPage.WorkingDate,
-                    LenderId = selectedLenderId.Value,
-                    Kind = entryKind,
-                    Amount = amount,
-                    Method = method,
-                    CashLocationId = method == PaymentMethod.Cash ? cashLocationId : null,
-                    Notes = notes.Trim()
-                });
-                _essentials.HapticClick();
-                if (_toaster is not null)
-                {
-                    await _toaster.SuccessAsync($"{entryKind} recorded · {UiHelpers.Money(amount, currency)}");
-                }
-                CacheInvalidator.InvalidateMoney(_cache);
-                setAmountText(string.Empty);
-                setNotes(string.Empty);
-                await LoadAsync();
-            }
-            catch (Exception ex)
+                RequestId = Guid.NewGuid(),
+                WorkingDate = debtPage.WorkingDate,
+                LenderId = selectedLenderId.Value,
+                Kind = entryKind,
+                Amount = amount,
+                Method = method,
+                CashLocationId = method == PaymentMethod.Cash ? cashLocationId : null,
+                Notes = notes.Trim()
+            }).ToResultAsync();
+            if (res.IsFailure)
             {
-                setError(ex.Message);
-            }
-            finally
-            {
+                if (!res.IsCanceled()) setError(res.UserMessage());
                 setSaving(false);
+                return;
             }
+            _essentials.HapticClick();
+            if (_toaster is not null)
+            {
+                await _toaster.SuccessAsync($"{entryKind} recorded · {UiHelpers.Money(amount, currency)}");
+            }
+            CacheInvalidator.InvalidateMoney(_cache);
+            setAmountText(string.Empty);
+            setNotes(string.Empty);
+            setSaving(false);
+            await LoadAsync();
         }
 
         IReadOnlyList<DataGridColumn> BuildHistoryColumns() =>

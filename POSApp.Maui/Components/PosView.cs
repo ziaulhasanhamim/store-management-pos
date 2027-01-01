@@ -212,61 +212,40 @@ public sealed partial class PosView : HookComponent
         async Task LoadProductsAsync(int locId, string query, CancellationToken ct)
         {
             setSearching(true);
-            try
+            var res = await _salesClient.SearchAsync(locId, string.IsNullOrWhiteSpace(query) ? null : query.Trim(), ct).ToResultAsync(ct);
+            if (mountedRef.Current && !ct.IsCancellationRequested)
             {
-                var found = await _salesClient.SearchAsync(locId, string.IsNullOrWhiteSpace(query) ? null : query.Trim(), ct);
-                if (!mountedRef.Current || ct.IsCancellationRequested) return;
-                if (string.IsNullOrWhiteSpace(query))
+                if (res.IsFailure)
                 {
-                    _cache.Set($"pos:items:{locId}", found);
+                    if (!res.IsCanceled()) setError(res.UserMessage());
                 }
-                setProducts(found);
-            }
-            catch (OperationCanceledException) { }
-            catch (ObjectDisposedException) { }
-            catch (Exception ex)
-            {
-                if (mountedRef.Current && !ct.IsCancellationRequested)
+                else if (res.TryGetOk(out var found) && found is not null)
                 {
-                    setError(ex.Message);
+                    if (string.IsNullOrWhiteSpace(query))
+                    {
+                        _cache.Set($"pos:items:{locId}", found);
+                    }
+                    setProducts(found);
                 }
-            }
-            finally
-            {
-                if (mountedRef.Current && !ct.IsCancellationRequested)
-                {
-                    setSearching(false);
-                }
+                setSearching(false);
             }
         }
 
         async Task DebouncedProductSearchAsync(int locId, string query)
         {
             var cts = RequestCancellation.Replace(searchCtsRef, out var ct);
-            try
+            if (await RequestCancellation.DelayAsync(220, ct))
             {
-                if (!await RequestCancellation.DelayAsync(220, ct)) return;
                 await LoadProductsAsync(locId, query, ct);
             }
-            catch (OperationCanceledException) { }
-            catch (ObjectDisposedException) { }
-            finally
-            {
-                RequestCancellation.ReleaseOwned(searchCtsRef, cts);
-            }
+            RequestCancellation.ReleaseOwned(searchCtsRef, cts);
         }
 
         async Task LoadProductsNowAsync(int locId, string query)
         {
             var cts = RequestCancellation.Replace(searchCtsRef, out var ct);
-            try
-            {
-                await LoadProductsAsync(locId, query, ct);
-            }
-            finally
-            {
-                RequestCancellation.ReleaseOwned(searchCtsRef, cts);
-            }
+            await LoadProductsAsync(locId, query, ct);
+            RequestCancellation.ReleaseOwned(searchCtsRef, cts);
         }
 
         async Task DebouncedCustomerSearchAsync(string query)
@@ -278,29 +257,27 @@ public sealed partial class PosView : HookComponent
                 return;
             }
             var cts = RequestCancellation.Replace(customerCtsRef, out var ct);
-            try
+            if (await RequestCancellation.DelayAsync(250, ct))
             {
-                if (!await RequestCancellation.DelayAsync(250, ct)) return;
-                var list = await _salesClient.SearchCustomersAsync(query.Trim(), ct);
-                if (mountedRef.Current && !ct.IsCancellationRequested)
+                var res = await _salesClient.SearchCustomersAsync(query.Trim(), ct).ToResultAsync(ct);
+                if (mountedRef.Current && !ct.IsCancellationRequested && res.TryGetOk(out var list) && list is not null)
                 {
                     setCustomerResults(list);
                 }
             }
-            catch (OperationCanceledException) { }
-            catch (ObjectDisposedException) { }
-            catch { }
-            finally
-            {
-                RequestCancellation.ReleaseOwned(customerCtsRef, cts);
-            }
+            RequestCancellation.ReleaseOwned(customerCtsRef, cts);
         }
 
         async Task LoadOptionsAsync()
         {
-            try
+            var res = await _salesClient.OptionsAsync().ToResultAsync();
+            if (res.IsFailure)
             {
-                var opts = await _salesClient.OptionsAsync();
+                if (!res.IsCanceled()) setError($"Unable to load POS options. {res.UserMessage()}");
+                return;
+            }
+            if (res.TryGetOk(out var opts) && opts is not null)
+            {
                 _cache.Set("pos:options", opts);
                 var defaultLoc = ResolveDefaultLocation(opts);
 
@@ -309,11 +286,6 @@ public sealed partial class PosView : HookComponent
                 {
                     setLocationId(defaultLoc.Value);
                 }
-            }
-            catch (OperationCanceledException) { }
-            catch (Exception ex)
-            {
-                setError($"Unable to load POS options. {ex.Message}");
             }
         }
 
@@ -564,43 +536,40 @@ public sealed partial class PosView : HookComponent
             if (creatingCustomer) return;
             setCreatingCustomer(true);
             setError(null);
-            try
+            var phone = string.IsNullOrWhiteSpace(newCustPhone) ? null : newCustPhone.Trim();
+            var addr = string.IsNullOrWhiteSpace(newCustAddress) ? null : newCustAddress.Trim();
+            var opening = 0m;
+            if (options?.CanSetOpeningBalance == true && !string.IsNullOrWhiteSpace(newCustOpeningBalance))
             {
-                var phone = string.IsNullOrWhiteSpace(newCustPhone) ? null : newCustPhone.Trim();
-                var addr = string.IsNullOrWhiteSpace(newCustAddress) ? null : newCustAddress.Trim();
-                var opening = 0m;
-                if (options?.CanSetOpeningBalance == true && !string.IsNullOrWhiteSpace(newCustOpeningBalance))
+                if (!decimal.TryParse(newCustOpeningBalance.Trim(), NumberStyles.Number | NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out opening))
                 {
-                    if (!decimal.TryParse(newCustOpeningBalance.Trim(), NumberStyles.Number | NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out opening))
-                    {
-                        setError("Enter a valid numeric opening balance.");
-                        setCreatingCustomer(false);
-                        return;
-                    }
-                }
-                var id = await _salesClient.AddCustomerAsync(new CustomerInput(name, phone, opening) { Address = addr });
-                var created = new CustomerOption(id, name, opening) { Phone = phone, Address = addr };
-                _essentials.HapticClick();
-                setSelectedCustomer(created);
-                setShowNewCustomer(false);
-                setNewCustName(string.Empty);
-                setNewCustPhone(string.Empty);
-                setNewCustAddress(string.Empty);
-                setNewCustOpeningBalance(string.Empty);
-                setCustomerResults([]);
-                customerQueryRef.Current = string.Empty;
-                if (_toaster is not null)
-                {
-                    await _toaster.SuccessAsync($"Customer '{name}' created");
+                    setError("Enter a valid numeric opening balance.");
+                    setCreatingCustomer(false);
+                    return;
                 }
             }
-            catch (Exception ex)
+            var idRes = await _salesClient.AddCustomerAsync(new CustomerInput(name, phone, opening) { Address = addr }).ToResultAsync();
+            if (idRes.IsFailure)
             {
-                setError($"Could not create customer. {ex.Message}");
-            }
-            finally
-            {
+                if (!idRes.IsCanceled()) setError($"Could not create customer. {idRes.UserMessage()}");
                 setCreatingCustomer(false);
+                return;
+            }
+            var id = idRes.TryGetOk(out var newId) ? newId : 0;
+            var created = new CustomerOption(id, name, opening) { Phone = phone, Address = addr };
+            _essentials.HapticClick();
+            setSelectedCustomer(created);
+            setShowNewCustomer(false);
+            setNewCustName(string.Empty);
+            setNewCustPhone(string.Empty);
+            setNewCustAddress(string.Empty);
+            setNewCustOpeningBalance(string.Empty);
+            setCustomerResults([]);
+            customerQueryRef.Current = string.Empty;
+            setCreatingCustomer(false);
+            if (_toaster is not null)
+            {
+                await _toaster.SuccessAsync($"Customer '{name}' created");
             }
         }
 
@@ -610,42 +579,35 @@ public sealed partial class PosView : HookComponent
             if (string.IsNullOrWhiteSpace(num) || lookupBusy) return;
             setLookupBusy(true);
             setError(null);
-            try
+            var billRes = await _salesClient.FindReceiptAsync(num).ToResultAsync();
+            if (billRes.IsFailure)
             {
-                var bill = await _salesClient.FindReceiptAsync(num);
-                if (bill is null)
+                setLookupBusy(false);
+                if (!billRes.IsCanceled()) setError($"Receipt lookup failed. {billRes.UserMessage()}");
+                return;
+            }
+            if (!billRes.TryGetOk(out var bill) || bill is null)
+            {
+                setFoundBill(null);
+                setError($"Receipt '{num}' was not found.");
+            }
+            else
+            {
+                setFoundBill(bill);
+                if (bill.CustomerId.HasValue)
                 {
-                    setFoundBill(null);
-                    setError($"Receipt '{num}' was not found.");
-                }
-                else
-                {
-                    setFoundBill(bill);
-                    if (bill.CustomerId.HasValue)
+                    var custRes = await _salesClient.GetCustomerAsync(bill.CustomerId.Value).ToResultAsync();
+                    if (custRes.TryGetOk(out var cust) && cust is not null)
                     {
-                        try
-                        {
-                            var cust = await _salesClient.GetCustomerAsync(bill.CustomerId.Value);
-                            if (cust is not null) setSelectedCustomer(cust);
-                            else if (!string.IsNullOrWhiteSpace(bill.Customer))
-                                setSelectedCustomer(new CustomerOption(bill.CustomerId.Value, bill.Customer, bill.PreviousDue) { Phone = bill.CustomerPhone, Address = bill.CustomerAddress });
-                        }
-                        catch
-                        {
-                            if (!string.IsNullOrWhiteSpace(bill.Customer))
-                                setSelectedCustomer(new CustomerOption(bill.CustomerId.Value, bill.Customer, bill.PreviousDue) { Phone = bill.CustomerPhone, Address = bill.CustomerAddress });
-                        }
+                        setSelectedCustomer(cust);
+                    }
+                    else if (!string.IsNullOrWhiteSpace(bill.Customer))
+                    {
+                        setSelectedCustomer(new CustomerOption(bill.CustomerId.Value, bill.Customer, bill.PreviousDue) { Phone = bill.CustomerPhone, Address = bill.CustomerAddress });
                     }
                 }
             }
-            catch (Exception ex)
-            {
-                setError($"Receipt lookup failed. {ex.Message}");
-            }
-            finally
-            {
-                setLookupBusy(false);
-            }
+            setLookupBusy(false);
         }
 
         void AddReturnLine(SaleBill bill, BillLine line)
@@ -935,21 +897,17 @@ public sealed partial class PosView : HookComponent
             var next = new Dictionary<Guid, ParkedDraftMeta>(draftMeta);
             foreach (var row in drafts)
             {
-                try
-                {
-                    var d = await _salesClient.DraftAsync(row.RequestId);
-                    if (d is null) continue;
-                    var preview = string.Join(", ", d.Lines.Take(3).Select(l => $"{l.Quantity:0.##}× {l.Product.Name}"));
-                    if (d.Lines.Length > 3) preview += $" +{d.Lines.Length - 3} more";
-                    var existingAt = next.TryGetValue(row.RequestId, out var prev) ? prev.ParkedAt : null;
-                    next[row.RequestId] = new ParkedDraftMeta(
-                        Note: d.Notes,
-                        ItemCount: d.Lines.Length,
-                        TotalUnits: d.Lines.Sum(l => Math.Abs(l.Quantity)),
-                        LinePreview: preview,
-                        ParkedAt: existingAt);
-                }
-                catch { }
+                var dRes = await _salesClient.DraftAsync(row.RequestId).ToResultAsync();
+                if (!dRes.TryGetOk(out var d) || d is null) continue;
+                var preview = string.Join(", ", d.Lines.Take(3).Select(l => $"{l.Quantity:0.##}× {l.Product.Name}"));
+                if (d.Lines.Length > 3) preview += $" +{d.Lines.Length - 3} more";
+                var existingAt = next.TryGetValue(row.RequestId, out var prev) ? prev.ParkedAt : null;
+                next[row.RequestId] = new ParkedDraftMeta(
+                    Note: d.Notes,
+                    ItemCount: d.Lines.Length,
+                    TotalUnits: d.Lines.Sum(l => Math.Abs(l.Quantity)),
+                    LinePreview: preview,
+                    ParkedAt: existingAt);
             }
             if (mountedRef.Current)
             {
@@ -1042,69 +1000,67 @@ public sealed partial class PosView : HookComponent
 
             setDraftBusy(true);
             setError(null);
-            try
-            {
-                var draft = await _salesClient.DraftAsync(row.RequestId);
-                if (draft is null)
-                {
-                    setError($"Parked cart #{row.Number} is no longer available.");
-                    await LoadOptionsAsync();
-                    return;
-                }
-
-                CustomerOption? cust = draft.Customer;
-                if (cust is null && draft.CustomerId.HasValue)
-                {
-                    try { cust = await _salesClient.GetCustomerAsync(draft.CustomerId.Value); } catch { }
-                }
-
-                setLocationId(draft.LocationId);
-                setCart(draft.Lines.Select(l => new CartItem(
-                    l.Product,
-                    l.Quantity,
-                    l.UnitPrice,
-                    l.UnitPrice.ToString("0.##", CultureInfo.InvariantCulture),
-                    l.Quantity.ToString("0.###", CultureInfo.InvariantCulture))).ToList());
-                setSaleNotes(draft.Notes ?? string.Empty);
-                setSelectedCustomer(cust);
-                setDiscountText(draft.Discount > 0m ? draft.Discount.ToString("0.##", CultureInfo.InvariantCulture) : string.Empty);
-                setPaymentMethod(draft.Method);
-
-                if (draft.Payments is { Length: > 1 } || (draft.Payments is { Length: 1 } && draft.Payments[0].Amount != draft.Payment))
-                {
-                    setIsSplitPayment(true);
-                    setSplitRows(draft.Payments.Select(p => new SplitTenderRow(Guid.NewGuid(), p.Method, p.Amount.ToString("0.##", CultureInfo.InvariantCulture))).ToList());
-                    setPaymentText(string.Empty);
-                }
-                else
-                {
-                    setIsSplitPayment(false);
-                    setSplitRows([]);
-                    setPaymentText(draft.Payment > 0m ? draft.Payment.ToString("0.##", CultureInfo.InvariantCulture) : string.Empty);
-                }
-
-                setRequiresDelivery(draft.RequiresDelivery);
-                setDeliveryChargeText(draft.DeliveryCharge > 0m ? draft.DeliveryCharge.ToString("0.##", CultureInfo.InvariantCulture) : string.Empty);
-                setDeliveryCourier(draft.DeliveryCourier ?? string.Empty);
-                setTrackingNumber(draft.TrackingNumber ?? string.Empty);
-                setOriginalSaleId(draft.OriginalSaleId);
-                setActiveDraftRequestId(draft.RequestId);
-                setDraftRevision(draft.Revision);
-                setShowParked(false);
-                if (!splitLayout) setPhonePane("cart");
-                _essentials.HapticClick();
-                if (_toaster is not null)
-                {
-                    await _toaster.InfoAsync($"Resumed draft #{row.Number}");
-                }
-            }
-            catch (Exception ex)
-            {
-                setError($"Unable to resume draft. {ex.Message}");
-            }
-            finally
+            var draftRes = await _salesClient.DraftAsync(row.RequestId).ToResultAsync();
+            if (draftRes.IsFailure)
             {
                 setDraftBusy(false);
+                if (!draftRes.IsCanceled()) setError($"Unable to resume draft. {draftRes.UserMessage()}");
+                return;
+            }
+            if (!draftRes.TryGetOk(out var draft) || draft is null)
+            {
+                setError($"Parked cart #{row.Number} is no longer available.");
+                setDraftBusy(false);
+                await LoadOptionsAsync();
+                return;
+            }
+
+            CustomerOption? cust = draft.Customer;
+            if (cust is null && draft.CustomerId.HasValue)
+            {
+                var cRes = await _salesClient.GetCustomerAsync(draft.CustomerId.Value).ToResultAsync();
+                if (cRes.TryGetOk(out var fetchedCust)) cust = fetchedCust;
+            }
+
+            setLocationId(draft.LocationId);
+            setCart(draft.Lines.Select(l => new CartItem(
+                l.Product,
+                l.Quantity,
+                l.UnitPrice,
+                l.UnitPrice.ToString("0.##", CultureInfo.InvariantCulture),
+                l.Quantity.ToString("0.###", CultureInfo.InvariantCulture))).ToList());
+            setSaleNotes(draft.Notes ?? string.Empty);
+            setSelectedCustomer(cust);
+            setDiscountText(draft.Discount > 0m ? draft.Discount.ToString("0.##", CultureInfo.InvariantCulture) : string.Empty);
+            setPaymentMethod(draft.Method);
+
+            if (draft.Payments is { Length: > 1 } || (draft.Payments is { Length: 1 } && draft.Payments[0].Amount != draft.Payment))
+            {
+                setIsSplitPayment(true);
+                setSplitRows(draft.Payments.Select(p => new SplitTenderRow(Guid.NewGuid(), p.Method, p.Amount.ToString("0.##", CultureInfo.InvariantCulture))).ToList());
+                setPaymentText(string.Empty);
+            }
+            else
+            {
+                setIsSplitPayment(false);
+                setSplitRows([]);
+                setPaymentText(draft.Payment > 0m ? draft.Payment.ToString("0.##", CultureInfo.InvariantCulture) : string.Empty);
+            }
+
+            setRequiresDelivery(draft.RequiresDelivery);
+            setDeliveryChargeText(draft.DeliveryCharge > 0m ? draft.DeliveryCharge.ToString("0.##", CultureInfo.InvariantCulture) : string.Empty);
+            setDeliveryCourier(draft.DeliveryCourier ?? string.Empty);
+            setTrackingNumber(draft.TrackingNumber ?? string.Empty);
+            setOriginalSaleId(draft.OriginalSaleId);
+            setActiveDraftRequestId(draft.RequestId);
+            setDraftRevision(draft.Revision);
+            setShowParked(false);
+            if (!splitLayout) setPhonePane("cart");
+            _essentials.HapticClick();
+            setDraftBusy(false);
+            if (_toaster is not null)
+            {
+                await _toaster.InfoAsync($"Resumed draft #{row.Number}");
             }
         }
 
@@ -1119,27 +1075,22 @@ public sealed partial class PosView : HookComponent
 
             setDraftBusy(true);
             setError(null);
-            try
+            var res = await _salesClient.DiscardDraftAsync(row.RequestId).ToResultAsync();
+            setDraftBusy(false);
+            if (res.IsFailure)
             {
-                await _salesClient.DiscardDraftAsync(row.RequestId);
-                if (activeDraftRequestId == row.RequestId)
-                {
-                    setActiveDraftRequestId(null);
-                    setDraftRevision(0L);
-                }
-                await LoadOptionsAsync();
-                if (_toaster is not null)
-                {
-                    await _toaster.InfoAsync($"Discarded draft #{row.Number}");
-                }
+                if (!res.IsCanceled()) setError($"Unable to discard draft. {res.UserMessage()}");
+                return;
             }
-            catch (Exception ex)
+            if (activeDraftRequestId == row.RequestId)
             {
-                setError($"Unable to discard draft. {ex.Message}");
+                setActiveDraftRequestId(null);
+                setDraftRevision(0L);
             }
-            finally
+            await LoadOptionsAsync();
+            if (_toaster is not null)
             {
-                setDraftBusy(false);
+                await _toaster.InfoAsync($"Discarded draft #{row.Number}");
             }
         }
 
@@ -1190,10 +1141,22 @@ public sealed partial class PosView : HookComponent
 
             setCheckingOut(true);
             setError(null);
-            try
+            var cmd = BuildCommand(locationId.Value, txTime);
+            var res = await _salesClient.SaveAsync(cmd, complete: true).ToResultAsync();
+            setCheckingOut(false);
+            if (res.IsFailure)
             {
-                var cmd = BuildCommand(locationId.Value, txTime);
-                var result = await _salesClient.SaveAsync(cmd, complete: true);
+                if (!res.IsCanceled())
+                {
+                    var prefix = res.TryGetError(out var fault) && fault is BetterErrors.UnexpectedError or BetterErrors.UnavailableError or BetterErrors.TimeoutError
+                        ? "Checkout failed. "
+                        : string.Empty;
+                    setError($"{prefix}{res.UserMessage()}");
+                }
+                return;
+            }
+            if (res.TryGetOk(out var result) && result is not null)
+            {
                 CacheInvalidator.InvalidateSale(_cache);
                 _essentials.HapticLongPress();
                 setLastReceipt(result);
@@ -1211,18 +1174,6 @@ public sealed partial class PosView : HookComponent
                 {
                     await _toaster.SuccessAsync($"Receipt {result.Number} completed · {UiHelpers.Money(result.Total, currency)}");
                 }
-            }
-            catch (InventoryRequestException ex)
-            {
-                setError(ex.Message);
-            }
-            catch (Exception ex)
-            {
-                setError($"Checkout failed. {ex.Message}");
-            }
-            finally
-            {
-                setCheckingOut(false);
             }
         }
 
@@ -1289,7 +1240,7 @@ public sealed partial class PosView : HookComponent
             var shortcutHandles = new List<IDisposable>();
             if (_shortcuts is not null)
             {
-                try
+                _ = ResultTaskExtensions.TryAsync(() =>
                 {
                     if (_shortcuts.IsSupported)
                     {
@@ -1329,11 +1280,8 @@ public sealed partial class PosView : HookComponent
                             setCustomerFocusToken(++customerFocusTickRef.Current);
                         });
                     }
-                }
-                catch
-                {
-                    // Keyboard shortcuts optional on non-desktop hosts.
-                }
+                    return Task.CompletedTask;
+                });
             }
 
             return () =>
@@ -1346,7 +1294,7 @@ public sealed partial class PosView : HookComponent
                 RequestCancellation.CancelSlot(undoCtsRef);
                 foreach (var handle in shortcutHandles)
                 {
-                    try { handle.Dispose(); } catch { }
+                    UiDispatch.SafeDispose(handle);
                 }
             };
         }, []);
@@ -1604,7 +1552,7 @@ public sealed partial class PosView : HookComponent
                                 .Text(backdateText)
                                 .OnTextChanged((_, e) => setBackdateText(e.NewTextValue ?? string.Empty))
                                 .WidthRequest(154)
-                                .HeightRequest(32)
+                                .HeightRequest(40)
                             : null
                     ])
                     .Wrap(FlexWrap.Wrap)
@@ -1888,9 +1836,11 @@ public sealed partial class PosView : HookComponent
         {
             var isReturnLine = item.Quantity < 0m;
             var overStock = !isReturnLine && !item.Product.IsNonStocked && item.Quantity > item.Product.Available;
+            var compactLine = _tier != LayoutTier.Desktop;
             return Border(
-                VStack(6,
-                    Grid("Auto", "*,Auto",
+                VStack(compactLine ? 8 : 6,
+                    // Row 0: Name, badges, line total & safely separated Remove '×' button
+                    Grid("Auto", "*,Auto,Auto",
                         HStack(6,
                             isReturnLine
                                 ? Border(
@@ -1906,7 +1856,7 @@ public sealed partial class PosView : HookComponent
                                 : null,
                             Label(item.Product.Name)
                                 .TextColor(BrandTheme.TextPrimary)
-                                .FontSize(13)
+                                .FontSize(compactLine ? 14 : 13)
                                 .FontAttributes(FontAttributes.Bold)
                                 .LineBreakMode(LineBreakMode.TailTruncation)
                                 .VCenter(),
@@ -1921,47 +1871,78 @@ public sealed partial class PosView : HookComponent
                         .GridColumn(0),
                         Label(UiHelpers.Money(item.Quantity * item.UnitPrice, currency))
                             .TextColor(isReturnLine ? BrandTheme.DangerSoftFg : BrandTheme.TextPrimary)
-                            .FontSize(13)
+                            .FontSize(compactLine ? 14 : 13)
                             .FontAttributes(FontAttributes.Bold)
-                            .VCenter()
-                            .GridColumn(1)
-                    ),
-                    Grid("Auto", "Auto,Auto,Auto,Auto,*,Auto",
-                        StepperBtn("-", () => UpdateQty(idx, -1)).GridColumn(0),
-                        new ShinyTextEntry()
-                            .Placeholder(item.Product.AllowFractionUnit ? "0.5" : "1")
-                            .Text(item.QtyText)
-                            .OnTextChanged((_, e) => UpdateQtyText(idx, e.NewTextValue ?? string.Empty))
-                            .WidthRequest(item.Product.AllowFractionUnit ? 62 : 52)
-                            .HeightRequest(40)
-                            .HorizontalTextAlignment(TextAlignment.Center)
+                            .Margin(8, 0, 8, 0)
                             .VCenter()
                             .GridColumn(1),
-                        StepperBtn("+", () => UpdateQty(idx, 1)).GridColumn(2),
-                        Label("@")
-                            .TextColor(BrandTheme.TextMuted)
-                            .FontSize(11)
-                            .Margin(4, 0, 0, 0)
-                            .VCenter()
-                            .GridColumn(3),
-                        new ShinyTextEntry()
-                            .Placeholder("Unit price")
-                            .Text(item.PriceText)
-                            .OnTextChanged((_, e) => UpdateUnitPrice(idx, e.NewTextValue ?? string.Empty))
-                            .HeightRequest(40)
-                            .VCenter()
-                            .GridColumn(4),
                         Button("×", () => RemoveLineAt(idx))
                             .BackgroundColor(BrandTheme.DangerSoft)
                             .TextColor(BrandTheme.DangerSoftFg)
-                            .FontSize(14)
+                            .FontSize(15)
+                            .FontAttributes(FontAttributes.Bold)
                             .CornerRadius(8)
-                            .WidthRequest(32)
+                            .WidthRequest(compactLine ? 40 : 34)
                             .HeightRequest(40)
                             .VCenter()
-                            .GridColumn(5)
-                    )
-                    .ColumnSpacing(4),
+                            .GridColumn(2)
+                    ),
+                    // Row 1: Quantity steppers + Unit price input (>= 40px touch targets)
+                    compactLine
+                        ? Grid("Auto", "Auto,Auto,Auto,Auto,*",
+                            StepperBtn("-", () => UpdateQty(idx, -1)).GridColumn(0),
+                            new ShinyTextEntry()
+                                .Placeholder(item.Product.AllowFractionUnit ? "0.5" : "1")
+                                .Text(item.QtyText)
+                                .OnTextChanged((_, e) => UpdateQtyText(idx, e.NewTextValue ?? string.Empty))
+                                .WidthRequest(item.Product.AllowFractionUnit ? 64 : 54)
+                                .HeightRequest(40)
+                                .HorizontalTextAlignment(TextAlignment.Center)
+                                .VCenter()
+                                .GridColumn(1),
+                            StepperBtn("+", () => UpdateQty(idx, 1)).GridColumn(2),
+                            Label("@")
+                                .TextColor(BrandTheme.TextMuted)
+                                .FontSize(12)
+                                .Margin(6, 0, 2, 0)
+                                .VCenter()
+                                .GridColumn(3),
+                            new ShinyTextEntry()
+                                .Placeholder("Unit price")
+                                .Text(item.PriceText)
+                                .OnTextChanged((_, e) => UpdateUnitPrice(idx, e.NewTextValue ?? string.Empty))
+                                .HeightRequest(40)
+                                .VCenter()
+                                .GridColumn(4)
+                        )
+                        .ColumnSpacing(6)
+                        : Grid("Auto", "Auto,Auto,Auto,Auto,*",
+                            StepperBtn("-", () => UpdateQty(idx, -1)).GridColumn(0),
+                            new ShinyTextEntry()
+                                .Placeholder(item.Product.AllowFractionUnit ? "0.5" : "1")
+                                .Text(item.QtyText)
+                                .OnTextChanged((_, e) => UpdateQtyText(idx, e.NewTextValue ?? string.Empty))
+                                .WidthRequest(item.Product.AllowFractionUnit ? 62 : 52)
+                                .HeightRequest(40)
+                                .HorizontalTextAlignment(TextAlignment.Center)
+                                .VCenter()
+                                .GridColumn(1),
+                            StepperBtn("+", () => UpdateQty(idx, 1)).GridColumn(2),
+                            Label("@")
+                                .TextColor(BrandTheme.TextMuted)
+                                .FontSize(11)
+                                .Margin(4, 0, 0, 0)
+                                .VCenter()
+                                .GridColumn(3),
+                            new ShinyTextEntry()
+                                .Placeholder("Unit price")
+                                .Text(item.PriceText)
+                                .OnTextChanged((_, e) => UpdateUnitPrice(idx, e.NewTextValue ?? string.Empty))
+                                .HeightRequest(40)
+                                .VCenter()
+                                .GridColumn(4)
+                        )
+                        .ColumnSpacing(6),
                     !isReturnLine
                         ? Grid("Auto", "Auto,*,Auto,Auto",
                             Label("Disc")
@@ -1986,7 +1967,7 @@ public sealed partial class PosView : HookComponent
                         ).ColumnSpacing(4)
                         : null
                 )
-                .Padding(10, 8)
+                .Padding(compactLine ? 12 : 10, compactLine ? 10 : 8)
             )
             .BackgroundColor(isReturnLine ? BrandTheme.DangerSoft : BrandTheme.CardElevated)
             .Stroke(isReturnLine ? BrandTheme.DangerSoftBorder : BrandTheme.CardBorder)
@@ -2117,19 +2098,32 @@ public sealed partial class PosView : HookComponent
                 // Row 3: Banners (return lookup / receipt / error)
                 RenderBannersSection()?.GridRow(3),
 
-                // Row 4: Virtualized product catalog (NO .Take cap, bounded '*' height)
-                new ShinyVirtualizedGrid<SalesProduct>()
-                    .ItemsSource(products)
-                    .ColumnCount(_tier == LayoutTier.Desktop && _posPrefs.IsExpressMode ? 2 : 1)
-                    .ItemSpacing(8)
-                    .CellPadding(new Thickness(0))
-                    .EmptyText(searching ? "Searching catalog…" : "No matching items")
-                    .RenderItem(BuildProductCard, renderKey: $"{currency}:{_tier}:{_posPrefs.IsExpressMode}")
-                    .OnItemSelected(product =>
-                    {
-                        _essentials.HapticClick();
-                        AddToCart(product);
-                    })
+                // Row 4: Virtualized product catalog with matched SkeletonView loading state (NO .Take cap, bounded '*' height)
+                (searching && products.Count == 0
+                    ? new SkeletonView(
+                    [
+                        VStack(8,
+                            BoxView().HeightRequest(76).Color(BrandTheme.SurfaceSubtle),
+                            BoxView().HeightRequest(76).Color(BrandTheme.SurfaceSubtle),
+                            BoxView().HeightRequest(76).Color(BrandTheme.SurfaceSubtle),
+                            BoxView().HeightRequest(76).Color(BrandTheme.SurfaceSubtle)
+                        )
+                    ])
+                    .IsBusy(true)
+                    .ItemCount(4)
+                    .BaseColor(BrandTheme.SurfaceSubtle)
+                    : (VisualNode)new ShinyVirtualizedGrid<SalesProduct>()
+                        .ItemsSource(products)
+                        .ColumnCount(_tier == LayoutTier.Desktop && _posPrefs.IsExpressMode ? 2 : 1)
+                        .ItemSpacing(8)
+                        .CellPadding(new Thickness(0))
+                        .EmptyText("No matching items")
+                        .RenderItem(BuildProductCard, renderKey: $"{currency}:{_tier}:{_posPrefs.IsExpressMode}")
+                        .OnItemSelected(product =>
+                        {
+                            _essentials.HapticClick();
+                            AddToCart(product);
+                        }))
                     .GridRow(4)
             )
             .RowSpacing(8)
@@ -2256,23 +2250,23 @@ public sealed partial class PosView : HookComponent
                                 .Placeholder("Full Name *")
                                 .Text(newCustName)
                                 .OnTextChanged((_, e) => setNewCustName(e.NewTextValue ?? string.Empty))
-                                .HeightRequest(38),
+                                .HeightRequest(40),
                             new ShinyTextEntry()
                                 .Placeholder("Phone (optional)")
                                 .Text(newCustPhone)
                                 .OnTextChanged((_, e) => setNewCustPhone(e.NewTextValue ?? string.Empty))
-                                .HeightRequest(38),
+                                .HeightRequest(40),
                             new ShinyTextEntry()
                                 .Placeholder("Address (optional)")
                                 .Text(newCustAddress)
                                 .OnTextChanged((_, e) => setNewCustAddress(e.NewTextValue ?? string.Empty))
-                                .HeightRequest(38),
+                                .HeightRequest(40),
                             options?.CanSetOpeningBalance == true
                                 ? new ShinyTextEntry()
                                     .Placeholder("Opening Balance (optional, 0 for none)")
                                     .Text(newCustOpeningBalance)
                                     .OnTextChanged((_, e) => setNewCustOpeningBalance(e.NewTextValue ?? string.Empty))
-                                    .HeightRequest(38)
+                                    .HeightRequest(40)
                                 : null,
                             new ShinyButton()
                                 .Text(creatingCustomer ? "Saving…" : "Create & Select")
@@ -2674,28 +2668,21 @@ public sealed partial class PosView : HookComponent
                                         .Padding(12, 10, 12, 8)
                                         .GridRow(0),
 
-                                        ScrollView(
-                                            searching && products.Count == 0
-                                                ? Label("Searching catalog…")
-                                                    .TextColor(BrandTheme.TextMuted)
-                                                    .FontSize(12)
-                                                    .Padding(12, 10)
-                                                : products.Count == 0
-                                                    ? Label("No matching products.")
-                                                        .TextColor(BrandTheme.TextMuted)
-                                                        .FontSize(12)
-                                                        .Padding(12, 10)
-                                                    : VStack(6,
-                                                        products.Select(p =>
-                                                            BuildProductCard(p)
-                                                                .OnTapped(() =>
-                                                                {
-                                                                    _essentials.HapticClick();
-                                                                    AddToCart(p);
-                                                                })))
-                                                        .Padding(12, 0, 12, 12)
+                                        ContentView(
+                                            new ShinyVirtualizedGrid<SalesProduct>()
+                                                .ItemsSource(products)
+                                                .ColumnCount(1)
+                                                .ItemSpacing(6)
+                                                .CellPadding(new Thickness(12, 0, 12, 12))
+                                                .EmptyText(searching ? "Searching catalog…" : "No matching products.")
+                                                .RenderItem(BuildProductCard, renderKey: $"std-modal:{currency}:{_tier}")
+                                                .OnItemSelected(p =>
+                                                {
+                                                    _essentials.HapticClick();
+                                                    AddToCart(p);
+                                                })
                                         )
-                                        .MaximumHeightRequest(320)
+                                        .HeightRequest(products.Count == 0 ? 72 : Math.Min(320, Math.Max(120, products.Count * 86)))
                                         .GridRow(1)
                                     )
                                 )
@@ -2881,7 +2868,7 @@ public sealed partial class PosView : HookComponent
                 Grid("Auto", "*,*",
                     Border(
                         Label("Catalog")
-                            .TextColor(phonePane == "catalog" ? Colors.White : BrandTheme.TextSecondary)
+                            .TextColor(phonePane == "catalog" ? BrandTheme.OnPrimary : BrandTheme.TextSecondary)
                             .FontSize(12)
                             .FontAttributes(phonePane == "catalog" ? FontAttributes.Bold : FontAttributes.None)
                             .Padding(12, 8)
@@ -2897,7 +2884,7 @@ public sealed partial class PosView : HookComponent
                     [
                         Border(
                             Label("Cart")
-                                .TextColor(phonePane == "cart" ? Colors.White : BrandTheme.TextSecondary)
+                                .TextColor(phonePane == "cart" ? BrandTheme.OnPrimary : BrandTheme.TextSecondary)
                                 .FontSize(12)
                                 .FontAttributes(phonePane == "cart" ? FontAttributes.Bold : FontAttributes.None)
                                 .Padding(12, 8)
@@ -2925,9 +2912,7 @@ public sealed partial class PosView : HookComponent
             .GridRow(0),
 
             (phonePane == "cart" && !showParked
-                ? ScrollView(
-                    VStack(RenderCartPane()).Padding(14, 4, 14, 14)
-                )
+                ? RenderCartPane().Margin(14, 4, 14, 14)
                 : RenderCatalogPane(new Thickness(14, 4, 14, 14)))
                 .GridRow(1),
 
@@ -2936,10 +2921,10 @@ public sealed partial class PosView : HookComponent
                     Grid("Auto", "*,Auto",
                         VStack(1,
                             Label($"{cart.Count} items · {totalUnits:0.##} qty")
-                                .TextColor(Colors.White)
+                                .TextColor(BrandTheme.OnPrimary)
                                 .FontSize(11),
                             Label(UiHelpers.Money(grandTotal, currency))
-                                .TextColor(Colors.White)
+                                .TextColor(BrandTheme.OnPrimary)
                                 .FontSize(15)
                                 .FontAttributes(FontAttributes.Bold)
                         )
@@ -2979,7 +2964,7 @@ public sealed partial class PosView : HookComponent
         .Stroke(BrandTheme.CardBorder)
         .StrokeThickness(1)
         .StrokeShape(RoundRectangle().CornerRadius(8))
-        .WidthRequest(34)
+        .WidthRequest(40)
         .HeightRequest(40)
         .VCenter()
         .OnTapped(onTap);

@@ -102,7 +102,7 @@ internal static class ReportPageChrome
         string? reason = null,
         IReadOnlyList<string>? columns = null)
     {
-        try
+        var res = await ResultTaskExtensions.TryAsync(async () =>
         {
             var effectivePeriod = period == "custom" ? null : period;
             var (bytes, fileName) = await reportsClient.DownloadExportAsync(
@@ -137,15 +137,10 @@ internal static class ReportPageChrome
             {
                 await toaster.InfoAsync(shared ? $"Exported {safeName}" : $"{safeName} copied to clipboard");
             }
-        }
-        catch (OperationCanceledException) { }
-        catch (ObjectDisposedException) { }
-        catch (Exception ex)
+        });
+        if (res.IsFailure && !res.IsCanceled() && toaster is not null)
         {
-            if (toaster is not null)
-            {
-                await toaster.DangerAsync($"Export failed: {ex.Message}");
-            }
+            await toaster.DangerAsync($"Export failed: {res.UserMessage()}");
         }
     }
 
@@ -157,7 +152,7 @@ internal static class ReportPageChrome
         ReportPrintDocument doc,
         string fileStem)
     {
-        try
+        var res = await ResultTaskExtensions.TryAsync(async () =>
         {
             var profile = cache.Get<AppCustomizationSettings>("store:profile");
             var pdfBytes = InvoicePdfRenderer.RenderReportTablePdf(doc, profile, brand);
@@ -169,13 +164,10 @@ internal static class ReportPageChrome
                 if (ok) await toaster.SuccessAsync($"Opened print dialog for {doc.Title}");
                 else await toaster.InfoAsync("Print cancelled or unavailable");
             }
-        }
-        catch (Exception ex)
+        });
+        if (res.IsFailure && !res.IsCanceled() && toaster is not null)
         {
-            if (toaster is not null)
-            {
-                await toaster.DangerAsync($"Print PDF failed: {ex.Message}");
-            }
+            await toaster.DangerAsync($"Print PDF failed: {res.UserMessage()}");
         }
     }
 
@@ -340,7 +332,7 @@ internal static class ReportPageChrome
             new ShinyTextEntry()
                 .Placeholder("2026-01-01")
                 .Text(startText)
-                .HeightRequest(38)
+                .HeightRequest(40)
                 .OnTextChanged((_, e) => onStartChanged(e.NewTextValue ?? string.Empty))
         );
 
@@ -352,7 +344,7 @@ internal static class ReportPageChrome
             new ShinyTextEntry()
                 .Placeholder("2026-01-31")
                 .Text(endText)
-                .HeightRequest(38)
+                .HeightRequest(40)
                 .OnTextChanged((_, e) => onEndChanged(e.NewTextValue ?? string.Empty))
         );
 

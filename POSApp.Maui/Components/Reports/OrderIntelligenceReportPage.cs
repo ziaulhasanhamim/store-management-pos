@@ -74,23 +74,14 @@ public sealed partial class OrderIntelligenceReportPage : HookComponent
         {
             _ = Task.Run(async () =>
             {
-                try
+                var res = await _receivingClient.OptionsAsync().ToResultAsync();
+                if (res.TryGetOk(out var opts) && opts is not null && mountedRef.Current && opts.Suppliers.Count > 0)
                 {
-                    var opts = await _receivingClient.OptionsAsync();
-                    if (mountedRef.Current && opts.Suppliers.Count > 0)
-                    {
-                        var list = opts.Suppliers
-                            .OrderBy(s => s.Name, StringComparer.OrdinalIgnoreCase)
-                            .Select(s => new Lookup(s.Id, s.Name))
-                            .ToList();
-                        setSuppliers(list);
-                    }
-                }
-                catch (OperationCanceledException) { }
-                catch (ObjectDisposedException) { }
-                catch
-                {
-                    // Fallback to AvailableSuppliers from report payload
+                    var list = opts.Suppliers
+                        .OrderBy(s => s.Name, StringComparer.OrdinalIgnoreCase)
+                        .Select(s => new Lookup(s.Id, s.Name))
+                        .ToList();
+                    setSuppliers(list);
                 }
             });
         }, []);
@@ -106,7 +97,7 @@ public sealed partial class OrderIntelligenceReportPage : HookComponent
             var cts = RequestCancellation.Replace(ctsRef, out var token);
             setLoading(true);
             setError(null);
-            try
+            var loadRes = await ResultTaskExtensions.TryAsync(async () =>
             {
                 var data = await _reportsClient.GetOrderIntelligenceAsync(
                     supplierId: supplierId,
@@ -126,18 +117,13 @@ public sealed partial class OrderIntelligenceReportPage : HookComponent
                             .ToList());
                     }
                 }
-            }
-            catch (OperationCanceledException) { }
-            catch (ObjectDisposedException) { }
-            catch (Exception ex)
+            }, token);
+            if (mountedRef.Current && !token.IsCancellationRequested)
             {
-                if (mountedRef.Current && !token.IsCancellationRequested) setError(ex.Message);
+                if (loadRes.IsFailure && !loadRes.IsCanceled()) setError(loadRes.UserMessage());
+                setLoading(false);
             }
-            finally
-            {
-                if (mountedRef.Current && !token.IsCancellationRequested) setLoading(false);
-                RequestCancellation.ReleaseOwned(ctsRef, cts);
-            }
+            RequestCancellation.ReleaseOwned(ctsRef, cts);
         }
 
         UseEffect(() =>
@@ -195,32 +181,27 @@ public sealed partial class OrderIntelligenceReportPage : HookComponent
             }
 
             setOpeningReceiving(true);
-            try
+            var res = await _reportsClient.GetOrderIntelligencePrefillAsync(
+                targetSupplierId.Value,
+                locationId,
+                CancellationToken.None).ToResultAsync();
+            setOpeningReceiving(false);
+            if (res.IsFailure)
             {
-                var prefill = await _reportsClient.GetOrderIntelligencePrefillAsync(
-                    targetSupplierId.Value,
-                    locationId,
-                    CancellationToken.None);
-
-                if (prefill is null)
+                if (!res.IsCanceled() && _toaster is not null)
                 {
-                    if (_toaster is not null) await _toaster.InfoAsync("No recommended reorder lines to prefill for this supplier.");
-                    return;
+                    await _toaster.DangerAsync($"Could not open Receiving: {res.UserMessage()}");
                 }
+                return;
+            }
+            if (!res.TryGetOk(out var prefill) || prefill is null)
+            {
+                if (_toaster is not null) await _toaster.InfoAsync("No recommended reorder lines to prefill for this supplier.");
+                return;
+            }
 
-                _navState.PendingReceivingPrefill = prefill;
-                _navState.NavigateHandler?.Invoke("receiving");
-            }
-            catch (OperationCanceledException) { }
-            catch (ObjectDisposedException) { }
-            catch (Exception ex)
-            {
-                if (_toaster is not null) await _toaster.DangerAsync($"Could not open Receiving: {ex.Message}");
-            }
-            finally
-            {
-                setOpeningReceiving(false);
-            }
+            _navState.PendingReceivingPrefill = prefill;
+            _navState.NavigateHandler?.Invoke("receiving");
         }
 
         async Task ExportAsync(string format)

@@ -89,7 +89,7 @@ public sealed partial class StatementsReportPage : HookComponent
             var cts = RequestCancellation.Replace(ctsRef, out var token);
             setLoading(true);
             setError(null);
-            try
+            var loadRes = await ResultTaskExtensions.TryAsync(async () =>
             {
                 if (ledgerTab == "stock")
                 {
@@ -126,18 +126,13 @@ public sealed partial class StatementsReportPage : HookComponent
                         setBalanceReport(data);
                     }
                 }
-            }
-            catch (OperationCanceledException) { }
-            catch (ObjectDisposedException) { }
-            catch (Exception ex)
+            }, token);
+            if (mountedRef.Current && !token.IsCancellationRequested)
             {
-                if (mountedRef.Current && !token.IsCancellationRequested) setError(ex.Message);
+                if (loadRes.IsFailure && !loadRes.IsCanceled()) setError(loadRes.UserMessage());
+                setLoading(false);
             }
-            finally
-            {
-                if (mountedRef.Current && !token.IsCancellationRequested) setLoading(false);
-                RequestCancellation.ReleaseOwned(ctsRef, cts);
-            }
+            RequestCancellation.ReleaseOwned(ctsRef, cts);
         }
 
         UseEffect(() =>

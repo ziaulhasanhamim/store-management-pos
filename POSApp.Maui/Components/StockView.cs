@@ -2154,13 +2154,13 @@ public sealed partial class StockView : HookComponent
                                     .Placeholder("Min stock")
                                     .Text(minStockText)
                                     .OnTextChanged((_, e) => setMinStockText(e.NewTextValue ?? string.Empty))
-                                    .HeightRequest(36)
+                                    .HeightRequest(40)
                                     .GridColumn(0),
                                 new ShinyTextEntry()
                                     .Placeholder("Max stock")
                                     .Text(maxStockText)
                                     .OnTextChanged((_, e) => setMaxStockText(e.NewTextValue ?? string.Empty))
-                                    .HeightRequest(36)
+                                    .HeightRequest(40)
                                     .GridColumn(1),
                                 new ShinyButton()
                                     .Text("Apply")
@@ -2176,7 +2176,7 @@ public sealed partial class StockView : HookComponent
                                 .Placeholder("Min stock")
                                 .Text(minStockText)
                                 .OnTextChanged((_, e) => setMinStockText(e.NewTextValue ?? string.Empty))
-                                .HeightRequest(36)
+                                .HeightRequest(40)
                                 .GridColumn(1)
                             : null,
                         _tier != LayoutTier.Phone
@@ -2184,7 +2184,7 @@ public sealed partial class StockView : HookComponent
                                 .Placeholder("Max stock")
                                 .Text(maxStockText)
                                 .OnTextChanged((_, e) => setMaxStockText(e.NewTextValue ?? string.Empty))
-                                .HeightRequest(36)
+                                .HeightRequest(40)
                                 .GridColumn(2)
                             : null,
                         _tier != LayoutTier.Phone
@@ -2234,7 +2234,7 @@ public sealed partial class StockView : HookComponent
                                             .Keyboard(Keyboard.Numeric)
                                             .OnTextChanged((_, e) => setBulkMarkupText(e.NewTextValue ?? string.Empty))
                                             .WidthRequest(96)
-                                            .HeightRequest(34)
+                                            .HeightRequest(40)
                                         : null,
                                     canManageInventory
                                         ? new ShinyButton()

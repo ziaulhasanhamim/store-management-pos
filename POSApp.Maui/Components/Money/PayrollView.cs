@@ -88,44 +88,37 @@ public sealed partial class PayrollView : HookComponent
             var cts = RequestCancellation.Replace(loadCtsRef, out var ct);
             setLoading(true);
             setError(null);
-            try
+            var month = ParseMonth();
+            var res = await _financeClient.GetPayrollBoardAsync(
+                period: "month",
+                month: month,
+                page: pageNum,
+                pageSize: 30,
+                search: string.IsNullOrWhiteSpace(searchText) ? null : searchText.Trim(),
+                ct: CancellationToken.None).ToResultAsync(ct);
+            if (!ct.IsCancellationRequested)
             {
-                var month = ParseMonth();
-                var res = await _financeClient.GetPayrollBoardAsync(
-                    period: "month",
-                    month: month,
-                    page: pageNum,
-                    pageSize: 30,
-                    search: string.IsNullOrWhiteSpace(searchText) ? null : searchText.Trim(),
-                    ct: CancellationToken.None);
-                if (ct.IsCancellationRequested) return;
-                _cache.Set("money:payroll", res);
-                setBoard(res);
-                var allEmps = res.Setup.AllEmployees ?? res.Setup.Employees;
-                if (!payEmpId.HasValue && allEmps.FirstOrDefault() is { } first)
+                if (res.IsFailure)
                 {
-                    setPayEmpId(first.Id);
+                    if (!res.IsCanceled()) setError(res.UserMessage("Unable to load payroll."));
                 }
-                if (!salaryEmpId.HasValue && allEmps.FirstOrDefault() is { } firstSal)
+                else if (res.TryGetOk(out var data) && data is not null)
                 {
-                    setSalaryEmpId(firstSal.Id);
+                    _cache.Set("money:payroll", data);
+                    setBoard(data);
+                    var allEmps = data.Setup.AllEmployees ?? data.Setup.Employees;
+                    if (!payEmpId.HasValue && allEmps.FirstOrDefault() is { } first)
+                    {
+                        setPayEmpId(first.Id);
+                    }
+                    if (!salaryEmpId.HasValue && allEmps.FirstOrDefault() is { } firstSal)
+                    {
+                        setSalaryEmpId(firstSal.Id);
+                    }
                 }
+                setLoading(false);
             }
-            catch (OperationCanceledException) { }
-            catch (ObjectDisposedException) { }
-            catch (InventoryRequestException ex)
-            {
-                if (!ct.IsCancellationRequested) setError(ex.Message);
-            }
-            catch (Exception ex)
-            {
-                if (!ct.IsCancellationRequested) setError($"Unable to load payroll. {ex.Message}");
-            }
-            finally
-            {
-                if (!ct.IsCancellationRequested) setLoading(false);
-                RequestCancellation.ReleaseOwned(loadCtsRef, cts);
-            }
+            RequestCancellation.ReleaseOwned(loadCtsRef, cts);
         }
 
         UseEffect(() =>
@@ -157,32 +150,28 @@ public sealed partial class PayrollView : HookComponent
             }
             setSaving(true);
             setError(null);
-            try
+            var res = await _financeClient.SaveEmployeeAsync(new EmployeeInput
             {
-                await _financeClient.SaveEmployeeAsync(new EmployeeInput
-                {
-                    Id = editEmpId,
-                    Name = name,
-                    Phone = string.IsNullOrWhiteSpace(empPhone) ? null : empPhone.Trim(),
-                    MonthlySalary = monthly
-                });
-                _essentials.HapticClick();
-                if (_toaster is not null) await _toaster.SuccessAsync(editEmpId.HasValue ? "Employee updated." : "Employee added.");
-                CacheInvalidator.InvalidateMoney(_cache);
-                setEditEmpId(null);
-                setEmpName(string.Empty);
-                setEmpPhone(string.Empty);
-                setEmpSalary(string.Empty);
-                await LoadAsync();
-            }
-            catch (Exception ex)
+                Id = editEmpId,
+                Name = name,
+                Phone = string.IsNullOrWhiteSpace(empPhone) ? null : empPhone.Trim(),
+                MonthlySalary = monthly
+            }).ToResultAsync();
+            if (res.IsFailure)
             {
-                setError(ex.Message);
-            }
-            finally
-            {
+                if (!res.IsCanceled()) setError(res.UserMessage());
                 setSaving(false);
+                return;
             }
+            _essentials.HapticClick();
+            if (_toaster is not null) await _toaster.SuccessAsync(editEmpId.HasValue ? "Employee updated." : "Employee added.");
+            CacheInvalidator.InvalidateMoney(_cache);
+            setEditEmpId(null);
+            setEmpName(string.Empty);
+            setEmpPhone(string.Empty);
+            setEmpSalary(string.Empty);
+            setSaving(false);
+            await LoadAsync();
         }
 
         async Task SaveMonthlySalaryAsync()
@@ -200,30 +189,26 @@ public sealed partial class PayrollView : HookComponent
             }
             setSaving(true);
             setError(null);
-            try
+            var res = await _financeClient.CreateSalaryAsync(new SalaryInput
             {
-                await _financeClient.CreateSalaryAsync(new SalaryInput
-                {
-                    EmployeeId = salaryEmpId.Value,
-                    Month = ParseMonth(),
-                    Amount = amount,
-                    Notes = salaryNotes.Trim()
-                });
-                _essentials.HapticClick();
-                if (_toaster is not null) await _toaster.SuccessAsync($"Monthly salary set · {UiHelpers.Money(amount, currency)}");
-                CacheInvalidator.InvalidateMoney(_cache);
-                setSalaryAmount(string.Empty);
-                setSalaryNotes(string.Empty);
-                await LoadAsync();
-            }
-            catch (Exception ex)
+                EmployeeId = salaryEmpId.Value,
+                Month = ParseMonth(),
+                Amount = amount,
+                Notes = salaryNotes.Trim()
+            }).ToResultAsync();
+            if (res.IsFailure)
             {
-                setError(ex.Message);
-            }
-            finally
-            {
+                if (!res.IsCanceled()) setError(res.UserMessage());
                 setSaving(false);
+                return;
             }
+            _essentials.HapticClick();
+            if (_toaster is not null) await _toaster.SuccessAsync($"Monthly salary set · {UiHelpers.Money(amount, currency)}");
+            CacheInvalidator.InvalidateMoney(_cache);
+            setSalaryAmount(string.Empty);
+            setSalaryNotes(string.Empty);
+            setSaving(false);
+            await LoadAsync();
         }
 
         async Task PostPayoutAsync()
@@ -241,37 +226,33 @@ public sealed partial class PayrollView : HookComponent
             }
             setSaving(true);
             setError(null);
-            try
+            var month = ParseMonth();
+            var today = DateOnly.FromDateTime(DateTime.Today);
+            var res = await _financeClient.AddPayrollAsync(new PayrollInput
             {
-                var month = ParseMonth();
-                var today = DateOnly.FromDateTime(DateTime.Today);
-                await _financeClient.AddPayrollAsync(new PayrollInput
-                {
-                    RequestId = Guid.NewGuid(),
-                    WorkingDate = today,
-                    Date = today,
-                    Month = month,
-                    EmployeeId = payEmpId.Value,
-                    Kind = payKind,
-                    Amount = amount,
-                    Method = payMethod,
-                    Notes = payNotes.Trim()
-                });
-                _essentials.HapticClick();
-                if (_toaster is not null) await _toaster.SuccessAsync($"{payKind} payout recorded · {UiHelpers.Money(amount, currency)}");
-                CacheInvalidator.InvalidateMoney(_cache);
-                setPayAmount(string.Empty);
-                setPayNotes(string.Empty);
-                await LoadAsync();
-            }
-            catch (Exception ex)
+                RequestId = Guid.NewGuid(),
+                WorkingDate = today,
+                Date = today,
+                Month = month,
+                EmployeeId = payEmpId.Value,
+                Kind = payKind,
+                Amount = amount,
+                Method = payMethod,
+                Notes = payNotes.Trim()
+            }).ToResultAsync();
+            if (res.IsFailure)
             {
-                setError(ex.Message);
-            }
-            finally
-            {
+                if (!res.IsCanceled()) setError(res.UserMessage());
                 setSaving(false);
+                return;
             }
+            _essentials.HapticClick();
+            if (_toaster is not null) await _toaster.SuccessAsync($"{payKind} payout recorded · {UiHelpers.Money(amount, currency)}");
+            CacheInvalidator.InvalidateMoney(_cache);
+            setPayAmount(string.Empty);
+            setPayNotes(string.Empty);
+            setSaving(false);
+            await LoadAsync();
         }
 
         IReadOnlyList<DataGridColumn> BuildPayrollColumns() =>
@@ -406,7 +387,7 @@ public sealed partial class PayrollView : HookComponent
                     .Text(monthText)
                     .OnTextChanged((_, e) => setMonthText(e.NewTextValue ?? string.Empty))
                     .WidthRequest(110)
-                    .HeightRequest(36)
+                    .HeightRequest(40)
                     .GridRow(compact ? 1 : 0)
                     .GridColumn(compact ? 0 : 1),
                 new ShinyButton()

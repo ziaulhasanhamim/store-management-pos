@@ -58,26 +58,26 @@ public sealed partial class LoginView : HookComponent
             var cts = RequestCancellation.Replace(loginCtsRef, out var ct);
             setBusy(true);
             setError(null);
-            try
+            var res = await _session.LoginAsync(username, password, ct).ToResultAsync(ct);
+            if (mountedRef.Current && !ct.IsCancellationRequested)
             {
-                await _session.LoginAsync(username, password, ct);
-                if (mountedRef.Current) setPassword(string.Empty);
+                if (res.IsFailure)
+                {
+                    if (!res.IsCanceled())
+                    {
+                        var prefix = res.TryGetError(out var fault) && fault is BetterErrors.UnavailableError
+                            ? $"Unable to reach {_connection.ServerHost}. "
+                            : string.Empty;
+                        setError($"{prefix}{res.UserMessage()}");
+                    }
+                }
+                else
+                {
+                    setPassword(string.Empty);
+                }
+                setBusy(false);
             }
-            catch (OperationCanceledException) { }
-            catch (ObjectDisposedException) { }
-            catch (InventoryRequestException ex)
-            {
-                if (mountedRef.Current && !ct.IsCancellationRequested) setError(ex.Message);
-            }
-            catch (Exception ex)
-            {
-                if (mountedRef.Current && !ct.IsCancellationRequested) setError($"Unable to reach {_connection.ServerHost}. {ex.Message}");
-            }
-            finally
-            {
-                if (mountedRef.Current && !ct.IsCancellationRequested) setBusy(false);
-                RequestCancellation.ReleaseOwned(loginCtsRef, cts);
-            }
+            RequestCancellation.ReleaseOwned(loginCtsRef, cts);
         }
 
         async Task HandleChangePasswordAsync()
@@ -104,31 +104,25 @@ public sealed partial class LoginView : HookComponent
             var cts = RequestCancellation.Replace(loginCtsRef, out var ct);
             setBusy(true);
             setError(null);
-            try
+            var res = await _session.ChangePasswordAsync(currentPassword, newPassword, ct).ToResultAsync(ct);
+            if (mountedRef.Current && !ct.IsCancellationRequested)
             {
-                await _session.ChangePasswordAsync(currentPassword, newPassword, ct);
-                if (mountedRef.Current)
+                if (res.IsFailure)
+                {
+                    if (!res.IsCanceled())
+                    {
+                        setError(res.UserMessage("Could not update password."));
+                    }
+                }
+                else
                 {
                     setCurrentPassword(string.Empty);
                     setNewPassword(string.Empty);
                     setConfirmPassword(string.Empty);
                 }
+                setBusy(false);
             }
-            catch (OperationCanceledException) { }
-            catch (ObjectDisposedException) { }
-            catch (InventoryRequestException ex)
-            {
-                if (mountedRef.Current && !ct.IsCancellationRequested) setError(ex.Message);
-            }
-            catch (Exception ex)
-            {
-                if (mountedRef.Current && !ct.IsCancellationRequested) setError($"Could not update password. {ex.Message}");
-            }
-            finally
-            {
-                if (mountedRef.Current && !ct.IsCancellationRequested) setBusy(false);
-                RequestCancellation.ReleaseOwned(loginCtsRef, cts);
-            }
+            RequestCancellation.ReleaseOwned(loginCtsRef, cts);
         }
 
         return Grid("*", "*",

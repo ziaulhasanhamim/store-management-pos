@@ -68,33 +68,26 @@ public sealed partial class FinanceSummaryView : HookComponent
 
             setLoading(true);
             setError(null);
-            try
+            var res = await _financeClient.GetSummaryAsync(
+                date: targetDate,
+                period: targetPeriod,
+                locationId: targetLoc,
+                includeForecast: targetPeriod == "month",
+                ct: CancellationToken.None).ToResultAsync(ct);
+            if (!ct.IsCancellationRequested)
             {
-                var res = await _financeClient.GetSummaryAsync(
-                    date: targetDate,
-                    period: targetPeriod,
-                    locationId: targetLoc,
-                    includeForecast: targetPeriod == "month",
-                    ct: CancellationToken.None);
-                if (ct.IsCancellationRequested) return;
-                _cache.Set("money:summary", res);
-                setSummary(res);
+                if (res.IsFailure)
+                {
+                    if (!res.IsCanceled()) setError(res.UserMessage("Unable to load summary."));
+                }
+                else if (res.TryGetOk(out var data) && data is not null)
+                {
+                    _cache.Set("money:summary", data);
+                    setSummary(data);
+                }
+                setLoading(false);
             }
-            catch (OperationCanceledException) { }
-            catch (ObjectDisposedException) { }
-            catch (InventoryRequestException ex)
-            {
-                if (!ct.IsCancellationRequested) setError(ex.Message);
-            }
-            catch (Exception ex)
-            {
-                if (!ct.IsCancellationRequested) setError($"Unable to load summary. {ex.Message}");
-            }
-            finally
-            {
-                if (!ct.IsCancellationRequested) setLoading(false);
-                RequestCancellation.ReleaseOwned(loadCtsRef, cts);
-            }
+            RequestCancellation.ReleaseOwned(loadCtsRef, cts);
         }
 
         UseEffect(() =>
@@ -120,24 +113,23 @@ public sealed partial class FinanceSummaryView : HookComponent
             if (exporting) return;
             setExporting(true);
             setError(null);
-            try
+            var res = await ResultTaskExtensions.TryAsync(async () =>
             {
                 var d = ParseDate();
                 var path = $"api/finance/summary.xlsx?date={d:yyyy-MM-dd}&period={period}{(locationId.HasValue ? $"&locationId={locationId.Value}" : "")}";
                 var (bytes, fileName) = await _financeClient.DownloadExcelAsync(path, CancellationToken.None);
                 var shared = await _essentials.SaveAndShareFileAsync(fileName, bytes, $"Finance Summary ({period})");
-                if (_toaster is not null)
-                {
-                    await _toaster.SuccessAsync(shared ? $"Exported {fileName}" : $"Saved {fileName} to cache");
-                }
-            }
-            catch (Exception ex)
+                return (fileName, shared);
+            });
+            setExporting(false);
+            if (res.IsFailure)
             {
-                setError($"Export failed. {ex.Message}");
+                if (!res.IsCanceled()) setError($"Export failed. {res.UserMessage()}");
+                return;
             }
-            finally
+            if (_toaster is not null && res.TryGetOk(out var info))
             {
-                setExporting(false);
+                await _toaster.SuccessAsync(info.shared ? $"Exported {info.fileName}" : $"Saved {info.fileName} to cache");
             }
         }
 
@@ -161,7 +153,7 @@ public sealed partial class FinanceSummaryView : HookComponent
                             UiHelpers.Chip("Day", period == "day", () => { setPeriod("day"); _ = LoadAsync(overridePeriod: "day"); }),
                             UiHelpers.Chip("Month", period == "month", () => { setPeriod("month"); _ = LoadAsync(overridePeriod: "month"); }),
                             new ShinyButton().Text("‹").Type(ButtonType.Secondary).Appearance(ButtonAppearance.Outlined).HeightRequest(34).WidthRequest(38).OnClicked(() => ShiftDate(-1)),
-                            new ShinyTextEntry().Placeholder("YYYY-MM-DD").Text(dateText).OnTextChanged((_, e) => setDateText(e.NewTextValue ?? string.Empty)).WidthRequest(126).HeightRequest(34),
+                            new ShinyTextEntry().Placeholder("YYYY-MM-DD").Text(dateText).OnTextChanged((_, e) => setDateText(e.NewTextValue ?? string.Empty)).WidthRequest(126).HeightRequest(40),
                             new ShinyButton().Text("›").Type(ButtonType.Secondary).Appearance(ButtonAppearance.Outlined).HeightRequest(34).WidthRequest(38).OnClicked(() => ShiftDate(1)),
                             new ShinyButton().Text("Today").Type(ButtonType.Secondary).Appearance(ButtonAppearance.Tonal).HeightRequest(34).OnClicked(() =>
                             {

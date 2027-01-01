@@ -325,40 +325,76 @@ public sealed partial class PulseView : HookComponent
                         )
                         .GridColumn(0),
 
-                        new ButtonGroup(
-                        [
-                            new ShinyButton()
-                                .Text($"Sales ({data?.RecentSales.Count ?? 0})")
-                                .HeightRequest(34),
-                            new ShinyButton()
-                                .Text($"Deliveries ({data?.Receipts.Count ?? 0})")
-                                .HeightRequest(34),
-                            new ShinyButton()
-                                .Text($"Stock ({data?.StockAlerts.Count ?? 0})")
-                                .HeightRequest(34),
-                            new ShinyButton()
-                                .Text($"Alerts ({alerts.Count})")
-                                .HeightRequest(34)
-                        ])
-                        .SelectionMode(ButtonGroupSelectionMode.Single)
-                        .SelectedIndex(feedIndex)
-                        .OnSelectionChanged((_, e) =>
-                        {
-                            var next = e.SelectedIndex switch
+                        compact
+                            ? HScrollView(
+                                new ButtonGroup(
+                                [
+                                    new ShinyButton()
+                                        .Text($"Sales ({data?.RecentSales.Count ?? 0})")
+                                        .HeightRequest(34),
+                                    new ShinyButton()
+                                        .Text($"Deliveries ({data?.Receipts.Count ?? 0})")
+                                        .HeightRequest(34),
+                                    new ShinyButton()
+                                        .Text($"Stock ({data?.StockAlerts.Count ?? 0})")
+                                        .HeightRequest(34),
+                                    new ShinyButton()
+                                        .Text($"Alerts ({alerts.Count})")
+                                        .HeightRequest(34)
+                                ])
+                                .SelectionMode(ButtonGroupSelectionMode.Single)
+                                .SelectedIndex(feedIndex)
+                                .OnSelectionChanged((_, e) =>
+                                {
+                                    var next = e.SelectedIndex switch
+                                    {
+                                        1 => "deliveries",
+                                        2 => "stock",
+                                        3 => "alerts",
+                                        _ => "sales"
+                                    };
+                                    if (next != feedTab)
+                                    {
+                                        setFeedTab(next);
+                                    }
+                                })
+                            )
+                            .Margin(0, 10, 0, 0)
+                            .GridRow(1)
+                            .GridColumn(0)
+                            : new ButtonGroup(
+                            [
+                                new ShinyButton()
+                                    .Text($"Sales ({data?.RecentSales.Count ?? 0})")
+                                    .HeightRequest(34),
+                                new ShinyButton()
+                                    .Text($"Deliveries ({data?.Receipts.Count ?? 0})")
+                                    .HeightRequest(34),
+                                new ShinyButton()
+                                    .Text($"Stock ({data?.StockAlerts.Count ?? 0})")
+                                    .HeightRequest(34),
+                                new ShinyButton()
+                                    .Text($"Alerts ({alerts.Count})")
+                                    .HeightRequest(34)
+                            ])
+                            .SelectionMode(ButtonGroupSelectionMode.Single)
+                            .SelectedIndex(feedIndex)
+                            .OnSelectionChanged((_, e) =>
                             {
-                                1 => "deliveries",
-                                2 => "stock",
-                                3 => "alerts",
-                                _ => "sales"
-                            };
-                            if (next != feedTab)
-                            {
-                                setFeedTab(next);
-                            }
-                        })
-                        .Margin(0, compact ? 10 : 0, 0, 0)
-                        .GridRow(compact ? 1 : 0)
-                        .GridColumn(compact ? 0 : 1)
+                                var next = e.SelectedIndex switch
+                                {
+                                    1 => "deliveries",
+                                    2 => "stock",
+                                    3 => "alerts",
+                                    _ => "sales"
+                                };
+                                if (next != feedTab)
+                                {
+                                    setFeedTab(next);
+                                }
+                            })
+                            .GridRow(0)
+                            .GridColumn(1)
                     ),
 
                     new SkeletonView(

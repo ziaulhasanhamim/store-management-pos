@@ -61,48 +61,49 @@ public sealed partial class UsersRolesView : HookComponent
         {
             var cts = RequestCancellation.Replace(loadCtsRef, out var ct);
             setLoading(true); setError(null);
-            try
+            var uTask = _adminClient.GetUsersAsync(page: pageNum, pageSize: 30, ct: CancellationToken.None).ToResultAsync(ct);
+            var lTask = _adminClient.GetSellingLocationsAsync(CancellationToken.None).ToResultAsync(ct);
+            await Task.WhenAll(uTask, lTask);
+            var uRes = await uTask;
+            var lRes = await lTask;
+            if (!ct.IsCancellationRequested)
             {
-                var uTask = _adminClient.GetUsersAsync(page: pageNum, pageSize: 30, ct: CancellationToken.None);
-                var lTask = _adminClient.GetSellingLocationsAsync(CancellationToken.None);
-                await Task.WhenAll(uTask, lTask);
-                if (ct.IsCancellationRequested) return;
-                setUsersPage(uTask.Result);
-                setLocations(lTask.Result);
+                if (uRes.IsFailure)
+                {
+                    if (!uRes.IsCanceled()) setError($"Unable to load users. {uRes.UserMessage()}");
+                }
+                else if (lRes.IsFailure)
+                {
+                    if (!lRes.IsCanceled()) setError($"Unable to load users. {lRes.UserMessage()}");
+                }
+                else
+                {
+                    if (uRes.TryGetOk(out var users)) setUsersPage(users);
+                    if (lRes.TryGetOk(out var locs) && locs is not null) setLocations(locs);
+                }
+                setLoading(false);
             }
-            catch (OperationCanceledException) { }
-            catch (ObjectDisposedException) { }
-            catch (Exception ex)
-            {
-                if (!ct.IsCancellationRequested) setError($"Unable to load users. {ex.Message}");
-            }
-            finally
-            {
-                if (!ct.IsCancellationRequested) setLoading(false);
-                RequestCancellation.ReleaseOwned(loadCtsRef, cts);
-            }
+            RequestCancellation.ReleaseOwned(loadCtsRef, cts);
         }
 
         async Task LoadMatrixAsync()
         {
             var cts = RequestCancellation.Replace(loadCtsRef, out var ct);
             setLoading(true); setError(null);
-            try
+            var res = await _adminClient.GetRolePermissionsAsync(CancellationToken.None).ToResultAsync(ct);
+            if (!ct.IsCancellationRequested)
             {
-                var rows = await _adminClient.GetRolePermissionsAsync(CancellationToken.None);
-                if (!ct.IsCancellationRequested) setMatrix(rows);
+                if (res.IsFailure)
+                {
+                    if (!res.IsCanceled()) setError($"Unable to load permissions matrix. {res.UserMessage()}");
+                }
+                else if (res.TryGetOk(out var rows) && rows is not null)
+                {
+                    setMatrix(rows);
+                }
+                setLoading(false);
             }
-            catch (OperationCanceledException) { }
-            catch (ObjectDisposedException) { }
-            catch (Exception ex)
-            {
-                if (!ct.IsCancellationRequested) setError($"Unable to load permissions matrix. {ex.Message}");
-            }
-            finally
-            {
-                if (!ct.IsCancellationRequested) setLoading(false);
-                RequestCancellation.ReleaseOwned(loadCtsRef, cts);
-            }
+            RequestCancellation.ReleaseOwned(loadCtsRef, cts);
         }
 
         UseEffect(() =>
@@ -144,30 +145,29 @@ public sealed partial class UsersRolesView : HookComponent
                 return;
             }
             setSaving(true); setError(null);
-            try
+            var input = new AdminUserInput(
+                u,
+                string.IsNullOrWhiteSpace(password) ? null : password,
+                role,
+                mustChangePwd,
+                cashLocId);
+            var res = editingUserId.HasValue
+                ? await _adminClient.UpdateUserAsync(editingUserId.Value, input, CancellationToken.None).ToResultAsync()
+                : await _adminClient.CreateUserAsync(input, CancellationToken.None).ToResultAsync();
+            if (res.IsFailure)
             {
-                var input = new AdminUserInput(
-                    u,
-                    string.IsNullOrWhiteSpace(password) ? null : password,
-                    role,
-                    mustChangePwd,
-                    cashLocId);
-                if (editingUserId.HasValue)
-                {
-                    await _adminClient.UpdateUserAsync(editingUserId.Value, input, CancellationToken.None);
-                    if (_toaster is not null) await _toaster.SuccessAsync($"Updated user \"{u}\".");
-                }
-                else
-                {
-                    await _adminClient.CreateUserAsync(input, CancellationToken.None);
-                    if (_toaster is not null) await _toaster.SuccessAsync($"Created user \"{u}\".");
-                }
-                _essentials.HapticClick();
-                ResetUserForm();
-                await LoadUsersAsync();
+                if (!res.IsCanceled()) setError(res.UserMessage());
+                setSaving(false);
+                return;
             }
-            catch (Exception ex) { setError(ex.Message); }
-            finally { setSaving(false); }
+            if (_toaster is not null)
+            {
+                await _toaster.SuccessAsync(editingUserId.HasValue ? $"Updated user \"{u}\"." : $"Created user \"{u}\".");
+            }
+            _essentials.HapticClick();
+            ResetUserForm();
+            setSaving(false);
+            await LoadUsersAsync();
         }
 
         void TogglePermission(string policyName, string roleName)
@@ -189,22 +189,24 @@ public sealed partial class UsersRolesView : HookComponent
         {
             if (saving) return;
             setSaving(true); setError(null);
-            try
+            var granted = new List<RolePermissionEntry>();
+            foreach (var row in matrix)
             {
-                var granted = new List<RolePermissionEntry>();
-                foreach (var row in matrix)
-                {
-                    if (row.CashierGranted) granted.Add(new RolePermissionEntry(AppRoles.InventoryManager, row.PolicyName));
-                    if (row.SalesAssociateGranted) granted.Add(new RolePermissionEntry(AppRoles.SalesAssociate, row.PolicyName));
-                    if (row.InventoryViewerGranted) granted.Add(new RolePermissionEntry(AppRoles.InventoryViewer, row.PolicyName));
-                }
-                await _adminClient.SaveRolePermissionsAsync(new SaveRolePermissionsInput(granted), CancellationToken.None);
-                _essentials.HapticClick();
-                if (_toaster is not null) await _toaster.SuccessAsync("Role permissions saved.");
-                await LoadMatrixAsync();
+                if (row.CashierGranted) granted.Add(new RolePermissionEntry(AppRoles.InventoryManager, row.PolicyName));
+                if (row.SalesAssociateGranted) granted.Add(new RolePermissionEntry(AppRoles.SalesAssociate, row.PolicyName));
+                if (row.InventoryViewerGranted) granted.Add(new RolePermissionEntry(AppRoles.InventoryViewer, row.PolicyName));
             }
-            catch (Exception ex) { setError(ex.Message); }
-            finally { setSaving(false); }
+            var res = await _adminClient.SaveRolePermissionsAsync(new SaveRolePermissionsInput(granted), CancellationToken.None).ToResultAsync();
+            if (res.IsFailure)
+            {
+                if (!res.IsCanceled()) setError(res.UserMessage());
+                setSaving(false);
+                return;
+            }
+            _essentials.HapticClick();
+            if (_toaster is not null) await _toaster.SuccessAsync("Role permissions saved.");
+            setSaving(false);
+            await LoadMatrixAsync();
         }
 
         var pInfo = usersPage?.Pagination;

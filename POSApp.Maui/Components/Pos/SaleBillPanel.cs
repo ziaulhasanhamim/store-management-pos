@@ -219,7 +219,7 @@ public sealed partial class SaleBillPanel : HookComponent
             {
                 setBill(_initialBill);
                 setError(null);
-                if (!_saleId.HasValue) return;
+                return;
             }
 
             if (targetId.HasValue && targetId.Value > 0)
@@ -356,7 +356,18 @@ public sealed partial class SaleBillPanel : HookComponent
         if (loading && bill is null)
         {
             return UiHelpers.Card(
-                UiHelpers.EmptyState("Loading invoice…", "Fetching invoice lines, store profile, and payment breakdown."),
+                new SkeletonView(
+                [
+                    VStack(12,
+                        BoxView().HeightRequest(44).Color(BrandTheme.SurfaceSubtle),
+                        BoxView().HeightRequest(220).Color(BrandTheme.SurfaceSubtle),
+                        BoxView().HeightRequest(90).Color(BrandTheme.SurfaceSubtle)
+                    )
+                ])
+                .IsBusy(true)
+                .ItemCount(5)
+                .BaseColor(BrandTheme.SurfaceSubtle)
+                .MinimumHeightRequest(380),
                 padding: 16);
         }
 
@@ -981,6 +992,16 @@ public sealed partial class SaleBillPanel : HookComponent
                                     .OnClicked(VoidSaleAsync)
                                 : null,
 
+                            targetId.HasValue && targetId.Value > 0
+                                ? new ShinyButton()
+                                    .Text(loading ? "Refreshing…" : "Refresh")
+                                    .Type(ButtonType.Secondary)
+                                    .Appearance(ButtonAppearance.Outlined)
+                                    .IsBusy(loading)
+                                    .HeightRequest(36)
+                                    .OnClicked(() => _ = LoadBillAsync(targetId.Value))
+                                : null,
+
                             canManageUsers
                                 ? new ShinyButton()
                                     .Text("Edit / Void Record")
@@ -991,6 +1012,8 @@ public sealed partial class SaleBillPanel : HookComponent
                                 : null
                         }.OfType<VisualNode>().ToArray())
                     .Wrap(FlexWrap.Wrap)
+                    .ColumnSpacing(8)
+                    .RowSpacing(8)
                     .JustifyContent(FlexJustify.Start)
                     .AlignItems(FlexAlignItems.Center)
                 ),

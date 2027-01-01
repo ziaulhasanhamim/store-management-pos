@@ -83,23 +83,20 @@ public sealed partial class StoreSettingsView : HookComponent
         {
             var cts = RequestCancellation.Replace(loadCtsRef, out var ct);
             setLoading(true); setError(null);
-            try
+            var res = await _adminClient.GetSettingsAsync(CancellationToken.None).ToResultAsync(ct);
+            if (!ct.IsCancellationRequested)
             {
-                var res = await _adminClient.GetSettingsAsync(CancellationToken.None);
-                if (ct.IsCancellationRequested) return;
-                ApplySettings(res);
+                if (res.IsFailure)
+                {
+                    if (!res.IsCanceled()) setError($"Unable to load store settings. {res.UserMessage()}");
+                }
+                else if (res.TryGetOk(out var settings) && settings is not null)
+                {
+                    ApplySettings(settings);
+                }
+                setLoading(false);
             }
-            catch (OperationCanceledException) { }
-            catch (ObjectDisposedException) { }
-            catch (Exception ex)
-            {
-                if (!ct.IsCancellationRequested) setError($"Unable to load store settings. {ex.Message}");
-            }
-            finally
-            {
-                if (!ct.IsCancellationRequested) setLoading(false);
-                RequestCancellation.ReleaseOwned(loadCtsRef, cts);
-            }
+            RequestCancellation.ReleaseOwned(loadCtsRef, cts);
         }
 
         UseEffect(() =>
@@ -120,32 +117,35 @@ public sealed partial class StoreSettingsView : HookComponent
                 return;
             }
             setSaving(true); setError(null);
-            try
+            var res = await _adminClient.SaveSettingsAsync(new AppCustomizationInput
             {
-                var updated = await _adminClient.SaveSettingsAsync(new AppCustomizationInput
-                {
-                    StoreName = storeName.Trim(),
-                    StoreSubtitle = storeSubtitle.Trim(),
-                    StoreAddress = storeAddress.Trim(),
-                    StoreCity = storeCity.Trim(),
-                    StorePhone = storePhone.Trim(),
-                    StoreEmail = storeEmail.Trim(),
-                    StoreWebsite = storeWebsite.Trim(),
-                    InvoiceFooter = invoiceFooter.Trim(),
-                    CurrencyCode = currencyCode.Trim().ToUpperInvariant(),
-                    BusinessTimeZone = timeZone.Trim(),
-                    OnlineDeliveryEnabled = onlineDelivery,
-                    DefaultDeliveryCharge = charge,
-                    ShowPaymentBreakdownOnBill = showPaymentBreakdown
-                }, CancellationToken.None);
+                StoreName = storeName.Trim(),
+                StoreSubtitle = storeSubtitle.Trim(),
+                StoreAddress = storeAddress.Trim(),
+                StoreCity = storeCity.Trim(),
+                StorePhone = storePhone.Trim(),
+                StoreEmail = storeEmail.Trim(),
+                StoreWebsite = storeWebsite.Trim(),
+                InvoiceFooter = invoiceFooter.Trim(),
+                CurrencyCode = currencyCode.Trim().ToUpperInvariant(),
+                BusinessTimeZone = timeZone.Trim(),
+                OnlineDeliveryEnabled = onlineDelivery,
+                DefaultDeliveryCharge = charge,
+                ShowPaymentBreakdownOnBill = showPaymentBreakdown
+            }, CancellationToken.None).ToResultAsync();
+            if (res.IsFailure)
+            {
+                if (!res.IsCanceled()) setError(res.UserMessage());
+            }
+            else if (res.TryGetOk(out var updated) && updated is not null)
+            {
                 CacheInvalidator.InvalidateStoreProfile(_cache);
                 ApplySettings(updated);
                 await _session.ValidateSessionAsync();
                 _essentials.HapticClick();
                 if (_toaster is not null) await _toaster.SuccessAsync("Store settings saved.");
             }
-            catch (Exception ex) { setError(ex.Message); }
-            finally { setSaving(false); }
+            setSaving(false);
         }
 
         async Task ResetAsync()
@@ -161,17 +161,20 @@ public sealed partial class StoreSettingsView : HookComponent
                 if (!ok) return;
             }
             setSaving(true); setError(null);
-            try
+            var res = await _adminClient.ResetSettingsAsync(CancellationToken.None).ToResultAsync();
+            if (res.IsFailure)
             {
-                var reset = await _adminClient.ResetSettingsAsync(CancellationToken.None);
+                if (!res.IsCanceled()) setError(res.UserMessage());
+            }
+            else if (res.TryGetOk(out var reset) && reset is not null)
+            {
                 CacheInvalidator.InvalidateStoreProfile(_cache);
                 ApplySettings(reset);
                 await _session.ValidateSessionAsync();
                 _essentials.HapticLongPress();
                 if (_toaster is not null) await _toaster.InfoAsync("Store settings reset to defaults.");
             }
-            catch (Exception ex) { setError(ex.Message); }
-            finally { setSaving(false); }
+            setSaving(false);
         }
 
         VisualNode Field(string label, string placeholder, string value, Action<string> setter) =>

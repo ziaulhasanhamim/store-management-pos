@@ -124,7 +124,7 @@ public sealed partial class StockManageView : HookComponent
 
             setLoading(true);
             setError(null);
-            try
+            var res = await ResultTaskExtensions.TryAsync(async () =>
             {
                 switch (subTab)
                 {
@@ -143,7 +143,8 @@ public sealed partial class StockManageView : HookComponent
                     case "locations":
                     {
                         var rows = await _catalogClient.GetLocationRowsAsync(CancellationToken.None);
-                        if (!ct.IsCancellationRequested) {
+                        if (!ct.IsCancellationRequested)
+                        {
                             setLocations(rows);
                             if (selectedLoc is not null)
                             {
@@ -196,22 +197,16 @@ public sealed partial class StockManageView : HookComponent
                         break;
                     }
                 }
-            }
-            catch (OperationCanceledException) { }
-            catch (ObjectDisposedException) { }
-            catch (InventoryRequestException ex)
+            }, ct);
+            if (!ct.IsCancellationRequested)
             {
-                if (!ct.IsCancellationRequested) setError(ex.Message);
+                if (res.IsFailure && !res.IsCanceled())
+                {
+                    setError(res.UserMessage($"Unable to load {subTab}."));
+                }
+                setLoading(false);
             }
-            catch (Exception ex)
-            {
-                if (!ct.IsCancellationRequested) setError($"Unable to load {subTab}. {ex.Message}");
-            }
-            finally
-            {
-                if (!ct.IsCancellationRequested) setLoading(false);
-                RequestCancellation.ReleaseOwned(loadCtsRef, cts);
-            }
+            RequestCancellation.ReleaseOwned(loadCtsRef, cts);
         }
 
         UseEffect(() =>
@@ -245,27 +240,22 @@ public sealed partial class StockManageView : HookComponent
                 return;
             }
             setSaving(true); setError(null);
-            try
+            var res = await _catalogClient.SaveCategoryAsync(new CategoryInput
             {
-                await _catalogClient.SaveCategoryAsync(new CategoryInput
-                {
-                    Id = editCatId,
-                    Name = name,
-                    Description = string.IsNullOrWhiteSpace(catDesc) ? null : catDesc.Trim()
-                });
-                _essentials.HapticClick();
-                if (_toaster is not null) await _toaster.SuccessAsync(editCatId.HasValue ? $"Updated '{name}'" : $"Created '{name}'");
-                ClearCategoryForm();
-                await LoadActiveTabAsync();
-            }
-            catch (Exception ex)
+                Id = editCatId,
+                Name = name,
+                Description = string.IsNullOrWhiteSpace(catDesc) ? null : catDesc.Trim()
+            }).ToResultAsync();
+            setSaving(false);
+            if (res.IsFailure)
             {
-                setError(ex.Message);
+                if (!res.IsCanceled()) setError(res.UserMessage());
+                return;
             }
-            finally
-            {
-                setSaving(false);
-            }
+            _essentials.HapticClick();
+            if (_toaster is not null) await _toaster.SuccessAsync(editCatId.HasValue ? $"Updated '{name}'" : $"Created '{name}'");
+            ClearCategoryForm();
+            await LoadActiveTabAsync();
         }
 
         // Attribute actions
@@ -330,35 +320,30 @@ public sealed partial class StockManageView : HookComponent
                     .ToList()
                 : [];
             setSaving(true); setError(null);
-            try
+            var res = await _attrClient.SaveAsync(new ProductAttributeDefinitionInput
             {
-                await _attrClient.SaveAsync(new ProductAttributeDefinitionInput
-                {
-                    Id = editAttrId,
-                    Key = key,
-                    DisplayName = display,
-                    Kind = attrKind,
-                    AllowFraction = attrAllowFraction,
-                    NonNegative = attrNonNegative,
-                    ShowInItems = attrShowItems,
-                    ShowInSales = attrShowSales,
-                    ShowInReceiving = attrShowReceiving,
-                    ShowInStockAdjustment = attrShowAdjust,
-                    Options = options
-                });
-                _essentials.HapticClick();
-                if (_toaster is not null) await _toaster.SuccessAsync(editAttrId > 0 ? $"Updated '{display}'" : $"Created '{display}'");
-                ClearAttrForm();
-                await LoadActiveTabAsync();
-            }
-            catch (Exception ex)
+                Id = editAttrId,
+                Key = key,
+                DisplayName = display,
+                Kind = attrKind,
+                AllowFraction = attrAllowFraction,
+                NonNegative = attrNonNegative,
+                ShowInItems = attrShowItems,
+                ShowInSales = attrShowSales,
+                ShowInReceiving = attrShowReceiving,
+                ShowInStockAdjustment = attrShowAdjust,
+                Options = options
+            }).ToResultAsync();
+            setSaving(false);
+            if (res.IsFailure)
             {
-                setError(ex.Message);
+                if (!res.IsCanceled()) setError(res.UserMessage());
+                return;
             }
-            finally
-            {
-                setSaving(false);
-            }
+            _essentials.HapticClick();
+            if (_toaster is not null) await _toaster.SuccessAsync(editAttrId > 0 ? $"Updated '{display}'" : $"Created '{display}'");
+            ClearAttrForm();
+            await LoadActiveTabAsync();
         }
 
         // Location actions
@@ -372,43 +357,33 @@ public sealed partial class StockManageView : HookComponent
                 return;
             }
             setSaving(true); setError(null);
-            try
+            var res = await _receivingClient.AddLocationAsync(new LocationInput(name, newLocCanSell)).ToResultAsync();
+            setSaving(false);
+            if (res.IsFailure)
             {
-                await _receivingClient.AddLocationAsync(new LocationInput(name, newLocCanSell));
-                _essentials.HapticClick();
-                if (_toaster is not null) await _toaster.SuccessAsync($"Added location '{name}'");
-                setNewLocName(string.Empty); setNewLocCanSell(true);
-                await LoadActiveTabAsync();
+                if (!res.IsCanceled()) setError(res.UserMessage());
+                return;
             }
-            catch (Exception ex)
-            {
-                setError(ex.Message);
-            }
-            finally
-            {
-                setSaving(false);
-            }
+            _essentials.HapticClick();
+            if (_toaster is not null) await _toaster.SuccessAsync($"Added location '{name}'");
+            setNewLocName(string.Empty); setNewLocCanSell(true);
+            await LoadActiveTabAsync();
         }
 
         async Task ToggleLocationSellingAsync(LocationRow loc)
         {
             if (saving) return;
             setSaving(true); setError(null);
-            try
+            var res = await _catalogClient.SetLocationSellingAsync(loc.Id, !loc.CanSell).ToResultAsync();
+            setSaving(false);
+            if (res.IsFailure)
             {
-                await _catalogClient.SetLocationSellingAsync(loc.Id, !loc.CanSell);
-                _essentials.HapticClick();
-                if (_toaster is not null) await _toaster.SuccessAsync($"{loc.Name}: selling {(!loc.CanSell ? "enabled" : "disabled")}");
-                await LoadActiveTabAsync();
+                if (!res.IsCanceled()) setError(res.UserMessage());
+                return;
             }
-            catch (Exception ex)
-            {
-                setError(ex.Message);
-            }
-            finally
-            {
-                setSaving(false);
-            }
+            _essentials.HapticClick();
+            if (_toaster is not null) await _toaster.SuccessAsync($"{loc.Name}: selling {(!loc.CanSell ? "enabled" : "disabled")}");
+            await LoadActiveTabAsync();
         }
 
         // Bulk actions
@@ -430,27 +405,23 @@ public sealed partial class StockManageView : HookComponent
                 if (!ok) return;
             }
             setSaving(true); setError(null);
-            try
+            var res = await _catalogClient.BulkUpdateProductsAsync(new BulkEditInput
             {
-                var updated = await _catalogClient.BulkUpdateProductsAsync(new BulkEditInput
-                {
-                    ProductIds = bulkSelected.Select(i => i.Id).ToList(),
-                    TargetCategoryId = targetCategoryId,
-                    TargetSupplierId = targetSupplierId
-                });
-                _essentials.HapticLongPress();
-                if (_toaster is not null) await _toaster.SuccessAsync($"Updated {updated} product(s)");
-                setTargetCategoryId(null); setTargetSupplierId(null);
-                await LoadActiveTabAsync();
-            }
-            catch (Exception ex)
+                ProductIds = bulkSelected.Select(i => i.Id).ToList(),
+                TargetCategoryId = targetCategoryId,
+                TargetSupplierId = targetSupplierId
+            }).ToResultAsync();
+            setSaving(false);
+            if (res.IsFailure)
             {
-                setError(ex.Message);
+                if (!res.IsCanceled()) setError(res.UserMessage());
+                return;
             }
-            finally
-            {
-                setSaving(false);
-            }
+            var updated = res.TryGetOk(out var u) ? u : 0;
+            _essentials.HapticLongPress();
+            if (_toaster is not null) await _toaster.SuccessAsync($"Updated {updated} product(s)");
+            setTargetCategoryId(null); setTargetSupplierId(null);
+            await LoadActiveTabAsync();
         }
 
         async Task RunBulkArchiveAsync(string action, string label)
@@ -466,21 +437,17 @@ public sealed partial class StockManageView : HookComponent
                 if (!ok) return;
             }
             setSaving(true); setError(null);
-            try
+            var res = await _catalogClient.BulkArchiveProductsAsync(bulkSelected.Select(i => i.Id).ToArray(), action).ToResultAsync();
+            setSaving(false);
+            if (res.IsFailure)
             {
-                var count = await _catalogClient.BulkArchiveProductsAsync(bulkSelected.Select(i => i.Id).ToArray(), action);
-                _essentials.HapticLongPress();
-                if (_toaster is not null) await _toaster.SuccessAsync($"{label}: {count} product(s) updated");
-                await LoadActiveTabAsync();
+                if (!res.IsCanceled()) setError(res.UserMessage());
+                return;
             }
-            catch (Exception ex)
-            {
-                setError(ex.Message);
-            }
-            finally
-            {
-                setSaving(false);
-            }
+            var count = res.TryGetOk(out var c) ? c : 0;
+            _essentials.HapticLongPress();
+            if (_toaster is not null) await _toaster.SuccessAsync($"{label}: {count} product(s) updated");
+            await LoadActiveTabAsync();
         }
 
         UseEffect(() =>
@@ -516,35 +483,33 @@ public sealed partial class StockManageView : HookComponent
                 if (!ok) return;
             }
             setSaving(true); setError(null);
-            try
+            DateOnly? impDate = null;
+            if (importKind == "stock-adjustment")
             {
-                DateOnly? impDate = null;
-                if (importKind == "stock-adjustment")
-                {
-                    impDate = DateOnly.TryParseExact(importDateText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedD)
-                        ? parsedD
-                        : DateOnly.FromDateTime(DateTime.Today);
-                }
-                var status = await _importClient.EnqueueAsync(importKind, new ImportInput(
-                    RequestId: Guid.NewGuid(),
-                    FileName: string.IsNullOrWhiteSpace(importFileName) ? $"{importKind}.json" : importFileName.Trim(),
-                    Json: json,
-                    LocationId: importKind == "stock-adjustment" ? importLocationId : null,
-                    Date: impDate,
-                    Notes: importNotes.Trim()));
-                _essentials.HapticClick();
-                if (_toaster is not null) await _toaster.SuccessAsync($"Import queued · {status.Status}");
-                setImportJson(string.Empty); setImportNotes(string.Empty);
-                await LoadActiveTabAsync();
+                impDate = DateOnly.TryParseExact(importDateText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedD)
+                    ? parsedD
+                    : DateOnly.FromDateTime(DateTime.Today);
             }
-            catch (Exception ex)
+            var res = await _importClient.EnqueueAsync(importKind, new ImportInput(
+                RequestId: Guid.NewGuid(),
+                FileName: string.IsNullOrWhiteSpace(importFileName) ? $"{importKind}.json" : importFileName.Trim(),
+                Json: json,
+                LocationId: importKind == "stock-adjustment" ? importLocationId : null,
+                Date: impDate,
+                Notes: importNotes.Trim())).ToResultAsync();
+            setSaving(false);
+            if (res.IsFailure)
             {
-                setError(ex.Message);
+                if (!res.IsCanceled()) setError(res.UserMessage());
+                return;
             }
-            finally
+            _essentials.HapticClick();
+            if (_toaster is not null && res.TryGetOk(out var status) && status is not null)
             {
-                setSaving(false);
+                await _toaster.SuccessAsync($"Import queued · {status.Status}");
             }
+            setImportJson(string.Empty); setImportNotes(string.Empty);
+            await LoadActiveTabAsync();
         }
 
         VisualNode RenderCategories()
@@ -642,8 +607,8 @@ public sealed partial class StockManageView : HookComponent
                                 : null
                         ),
                         Grid(compact ? "Auto,Auto" : "Auto", compact ? "*" : "1*,1.2*",
-                            new ShinyTextEntry().Placeholder("Key (e.g. color) *").Text(attrKey).OnTextChanged((_, e) => setAttrKey(e.NewTextValue ?? string.Empty)).HeightRequest(38).GridRow(0).GridColumn(0),
-                            new ShinyTextEntry().Placeholder("Display Name (e.g. Color) *").Text(attrDisplay).OnTextChanged((_, e) => setAttrDisplay(e.NewTextValue ?? string.Empty)).HeightRequest(38).GridRow(compact ? 1 : 0).GridColumn(compact ? 0 : 1)
+                            new ShinyTextEntry().Placeholder("Key (e.g. color) *").Text(attrKey).OnTextChanged((_, e) => setAttrKey(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridRow(0).GridColumn(0),
+                            new ShinyTextEntry().Placeholder("Display Name (e.g. Color) *").Text(attrDisplay).OnTextChanged((_, e) => setAttrDisplay(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridRow(compact ? 1 : 0).GridColumn(compact ? 0 : 1)
                         ).ColumnSpacing(8).RowSpacing(6),
                         HScrollView(
                             HStack(6,
@@ -667,7 +632,7 @@ public sealed partial class StockManageView : HookComponent
                                 .Placeholder("Options (comma-separated, e.g. Small, Medium, Large)")
                                 .Text(attrOptionsText)
                                 .OnTextChanged((_, e) => setAttrOptionsText(e.NewTextValue ?? string.Empty))
-                                .HeightRequest(38)
+                                .HeightRequest(40)
                             : null,
                         new ShinyButton()
                             .Text(saving ? "Saving…" : editAttrId > 0 ? "Update Attribute" : "Create Attribute")
@@ -999,7 +964,7 @@ public sealed partial class StockManageView : HookComponent
                                     .Text(importDateText)
                                     .OnTextChanged((_, e) => setImportDateText(e.NewTextValue ?? string.Empty))
                                     .WidthRequest(190)
-                                    .HeightRequest(36)
+                                    .HeightRequest(40)
                             )
                             : null,
 
@@ -1011,7 +976,7 @@ public sealed partial class StockManageView : HookComponent
                                 .HeightRequest(34)
                                 .OnClicked(async () =>
                                 {
-                                    try
+                                    var res = await ResultTaskExtensions.TryAsync(async () =>
                                     {
                                         var picked = await Microsoft.Maui.Storage.FilePicker.Default.PickAsync(new Microsoft.Maui.Storage.PickOptions
                                         {
@@ -1023,10 +988,10 @@ public sealed partial class StockManageView : HookComponent
                                         var text = await reader.ReadToEndAsync();
                                         setImportFileName(picked.FileName);
                                         setImportJson(text);
-                                    }
-                                    catch (Exception ex)
+                                    });
+                                    if (res.IsFailure && !res.IsCanceled())
                                     {
-                                        setError($"Could not read file: {ex.Message}");
+                                        setError($"Could not read file: {res.UserMessage()}");
                                     }
                                 }),
                             Label("or paste JSON below")
@@ -1036,8 +1001,8 @@ public sealed partial class StockManageView : HookComponent
                         ),
 
                         Grid(compact ? "Auto,Auto" : "Auto", compact ? "*" : "1*,1.5*",
-                            new ShinyTextEntry().Placeholder("File name (e.g. products.json)").Text(importFileName).OnTextChanged((_, e) => setImportFileName(e.NewTextValue ?? string.Empty)).HeightRequest(38).GridRow(0).GridColumn(0),
-                            new ShinyTextEntry().Placeholder("Notes (optional)").Text(importNotes).OnTextChanged((_, e) => setImportNotes(e.NewTextValue ?? string.Empty)).HeightRequest(38).GridRow(compact ? 1 : 0).GridColumn(compact ? 0 : 1)
+                            new ShinyTextEntry().Placeholder("File name (e.g. products.json)").Text(importFileName).OnTextChanged((_, e) => setImportFileName(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridRow(0).GridColumn(0),
+                            new ShinyTextEntry().Placeholder("Notes (optional)").Text(importNotes).OnTextChanged((_, e) => setImportNotes(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridRow(compact ? 1 : 0).GridColumn(compact ? 0 : 1)
                         ).ColumnSpacing(8).RowSpacing(6),
 
                         new ShinyTextEntry()

@@ -120,43 +120,46 @@ public sealed partial class PartyPaymentsView : HookComponent
 
             setLoading(true);
             setError(null);
-            try
+            if (subMode == "adjust" && canManageParties)
             {
-                if (subMode == "adjust" && canManageParties)
+                var res = await _financeClient.GetPartyAccountsAsync(
+                    accountKind,
+                    partyId: selectedPartyId,
+                    page: 1,
+                    pageSize: 50,
+                    ct: CancellationToken.None).ToResultAsync(ct);
+                if (!ct.IsCancellationRequested)
                 {
-                    var acct = await _financeClient.GetPartyAccountsAsync(
-                        accountKind,
-                        partyId: selectedPartyId,
-                        page: 1,
-                        pageSize: 50,
-                        ct: CancellationToken.None);
-                    if (ct.IsCancellationRequested) return;
-                    setAccountsPage(acct);
+                    if (res.IsFailure)
+                    {
+                        if (!res.IsCanceled()) setError(res.UserMessage("Unable to load payments."));
+                    }
+                    else if (res.TryGetOk(out var acct))
+                    {
+                        setAccountsPage(acct);
+                    }
+                    setLoading(false);
                 }
-                else
+            }
+            else
+            {
+                var res = await _moneyClient.ReadAsync(mode, date: targetDate, page: 1, pageSize: 50).ToResultAsync(ct);
+                if (!ct.IsCancellationRequested)
                 {
-                    var res = await _moneyClient.ReadAsync(mode, date: targetDate, page: 1, pageSize: 50);
-                    if (ct.IsCancellationRequested) return;
-                    if (targetDate == today) _cache.Set($"money:party:{mode}", res);
-                    setPage(res);
-                    setSelectedLocationId(res.ResolvedCashLocationId ?? res.UserDefaultLocationId ?? res.DrawerBalances.FirstOrDefault()?.LocationId);
+                    if (res.IsFailure)
+                    {
+                        if (!res.IsCanceled()) setError(res.UserMessage("Unable to load payments."));
+                    }
+                    else if (res.TryGetOk(out var pageData) && pageData is not null)
+                    {
+                        if (targetDate == today) _cache.Set($"money:party:{mode}", pageData);
+                        setPage(pageData);
+                        setSelectedLocationId(pageData.ResolvedCashLocationId ?? pageData.UserDefaultLocationId ?? pageData.DrawerBalances.FirstOrDefault()?.LocationId);
+                    }
+                    setLoading(false);
                 }
             }
-            catch (OperationCanceledException) { }
-            catch (ObjectDisposedException) { }
-            catch (InventoryRequestException ex)
-            {
-                if (!ct.IsCancellationRequested) setError(ex.Message);
-            }
-            catch (Exception ex)
-            {
-                if (!ct.IsCancellationRequested) setError($"Unable to load payments. {ex.Message}");
-            }
-            finally
-            {
-                if (!ct.IsCancellationRequested) setLoading(false);
-                RequestCancellation.ReleaseOwned(loadCtsRef, cts);
-            }
+            RequestCancellation.ReleaseOwned(loadCtsRef, cts);
         }
 
         UseEffect(() =>
@@ -231,22 +234,17 @@ public sealed partial class PartyPaymentsView : HookComponent
 
             _ = Task.Run(async () =>
             {
-                try
+                var res = await ResultTaskExtensions.TryAsync(async () =>
                 {
-                    if (!await RequestCancellation.DelayAsync(220, ct)) return;
+                    if (!await RequestCancellation.DelayAsync(250, ct)) return;
                     var found = await _moneyClient.SearchCustomersAsync(q, CancellationToken.None);
                     if (!ct.IsCancellationRequested)
                     {
                         setCustomerMatches(found);
                     }
-                }
-                catch (OperationCanceledException) { }
-                catch (ObjectDisposedException) { }
-                catch { }
-                finally
-                {
-                    RequestCancellation.ReleaseOwned(searchCtsRef, cts);
-                }
+                }, ct);
+                _ = res.IsSuccess;
+                RequestCancellation.ReleaseOwned(searchCtsRef, cts);
             }, CancellationToken.None);
         }, [partySearch, mode]);
 
@@ -281,53 +279,55 @@ public sealed partial class PartyPaymentsView : HookComponent
             setSaving(true);
             setError(null);
             setWarnings([]);
-            try
+            var input = new MoneyEntryInput
             {
-                var input = new MoneyEntryInput
-                {
-                    RequestId = Guid.NewGuid(),
-                    Id = editingRow?.Id,
-                    Revision = editingRow?.Revision ?? 0,
-                    PartyId = selectedPartyId.Value,
-                    StockLocationId = method == PaymentMethod.Cash ? (selectedLocationId ?? page.ResolvedCashLocationId ?? page.UserDefaultLocationId) : null,
-                    Amount = parsedAmount,
-                    Method = method,
-                    Receipt = string.IsNullOrWhiteSpace(receipt) ? null : receipt.Trim(),
-                    Notes = notes.Trim()
-                };
-                var workingDate = editingRow is not null ? page.Date : page.WorkingDate;
-                var res = await _moneyClient.SaveAsync(mode, new MoneyEntryCommand(Guid.NewGuid(), workingDate, [input]));
-                CacheInvalidator.InvalidateParties(_cache);
-                _essentials.HapticClick();
-                if (_toaster is not null)
-                {
-                    await _toaster.SuccessAsync(editingRow is not null
-                        ? $"Payment updated · {UiHelpers.Money(parsedAmount, currency)}"
-                        : $"Payment saved · {UiHelpers.Money(parsedAmount, currency)}");
-                }
-                var savedRef = string.IsNullOrWhiteSpace(receipt) ? null : receipt.Trim();
-                var savedNotes = notes.Trim();
-                var prevBal = selectedPartyBalance;
-                setLastReceipt(new PaymentReceiptCardData(
-                    PartyKind: isCustomer ? "Customer" : "Supplier",
-                    PartyName: selectedPartyName ?? $"#{selectedPartyId.Value}",
-                    Amount: parsedAmount,
-                    Method: method,
-                    PreviousBalance: prevBal,
-                    NewBalance: afterBalance,
-                    Reference: savedRef,
-                    Notes: savedNotes,
-                    At: DateTimeOffset.Now));
-                setWarnings(res.Warnings ?? []);
-                setEditingRow(null);
-                setAmountText(string.Empty);
-                setReceipt(string.Empty);
-                setNotes(string.Empty);
-                setSelectedPartyBalance(afterBalance);
-                await LoadAsync();
+                RequestId = Guid.NewGuid(),
+                Id = editingRow?.Id,
+                Revision = editingRow?.Revision ?? 0,
+                PartyId = selectedPartyId.Value,
+                StockLocationId = method == PaymentMethod.Cash ? (selectedLocationId ?? page.ResolvedCashLocationId ?? page.UserDefaultLocationId) : null,
+                Amount = parsedAmount,
+                Method = method,
+                Receipt = string.IsNullOrWhiteSpace(receipt) ? null : receipt.Trim(),
+                Notes = notes.Trim()
+            };
+            var workingDate = editingRow is not null ? page.Date : page.WorkingDate;
+            var res = await _moneyClient.SaveAsync(mode, new MoneyEntryCommand(Guid.NewGuid(), workingDate, [input])).ToResultAsync();
+            if (res.IsFailure)
+            {
+                if (!res.IsCanceled()) setError(res.UserMessage());
+                setSaving(false);
+                return;
             }
-            catch (Exception ex) { setError(ex.Message); }
-            finally { setSaving(false); }
+            CacheInvalidator.InvalidateParties(_cache);
+            _essentials.HapticClick();
+            if (_toaster is not null)
+            {
+                await _toaster.SuccessAsync(editingRow is not null
+                    ? $"Payment updated · {UiHelpers.Money(parsedAmount, currency)}"
+                    : $"Payment saved · {UiHelpers.Money(parsedAmount, currency)}");
+            }
+            var savedRef = string.IsNullOrWhiteSpace(receipt) ? null : receipt.Trim();
+            var savedNotes = notes.Trim();
+            var prevBal = selectedPartyBalance;
+            setLastReceipt(new PaymentReceiptCardData(
+                PartyKind: isCustomer ? "Customer" : "Supplier",
+                PartyName: selectedPartyName ?? $"#{selectedPartyId.Value}",
+                Amount: parsedAmount,
+                Method: method,
+                PreviousBalance: prevBal,
+                NewBalance: afterBalance,
+                Reference: savedRef,
+                Notes: savedNotes,
+                At: DateTimeOffset.Now));
+            setWarnings(res.TryGetOk(out var savedRes) && savedRes?.Warnings is { } w ? w : []);
+            setEditingRow(null);
+            setAmountText(string.Empty);
+            setReceipt(string.Empty);
+            setNotes(string.Empty);
+            setSelectedPartyBalance(afterBalance);
+            setSaving(false);
+            await LoadAsync();
         }
 
         async Task SaveAdjustmentAsync()
@@ -349,24 +349,26 @@ public sealed partial class PartyPaymentsView : HookComponent
                 return;
             }
             setSaving(true); setError(null);
-            try
+            var res = await _financeClient.AdjustPartyAccountAsync(accountKind, new BalanceAdjustmentInput
             {
-                await _financeClient.AdjustPartyAccountAsync(accountKind, new BalanceAdjustmentInput
-                {
-                    RequestId = Guid.NewGuid(),
-                    PartyId = selectedPartyId.Value,
-                    Amount = amt,
-                    Opening = adjOpening,
-                    Reason = adjReason.Trim()
-                });
-                _essentials.HapticClick();
-                if (_toaster is not null) await _toaster.SuccessAsync(adjOpening ? "Opening balance updated." : "Balance adjustment saved.");
-                CacheInvalidator.InvalidateParties(_cache);
-                setAdjAmount(string.Empty); setAdjReason(string.Empty);
-                await LoadAsync();
+                RequestId = Guid.NewGuid(),
+                PartyId = selectedPartyId.Value,
+                Amount = amt,
+                Opening = adjOpening,
+                Reason = adjReason.Trim()
+            }).ToResultAsync();
+            if (res.IsFailure)
+            {
+                if (!res.IsCanceled()) setError(res.UserMessage());
+                setSaving(false);
+                return;
             }
-            catch (Exception ex) { setError(ex.Message); }
-            finally { setSaving(false); }
+            _essentials.HapticClick();
+            if (_toaster is not null) await _toaster.SuccessAsync(adjOpening ? "Opening balance updated." : "Balance adjustment saved.");
+            CacheInvalidator.InvalidateParties(_cache);
+            setAdjAmount(string.Empty); setAdjReason(string.Empty);
+            setSaving(false);
+            await LoadAsync();
         }
 
         async Task DeleteRowAsync(MoneyEntryRow row)
@@ -383,18 +385,20 @@ public sealed partial class PartyPaymentsView : HookComponent
             }
 
             setSaving(true); setError(null);
-            try
+            var res = await _moneyClient.DeleteAsync(mode, row.Id).ToResultAsync();
+            if (res.IsFailure)
             {
-                await _moneyClient.DeleteAsync(mode, row.Id);
-                CacheInvalidator.InvalidateParties(_cache);
-                _essentials.HapticClick();
-                if (_toaster is not null) await _toaster.InfoAsync("Payment deleted.");
-                setSelectedRow(null);
-                if (editingRow?.Id == row.Id) setEditingRow(null);
-                await LoadAsync();
+                if (!res.IsCanceled()) setError(res.UserMessage());
+                setSaving(false);
+                return;
             }
-            catch (Exception ex) { setError(ex.Message); }
-            finally { setSaving(false); }
+            CacheInvalidator.InvalidateParties(_cache);
+            _essentials.HapticClick();
+            if (_toaster is not null) await _toaster.InfoAsync("Payment deleted.");
+            setSelectedRow(null);
+            if (editingRow?.Id == row.Id) setEditingRow(null);
+            setSaving(false);
+            await LoadAsync();
         }
 
         void StartEdit(MoneyEntryRow row)
@@ -724,7 +728,7 @@ public sealed partial class PartyPaymentsView : HookComponent
             subMode == "record"
                 ? new ShinyFlexLayout([
                     new ShinyButton().Text("‹").Type(ButtonType.Secondary).Appearance(ButtonAppearance.Outlined).HeightRequest(34).WidthRequest(38).OnClicked(() => ShiftDate(-1)),
-                    new ShinyTextEntry().Placeholder("YYYY-MM-DD").Text(dateText).OnTextChanged((_, e) => setDateText(e.NewTextValue ?? string.Empty)).WidthRequest(126).HeightRequest(34),
+                    new ShinyTextEntry().Placeholder("YYYY-MM-DD").Text(dateText).OnTextChanged((_, e) => setDateText(e.NewTextValue ?? string.Empty)).WidthRequest(126).HeightRequest(40),
                     new ShinyButton().Text("›").Type(ButtonType.Secondary).Appearance(ButtonAppearance.Outlined).HeightRequest(34).WidthRequest(38).OnClicked(() => ShiftDate(1)),
                     new ShinyButton().Text("Today").Type(ButtonType.Secondary).Appearance(ButtonAppearance.Tonal).HeightRequest(34).OnClicked(() =>
                     {

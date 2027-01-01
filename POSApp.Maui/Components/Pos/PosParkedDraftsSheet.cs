@@ -149,7 +149,7 @@ internal static class PosParkedDraftsSheet
                                         .CornerRadius(8)
                                         .Padding(12, 0)
                                         .BackgroundColor(BrandTheme.Primary)
-                                        .TextColor(Colors.White)
+                                        .TextColor(BrandTheme.OnPrimary)
                                         .IsEnabled(!busy)
                                         .VCenter(),
                                     Button("Discard", () => onDiscard(row))

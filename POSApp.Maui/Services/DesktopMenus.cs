@@ -19,7 +19,7 @@ public sealed record ContextMenuAction(
 /// <summary>
 /// Helpers for attaching native MAUI right-click context menus (<see cref="FlyoutBase.ContextFlyoutProperty"/>,
 /// rendered by Platform.Maui.Skia as <c>SkiaMenu</c> on secondary click) and building the native desktop
-/// menu bar (<see cref="Page.MenuBarItems"/>, routed to <c>MacMenuBar</c> / <c>WindowsMenuBar</c>).
+/// menu bar (<see cref="Microsoft.Maui.Controls.Page.MenuBarItems"/>, routed to <c>MacMenuBar</c> / <c>WindowsMenuBar</c>).
 /// </summary>
 public static class DesktopMenus
 {

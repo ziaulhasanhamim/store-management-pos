@@ -654,7 +654,7 @@ public sealed partial class StockAdjustmentView : HookComponent
                                                 .Placeholder("+/-")
                                                 .Text(line.QtyText)
                                                 .OnTextChanged((_, e) => UpdateLineQty(line.Product.Id, e.NewTextValue ?? string.Empty))
-                                                .HeightRequest(34)
+                                                .HeightRequest(40)
                                                 .Margin(4, 0)
                                                 .GridColumn(1),
                                             Button("+", () => StepLineQty(line, 1m))
@@ -699,7 +699,7 @@ public sealed partial class StockAdjustmentView : HookComponent
                                                                 .Placeholder("Unit cost")
                                                                 .Text(line.CostText)
                                                                 .OnTextChanged((_, e) => setLines(lines.Select(l => l.Product.Id == line.Product.Id ? l with { CostText = e.NewTextValue ?? string.Empty } : l).ToList()))
-                                                                .HeightRequest(34)
+                                                                .HeightRequest(40)
                                                                 .Margin(6, 0, 0, 0)
                                                                 .GridColumn(1)
                                                             : BoxView().WidthRequest(0).HeightRequest(0).GridColumn(0)
@@ -749,7 +749,7 @@ public sealed partial class StockAdjustmentView : HookComponent
                                                         .Placeholder("Cost")
                                                         .Text(line.CostText)
                                                         .OnTextChanged((_, e) => setLines(lines.Select(l => l.Product.Id == line.Product.Id ? l with { CostText = e.NewTextValue ?? string.Empty } : l).ToList()))
-                                                        .HeightRequest(34)
+                                                        .HeightRequest(40)
                                                         .VCenter()
                                                         .GridColumn(2)
                                                     : BoxView().WidthRequest(0).HeightRequest(0).GridColumn(0),
@@ -996,11 +996,11 @@ public sealed partial class StockAdjustmentView : HookComponent
                             ? Border(
                                 VStack(6,
                                     Label("Quick-Create Product").TextColor(BrandTheme.TextPrimary).FontSize(12).FontAttributes(FontAttributes.Bold),
-                                    new ShinyTextEntry().Placeholder("Product name *").Text(newItemName).OnTextChanged((_, e) => setNewItemName(e.NewTextValue ?? string.Empty)).HeightRequest(38),
-                                    new ShinyTextEntry().Placeholder("Barcode (optional)").Text(newItemBarcode).OnTextChanged((_, e) => setNewItemBarcode(e.NewTextValue ?? string.Empty)).HeightRequest(38),
+                                    new ShinyTextEntry().Placeholder("Product name *").Text(newItemName).OnTextChanged((_, e) => setNewItemName(e.NewTextValue ?? string.Empty)).HeightRequest(40),
+                                    new ShinyTextEntry().Placeholder("Barcode (optional)").Text(newItemBarcode).OnTextChanged((_, e) => setNewItemBarcode(e.NewTextValue ?? string.Empty)).HeightRequest(40),
                                     Grid("Auto", "*,*",
-                                        new ShinyTextEntry().Placeholder("Selling Price").Text(newItemPrice).OnTextChanged((_, e) => setNewItemPrice(e.NewTextValue ?? string.Empty)).HeightRequest(38).GridColumn(0),
-                                        new ShinyTextEntry().Placeholder("Cost Price").Text(newItemCost).OnTextChanged((_, e) => setNewItemCost(e.NewTextValue ?? string.Empty)).HeightRequest(38).GridColumn(1)
+                                        new ShinyTextEntry().Placeholder("Selling Price").Text(newItemPrice).OnTextChanged((_, e) => setNewItemPrice(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(0),
+                                        new ShinyTextEntry().Placeholder("Cost Price").Text(newItemCost).OnTextChanged((_, e) => setNewItemCost(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(1)
                                     ).ColumnSpacing(6),
                                     new ShinyButton()
                                         .Text(creatingItem ? "Creating…" : "Create Item")
@@ -1292,8 +1292,8 @@ public sealed partial class StockAdjustmentView : HookComponent
                 .GridRow(0),
 
                 new ShinyFlexLayout([
-                    new ShinyTextEntry().Placeholder("From YYYY-MM-DD").Text(histFromText).OnTextChanged((_, e) => { setHistFromText(e.NewTextValue ?? string.Empty); setHistoryPage(1); }).WidthRequest(132).HeightRequest(34),
-                    new ShinyTextEntry().Placeholder("To YYYY-MM-DD").Text(histToText).OnTextChanged((_, e) => { setHistToText(e.NewTextValue ?? string.Empty); setHistoryPage(1); }).WidthRequest(132).HeightRequest(34),
+                    new ShinyTextEntry().Placeholder("From YYYY-MM-DD").Text(histFromText).OnTextChanged((_, e) => { setHistFromText(e.NewTextValue ?? string.Empty); setHistoryPage(1); }).WidthRequest(132).HeightRequest(40),
+                    new ShinyTextEntry().Placeholder("To YYYY-MM-DD").Text(histToText).OnTextChanged((_, e) => { setHistToText(e.NewTextValue ?? string.Empty); setHistoryPage(1); }).WidthRequest(132).HeightRequest(40),
                     UiHelpers.Chip("All Locations", histLocFilter is null, () => { setHistLocFilter(null); setHistoryPage(1); }),
                     ..history.Select(h => h.Location).Distinct().OrderBy(n => n).Select(loc => UiHelpers.Chip(loc, histLocFilter == loc, () => { setHistLocFilter(loc); setHistoryPage(1); })),
                     UiHelpers.Chip("All Reasons", !histReasonFilter.HasValue, () => { setHistReasonFilter(null); setHistoryPage(1); }),

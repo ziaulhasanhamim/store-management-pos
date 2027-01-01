@@ -68,28 +68,27 @@ public sealed partial class BankView : HookComponent
             var cts = RequestCancellation.Replace(loadCtsRef, out var ct);
             setLoading(true);
             setError(null);
-            try
+            var res = await _financeClient.GetBankAsync(CancellationToken.None).ToResultAsync(ct);
+            if (!ct.IsCancellationRequested)
             {
-                var res = await _financeClient.GetBankAsync(CancellationToken.None);
-                if (ct.IsCancellationRequested) return;
-                _cache.Set("money:bank", res);
-                setBankPage(res);
+                if (res.IsFailure)
+                {
+                    if (!res.IsCanceled())
+                    {
+                        var prefix = res.TryGetError(out var f) && f is BetterErrors.UnavailableError
+                            ? "Unable to load bank account. "
+                            : string.Empty;
+                        setError($"{prefix}{res.UserMessage()}");
+                    }
+                }
+                else if (res.TryGetOk(out var data) && data is not null)
+                {
+                    _cache.Set("money:bank", data);
+                    setBankPage(data);
+                }
+                setLoading(false);
             }
-            catch (OperationCanceledException) { }
-            catch (ObjectDisposedException) { }
-            catch (InventoryRequestException ex)
-            {
-                if (!ct.IsCancellationRequested) setError(ex.Message);
-            }
-            catch (Exception ex)
-            {
-                if (!ct.IsCancellationRequested) setError($"Unable to load bank account. {ex.Message}");
-            }
-            finally
-            {
-                if (!ct.IsCancellationRequested) setLoading(false);
-                RequestCancellation.ReleaseOwned(loadCtsRef, cts);
-            }
+            RequestCancellation.ReleaseOwned(loadCtsRef, cts);
         }
 
         UseEffect(() =>
@@ -150,70 +149,72 @@ public sealed partial class BankView : HookComponent
 
             setSaving(true);
             setError(null);
-            try
+            var res = await _financeClient.SaveBankAsync(new BankInput
             {
-                await _financeClient.SaveBankAsync(new BankInput
-                {
-                    RequestId = Guid.NewGuid(),
-                    Action = action,
-                    Amount = amount,
-                    Date = date,
-                    Notes = notes.Trim()
-                });
-                _essentials.HapticClick();
-                if (_toaster is not null)
-                {
-                    var label = action switch
-                    {
-                        "deposit" => "Deposited cash into bank",
-                        "withdraw" => "Withdrew bank funds to cash",
-                        "contribution" => "Owner contribution recorded",
-                        "owner-withdrawal" => "Owner draw recorded",
-                        "opening" => "Opening balance saved",
-                        _ => "Bank adjustment recorded"
-                    };
-                    await _toaster.SuccessAsync($"{label} · {UiHelpers.Money(amount, currency)}");
-                }
-                CacheInvalidator.InvalidateMoney(_cache);
-                setAmountText(string.Empty);
-                setNotes(string.Empty);
-                await LoadAsync();
-            }
-            catch (Exception ex)
+                RequestId = Guid.NewGuid(),
+                Action = action,
+                Amount = amount,
+                Date = date,
+                Notes = notes.Trim()
+            }).ToResultAsync();
+            if (res.IsFailure)
             {
-                setError(ex.Message);
-            }
-            finally
-            {
+                if (!res.IsCanceled()) setError(res.UserMessage());
                 setSaving(false);
+                return;
             }
+            _essentials.HapticClick();
+            if (_toaster is not null)
+            {
+                var label = action switch
+                {
+                    "deposit" => "Deposited cash into bank",
+                    "withdraw" => "Withdrew bank funds to cash",
+                    "contribution" => "Owner contribution recorded",
+                    "owner-withdrawal" => "Owner draw recorded",
+                    "opening" => "Opening balance saved",
+                    _ => "Bank adjustment recorded"
+                };
+                await _toaster.SuccessAsync($"{label} · {UiHelpers.Money(amount, currency)}");
+            }
+            CacheInvalidator.InvalidateMoney(_cache);
+            setAmountText(string.Empty);
+            setNotes(string.Empty);
+            setSaving(false);
+            await LoadAsync();
         }
 
-        IReadOnlyList<DataGridColumn> BuildColumns() =>
-        [
-            new()
+        IReadOnlyList<DataGridColumn> BuildColumns()
+        {
+            var cols = new List<DataGridColumn>
             {
-                Title = "Date",
-                PropertyName = nameof(BankRow.Date),
-                Width = new GridLength(1.0, GridUnitType.Star),
-                ValueGetter = x => ((BankRow)x).Date,
-                TextFormatter = v => v is DateOnly d ? d.ToString("MMM d, yyyy") : "—"
-            },
-            new()
+                new()
+                {
+                    Title = "Date",
+                    PropertyName = nameof(BankRow.Date),
+                    Width = new GridLength(compact ? 0.9 : 1.0, GridUnitType.Star),
+                    ValueGetter = x => ((BankRow)x).Date,
+                    TextFormatter = v => v is DateOnly d ? d.ToString(compact ? "MMM d" : "MMM d, yyyy") : "—"
+                },
+                new()
+                {
+                    Title = "Kind",
+                    PropertyName = nameof(BankRow.Kind),
+                    Width = new GridLength(1.3, GridUnitType.Star),
+                    ValueGetter = x => ((BankRow)x).Kind
+                }
+            };
+            if (!compact)
             {
-                Title = "Kind",
-                PropertyName = nameof(BankRow.Kind),
-                Width = new GridLength(1.3, GridUnitType.Star),
-                ValueGetter = x => ((BankRow)x).Kind
-            },
-            new()
-            {
-                Title = "Method",
-                PropertyName = nameof(BankRow.Method),
-                Width = new GridLength(0.9, GridUnitType.Star),
-                ValueGetter = x => ((BankRow)x).Method.ToString()
-            },
-            new()
+                cols.Add(new()
+                {
+                    Title = "Method",
+                    PropertyName = nameof(BankRow.Method),
+                    Width = new GridLength(0.9, GridUnitType.Star),
+                    ValueGetter = x => ((BankRow)x).Method.ToString()
+                });
+            }
+            cols.Add(new()
             {
                 Title = "Amount",
                 PropertyName = nameof(BankRow.Amount),
@@ -228,25 +229,29 @@ public sealed partial class BankView : HookComponent
                         FontAttributes = FontAttributes.Bold
                     }
                     : null
-            },
-            new()
+            });
+            cols.Add(new()
             {
-                Title = "Balance After",
+                Title = compact ? "Balance" : "Balance After",
                 PropertyName = nameof(BankRow.BalanceAfter),
-                Width = new GridLength(1.1, GridUnitType.Star),
+                Width = new GridLength(1.05, GridUnitType.Star),
                 Alignment = DataGridCellAlignment.End,
                 ValueGetter = x => ((BankRow)x).BalanceAfter,
                 TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—"
-            },
-            new()
+            });
+            if (!compact)
             {
-                Title = "Notes",
-                PropertyName = nameof(BankRow.Notes),
-                Width = new GridLength(1.4, GridUnitType.Star),
-                NullText = "—",
-                ValueGetter = x => string.IsNullOrWhiteSpace(((BankRow)x).Notes) ? null : ((BankRow)x).Notes
+                cols.Add(new()
+                {
+                    Title = "Notes",
+                    PropertyName = nameof(BankRow.Notes),
+                    Width = new GridLength(1.4, GridUnitType.Star),
+                    NullText = "—",
+                    ValueGetter = x => string.IsNullOrWhiteSpace(((BankRow)x).Notes) ? null : ((BankRow)x).Notes
+                });
             }
-        ];
+            return cols;
+        }
 
         VisualNode formCard = UiHelpers.Card(
             VStack(10,
@@ -350,7 +355,7 @@ public sealed partial class BankView : HookComponent
 
             new ShinyDataGrid<BankRow>()
                 .ItemsSource(bankPage?.History ?? [])
-                .Columns($"bank:{currency}:{BrandTheme.IsDark}", BuildColumns)
+                .Columns($"bank:{compact}:{currency}:{BrandTheme.IsDark}", BuildColumns)
                 .SortMode(DataGridSortMode.Single)
                 .FilterMode(DataGridFilterMode.Menu)
                 .SelectionMode(DataGridSelectionMode.Single)

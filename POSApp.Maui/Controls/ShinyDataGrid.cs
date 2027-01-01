@@ -1,8 +1,10 @@
 using System.Globalization;
+using System.Text;
 using MauiReactor;
 using Microsoft.Maui;
 using Microsoft.Maui.Controls;
 using Microsoft.Maui.Graphics;
+using POSApp.Maui.Resources.Styles;
 using Shiny.Maui.Controls.DataGrid;
 using ShinyDataGridControl = Shiny.Maui.Controls.DataGrid.DataGrid;
 
@@ -13,6 +15,7 @@ public sealed class ShinyDataGridState<T> where T : class
     public ShinyDataGridControl? Control { get; set; }
     public bool SelectionSubscribed { get; set; }
     public string? AppliedColumnsKey { get; set; }
+    public string? AppliedSummarySignature { get; set; }
     public bool HasAppliedSummaryRows { get; set; }
     public Action<T?>? OnSelected { get; set; }
     public Action<IReadOnlyList<T>>? OnSelectionChanged { get; set; }
@@ -155,10 +158,11 @@ public sealed partial class ShinyDataGrid<T> : Component<ShinyDataGridState<T>> 
             control.SelectionChanged += State.HandleSelectionChanged;
         }
 
-        var columnsChanged = !string.Equals(State.AppliedColumnsKey, _columnsKey, StringComparison.Ordinal);
+        var effectiveColumnsKey = $"{_columnsKey}|dark:{(BrandTheme.IsDark ? 1 : 0)}";
+        var columnsChanged = !string.Equals(State.AppliedColumnsKey, effectiveColumnsKey, StringComparison.Ordinal);
         if (columnsChanged)
         {
-            State.AppliedColumnsKey = _columnsKey;
+            State.AppliedColumnsKey = effectiveColumnsKey;
             control.Columns.Clear();
             if (_buildColumns is not null)
             {
@@ -172,21 +176,51 @@ public sealed partial class ShinyDataGrid<T> : Component<ShinyDataGridState<T>> 
 
         if (_summaryRows is not null)
         {
-            if (columnsChanged || !State.HasAppliedSummaryRows)
+            var rows = _summaryRows();
+            var sig = BuildSummarySignature(rows);
+            if (columnsChanged || !State.HasAppliedSummaryRows || !string.Equals(State.AppliedSummarySignature, sig, StringComparison.Ordinal))
             {
                 control.SummaryRows.Clear();
-                foreach (var row in _summaryRows())
+                foreach (var row in rows)
                 {
                     control.SummaryRows.Add(row);
                 }
+                State.AppliedSummarySignature = sig;
                 State.HasAppliedSummaryRows = true;
             }
         }
         else if (State.HasAppliedSummaryRows)
         {
             control.SummaryRows.Clear();
+            State.AppliedSummarySignature = null;
             State.HasAppliedSummaryRows = false;
         }
+    }
+
+    private static string BuildSummarySignature(IReadOnlyList<DataGridSummaryRow> rows)
+    {
+        var sb = new StringBuilder();
+        foreach (var row in rows)
+        {
+            sb.Append('[');
+            foreach (var cell in row.Cells)
+            {
+                sb.Append(cell.Column)
+                  .Append('|')
+                  .Append(cell.Text)
+                  .Append('|')
+                  .Append((int)cell.Aggregate)
+                  .Append('|')
+                  .Append(cell.StringFormat)
+                  .Append('|')
+                  .Append(cell.Bold ? '1' : '0')
+                  .Append('|')
+                  .Append((int)cell.Alignment)
+                  .Append(';');
+            }
+            sb.Append(']');
+        }
+        return sb.ToString();
     }
 
     private static void EnsureValueGetterCellTemplate(DataGridColumn col, ShinyDataGridControl control)

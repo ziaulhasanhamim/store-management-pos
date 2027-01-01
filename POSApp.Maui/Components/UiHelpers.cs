@@ -24,34 +24,8 @@ internal static class UiHelpers
     public static LayoutTier GetTier(double width) =>
         width < 640 ? LayoutTier.Phone : width < 1024 ? LayoutTier.Tablet : LayoutTier.Desktop;
 
-    public static void OnMainThread(Action action)
-    {
-        try
-        {
-            if (MainThread.IsMainThread)
-            {
-                action();
-            }
-            else
-            {
-                MainThread.BeginInvokeOnMainThread(() =>
-                {
-                    try
-                    {
-                        action();
-                    }
-                    catch (Exception ex)
-                    {
-                        Console.Error.WriteLine($"[ui-dispatch] {ex}");
-                    }
-                });
-            }
-        }
-        catch (Exception ex)
-        {
-            Console.Error.WriteLine($"[ui-dispatch] {ex}");
-        }
-    }
+    public static void OnMainThread(Action action) =>
+        POSApp.Maui.Services.UiDispatch.OnMainThread(action);
 
     public static string CurrencySymbol(string? currency) =>
         string.Equals(currency?.Trim(), "BDT", StringComparison.OrdinalIgnoreCase)
@@ -189,7 +163,7 @@ internal static class UiHelpers
     public static Border Chip(string label, bool selected, Action onTap) =>
         Border(
             Label(label)
-                .TextColor(selected ? Colors.White : BrandTheme.TextSecondary)
+                .TextColor(selected ? BrandTheme.OnPrimary : BrandTheme.TextSecondary)
                 .FontSize(12)
                 .FontAttributes(selected ? FontAttributes.Bold : FontAttributes.None)
                 .Padding(12, 6)
@@ -224,7 +198,7 @@ internal static class UiHelpers
                     var selected = tab.Key == activeKey;
                     return Border(
                         Label(tab.Label)
-                            .TextColor(selected ? Colors.White : BrandTheme.TextSecondary)
+                            .TextColor(selected ? BrandTheme.OnPrimary : BrandTheme.TextSecondary)
                             .FontSize(12)
                             .FontAttributes(selected ? FontAttributes.Bold : FontAttributes.None)
                             .Padding(12, 7)
