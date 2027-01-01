@@ -29,6 +29,7 @@ public sealed partial class PickerOverlayHost : HookComponent
         var (query, setQuery) = UseState(string.Empty);
         var lastReqIdRef = UseRef<Guid?>(null);
         var mountedRef = UseRef(true);
+        var hostRef = UseRef<Microsoft.Maui.Controls.Grid?>(null);
 
         UseEffect(() =>
         {
@@ -89,7 +90,46 @@ public sealed partial class PickerOverlayHost : HookComponent
 
         var hasSubtitles = req.Items.Any(i => !string.IsNullOrWhiteSpace(i.Subtitle));
         var rowH = hasSubtitles ? 48 : 38;
-        var listHeight = Math.Min(Math.Max(220, req.MaxListHeight), Math.Max(48, filtered.Count * rowH));
+        var naturalListHeight = Math.Min(Math.Max(220, req.MaxListHeight), Math.Max(48, filtered.Count * rowH));
+
+        var hostEl = hostRef.Current;
+        var winPage = Microsoft.Maui.Controls.Application.Current?.Windows.FirstOrDefault()?.Page;
+        var hostW = hostEl is { Width: > 0 } ? hostEl.Width : (winPage is { Width: > 0 } ? winPage.Width : 1280);
+        var hostH = hostEl is { Height: > 0 } ? hostEl.Height : (winPage is { Height: > 0 } ? winPage.Height : 820);
+        var hostOrigin = PickerOverlayService.GetPageBounds(hostEl);
+        var hostOffsetX = hostOrigin?.X ?? 0;
+        var hostOffsetY = hostOrigin?.Y ?? 0;
+
+        var isAnchored = req.AnchorBounds is { Width: > 0, Height: > 0 };
+        var chromeHeight = (isAnchored ? 0 : 40) + 40 + (req.AllowClear ? 40 : 0) + 32 + 44;
+        var listHeight = naturalListHeight;
+        double popupWidth = 420;
+        double left = Math.Max(16, (hostW - 420) / 2);
+        double top = 72;
+
+        if (isAnchored && req.AnchorBounds is { } anchor)
+        {
+            var ax = anchor.X - hostOffsetX;
+            var ay = anchor.Y - hostOffsetY;
+            popupWidth = Math.Clamp(Math.Max(anchor.Width, 240), 220, Math.Max(220, hostW - 16));
+            left = Math.Clamp(ax, 8, Math.Max(8, hostW - popupWidth - 8));
+
+            var spaceBelow = hostH - (ay + anchor.Height) - 12;
+            var spaceAbove = ay - 12;
+            var desiredTotal = chromeHeight + naturalListHeight;
+
+            if (spaceBelow >= Math.Min(desiredTotal, 220) || spaceBelow >= spaceAbove)
+            {
+                listHeight = Math.Clamp(Math.Min(naturalListHeight, spaceBelow - chromeHeight), 48, Math.Max(220, req.MaxListHeight));
+                top = Math.Max(8, ay + anchor.Height + 4);
+            }
+            else
+            {
+                listHeight = Math.Clamp(Math.Min(naturalListHeight, spaceAbove - chromeHeight), 48, Math.Max(220, req.MaxListHeight));
+                var actualTotal = chromeHeight + listHeight;
+                top = Math.Max(8, ay - actualTotal - 4);
+            }
+        }
 
         void Close()
         {
@@ -105,7 +145,8 @@ public sealed partial class PickerOverlayHost : HookComponent
             onPick(key);
         }
 
-        return Grid("*", "*",
+        return new Grid(g => hostRef.Current = g)
+        {
             // Transparent click-outside scrim keeps background completely unchanged
             BoxView()
                 .Color(Colors.Transparent)
@@ -113,29 +154,31 @@ public sealed partial class PickerOverlayHost : HookComponent
                 .VFill()
                 .OnTapped(Close),
 
-            // Floating popover card
+            // Anchored floating popover card
             Border(
-                VStack(8,
-                    // Header
-                    Grid("Auto", "*,Auto",
-                        Label(string.IsNullOrWhiteSpace(req.Label) ? "Select option" : req.Label!)
-                            .TextColor(BrandTheme.TextPrimary)
-                            .FontSize(14)
-                            .FontAttributes(FontAttributes.Bold)
-                            .LineBreakMode(LineBreakMode.TailTruncation)
-                            .VCenter()
-                            .GridColumn(0),
+                VStack(6,
+                    // Header (fallback modal only when unanchored)
+                    !isAnchored
+                        ? Grid("Auto", "*,Auto",
+                            Label(string.IsNullOrWhiteSpace(req.Label) ? "Select option" : req.Label!)
+                                .TextColor(BrandTheme.TextPrimary)
+                                .FontSize(13)
+                                .FontAttributes(FontAttributes.Bold)
+                                .LineBreakMode(LineBreakMode.TailTruncation)
+                                .VCenter()
+                                .GridColumn(0),
 
-                        new ShinyButton()
-                            .Text("×")
-                            .Type(ButtonType.Secondary)
-                            .Appearance(ButtonAppearance.Outlined)
-                            .WidthRequest(34)
-                            .HeightRequest(32)
-                            .Padding(0)
-                            .OnClicked(Close)
-                            .GridColumn(1)
-                    ),
+                            new ShinyButton()
+                                .Text("×")
+                                .Type(ButtonType.Secondary)
+                                .Appearance(ButtonAppearance.Outlined)
+                                .WidthRequest(32)
+                                .HeightRequest(30)
+                                .Padding(0)
+                                .OnClicked(Close)
+                                .GridColumn(1)
+                        )
+                        : null,
 
                     // Live search box
                     new ShinyTextEntry()
@@ -164,7 +207,7 @@ public sealed partial class PickerOverlayHost : HookComponent
                                         .GridColumn(1)
                                     : null
                             )
-                            .Padding(10, 8)
+                            .Padding(10, 7)
                         )
                         .BackgroundColor(!req.HasSelection ? BrandTheme.PrimarySoft : BrandTheme.SurfaceSubtle)
                         .Stroke(BrandTheme.CardBorder)
@@ -225,7 +268,7 @@ public sealed partial class PickerOverlayHost : HookComponent
                     Grid("Auto", "*,Auto",
                         Label($"{filtered.Count} of {req.Items.Count} option(s)")
                             .TextColor(BrandTheme.TextMuted)
-                            .FontSize(11)
+                            .FontSize(10)
                             .VCenter()
                             .GridColumn(0),
 
@@ -233,22 +276,30 @@ public sealed partial class PickerOverlayHost : HookComponent
                             .Text("Close")
                             .Type(ButtonType.Secondary)
                             .Appearance(ButtonAppearance.Outlined)
-                            .HeightRequest(34)
+                            .FontSize(10)
+                            .HeightRequest(28)
                             .OnClicked(Close)
                             .GridColumn(1)
                     )
                 )
-                .Padding(14)
+                .Padding(10)
             )
-            .MaximumWidthRequest(460)
-            .HFill()
+            .WidthRequest(popupWidth)
+            .HStart()
             .VStart()
-            .Margin(16, 72, 16, 16)
+            .Margin(left, top, 8, 8)
             .BackgroundColor(BrandTheme.CardSurface)
             .Stroke(BrandTheme.CardBorder)
             .StrokeThickness(1)
             .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.TileRadius))
-        )
+            .Shadow(Shadow()
+                .Brush(Colors.Black)
+                .Offset(0, 6)
+                .Radius(18)
+                .Opacity(BrandTheme.IsDark ? 0.45f : 0.14f))
+        }
+        .Rows("*")
+        .Columns("*")
         .WithKey($"picker-overlay:{req.Id}");
     }
 }

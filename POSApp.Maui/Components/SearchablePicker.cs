@@ -126,6 +126,7 @@ public sealed class SearchablePicker<T> : HookComponent
         var myId = idRef.Current;
 
         var mountedRef = UseRef(true);
+        var triggerRef = UseRef<Microsoft.Maui.Controls.Border?>(null);
         var (isOpen, setIsOpen) = UseState(overlay.Current?.Id == myId);
         var isOpenRef = UseRef(isOpen);
         isOpenRef.Current = isOpen;
@@ -267,12 +268,13 @@ public sealed class SearchablePicker<T> : HookComponent
                             }
                         });
                     }
-                }));
+                },
+                AnchorBounds: PickerOverlayService.GetPageBounds(triggerRef.Current)));
         }
 
         var highlighted = overlay.Current?.Id == myId || isOpen;
 
-        return Border(
+        return Border(b => triggerRef.Current = b,
             Grid("*", "*,Auto",
                 // Separate inner tap region so tapping clear '×' never bubbles into toggle
                 Border(
