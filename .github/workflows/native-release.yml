@@ -25,21 +25,29 @@ jobs:
         with:
           global-json-file: global.json
       - run: dotnet workload install macos
-      - run: |
+      - name: Publish macOS Release (self-contained, R2R)
+        run: |
           SERVER_ARG=""
           if [ -n "$NATIVE_SERVER_URL" ]; then
             SERVER_ARG="-p:NativeServerUrl=$NATIVE_SERVER_URL"
           fi
-          dotnet build "$PROJECT" -c Release -p:NativeTargetFrameworks=net11.0-macos -p:ValidateXcodeVersion=false -p:Registrar=dynamic $SERVER_ARG --nologo
-      - name: Zip macOS app
+          dotnet publish "$PROJECT" -f net11.0-macos -c Release -p:NativeTargetFrameworks=net11.0-macos -r osx-arm64 --self-contained true -p:PublishReadyToRun=true -p:ValidateXcodeVersion=false -p:Registrar=dynamic -o artifacts/macos $SERVER_ARG --nologo
+      - name: Package macOS app & installer
         run: |
           mkdir -p dist
-          APP_PATH=$(find POSApp.Maui/bin/Release/net11.0-macos -maxdepth 1 -name "*.app" | head -n 1)
-          ditto -c -k --keepParent "$APP_PATH" "dist/${PREFIX}-macos-arm64.zip"
+          APP_PATH=$(find POSApp.Maui/bin/Release/net11.0-macos/osx-arm64 -maxdepth 3 -name "*.app" | head -n 1)
+          if [ -n "$APP_PATH" ]; then
+            ditto -c -k --keepParent "$APP_PATH" "dist/${PREFIX}-macos-arm64.zip"
+          fi
+          PKG_PATH=$(find artifacts/macos -maxdepth 2 -name "*.pkg" | head -n 1)
+          if [ -n "$PKG_PATH" ]; then
+            cp "$PKG_PATH" "dist/${PREFIX}-macos-arm64.pkg"
+          fi
+          ls -lh dist/
       - uses: actions/upload-artifact@v4
         with:
           name: release-macos
-          path: dist/*.zip
+          path: dist/*
 
   package-ios:
     name: Package iOS (Simulator)
@@ -102,9 +110,10 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           global-json-file: global.json
-      - shell: pwsh
+      - name: Publish Windows Release (self-contained, R2R)
+        shell: pwsh
         run: |
-          $argsList = @("publish", $env:PROJECT, "-c", "Release", "-p:NativeTargetFrameworks=net11.0-windows", "-r", "win-x64", "--self-contained", "false", "-o", "artifacts/windows", "--nologo")
+          $argsList = @("publish", $env:PROJECT, "-f", "net11.0-windows", "-c", "Release", "-p:NativeTargetFrameworks=net11.0-windows", "-r", "win-x64", "--self-contained", "true", "-p:PublishReadyToRun=true", "-p:IncludeNativeLibrariesForSelfExtract=true", "-o", "artifacts/windows", "--nologo")
           if (-not [string]::IsNullOrWhiteSpace($env:NATIVE_SERVER_URL)) {
             $argsList += "-p:NativeServerUrl=$env:NATIVE_SERVER_URL"
           }

@@ -38,18 +38,20 @@ jobs:
           global-json-file: global.json
       - name: Install macOS workload
         run: dotnet workload install macos
-      - name: Build macOS Release
+      - name: Publish macOS Release (self-contained, R2R)
         run: |
           SERVER_ARG=""
           if [ -n "$NATIVE_SERVER_URL" ]; then
             SERVER_ARG="-p:NativeServerUrl=$NATIVE_SERVER_URL"
           fi
-          dotnet build "$PROJECT" -c Release -p:NativeTargetFrameworks=net11.0-macos -p:ValidateXcodeVersion=false -p:Registrar=dynamic $SERVER_ARG --nologo
+          dotnet publish "$PROJECT" -f net11.0-macos -c Release -p:NativeTargetFrameworks=net11.0-macos -r osx-arm64 --self-contained true -p:PublishReadyToRun=true -p:ValidateXcodeVersion=false -p:Registrar=dynamic -o artifacts/macos $SERVER_ARG --nologo
       - name: Upload macOS app artifact
         uses: actions/upload-artifact@v4
         with:
           name: retailpos-macos-arm64
-          path: POSApp.Maui/bin/Release/net11.0-macos/*.app
+          path: |
+            artifacts/macos/*.pkg
+            POSApp.Maui/bin/Release/net11.0-macos/osx-arm64/*.app
 
   build-ios:
     name: Build iOS Simulator (Skia Metal)
@@ -108,10 +110,10 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           global-json-file: global.json
-      - name: Publish Windows Release
+      - name: Publish Windows Release (self-contained, R2R)
         shell: pwsh
         run: |
-          $argsList = @("publish", $env:PROJECT, "-c", "Release", "-p:NativeTargetFrameworks=net11.0-windows", "-r", "win-x64", "--self-contained", "false", "-o", "artifacts/windows", "--nologo")
+          $argsList = @("publish", $env:PROJECT, "-f", "net11.0-windows", "-c", "Release", "-p:NativeTargetFrameworks=net11.0-windows", "-r", "win-x64", "--self-contained", "true", "-p:PublishReadyToRun=true", "-p:IncludeNativeLibrariesForSelfExtract=true", "-o", "artifacts/windows", "--nologo")
           if (-not [string]::IsNullOrWhiteSpace($env:NATIVE_SERVER_URL)) {
             $argsList += "-p:NativeServerUrl=$env:NATIVE_SERVER_URL"
           }
