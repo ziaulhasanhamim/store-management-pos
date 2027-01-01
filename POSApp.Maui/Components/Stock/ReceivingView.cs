@@ -1013,27 +1013,17 @@ public sealed partial class ReceivingView : HookComponent
 
         VisualNode RenderItemsFirstLeftContent() =>
             VStack(12,
-                // Top action bar: Mode toggle + New Item + Clear Draft
+                // Top action bar: Add-as-return toggle + New Item + Clear Draft (unified buy & return lines in one purchase)
                 new ShinyFlexLayout([
-                    new ButtonGroup(
-                    [
-                        new ShinyButton().Text("New Purchase (+)").HeightRequest(32).FontSize(11),
-                        new ShinyButton().Text("Supplier Return (−)").HeightRequest(32).FontSize(11)
-                    ])
-                    .SelectionMode(ButtonGroupSelectionMode.Single)
-                    .SelectedIndex(isReturnMode ? 1 : 0)
-                    .SelectedAppearance(ButtonAppearance.Filled)
-                    .UnselectedAppearance(ButtonAppearance.Outlined)
-                    .CornerRadius(8)
-                    .OnSelectionChanged((_, e) =>
-                    {
-                        var next = e.SelectedIndex == 1 ? "return" : "purchase";
-                        if (next != entryType)
+                    UiHelpers.Chip(
+                        isReturnMode ? "☑ Add as return (−)" : "☐ Add as return (−)",
+                        isReturnMode,
+                        () =>
                         {
+                            var next = isReturnMode ? "purchase" : "return";
                             setEntryType(next);
                             _ = DebouncedSearchAsync(queryRef.Current, immediate: true, receivableOverride: next != "return");
-                        }
-                    }),
+                        }),
 
                     new ShinyButton()
                         .Text(showNewProduct ? "Close New Item" : "+ New Item")
@@ -1161,11 +1151,11 @@ public sealed partial class ReceivingView : HookComponent
                     ),
                     padding: 12),
 
-                // Purchase / Return Lines editor directly below search
+                // Purchase Lines editor directly below search (supports mixed buy & return lines)
                 UiHelpers.Card(
                     VStack(8,
                         Grid("Auto", "*,Auto",
-                            Label(isReturnMode ? $"Purchase / Return Lines ({lines.Count})" : $"Purchase Lines ({lines.Count})")
+                            Label($"Purchase Lines ({lines.Count})")
                                 .TextColor(BrandTheme.TextPrimary)
                                 .FontSize(14)
                                 .FontAttributes(FontAttributes.Bold)
@@ -1180,8 +1170,8 @@ public sealed partial class ReceivingView : HookComponent
                         ),
                         lines.Count == 0
                             ? UiHelpers.EmptyState(
-                                isReturnMode ? "No return lines yet" : "No items added yet",
-                                "Search or scan an item above, then enter quantity and unit cost.")
+                                "No items added yet",
+                                "Search or scan an item above. Mix buy (+) and return (−) lines on the same receipt.")
                             : VStack(8,
                                 lines.Select(line =>
                                 {
