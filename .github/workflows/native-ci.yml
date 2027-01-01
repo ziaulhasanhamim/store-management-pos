@@ -113,7 +113,7 @@ jobs:
       - name: Publish Windows Release (self-contained, R2R)
         shell: pwsh
         run: |
-          $argsList = @("publish", $env:PROJECT, "-f", "net11.0-windows", "-c", "Release", "-p:NativeTargetFrameworks=net11.0-windows", "-r", "win-x64", "--self-contained", "true", "-p:PublishReadyToRun=true", "-p:IncludeNativeLibrariesForSelfExtract=true", "-o", "artifacts/windows", "--nologo")
+          $argsList = @("publish", $env:PROJECT, "-f", "net11.0-windows", "-c", "Release", "-p:NativeTargetFrameworks=net11.0-windows", "-r", "win-x64", "--self-contained", "true", "-p:PublishSingleFile=true", "-p:IncludeNativeLibrariesForSelfExtract=true", "-p:IncludeAllContentForSelfExtract=true", "-p:EnableCompressionInSingleFile=true", "-p:PublishReadyToRun=true", "-o", "artifacts/windows", "--nologo")
           if (-not [string]::IsNullOrWhiteSpace($env:NATIVE_SERVER_URL)) {
             $argsList += "-p:NativeServerUrl=$env:NATIVE_SERVER_URL"
           }
@@ -122,4 +122,4 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: retailpos-windows-win-x64
-          path: artifacts/windows/**
+          path: artifacts/windows/*.exe

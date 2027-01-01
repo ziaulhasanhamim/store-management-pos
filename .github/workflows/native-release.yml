@@ -113,20 +113,23 @@ jobs:
       - name: Publish Windows Release (self-contained, R2R)
         shell: pwsh
         run: |
-          $argsList = @("publish", $env:PROJECT, "-f", "net11.0-windows", "-c", "Release", "-p:NativeTargetFrameworks=net11.0-windows", "-r", "win-x64", "--self-contained", "true", "-p:PublishReadyToRun=true", "-p:IncludeNativeLibrariesForSelfExtract=true", "-o", "artifacts/windows", "--nologo")
+          $argsList = @("publish", $env:PROJECT, "-f", "net11.0-windows", "-c", "Release", "-p:NativeTargetFrameworks=net11.0-windows", "-r", "win-x64", "--self-contained", "true", "-p:PublishSingleFile=true", "-p:IncludeNativeLibrariesForSelfExtract=true", "-p:IncludeAllContentForSelfExtract=true", "-p:EnableCompressionInSingleFile=true", "-p:PublishReadyToRun=true", "-o", "artifacts/windows", "--nologo")
           if (-not [string]::IsNullOrWhiteSpace($env:NATIVE_SERVER_URL)) {
             $argsList += "-p:NativeServerUrl=$env:NATIVE_SERVER_URL"
           }
           dotnet @argsList
-      - name: Zip Windows publish output
+      - name: Collect single Windows executable
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
-          Compress-Archive -Path artifacts/windows/* -DestinationPath "dist/$env:PREFIX-windows-win-x64.zip" -Force
+          $exe = Get-ChildItem -Path artifacts/windows -Filter "*.exe" | Select-Object -First 1
+          if (-not $exe) { throw "No .exe found in artifacts/windows" }
+          Copy-Item $exe.FullName -Destination "dist/$env:PREFIX-windows-win-x64.exe" -Force
+          Get-ChildItem dist
       - uses: actions/upload-artifact@v4
         with:
           name: release-windows
-          path: dist/*.zip
+          path: dist/*.exe
 
   publish-release:
     needs: [package-macos, package-ios, package-android, package-windows]
