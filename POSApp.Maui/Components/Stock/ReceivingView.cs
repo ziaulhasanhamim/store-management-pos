@@ -84,6 +84,9 @@ public sealed partial class ReceivingView : HookComponent
         var (newProdUnit, setNewProdUnit) = UseState("piece");
         var (newProdPrice, setNewProdPrice) = UseState(string.Empty);
         var (newProdCost, setNewProdCost) = UseState(string.Empty);
+        var (newProdReorder, setNewProdReorder) = UseState(string.Empty);
+        var (newProdFraction, setNewProdFraction) = UseState(false);
+        var (newProdDescription, setNewProdDescription) = UseState(string.Empty);
         var (newProdCategoryId, setNewProdCategoryId) = UseState<int?>(null);
         var (creatingProduct, setCreatingProduct) = UseState(false);
 
@@ -302,6 +305,14 @@ public sealed partial class ReceivingView : HookComponent
 
         UseEffect(() =>
         {
+            if (_navState.ConsumeReceivingPrefill() is { } incoming)
+            {
+                ApplyEditorState(incoming, $"Prefilled {incoming.Lines.Length} suggested line(s) from Order Intelligence.", false);
+            }
+        });
+
+        UseEffect(() =>
+        {
             if (mode == "receipts")
             {
                 _ = LoadRecentReceiptsAsync();
@@ -319,6 +330,7 @@ public sealed partial class ReceivingView : HookComponent
         {
             if (curLines.Count == 0 && string.IsNullOrWhiteSpace(inv) && string.IsNullOrWhiteSpace(nts))
             {
+                _draftStore.Delete(DraftKey);
                 return;
             }
             var payments = curPayments
@@ -429,7 +441,9 @@ public sealed partial class ReceivingView : HookComponent
             }
             setCreatingSupplier(true); setError(null);
             var phone = string.IsNullOrWhiteSpace(newSupPhone) ? null : newSupPhone.Trim();
-            var opening = ParseDecimal(newSupDueText);
+            var opening = decimal.TryParse(newSupDueText?.Trim(), NumberStyles.Number | NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var parsedDue)
+                ? parsedDue
+                : 0m;
             var res = await _receivingClient.AddSupplierAsync(new SupplierInput(name, phone, opening)).ToResultAsync();
             if (!mountedRef.Current) return;
             if (res.IsFailure)
@@ -497,6 +511,7 @@ public sealed partial class ReceivingView : HookComponent
             }
             setCreatingProduct(true); setError(null);
             var barcode = string.IsNullOrWhiteSpace(newProdBarcode) ? null : newProdBarcode.Trim();
+            var reorder = int.TryParse(newProdReorder?.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var rl) && rl >= 0 ? rl : 0;
             var res = await _receivingClient.SaveProductAsync(new ProductInput
             {
                 Name = name,
@@ -505,6 +520,9 @@ public sealed partial class ReceivingView : HookComponent
                 Unit = string.IsNullOrWhiteSpace(newProdUnit) ? "piece" : newProdUnit.Trim(),
                 SellingPrice = ParseDecimal(newProdPrice),
                 CostPrice = ParseDecimal(newProdCost),
+                ReorderLevel = reorder,
+                AllowFractionUnit = newProdFraction,
+                Description = string.IsNullOrWhiteSpace(newProdDescription) ? null : newProdDescription.Trim(),
                 CategoryId = catId,
                 SupplierId = supId
             }).ToResultAsync();
@@ -523,6 +541,9 @@ public sealed partial class ReceivingView : HookComponent
             setNewProdUnit("piece");
             setNewProdPrice(string.Empty);
             setNewProdCost(string.Empty);
+            setNewProdReorder(string.Empty);
+            setNewProdFraction(false);
+            setNewProdDescription(string.Empty);
             if (res.TryGetOk(out var createdProd) && createdProd is not null)
             {
                 AddLine(createdProd);
@@ -728,6 +749,11 @@ public sealed partial class ReceivingView : HookComponent
                             ? new ShinyTextEntry().Placeholder("Cost Price").Text(newProdCost).OnTextChanged((_, e) => setNewProdCost(e.NewTextValue ?? string.Empty)).HeightRequest(36).GridColumn(2)
                             : null
                     ).ColumnSpacing(6),
+                    Grid("Auto", "*,Auto",
+                        new ShinyTextEntry().Placeholder("Reorder Level (e.g. 5)").Text(newProdReorder).OnTextChanged((_, e) => setNewProdReorder(e.NewTextValue ?? string.Empty)).HeightRequest(36).GridColumn(0),
+                        UiHelpers.Chip(newProdFraction ? "Fractional ON" : "Allow Fractions", newProdFraction, () => setNewProdFraction(!newProdFraction)).VCenter().GridColumn(1)
+                    ).ColumnSpacing(6),
+                    new ShinyTextEntry().Placeholder("Description (optional)").Text(newProdDescription).OnTextChanged((_, e) => setNewProdDescription(e.NewTextValue ?? string.Empty)).HeightRequest(36),
                     new SearchablePicker<Lookup>()
                         .Items(categories)
                         .IdSelector(c => c.Id)
@@ -1249,7 +1275,7 @@ public sealed partial class ReceivingView : HookComponent
                                     new ShinyTextEntry().Placeholder("Supplier Name *").Text(newSupName).OnTextChanged((_, e) => setNewSupName(e.NewTextValue ?? string.Empty)).HeightRequest(36),
                                     Grid("Auto", "*,*",
                                         new ShinyTextEntry().Placeholder("Phone").Text(newSupPhone).OnTextChanged((_, e) => setNewSupPhone(e.NewTextValue ?? string.Empty)).HeightRequest(36).GridColumn(0),
-                                        new ShinyTextEntry().Placeholder("Opening Due").Text(newSupDueText).OnTextChanged((_, e) => setNewSupDueText(e.NewTextValue ?? string.Empty)).HeightRequest(36).GridColumn(1)
+                                        new ShinyTextEntry().Placeholder("Opening Due (− for advance)").Text(newSupDueText).OnTextChanged((_, e) => setNewSupDueText(e.NewTextValue ?? string.Empty)).HeightRequest(36).GridColumn(1)
                                     ).ColumnSpacing(6),
                                     new ShinyButton()
                                         .Text(creatingSupplier ? "Saving…" : "Save Supplier")

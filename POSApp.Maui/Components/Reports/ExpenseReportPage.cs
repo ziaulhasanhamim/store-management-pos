@@ -21,6 +21,8 @@ public sealed partial class ExpenseReportPage : HookComponent
     [Inject] IReportsClient _reportsClient;
     [Inject] AppDataCache _cache;
     [Inject] DeviceEssentials _essentials;
+    [Inject] NativePrintService _printer;
+    [Inject] PrintCoordinator _printCoordinator;
     [Inject] IToaster? _toaster;
 
     private LayoutTier _tier = LayoutTier.Desktop;
@@ -61,11 +63,14 @@ public sealed partial class ExpenseReportPage : HookComponent
         var (report, setReport) = UseState<ExpenseReportDto?>(_cache.Get<ExpenseReportDto>(CacheKey("month", null, null, null, "")));
         var (loading, setLoading) = UseState(false);
         var (exporting, setExporting) = UseState(false);
+        var (printing, setPrinting) = UseState(false);
+        var (entriesPage, setEntriesPage) = UseState(1);
         var (error, setError) = UseState<string?>(null);
 
         var mountedRef = UseRef(true);
         var ctsRef = UseRef<CancellationTokenSource?>(null);
         var searchCtsRef = UseRef<CancellationTokenSource?>(null);
+        var printActiveRef = UseRef<Func<Task>>(() => Task.CompletedTask);
 
         async Task DebounceSearchAsync(string next)
         {
@@ -132,12 +137,53 @@ public sealed partial class ExpenseReportPage : HookComponent
             _ = LoadAsync();
         }, [period, customStart, customEnd, locationId, appliedSearch]);
 
+        async Task PrintPdfAsync()
+        {
+            if (report is null || printing) return;
+            setPrinting(true);
+            try
+            {
+                var doc = new ReportPrintDocument(
+                    Title: "Expense Analysis",
+                    Subtitle: ReportPageChrome.PeriodLabel(period, customStart, customEnd),
+                    FilterStrip: $"Location: {(locationId.HasValue ? report.Locations.FirstOrDefault(l => l.LocationId == locationId)?.LocationName ?? $"#{locationId}" : "All")} · Search: {(string.IsNullOrWhiteSpace(appliedSearch) ? "None" : appliedSearch)}",
+                    Kpis:
+                    [
+                        new("Total Expenses", UiHelpers.ShortMoney(report.TotalExpenses, currency), $"{report.Items.Count} entries"),
+                        new("Top Category", report.TopCategoryName ?? "—", $"{report.TopCategoryPercentage:0.0}%"),
+                        new("Top Location", report.TopLocationName ?? "—", $"{report.TopLocationPercentage:0.0}%"),
+                        new("Card Fees", UiHelpers.ShortMoney(report.ProcessingFeesTotal, currency))
+                    ],
+                    Headers: ["Category", "Date", "Location", "Method", "Notes", "Amount"],
+                    Rows: report.Items.Select(x => (IReadOnlyList<string>)
+                    [
+                        x.CategoryName,
+                        x.OccurredAt.LocalDateTime.ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture),
+                        x.LocationName,
+                        x.Method.ToString(),
+                        x.Notes ?? "",
+                        UiHelpers.Money(x.Amount, currency)
+                    ]).ToList(),
+                    RightAlign: [false, false, false, false, false, true],
+                    Landscape: true);
+                await ReportPageChrome.PrintPdfAsync(_printer, _cache, _brand, _toaster, doc, "ExpenseAnalysis");
+            }
+            finally
+            {
+                setPrinting(false);
+            }
+        }
+
+        printActiveRef.Current = PrintPdfAsync;
+
         UseEffect(() =>
         {
             mountedRef.Current = true;
+            var reg = _printCoordinator.Register(() => printActiveRef.Current(), "Expense Analysis Report");
             return () =>
             {
                 mountedRef.Current = false;
+                reg.Dispose();
                 RequestCancellation.CancelSlot(ctsRef);
                 RequestCancellation.CancelSlot(searchCtsRef);
             };
@@ -232,12 +278,15 @@ public sealed partial class ExpenseReportPage : HookComponent
                         .FontSize(12)
                     : VStack(8,
                         report!.Locations.Select(l =>
-                            ReportPageChrome.HorizontalBarRow(
+                        {
+                            var netImpact = l.SalesRevenue - l.TotalExpense - l.ProcessingFees;
+                            return ReportPageChrome.HorizontalBarRow(
                                 l.LocationName,
                                 $"{UiHelpers.ShortMoney(l.TotalExpense, currency)} ({l.SharePercentage:0.0}%)",
                                 (double)(l.SharePercentage / 100m),
                                 BrandTheme.Warning,
-                                $"Rev {UiHelpers.ShortMoney(l.SalesRevenue, currency)} · Fees {UiHelpers.ShortMoney(l.ProcessingFees, currency)}")).ToArray())
+                                $"Rev {UiHelpers.ShortMoney(l.SalesRevenue, currency)} · Fees {UiHelpers.ShortMoney(l.ProcessingFees, currency)} · Net Impact {UiHelpers.ShortMoney(netImpact, currency)}");
+                        }).ToArray())
             ),
             padding: 14);
 
@@ -255,7 +304,9 @@ public sealed partial class ExpenseReportPage : HookComponent
                     onExportCsv: () => ExportAsync("csv"),
                     onExportJson: () => ExportAsync("json"),
                     exporting: exporting,
-                    tier: _tier),
+                    tier: _tier,
+                    onPrintPdf: PrintPdfAsync,
+                    printing: printing),
 
                 ReportPageChrome.PeriodBar(period, next =>
                 {
@@ -295,13 +346,13 @@ public sealed partial class ExpenseReportPage : HookComponent
                     : VStack(10, catBreakdownCard, locComparisonCard),
 
                 VStack(6,
-                    Label("Expense Entries")
+                    Label($"Expense Entries ({report?.Items.Count ?? 0})")
                         .TextColor(BrandTheme.TextPrimary)
                         .FontSize(14)
                         .FontAttributes(FontAttributes.Bold),
                     ContentView(
                         new ShinyDataGrid<ExpenseReportItemDto>()
-                            .ItemsSource(report?.Items ?? [])
+                            .ItemsSource((report?.Items ?? []).Skip((entriesPage - 1) * ReportPageChrome.DefaultPageSize).Take(ReportPageChrome.DefaultPageSize).ToList())
                             .Columns($"report:expenses:{_tier}:{BrandTheme.IsDark}:{currency}", () =>
                             {
                                 var cols = new List<DataGridColumn>
@@ -326,7 +377,8 @@ public sealed partial class ExpenseReportPage : HookComponent
                             .IsLoading(loading)
                             .EmptyText("No expenses recorded in this period")
                     )
-                    .HeightRequest(340)
+                    .HeightRequest(380),
+                    ReportPageChrome.PaginationFooter(entriesPage, report?.Items.Count ?? 0, ReportPageChrome.DefaultPageSize, setEntriesPage, loading)
                 )
             )
             .Padding(0, 0, 0, 24)

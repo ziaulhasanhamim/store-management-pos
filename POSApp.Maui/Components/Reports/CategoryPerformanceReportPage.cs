@@ -25,6 +25,8 @@ public sealed partial class CategoryPerformanceReportPage : HookComponent
     [Inject] IReportsClient _reportsClient;
     [Inject] AppDataCache _cache;
     [Inject] DeviceEssentials _essentials;
+    [Inject] NativePrintService _printer;
+    [Inject] PrintCoordinator _printCoordinator;
     [Inject] IToaster? _toaster;
 
     private LayoutTier _tier = LayoutTier.Desktop;
@@ -49,8 +51,8 @@ public sealed partial class CategoryPerformanceReportPage : HookComponent
         var canViewCostPerm = _session.CurrentSession?.HasPermission("ViewCostPrice") == true;
         var defaultRange = ReportPageChrome.ResolveDateRange("month");
 
-        string CacheKey(DateOnly s, DateOnly e, int? loc, string q) =>
-            $"reports:categories:{s}:{e}:{loc}:{q}";
+        string CacheKey(DateOnly s, DateOnly e, int? loc, int? sup, string q) =>
+            $"reports:categories:{s}:{e}:{loc}:{sup}:{q}";
 
         var (period, setPeriod) = UseState("month");
         var (startInput, setStartInput) = UseState(defaultRange.Start.ToString("yyyy-MM-dd"));
@@ -60,17 +62,20 @@ public sealed partial class CategoryPerformanceReportPage : HookComponent
         var (dateError, setDateError) = UseState<string?>(null);
 
         var (locationId, setLocationId) = UseState<int?>(null);
+        var (supplierId, setSupplierId) = UseState<int?>(null);
         var (searchText, setSearchText) = UseState(string.Empty);
         var (appliedSearch, setAppliedSearch) = UseState(string.Empty);
 
-        var (report, setReport) = UseState<CategoryPerformanceReportData?>(_cache.Get<CategoryPerformanceReportData>(CacheKey(defaultRange.Start, defaultRange.End, null, "")));
+        var (report, setReport) = UseState<CategoryPerformanceReportData?>(_cache.Get<CategoryPerformanceReportData>(CacheKey(defaultRange.Start, defaultRange.End, null, null, "")));
         var (loading, setLoading) = UseState(false);
         var (exporting, setExporting) = UseState(false);
+        var (printing, setPrinting) = UseState(false);
         var (error, setError) = UseState<string?>(null);
 
         var mountedRef = UseRef(true);
         var ctsRef = UseRef<CancellationTokenSource?>(null);
         var searchCtsRef = UseRef<CancellationTokenSource?>(null);
+        var printActiveRef = UseRef<Func<Task>>(() => Task.CompletedTask);
 
         async Task DebounceSearchAsync(string next)
         {
@@ -92,7 +97,7 @@ public sealed partial class CategoryPerformanceReportPage : HookComponent
         async Task LoadAsync(bool useCache = true)
         {
             var (start, end) = ReportPageChrome.ResolveDateRange(period, customStart, customEnd);
-            var key = CacheKey(start, end, locationId, appliedSearch);
+            var key = CacheKey(start, end, locationId, supplierId, appliedSearch);
 
             if (useCache && _cache.Get<CategoryPerformanceReportData>(key) is { } cached)
             {
@@ -107,6 +112,7 @@ public sealed partial class CategoryPerformanceReportPage : HookComponent
                 var data = await _reportsClient.GetCategoryPerformanceAsync(
                     start, end,
                     locationId: locationId,
+                    supplierId: supplierId,
                     search: string.IsNullOrWhiteSpace(appliedSearch) ? null : appliedSearch,
                     ct: CancellationToken.None);
                 if (mountedRef.Current && !token.IsCancellationRequested)
@@ -131,14 +137,45 @@ public sealed partial class CategoryPerformanceReportPage : HookComponent
         UseEffect(() =>
         {
             _ = LoadAsync();
-        }, [period, customStart, customEnd, locationId, appliedSearch]);
+        }, [period, customStart, customEnd, locationId, supplierId, appliedSearch]);
+
+        async Task PrintPdfAsync()
+        {
+            if (report is null || printing) return;
+            setPrinting(true);
+            try
+            {
+                var canC = canViewCostPerm && report.CanViewCosts;
+                var headers = canC
+                    ? new[] { "Category", "Top Product", "Bought", "Sold", "Revenue", "Profit", "Margin %" }
+                    : new[] { "Category", "Top Product", "Bought", "Sold", "Sell-Thru %", "Revenue" };
+                var rows = report.Categories.Select(c => (IReadOnlyList<string>)(canC
+                    ? [c.CategoryName, c.TopProductName, $"{c.PurchasedUnits:0.##}", $"{c.UnitsSold:0.##}", UiHelpers.Money(c.TotalRevenue, currency), UiHelpers.Money(c.GrossProfit, currency), $"{c.MarginPercent:0.0}%"]
+                    : [c.CategoryName, c.TopProductName, $"{c.PurchasedUnits:0.##}", $"{c.UnitsSold:0.##}", $"{c.SellThroughPercent:0.0}%", UiHelpers.Money(c.TotalRevenue, currency)])).ToList();
+                var doc = new ReportPrintDocument(
+                    Title: "Category Performance",
+                    Subtitle: ReportPageChrome.PeriodLabel(period, customStart, customEnd),
+                    FilterStrip: $"Location: {(locationId.HasValue ? report.Locations.FirstOrDefault(l => l.Id == locationId)?.Name ?? $"#{locationId}" : "All")} · Supplier: {(supplierId.HasValue ? report.Suppliers.FirstOrDefault(s => s.Id == supplierId)?.Name ?? $"#{supplierId}" : "All")}",
+                    Kpis: [new("Revenue", UiHelpers.ShortMoney(report.TotalRevenue, currency)), new("Units Sold", $"{report.TotalUnitsSold:0.##}"), new("Purchased", $"{report.TotalPurchasedUnits:0.##}"), new("Categories", $"{report.Categories.Count}")],
+                    Headers: headers,
+                    Rows: rows,
+                    RightAlign: canC ? [false, false, true, true, true, true, true] : [false, false, true, true, true, true],
+                    Landscape: true);
+                await ReportPageChrome.PrintPdfAsync(_printer, _cache, _brand, _toaster, doc, "CategoryPerformance");
+            }
+            finally { setPrinting(false); }
+        }
+
+        printActiveRef.Current = PrintPdfAsync;
 
         UseEffect(() =>
         {
             mountedRef.Current = true;
+            var reg = _printCoordinator.Register(() => printActiveRef.Current(), "Category Performance Report");
             return () =>
             {
                 mountedRef.Current = false;
+                reg.Dispose();
                 RequestCancellation.CancelSlot(ctsRef);
                 RequestCancellation.CancelSlot(searchCtsRef);
             };
@@ -171,7 +208,7 @@ public sealed partial class CategoryPerformanceReportPage : HookComponent
                     _reportsClient, _essentials, _toaster,
                     kind: "categories", format: format,
                     period: period, start: s, end: e,
-                    locationId: locationId, search: appliedSearch);
+                    locationId: locationId, supplierId: supplierId, search: appliedSearch);
             }
             finally
             {
@@ -219,7 +256,9 @@ public sealed partial class CategoryPerformanceReportPage : HookComponent
                     onExportCsv: () => ExportAsync("csv"),
                     onExportJson: () => ExportAsync("json"),
                     exporting: exporting,
-                    tier: _tier),
+                    tier: _tier,
+                    onPrintPdf: PrintPdfAsync,
+                    printing: printing),
 
                 ReportPageChrome.PeriodBar(period, next =>
                 {
@@ -232,6 +271,17 @@ public sealed partial class CategoryPerformanceReportPage : HookComponent
                     : null,
 
                 ReportPageChrome.LocationChips(report?.Locations ?? [], locationId, setLocationId),
+
+                (report?.Suppliers.Count ?? 0) > 0
+                    ? new SearchablePicker<Lookup>()
+                        .Placeholder("All Suppliers…")
+                        .Items(report!.Suppliers)
+                        .IdSelector(s => s.Id)
+                        .LabelSelector(s => s.Name)
+                        .SelectedId(supplierId)
+                        .AllowClear(true)
+                        .OnSelectedId(setSupplierId)
+                    : null,
 
                 ReportPageChrome.SearchBar(searchText, "Search category name…", val =>
                 {
@@ -265,6 +315,7 @@ public sealed partial class CategoryPerformanceReportPage : HookComponent
                     var cols = new List<DataGridColumn>
                     {
                         new() { Title = "Category", Width = new GridLength(1.6, GridUnitType.Star), ValueGetter = x => ((CategoryPerformanceRow)x).CategoryName },
+                        new() { Title = "Top Product", Width = new GridLength(1.3, GridUnitType.Star), NullText = "—", ValueGetter = x => ((CategoryPerformanceRow)x).TopProductName },
                         new()
                         {
                             Title = "Bought",

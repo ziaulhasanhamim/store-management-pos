@@ -23,6 +23,8 @@ public sealed partial class InventoryVelocityReportPage : HookComponent
     [Inject] IReportsClient _reportsClient;
     [Inject] AppDataCache _cache;
     [Inject] DeviceEssentials _essentials;
+    [Inject] NativePrintService _printer;
+    [Inject] PrintCoordinator _printCoordinator;
     [Inject] IToaster? _toaster;
 
     private static readonly int[] ThresholdOptions = [30, 60, 90];
@@ -56,22 +58,26 @@ public sealed partial class InventoryVelocityReportPage : HookComponent
 
         var currency = _session.CurrentSession?.CurrencyCode ?? _brand.Currency;
         var canViewCost = _session.CurrentSession?.HasPermission("ViewCostPrice") == true;
-        static string CacheKey(int days, int? loc, string q) => $"reports:velocity:{days}:{loc}:{q}";
+        static string CacheKey(int days, int? loc, int? cat, int? sup, string q) => $"reports:velocity:{days}:{loc}:{cat}:{sup}:{q}";
 
         var (daysThreshold, setDaysThreshold) = UseState(60);
         var (locationId, setLocationId) = UseState<int?>(null);
+        var (categoryId, setCategoryId) = UseState<int?>(null);
+        var (supplierId, setSupplierId) = UseState<int?>(null);
         var (tierFilter, setTierFilter) = UseState("all");
         var (searchText, setSearchText) = UseState(string.Empty);
         var (appliedSearch, setAppliedSearch) = UseState(string.Empty);
 
-        var (report, setReport) = UseState<InventoryVelocityReportData?>(_cache.Get<InventoryVelocityReportData>(CacheKey(60, null, "")));
+        var (report, setReport) = UseState<InventoryVelocityReportData?>(_cache.Get<InventoryVelocityReportData>(CacheKey(60, null, null, null, "")));
         var (loading, setLoading) = UseState(false);
         var (exporting, setExporting) = UseState(false);
+        var (printing, setPrinting) = UseState(false);
         var (error, setError) = UseState<string?>(null);
 
         var mountedRef = UseRef(true);
         var ctsRef = UseRef<CancellationTokenSource?>(null);
         var searchCtsRef = UseRef<CancellationTokenSource?>(null);
+        var printActiveRef = UseRef<Func<Task>>(() => Task.CompletedTask);
 
         async Task DebounceSearchAsync(string next)
         {
@@ -92,7 +98,7 @@ public sealed partial class InventoryVelocityReportPage : HookComponent
 
         async Task LoadAsync(bool useCache = true)
         {
-            var key = CacheKey(daysThreshold, locationId, appliedSearch);
+            var key = CacheKey(daysThreshold, locationId, categoryId, supplierId, appliedSearch);
             if (useCache && _cache.Get<InventoryVelocityReportData>(key) is { } cached)
             {
                 setReport(cached);
@@ -106,6 +112,8 @@ public sealed partial class InventoryVelocityReportPage : HookComponent
                 var data = await _reportsClient.GetInventoryVelocityAsync(
                     daysThreshold: daysThreshold,
                     locationId: locationId,
+                    categoryId: categoryId,
+                    supplierId: supplierId,
                     search: string.IsNullOrWhiteSpace(appliedSearch) ? null : appliedSearch,
                     ct: CancellationToken.None);
                 if (mountedRef.Current && !token.IsCancellationRequested)
@@ -130,14 +138,48 @@ public sealed partial class InventoryVelocityReportPage : HookComponent
         UseEffect(() =>
         {
             _ = LoadAsync();
-        }, [daysThreshold, locationId, appliedSearch]);
+        }, [daysThreshold, locationId, categoryId, supplierId, appliedSearch]);
+
+        async Task PrintPdfAsync()
+        {
+            if (report is null || printing) return;
+            setPrinting(true);
+            try
+            {
+                var rows = (report.Items ?? [])
+                    .Where(item => tierFilter == "all" || item.Tier.ToString().Equals(tierFilter, StringComparison.OrdinalIgnoreCase))
+                    .Select(x => (IReadOnlyList<string>)
+                    [
+                        x.ProductName, x.CategoryName, x.SupplierName, x.Tier.ToString(),
+                        $"{x.QuantityOnHand:0.##}",
+                        canViewCost ? UiHelpers.Money(x.CostPrice, currency) : "—",
+                        x.LastSoldDate?.ToString("yyyy-MM-dd") ?? "Never",
+                        canViewCost ? UiHelpers.Money(x.TiedUpCapital, currency) : "—"
+                    ]).ToList();
+                var doc = new ReportPrintDocument(
+                    Title: "Inventory Velocity & Dead Stock",
+                    Subtitle: $"{daysThreshold}-day dead-stock threshold",
+                    FilterStrip: $"Tier: {tierFilter} · Items: {rows.Count}",
+                    Kpis: [new("Fast Movers", $"{report.FastMoversCount}"), new("Dead Stock", $"{report.DeadStockItemsCount}"), new("Dead Capital", canViewCost ? UiHelpers.ShortMoney(report.TotalDeadStockCapital, currency) : "Restricted")],
+                    Headers: ["Product", "Category", "Supplier", "Tier", "On Hand", "Cost Price", "Last Sold", "Tied Capital"],
+                    Rows: rows,
+                    RightAlign: [false, false, false, false, true, true, false, true],
+                    Landscape: true);
+                await ReportPageChrome.PrintPdfAsync(_printer, _cache, _brand, _toaster, doc, "InventoryVelocity");
+            }
+            finally { setPrinting(false); }
+        }
+
+        printActiveRef.Current = PrintPdfAsync;
 
         UseEffect(() =>
         {
             mountedRef.Current = true;
+            var reg = _printCoordinator.Register(() => printActiveRef.Current(), "Inventory Velocity Report");
             return () =>
             {
                 mountedRef.Current = false;
+                reg.Dispose();
                 RequestCancellation.CancelSlot(ctsRef);
                 RequestCancellation.CancelSlot(searchCtsRef);
             };
@@ -151,7 +193,7 @@ public sealed partial class InventoryVelocityReportPage : HookComponent
                 await ReportPageChrome.ExportAsync(
                     _reportsClient, _essentials, _toaster,
                     kind: "inventory-velocity", format: format,
-                    locationId: locationId, search: appliedSearch);
+                    locationId: locationId, categoryId: categoryId, supplierId: supplierId, search: appliedSearch);
             }
             finally
             {
@@ -192,7 +234,9 @@ public sealed partial class InventoryVelocityReportPage : HookComponent
                     onExportCsv: () => ExportAsync("csv"),
                     onExportJson: () => ExportAsync("json"),
                     exporting: exporting,
-                    tier: _tier),
+                    tier: _tier,
+                    onPrintPdf: PrintPdfAsync,
+                    printing: printing),
 
                 new ShinyFlexLayout([
                     ..ThresholdOptions.Select(d => UiHelpers.Chip($"{d} Days", daysThreshold == d, () => setDaysThreshold(d))),
@@ -203,6 +247,17 @@ public sealed partial class InventoryVelocityReportPage : HookComponent
                 .RowSpacing(6),
 
                 ReportPageChrome.LocationChips(report?.Locations ?? [], locationId, setLocationId),
+
+                (report?.Categories.Count ?? 0) > 0 || (report?.Suppliers.Count ?? 0) > 0
+                    ? Grid("Auto", "*,*",
+                        (report?.Categories.Count ?? 0) > 0
+                            ? new SearchablePicker<CategoryOption>().Placeholder("All Categories…").Items(report!.Categories).IdSelector(c => c.Id).LabelSelector(c => c.Name).SelectedId(categoryId).AllowClear(true).OnSelectedId(setCategoryId).GridColumn(0)
+                            : BoxView().HeightRequest(0).GridColumn(0),
+                        (report?.Suppliers.Count ?? 0) > 0
+                            ? new SearchablePicker<Lookup>().Placeholder("All Suppliers…").Items(report!.Suppliers).IdSelector(s => s.Id).LabelSelector(s => s.Name).SelectedId(supplierId).AllowClear(true).OnSelectedId(setSupplierId).GridColumn(1)
+                            : BoxView().HeightRequest(0).GridColumn(1)
+                    ).ColumnSpacing(8)
+                    : null,
 
                 ReportPageChrome.SearchBar(searchText, "Search product, barcode, category or supplier…", val =>
                 {
@@ -277,9 +332,12 @@ public sealed partial class InventoryVelocityReportPage : HookComponent
                     };
                     if (_tier != LayoutTier.Phone)
                     {
+                        cols.Add(new() { Title = "Category", Width = new GridLength(1.0, GridUnitType.Star), ValueGetter = x => ((InventoryVelocityRow)x).CategoryName });
                         cols.Add(new() { Title = "Sold (Period)", Width = new GridLength(0.85, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((InventoryVelocityRow)x).UnitsSoldPeriod, TextFormatter = v => v is decimal u ? $"{u:0.##}" : "—" });
+                        cols.Add(new() { Title = "Last Sold", Width = new GridLength(0.9, GridUnitType.Star), NullText = "Never", ValueGetter = x => ((InventoryVelocityRow)x).LastSoldDate?.ToString("yyyy-MM-dd") });
                         if (canViewCost)
                         {
+                            cols.Add(new() { Title = "Cost Price", Width = new GridLength(0.9, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((InventoryVelocityRow)x).CostPrice, TextFormatter = v => v is decimal c ? UiHelpers.Money(c, currency) : "—" });
                             cols.Add(new() { Title = "Tied Capital", Width = new GridLength(1.1, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((InventoryVelocityRow)x).TiedUpCapital, TextFormatter = v => v is decimal c ? UiHelpers.Money(c, currency) : "—" });
                         }
                         cols.Add(new() { Title = "Supplier", Width = new GridLength(1.1, GridUnitType.Star), ValueGetter = x => ((InventoryVelocityRow)x).SupplierName });

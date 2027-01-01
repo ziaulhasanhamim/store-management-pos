@@ -52,6 +52,7 @@ public sealed partial class CustomersView : HookComponent
 
         var (directory, setDirectory) = UseState<CustomerDirectory?>(_cache.Get<CustomerDirectory>("more:customers"));
         var (pageNum, setPageNum) = UseState(1);
+        var (showArchived, setShowArchived) = UseState(false);
         var (selected, setSelected) = UseState<CustomerAccount?>(null);
         var (ledgerParty, setLedgerParty) = UseState<(int Id, string Name)?>(null);
         var (loading, setLoading) = UseState(false);
@@ -66,6 +67,7 @@ public sealed partial class CustomersView : HookComponent
         var (editingCustomer, setEditingCustomer) = UseState<CustomerRow?>(null);
         var (editName, setEditName) = UseState(string.Empty);
         var (editPhone, setEditPhone) = UseState(string.Empty);
+        var (editAddress, setEditAddress) = UseState(string.Empty);
 
         var searchRef = UseRef(string.Empty);
         var loadCtsRef = UseRef<CancellationTokenSource?>(null);
@@ -79,9 +81,9 @@ public sealed partial class CustomersView : HookComponent
             try
             {
                 var q = string.IsNullOrWhiteSpace(searchRef.Current) ? null : searchRef.Current.Trim();
-                var res = await _customerClient.GetCustomersAsync(q, page: targetPage, pageSize: 30, ct: CancellationToken.None);
+                var res = await _customerClient.GetCustomersAsync(q, page: targetPage, pageSize: 30, archived: showArchived, ct: CancellationToken.None);
                 if (ct.IsCancellationRequested) return;
-                if (q is null && targetPage == 1) _cache.Set("more:customers", res);
+                if (q is null && !showArchived && targetPage == 1) _cache.Set("more:customers", res);
                 setDirectory(res);
             }
             catch (OperationCanceledException) { }
@@ -129,7 +131,7 @@ public sealed partial class CustomersView : HookComponent
         UseEffect(() =>
         {
             _ = LoadAsync(pageNum);
-        }, [pageNum]);
+        }, [pageNum, showArchived]);
 
         async Task AddCustomerAsync()
         {
@@ -172,7 +174,10 @@ public sealed partial class CustomersView : HookComponent
             {
                 var updated = await _customerClient.UpdateCustomerAsync(
                     editingCustomer.Id,
-                    new PartyUpdateInput(name, string.IsNullOrWhiteSpace(editPhone) ? null : editPhone.Trim()),
+                    new PartyUpdateInput(name, string.IsNullOrWhiteSpace(editPhone) ? null : editPhone.Trim())
+                    {
+                        Address = editAddress.Trim()
+                    },
                     CancellationToken.None);
                 _essentials.HapticClick();
                 if (_toaster is not null) await _toaster.SuccessAsync($"Updated \"{updated.Name}\".");
@@ -252,20 +257,29 @@ public sealed partial class CustomersView : HookComponent
 
         return Grid("Auto,Auto,Auto,Auto,Auto,*,Auto", "*",
             // Row 0: Header
-            Grid("Auto", "*,Auto",
+            Grid("Auto", "*,Auto,Auto",
                 Label("Customer Directory")
                     .TextColor(BrandTheme.TextPrimary)
                     .FontSize(16)
                     .FontAttributes(FontAttributes.Bold)
                     .VCenter()
                     .GridColumn(0),
+                UiHelpers.Chip(showArchived ? "Showing Archived" : "Show Archived", showArchived, () =>
+                {
+                    setShowArchived(!showArchived);
+                    setSelected(null);
+                    setPageNum(1);
+                })
+                .Margin(0, 0, 8, 0)
+                .VCenter()
+                .GridColumn(1),
                 new ShinyButton()
                     .Text(showAdd ? "Cancel" : "+ Add Customer")
                     .Type(ButtonType.Primary)
                     .Appearance(showAdd ? ButtonAppearance.Outlined : ButtonAppearance.Tonal)
                     .HeightRequest(34)
                     .OnClicked(() => setShowAdd(!showAdd))
-                    .GridColumn(1)
+                    .GridColumn(2)
             ).GridRow(0),
 
             // Row 1: Error + Add form
@@ -310,8 +324,14 @@ public sealed partial class CustomersView : HookComponent
                     .Margin(8, 0, 0, 0)
                     .OnClicked(() =>
                     {
-                        setPageNum(1);
-                        _ = LoadAsync(1);
+                        if (pageNum != 1)
+                        {
+                            setPageNum(1);
+                        }
+                        else
+                        {
+                            _ = LoadAsync(1);
+                        }
                     })
                     .GridColumn(1)
             ).GridRow(2),
@@ -346,9 +366,10 @@ public sealed partial class CustomersView : HookComponent
 
                         editingCustomer?.Id == selected.Customer.Id
                             ? VStack(8,
-                                Grid(compact ? "Auto,Auto" : "Auto", compact ? "*" : "*,*",
+                                Grid(compact ? "Auto,Auto,Auto" : "Auto", compact ? "*" : "*,*,*",
                                     new ShinyTextEntry().Placeholder("Name *").Text(editName).OnTextChanged((_, e) => setEditName(e.NewTextValue ?? string.Empty)).HeightRequest(38).GridRow(0).GridColumn(0),
-                                    new ShinyTextEntry().Placeholder("Phone").Text(editPhone).OnTextChanged((_, e) => setEditPhone(e.NewTextValue ?? string.Empty)).HeightRequest(38).GridRow(compact ? 1 : 0).GridColumn(compact ? 0 : 1)
+                                    new ShinyTextEntry().Placeholder("Phone").Text(editPhone).OnTextChanged((_, e) => setEditPhone(e.NewTextValue ?? string.Empty)).HeightRequest(38).GridRow(compact ? 1 : 0).GridColumn(compact ? 0 : 1),
+                                    new ShinyTextEntry().Placeholder("Address").Text(editAddress).OnTextChanged((_, e) => setEditAddress(e.NewTextValue ?? string.Empty)).HeightRequest(38).GridRow(compact ? 2 : 0).GridColumn(compact ? 0 : 2)
                                 ).ColumnSpacing(8).RowSpacing(8),
                                 new ShinyFlexLayout([
                                     new ShinyButton().Text(saving ? "Saving…" : "Save Changes").Type(ButtonType.Primary).Appearance(ButtonAppearance.Filled).IsBusy(saving).HeightRequest(34).OnClicked(SaveEditAsync),
@@ -357,15 +378,11 @@ public sealed partial class CustomersView : HookComponent
                             )
                             : new ShinyFlexLayout([
                                 new ShinyButton()
-                                    .Text("Record Payment")
+                                    .Text(selected.Customer.Balance > 0m ? $"Collect Due ({UiHelpers.ShortMoney(selected.Customer.Balance, currency)})" : "Collect Due")
                                     .Type(ButtonType.Primary)
                                     .Appearance(ButtonAppearance.Filled)
                                     .HeightRequest(34)
-                                    .OnClicked(() =>
-                                    {
-                                        _navState.PendingMoneyTab = "payments";
-                                        _navState.NavigateTo("money");
-                                    }),
+                                    .OnClicked(() => _navState.OpenPartyPayment("customer", selected.Customer.Id, selected.Customer.Name, selected.Customer.Balance > 0m ? selected.Customer.Balance : null)),
                                 new ShinyButton()
                                     .Text("Full Ledger")
                                     .Type(ButtonType.Primary)
@@ -382,24 +399,16 @@ public sealed partial class CustomersView : HookComponent
                                         setEditingCustomer(selected.Customer);
                                         setEditName(selected.Customer.Name);
                                         setEditPhone(selected.Customer.Phone ?? string.Empty);
+                                        setEditAddress(selected.Customer.Address ?? string.Empty);
                                     }),
                                 canManageUsers
                                     ? new ShinyButton()
-                                        .Text("Archive")
-                                        .Type(ButtonType.Critical)
+                                        .Text(selected.Customer.IsArchived ? "Restore" : "Archive")
+                                        .Type(selected.Customer.IsArchived ? ButtonType.Primary : ButtonType.Critical)
                                         .Appearance(ButtonAppearance.Outlined)
                                         .HeightRequest(34)
                                         .IsEnabled(!saving)
-                                        .OnClicked(() => ArchiveActionAsync(selected.Customer, "archive"))
-                                    : null,
-                                canManageUsers
-                                    ? new ShinyButton()
-                                        .Text("Restore")
-                                        .Type(ButtonType.Secondary)
-                                        .Appearance(ButtonAppearance.Outlined)
-                                        .HeightRequest(34)
-                                        .IsEnabled(!saving)
-                                        .OnClicked(() => ArchiveActionAsync(selected.Customer, "restore"))
+                                        .OnClicked(() => ArchiveActionAsync(selected.Customer, selected.Customer.IsArchived ? "restore" : "archive"))
                                     : null,
                                 !string.IsNullOrWhiteSpace(selected.Customer.Phone)
                                     ? new ShinyButton()

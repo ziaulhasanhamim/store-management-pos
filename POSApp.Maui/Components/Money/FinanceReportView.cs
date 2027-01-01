@@ -22,6 +22,7 @@ public sealed partial class FinanceReportView : HookComponent
     [Inject] AppBrandConfig _brand;
     [Inject] SessionController _session;
     [Inject] IFinanceBookClient _financeClient;
+    [Inject] ISalesClient _salesClient;
     [Inject] AppDataCache _cache;
     [Inject] DeviceEssentials _essentials;
     [Inject] IToaster? _toaster;
@@ -44,6 +45,8 @@ public sealed partial class FinanceReportView : HookComponent
 
         var (fromText, setFromText) = UseState(thisMonth.AddMonths(-2).ToString("yyyy-MM", CultureInfo.InvariantCulture));
         var (toText, setToText) = UseState(thisMonth.ToString("yyyy-MM", CultureInfo.InvariantCulture));
+        var (locationId, setLocationId) = UseState<int?>(null);
+        var (locations, setLocations) = UseState<IReadOnlyList<Lookup>>(_cache.Get<SalesOptions>("pos:options")?.Locations ?? []);
         var (tab, setTab) = UseState("profit");
         var (report, setReport) = UseState<FinancialMonthRange?>(_cache.Get<FinancialMonthRange>("money:report"));
         var (loading, setLoading) = UseState(false);
@@ -52,10 +55,11 @@ public sealed partial class FinanceReportView : HookComponent
 
         var loadCtsRef = UseRef<CancellationTokenSource?>(null);
 
-        async Task LoadAsync(string? overrideFrom = null, string? overrideTo = null)
+        async Task LoadAsync(string? overrideFrom = null, string? overrideTo = null, int? overrideLocId = -1)
         {
             var f = (overrideFrom ?? fromText).Trim();
             var t = (overrideTo ?? toText).Trim();
+            var effectiveLoc = overrideLocId == -1 ? locationId : overrideLocId;
             if (!FinancialMonthRange.TryParseMonth(f, out _) || !FinancialMonthRange.TryParseMonth(t, out _))
             {
                 setError("Enter both From and To months in YYYY-MM format.");
@@ -66,9 +70,9 @@ public sealed partial class FinanceReportView : HookComponent
             setError(null);
             try
             {
-                var res = await _financeClient.GetMonthRangeAsync(f, t, ct: CancellationToken.None);
+                var res = await _financeClient.GetMonthRangeAsync(f, t, locationId: effectiveLoc, ct: CancellationToken.None);
                 if (ct.IsCancellationRequested) return;
-                _cache.Set("money:report", res);
+                if (!effectiveLoc.HasValue) _cache.Set("money:report", res);
                 setReport(res);
             }
             catch (OperationCanceledException) { }
@@ -91,6 +95,15 @@ public sealed partial class FinanceReportView : HookComponent
         UseEffect(() =>
         {
             _ = LoadAsync();
+            if (locations.Count == 0)
+            {
+                _ = ResultTaskExtensions.TryAsync(async () =>
+                {
+                    var opts = await _salesClient.OptionsAsync();
+                    if (opts.Locations.Length > 0) setLocations(opts.Locations);
+                    return true;
+                });
+            }
             return () =>
             {
                 RequestCancellation.CancelSlot(loadCtsRef);
@@ -120,7 +133,8 @@ public sealed partial class FinanceReportView : HookComponent
             setError(null);
             try
             {
-                var path = $"api/finance/report.xlsx?from={Uri.EscapeDataString(f)}&to={Uri.EscapeDataString(t)}";
+                var locQuery = locationId.HasValue ? $"&locationId={locationId.Value.ToString(CultureInfo.InvariantCulture)}" : string.Empty;
+                var path = $"api/finance/report.xlsx?from={Uri.EscapeDataString(f)}&to={Uri.EscapeDataString(t)}{locQuery}";
                 var (bytes, fileName) = await _financeClient.DownloadExcelAsync(path, CancellationToken.None);
                 var shared = await _essentials.SaveAndShareFileAsync(fileName, bytes, "Finance Report");
                 if (_toaster is not null)
@@ -154,6 +168,13 @@ public sealed partial class FinanceReportView : HookComponent
                             UiHelpers.Chip("This Year", fromText == new DateOnly(thisMonth.Year, 1, 1).ToString("yyyy-MM") && toText == thisMonth.ToString("yyyy-MM"),
                                 () => ApplyPreset(new DateOnly(thisMonth.Year, 1, 1), thisMonth))
                         ]).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(6),
+
+                        locations.Count > 0
+                            ? new ShinyFlexLayout([
+                                UiHelpers.Chip("All Locations", !locationId.HasValue, () => { setLocationId(null); _ = LoadAsync(overrideLocId: null); }),
+                                ..locations.Select(l => UiHelpers.Chip(l.Name, locationId == l.Id, () => { setLocationId(l.Id); _ = LoadAsync(overrideLocId: l.Id); }))
+                            ]).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(6)
+                            : null,
 
                         new ShinyFlexLayout([
                             new ShinyTextEntry().Placeholder("From YYYY-MM").Text(fromText).OnTextChanged((_, e) => setFromText(e.NewTextValue ?? string.Empty)).WidthRequest(118).HeightRequest(36),

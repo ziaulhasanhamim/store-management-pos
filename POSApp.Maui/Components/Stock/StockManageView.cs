@@ -1,3 +1,4 @@
+using System.Globalization;
 using MauiReactor;
 using static MauiReactor.Component;
 using MauiReactor.Shapes;
@@ -97,6 +98,9 @@ public sealed partial class StockManageView : HookComponent
 
         // Bulk Edit & Archive
         var (bulkItems, setBulkItems) = UseState<IReadOnlyList<ItemRow>>([]);
+        var (bulkPage, setBulkPage) = UseState(1);
+        var (bulkTotalPages, setBulkTotalPages) = UseState(1);
+        var (importDateText, setImportDateText) = UseState(DateOnly.FromDateTime(DateTime.Today).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
         var (bulkSearch, setBulkSearch) = UseState(string.Empty);
         var (bulkArchiveFilter, setBulkArchiveFilter) = UseState<string?>(null);
         var (bulkSelected, setBulkSelected) = UseState<IReadOnlyList<ItemRow>>([]);
@@ -152,8 +156,8 @@ public sealed partial class StockManageView : HookComponent
                     {
                         var pageTask = _catalogClient.GetItemsAsync(
                             search: string.IsNullOrWhiteSpace(bulkSearch) ? null : bulkSearch.Trim(),
-                            page: 1,
-                            pageSize: 60,
+                            page: bulkPage,
+                            pageSize: 100,
                             archive: bulkArchiveFilter,
                             ct: CancellationToken.None);
                         var catsTask = categories.Count == 0 ? _catalogClient.GetCategoryRowsAsync(CancellationToken.None) : Task.FromResult(categories);
@@ -169,6 +173,7 @@ public sealed partial class StockManageView : HookComponent
                         var cats = await catsTask;
                         var opts = await optsTask;
                         setBulkItems(page.Items);
+                        setBulkTotalPages(Math.Max(1, (int)Math.Ceiling(page.TotalCount / (double)Math.Max(1, page.PageSize))));
                         setBulkSelected([]);
                         if (cats.Count > 0) setCategories(cats);
                         if (opts is not null) setBulkSuppliers(opts.Suppliers);
@@ -291,7 +296,8 @@ public sealed partial class StockManageView : HookComponent
             setAttrShowSales(opt.ShowInSales);
             setAttrShowReceiving(opt.ShowInReceiving);
             setAttrShowAdjust(opt.ShowInStockAdjustment);
-            setAttrOptionsText(string.Join(", ", opt.Options.Select(o => o.DisplayName)));
+            setAttrOptionsText(string.Join(", ", opt.Options.Select(o =>
+                string.Equals(o.Value, o.DisplayName, StringComparison.Ordinal) ? o.DisplayName : $"{o.Value}:{o.DisplayName}")));
         }
 
         async Task SaveAttributeAsync()
@@ -307,8 +313,20 @@ public sealed partial class StockManageView : HookComponent
             var options = attrKind == "Select"
                 ? attrOptionsText
                     .Split([',', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                    .Distinct(StringComparer.OrdinalIgnoreCase)
-                    .Select(v => new ProductAttributeOptionInput { Value = v, DisplayName = v })
+                    .Select(raw =>
+                    {
+                        var sep = raw.IndexOf(':');
+                        if (sep > 0 && sep < raw.Length - 1)
+                        {
+                            return new ProductAttributeOptionInput
+                            {
+                                Value = raw[..sep].Trim(),
+                                DisplayName = raw[(sep + 1)..].Trim()
+                            };
+                        }
+                        return new ProductAttributeOptionInput { Value = raw, DisplayName = raw };
+                    })
+                    .DistinctBy(o => o.Value, StringComparer.OrdinalIgnoreCase)
                     .ToList()
                 : [];
             setSaving(true); setError(null);
@@ -465,6 +483,14 @@ public sealed partial class StockManageView : HookComponent
             }
         }
 
+        UseEffect(() =>
+        {
+            if (subTab == "bulk")
+            {
+                _ = LoadActiveTabAsync();
+            }
+        }, [bulkPage]);
+
         // Import actions
         async Task EnqueueImportAsync()
         {
@@ -492,12 +518,19 @@ public sealed partial class StockManageView : HookComponent
             setSaving(true); setError(null);
             try
             {
+                DateOnly? impDate = null;
+                if (importKind == "stock-adjustment")
+                {
+                    impDate = DateOnly.TryParseExact(importDateText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedD)
+                        ? parsedD
+                        : DateOnly.FromDateTime(DateTime.Today);
+                }
                 var status = await _importClient.EnqueueAsync(importKind, new ImportInput(
                     RequestId: Guid.NewGuid(),
                     FileName: string.IsNullOrWhiteSpace(importFileName) ? $"{importKind}.json" : importFileName.Trim(),
                     Json: json,
                     LocationId: importKind == "stock-adjustment" ? importLocationId : null,
-                    Date: importKind == "stock-adjustment" ? DateOnly.FromDateTime(DateTime.Today) : null,
+                    Date: impDate,
                     Notes: importNotes.Trim()));
                 _essentials.HapticClick();
                 if (_toaster is not null) await _toaster.SuccessAsync($"Import queued · {status.Status}");
@@ -762,7 +795,7 @@ public sealed partial class StockManageView : HookComponent
                 }
             ];
 
-            return Grid("Auto,Auto,*", "*",
+            return Grid("Auto,Auto,*,Auto", "*",
                 // Filters & search
                 VStack(8,
                     Grid("Auto", "*,Auto",
@@ -871,7 +904,15 @@ public sealed partial class StockManageView : HookComponent
                     .IsLoading(loading)
                     .EmptyText("No products found")
                     .OnSelectionChanged(items => setBulkSelected(items))
-                    .GridRow(2)
+                    .GridRow(2),
+
+                bulkTotalPages > 1
+                    ? Grid("Auto", "Auto,*,Auto",
+                        new ShinyButton().Text("← Prev").Type(ButtonType.Secondary).Appearance(ButtonAppearance.Outlined).HeightRequest(32).IsEnabled(bulkPage > 1 && !loading).OnClicked(() => setBulkPage(bulkPage - 1)).GridColumn(0),
+                        Label($"Page {bulkPage} of {bulkTotalPages}").TextColor(BrandTheme.TextMuted).FontSize(11).HorizontalTextAlignment(TextAlignment.Center).VCenter().GridColumn(1),
+                        new ShinyButton().Text("Next →").Type(ButtonType.Secondary).Appearance(ButtonAppearance.Outlined).HeightRequest(32).IsEnabled(bulkPage < bulkTotalPages && !loading).OnClicked(() => setBulkPage(bulkPage + 1)).GridColumn(2)
+                    ).GridRow(3)
+                    : BoxView().HeightRequest(0).GridRow(3)
             ).RowSpacing(10);
         }
 
@@ -945,14 +986,54 @@ public sealed partial class StockManageView : HookComponent
                         ),
 
                         importKind == "stock-adjustment" && locations.Count > 0
-                            ? HScrollView(
-                                HStack(6,
-                                    [
-                                        Label("Location:").TextColor(BrandTheme.TextSecondary).FontSize(11).VCenter(),
-                                        ..locations.Select(l => UiHelpers.Chip(l.Name, importLocationId == l.Id, () => setImportLocationId(l.Id)))
-                                    ])
+                            ? VStack(6,
+                                HScrollView(
+                                    HStack(6,
+                                        [
+                                            Label("Location:").TextColor(BrandTheme.TextSecondary).FontSize(11).VCenter(),
+                                            ..locations.Select(l => UiHelpers.Chip(l.Name, importLocationId == l.Id, () => setImportLocationId(l.Id)))
+                                        ])
+                                ),
+                                new ShinyTextEntry()
+                                    .Placeholder("Adjustment Date (YYYY-MM-DD)")
+                                    .Text(importDateText)
+                                    .OnTextChanged((_, e) => setImportDateText(e.NewTextValue ?? string.Empty))
+                                    .WidthRequest(190)
+                                    .HeightRequest(36)
                             )
                             : null,
+
+                        HStack(8,
+                            new ShinyButton()
+                                .Text("Pick JSON File…")
+                                .Type(ButtonType.Secondary)
+                                .Appearance(ButtonAppearance.Tonal)
+                                .HeightRequest(34)
+                                .OnClicked(async () =>
+                                {
+                                    try
+                                    {
+                                        var picked = await Microsoft.Maui.Storage.FilePicker.Default.PickAsync(new Microsoft.Maui.Storage.PickOptions
+                                        {
+                                            PickerTitle = $"Select {importKind} JSON file"
+                                        });
+                                        if (picked is null) return;
+                                        await using var stream = await picked.OpenReadAsync();
+                                        using var reader = new StreamReader(stream);
+                                        var text = await reader.ReadToEndAsync();
+                                        setImportFileName(picked.FileName);
+                                        setImportJson(text);
+                                    }
+                                    catch (Exception ex)
+                                    {
+                                        setError($"Could not read file: {ex.Message}");
+                                    }
+                                }),
+                            Label("or paste JSON below")
+                                .TextColor(BrandTheme.TextMuted)
+                                .FontSize(11)
+                                .VCenter()
+                        ),
 
                         Grid(compact ? "Auto,Auto" : "Auto", compact ? "*" : "1*,1.5*",
                             new ShinyTextEntry().Placeholder("File name (e.g. products.json)").Text(importFileName).OnTextChanged((_, e) => setImportFileName(e.NewTextValue ?? string.Empty)).HeightRequest(38).GridRow(0).GridColumn(0),

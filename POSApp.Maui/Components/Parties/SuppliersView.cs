@@ -369,15 +369,11 @@ public sealed partial class SuppliersView : HookComponent
                             )
                             : new ShinyFlexLayout([
                                 new ShinyButton()
-                                    .Text("Record Payment")
+                                    .Text(selected.Supplier.Balance > 0m ? $"Pay Supplier ({UiHelpers.ShortMoney(selected.Supplier.Balance, currency)})" : "Pay Supplier")
                                     .Type(ButtonType.Primary)
                                     .Appearance(ButtonAppearance.Filled)
                                     .HeightRequest(34)
-                                    .OnClicked(() =>
-                                    {
-                                        _navState.PendingMoneyTab = "payments";
-                                        _navState.NavigateTo("money");
-                                    }),
+                                    .OnClicked(() => _navState.OpenPartyPayment("supplier", selected.Supplier.Id, selected.Supplier.Name, selected.Supplier.Balance > 0m ? selected.Supplier.Balance : null)),
                                 new ShinyButton()
                                     .Text("Full Ledger")
                                     .Type(ButtonType.Primary)

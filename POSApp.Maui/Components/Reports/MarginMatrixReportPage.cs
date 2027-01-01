@@ -23,6 +23,8 @@ public sealed partial class MarginMatrixReportPage : HookComponent
     [Inject] IReportsClient _reportsClient;
     [Inject] AppDataCache _cache;
     [Inject] DeviceEssentials _essentials;
+    [Inject] NativePrintService _printer;
+    [Inject] PrintCoordinator _printCoordinator;
     [Inject] IToaster? _toaster;
 
     private static readonly (string Key, string Label)[] QuadrantChips =
@@ -56,8 +58,8 @@ public sealed partial class MarginMatrixReportPage : HookComponent
         var canViewCost = _session.CurrentSession?.HasPermission("ViewCostPrice") == true;
         var defaultRange = ReportPageChrome.ResolveDateRange("month");
 
-        string CacheKey(DateOnly s, DateOnly e, string m, int? loc, string q) =>
-            $"reports:margin-matrix:{s}:{e}:{m}:{loc}:{q}";
+        string CacheKey(DateOnly s, DateOnly e, string m, int? loc, int? cat, int? sup, string q) =>
+            $"reports:margin-matrix:{s}:{e}:{m}:{loc}:{cat}:{sup}:{q}";
 
         var (period, setPeriod) = UseState("month");
         var (startInput, setStartInput) = UseState(defaultRange.Start.ToString("yyyy-MM-dd"));
@@ -69,17 +71,21 @@ public sealed partial class MarginMatrixReportPage : HookComponent
         var (mode, setMode) = UseState("ai");
         var (quadrant, setQuadrant) = UseState("all");
         var (locationId, setLocationId) = UseState<int?>(null);
+        var (categoryId, setCategoryId) = UseState<int?>(null);
+        var (supplierId, setSupplierId) = UseState<int?>(null);
         var (searchText, setSearchText) = UseState(string.Empty);
         var (appliedSearch, setAppliedSearch) = UseState(string.Empty);
 
-        var (report, setReport) = UseState<MarginMatrixReportData?>(_cache.Get<MarginMatrixReportData>(CacheKey(defaultRange.Start, defaultRange.End, "ai", null, "")));
+        var (report, setReport) = UseState<MarginMatrixReportData?>(_cache.Get<MarginMatrixReportData>(CacheKey(defaultRange.Start, defaultRange.End, "ai", null, null, null, "")));
         var (loading, setLoading) = UseState(false);
         var (exporting, setExporting) = UseState(false);
+        var (printing, setPrinting) = UseState(false);
         var (error, setError) = UseState<string?>(null);
 
         var mountedRef = UseRef(true);
         var ctsRef = UseRef<CancellationTokenSource?>(null);
         var searchCtsRef = UseRef<CancellationTokenSource?>(null);
+        var printActiveRef = UseRef<Func<Task>>(() => Task.CompletedTask);
 
         async Task DebounceSearchAsync(string next)
         {
@@ -101,7 +107,7 @@ public sealed partial class MarginMatrixReportPage : HookComponent
         async Task LoadAsync(bool useCache = true)
         {
             var (start, end) = ReportPageChrome.ResolveDateRange(period, customStart, customEnd);
-            var key = CacheKey(start, end, mode, locationId, appliedSearch);
+            var key = CacheKey(start, end, mode, locationId, categoryId, supplierId, appliedSearch);
 
             if (useCache && _cache.Get<MarginMatrixReportData>(key) is { } cached)
             {
@@ -116,6 +122,8 @@ public sealed partial class MarginMatrixReportPage : HookComponent
                 var data = await _reportsClient.GetMarginMatrixAsync(
                     start, end,
                     locationId: locationId,
+                    categoryId: categoryId,
+                    supplierId: supplierId,
                     mode: mode,
                     search: string.IsNullOrWhiteSpace(appliedSearch) ? null : appliedSearch,
                     ct: CancellationToken.None);
@@ -141,14 +149,57 @@ public sealed partial class MarginMatrixReportPage : HookComponent
         UseEffect(() =>
         {
             _ = LoadAsync();
-        }, [period, customStart, customEnd, mode, locationId, appliedSearch]);
+        }, [period, customStart, customEnd, mode, locationId, categoryId, supplierId, appliedSearch]);
+
+        static string StrategicAction(MarginQuadrant q) => q switch
+        {
+            MarginQuadrant.Star => "Protect Stock & Promote",
+            MarginQuadrant.CashCow => "Negotiate Cost / Bundle",
+            MarginQuadrant.Opportunity => "Increase Visibility",
+            MarginQuadrant.Laggard => "Discount / Phase Out",
+            _ => "Review"
+        };
+
+        async Task PrintPdfAsync()
+        {
+            if (report is null || printing) return;
+            setPrinting(true);
+            try
+            {
+                var rows = (report.Items ?? [])
+                    .Where(item => quadrant == "all" || item.Quadrant.ToString().Equals(quadrant, StringComparison.OrdinalIgnoreCase))
+                    .Select(x => (IReadOnlyList<string>)
+                    [
+                        x.ProductName, x.CategoryName, x.SupplierName ?? "—", x.Quadrant.ToString(),
+                        $"{x.UnitsSold:0.##}", UiHelpers.Money(x.TotalRevenue, currency),
+                        canViewCost ? UiHelpers.Money(x.TotalCost, currency) : "—",
+                        canViewCost ? $"{x.MarginPercent:0.0}%" : "—",
+                        StrategicAction(x.Quadrant)
+                    ]).ToList();
+                var doc = new ReportPrintDocument(
+                    Title: "Profit Margin Matrix",
+                    Subtitle: $"{(mode == "ai" ? "AI Forecast" : "Historical")} · {ReportPageChrome.PeriodLabel(period, customStart, customEnd)}",
+                    FilterStrip: $"Quadrant: {quadrant} · Items: {rows.Count}",
+                    Kpis: [new("Stars", $"{report.StarsCount}"), new("Cash Cows", $"{report.CashCowsCount}"), new("Opportunities", $"{report.OpportunitiesCount}"), new("Laggards", $"{report.LaggardsCount}")],
+                    Headers: ["Product", "Category", "Supplier", "Quadrant", "Units", "Revenue", "Total Cost", "Margin %", "Strategic Action"],
+                    Rows: rows,
+                    RightAlign: [false, false, false, false, true, true, true, true, false],
+                    Landscape: true);
+                await ReportPageChrome.PrintPdfAsync(_printer, _cache, _brand, _toaster, doc, "MarginMatrix");
+            }
+            finally { setPrinting(false); }
+        }
+
+        printActiveRef.Current = PrintPdfAsync;
 
         UseEffect(() =>
         {
             mountedRef.Current = true;
+            var reg = _printCoordinator.Register(() => printActiveRef.Current(), "Margin Matrix Report");
             return () =>
             {
                 mountedRef.Current = false;
+                reg.Dispose();
                 RequestCancellation.CancelSlot(ctsRef);
                 RequestCancellation.CancelSlot(searchCtsRef);
             };
@@ -181,7 +232,7 @@ public sealed partial class MarginMatrixReportPage : HookComponent
                     _reportsClient, _essentials, _toaster,
                     kind: "margin-matrix", format: format,
                     period: period, start: s, end: e,
-                    locationId: locationId, search: appliedSearch);
+                    locationId: locationId, categoryId: categoryId, supplierId: supplierId, search: appliedSearch);
             }
             finally
             {
@@ -224,7 +275,9 @@ public sealed partial class MarginMatrixReportPage : HookComponent
                     onExportCsv: () => ExportAsync("csv"),
                     onExportJson: () => ExportAsync("json"),
                     exporting: exporting,
-                    tier: _tier),
+                    tier: _tier,
+                    onPrintPdf: PrintPdfAsync,
+                    printing: printing),
 
                 ReportPageChrome.PeriodBar(period, next =>
                 {
@@ -246,6 +299,17 @@ public sealed partial class MarginMatrixReportPage : HookComponent
                 .RowSpacing(6),
 
                 ReportPageChrome.LocationChips(report?.Locations ?? [], locationId, setLocationId),
+
+                (report?.Categories.Count ?? 0) > 0 || (report?.Suppliers.Count ?? 0) > 0
+                    ? Grid("Auto", "*,*",
+                        (report?.Categories.Count ?? 0) > 0
+                            ? new SearchablePicker<CategoryOption>().Placeholder("All Categories…").Items(report!.Categories).IdSelector(c => c.Id).LabelSelector(c => c.Name).SelectedId(categoryId).AllowClear(true).OnSelectedId(setCategoryId).GridColumn(0)
+                            : BoxView().HeightRequest(0).GridColumn(0),
+                        (report?.Suppliers.Count ?? 0) > 0
+                            ? new SearchablePicker<Lookup>().Placeholder("All Suppliers…").Items(report!.Suppliers).IdSelector(s => s.Id).LabelSelector(s => s.Name).SelectedId(supplierId).AllowClear(true).OnSelectedId(setSupplierId).GridColumn(1)
+                            : BoxView().HeightRequest(0).GridColumn(1)
+                    ).ColumnSpacing(8)
+                    : null,
 
                 ReportPageChrome.SearchBar(searchText, "Search product, category or supplier…", val =>
                 {
@@ -308,9 +372,12 @@ public sealed partial class MarginMatrixReportPage : HookComponent
                     };
                     if (_tier != LayoutTier.Phone)
                     {
+                        cols.Add(new() { Title = "Category", Width = new GridLength(0.95, GridUnitType.Star), ValueGetter = x => ((MarginMatrixRow)x).CategoryName });
+                        cols.Add(new() { Title = "Supplier", Width = new GridLength(0.95, GridUnitType.Star), NullText = "—", ValueGetter = x => ((MarginMatrixRow)x).SupplierName });
                         cols.Add(new() { Title = "Revenue", Width = new GridLength(1.05, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((MarginMatrixRow)x).TotalRevenue, TextFormatter = v => v is decimal r ? UiHelpers.Money(r, currency) : "—" });
                         if (canViewCost)
                         {
+                            cols.Add(new() { Title = "Total Cost", Width = new GridLength(1.0, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((MarginMatrixRow)x).TotalCost, TextFormatter = v => v is decimal c ? UiHelpers.Money(c, currency) : "—" });
                             cols.Add(new() { Title = "Profit", Width = new GridLength(1.0, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((MarginMatrixRow)x).TotalProfit, TextFormatter = v => v is decimal p ? UiHelpers.Money(p, currency) : "—" });
                         }
                     }
@@ -318,9 +385,9 @@ public sealed partial class MarginMatrixReportPage : HookComponent
                     {
                         cols.Add(new() { Title = "Margin %", Width = new GridLength(0.85, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((MarginMatrixRow)x).MarginPercent, TextFormatter = v => v is decimal m ? $"{m:0.0}%" : "—" });
                     }
-                    if (mode == "ai" && _tier != LayoutTier.Phone)
+                    if (_tier != LayoutTier.Phone)
                     {
-                        cols.Add(new() { Title = "Trend", Width = new GridLength(1.05, GridUnitType.Star), ValueGetter = x => ((MarginMatrixRow)x).TrendStatus.ToString() });
+                        cols.Add(new() { Title = "Strategic Action", Width = new GridLength(1.3, GridUnitType.Star), ValueGetter = x => StrategicAction(((MarginMatrixRow)x).Quadrant) });
                     }
                     return cols;
                 })

@@ -21,8 +21,11 @@ public sealed partial class OutstandingAccountsReportPage : HookComponent
     [Inject] AppBrandConfig _brand;
     [Inject] SessionController _session;
     [Inject] IReportsClient _reportsClient;
+    [Inject] AppNavigationState _navState;
     [Inject] AppDataCache _cache;
     [Inject] DeviceEssentials _essentials;
+    [Inject] NativePrintService _printer;
+    [Inject] PrintCoordinator _printCoordinator;
     [Inject] IToaster? _toaster;
 
     private LayoutTier _tier = LayoutTier.Desktop;
@@ -54,11 +57,14 @@ public sealed partial class OutstandingAccountsReportPage : HookComponent
 
         var (report, setReport) = UseState<OutstandingAccountsReport?>(_cache.Get<OutstandingAccountsReport>(CacheKey(false, false, "", 1)));
         var (loading, setLoading) = UseState(false);
+        var (printing, setPrinting) = UseState(false);
+        var (selectedRow, setSelectedRow) = UseState<OutstandingAccount?>(null);
         var (error, setError) = UseState<string?>(null);
 
         var mountedRef = UseRef(true);
         var ctsRef = UseRef<CancellationTokenSource?>(null);
         var searchCtsRef = UseRef<CancellationTokenSource?>(null);
+        var printActiveRef = UseRef<Func<Task>>(() => Task.CompletedTask);
 
         async Task DebounceSearchAsync(string next)
         {
@@ -121,12 +127,38 @@ public sealed partial class OutstandingAccountsReportPage : HookComponent
             _ = LoadAsync();
         }, [isSuppliers, isCredits, appliedSearch, page]);
 
+        async Task PrintPdfAsync()
+        {
+            if (report is null || printing) return;
+            setPrinting(true);
+            try
+            {
+                var pLabel = isSuppliers ? "Suppliers" : "Customers";
+                var mLabel = isCredits ? "Credits" : "Dues";
+                var doc = new ReportPrintDocument(
+                    Title: $"Outstanding Accounts ({pLabel})",
+                    Subtitle: $"{mLabel} · {report.Rows.Pagination.Total} accounts",
+                    FilterStrip: $"Party: {pLabel} · Mode: {mLabel}",
+                    Kpis: [new("Total Dues", UiHelpers.ShortMoney(report.Due, currency)), new("Total Credits", UiHelpers.ShortMoney(report.Credit, currency)), new("Accounts", $"{report.Rows.Pagination.Total}")],
+                    Headers: [isSuppliers ? "Supplier" : "Customer", isCredits ? "Credit Balance" : "Due Balance"],
+                    Rows: report.Rows.Items.Select(a => (IReadOnlyList<string>)[a.Name, UiHelpers.Money(Math.Abs(a.Balance), currency)]).ToList(),
+                    RightAlign: [false, true],
+                    Landscape: false);
+                await ReportPageChrome.PrintPdfAsync(_printer, _cache, _brand, _toaster, doc, $"Outstanding_{pLabel}");
+            }
+            finally { setPrinting(false); }
+        }
+
+        printActiveRef.Current = PrintPdfAsync;
+
         UseEffect(() =>
         {
             mountedRef.Current = true;
+            var reg = _printCoordinator.Register(() => printActiveRef.Current(), "Outstanding Accounts Report");
             return () =>
             {
                 mountedRef.Current = false;
+                reg.Dispose();
                 RequestCancellation.CancelSlot(ctsRef);
                 RequestCancellation.CancelSlot(searchCtsRef);
             };
@@ -162,7 +194,9 @@ public sealed partial class OutstandingAccountsReportPage : HookComponent
                     () => LoadAsync(useCache: false),
                     ShareAsync,
                     loading,
-                    tier: _tier),
+                    tier: _tier,
+                    onPrintPdf: PrintPdfAsync,
+                    printing: printing),
 
                 new ShinyFlexLayout([
                     UiHelpers.Chip("Customers", !isSuppliers, () => { setPage(1); setIsSuppliers(false); }),
@@ -189,6 +223,22 @@ public sealed partial class OutstandingAccountsReportPage : HookComponent
                         UiHelpers.KpiTile("Total Dues", UiHelpers.ShortMoney(report.Due, currency), isSuppliers ? "Payable to suppliers" : "Receivable from customers", BrandTheme.Warning, _tier == LayoutTier.Phone),
                         UiHelpers.KpiTile("Total Credits", UiHelpers.ShortMoney(report.Credit, currency), isSuppliers ? "Advance with suppliers" : "Customer credit balances", BrandTheme.Info, _tier == LayoutTier.Phone),
                         UiHelpers.KpiTile("Matching Accounts", $"{totalRows:N0}", $"{partyLabel} · {modeLabel}", BrandTheme.Primary, _tier == LayoutTier.Phone))
+                    : null,
+
+                selectedRow is not null && !isCredits
+                    ? UiHelpers.Card(
+                        Grid("Auto", "*,Auto",
+                            Label($"{selectedRow.Name} · {UiHelpers.Money(Math.Abs(selectedRow.Balance), currency)}")
+                                .TextColor(BrandTheme.TextPrimary).FontSize(13).FontAttributes(FontAttributes.Bold).VCenter().GridColumn(0),
+                            new ShinyButton()
+                                .Text(isSuppliers ? "Pay Supplier" : "Collect Due")
+                                .Type(Shiny.Maui.Controls.ButtonType.Primary)
+                                .Appearance(Shiny.Maui.Controls.ButtonAppearance.Filled)
+                                .HeightRequest(34)
+                                .OnClicked(() => _navState.OpenPartyPayment(isSuppliers ? "supplier" : "customer", selectedRow.Id, selectedRow.Name, Math.Abs(selectedRow.Balance)))
+                                .GridColumn(1)
+                        ),
+                        padding: 10)
                     : null
             )
             .Margin(0, 0, 0, 10)
@@ -220,6 +270,7 @@ public sealed partial class OutstandingAccountsReportPage : HookComponent
                 .Dense(_tier == LayoutTier.Phone)
                 .IsLoading(loading)
                 .EmptyText($"No {partyLabel.ToLowerInvariant()} with {modeLabel.ToLowerInvariant()}")
+                .OnItemSelected(setSelectedRow)
                 .GridRow(1),
 
             ReportPageChrome.PaginationFooter(page, totalRows, pageSize, setPage, loading)

@@ -59,6 +59,8 @@ public sealed partial class PartyLedgerView : HookComponent
         var compact = _tier == LayoutTier.Phone;
 
         var (period, setPeriod) = UseState("month");
+        var (customStartText, setCustomStartText) = UseState(new DateOnly(DateTime.Today.Year, DateTime.Today.Month, 1).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+        var (customEndText, setCustomEndText) = UseState(DateOnly.FromDateTime(DateTime.Today).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
         var (includeVoided, setIncludeVoided) = UseState(false);
         var (report, setReport) = UseState<PartyLedgerReport?>(null);
         var (profile, setProfile) = UseState<AppCustomizationSettings?>(_cache.Get<AppCustomizationSettings>("store:profile"));
@@ -71,15 +73,24 @@ public sealed partial class PartyLedgerView : HookComponent
         var profileCtsRef = UseRef<CancellationTokenSource?>(null);
         var printActiveRef = UseRef<Func<Task>>(() => Task.CompletedTask);
 
-        async Task LoadAsync(string targetPeriod, bool withVoided)
+        async Task LoadAsync(string targetPeriod, bool withVoided, DateOnly? start = null, DateOnly? end = null)
         {
             var cts = RequestCancellation.Replace(loadCtsRef, out var ct);
             setLoading(true); setError(null);
             try
             {
+                DateOnly? reqStart = start;
+                DateOnly? reqEnd = end;
+                string? reqPeriod = targetPeriod;
+                if (targetPeriod == "custom")
+                {
+                    if (!reqStart.HasValue && DateOnly.TryParseExact(customStartText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var s)) reqStart = s;
+                    if (!reqEnd.HasValue && DateOnly.TryParseExact(customEndText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var e)) reqEnd = e;
+                    reqPeriod = null;
+                }
                 var res = _isSupplier
-                    ? await _supplierClient.GetLedgerAsync(_partyId, period: targetPeriod, includeVoided: withVoided, ct: ct)
-                    : await _customerClient.GetLedgerAsync(_partyId, period: targetPeriod, includeVoided: withVoided, ct: ct);
+                    ? await _supplierClient.GetLedgerAsync(_partyId, period: reqPeriod, start: reqStart, end: reqEnd, includeVoided: withVoided, ct: ct)
+                    : await _customerClient.GetLedgerAsync(_partyId, period: reqPeriod, start: reqStart, end: reqEnd, includeVoided: withVoided, ct: ct);
                 if (mountedRef.Current && !ct.IsCancellationRequested)
                 {
                     setReport(res);
@@ -292,6 +303,17 @@ public sealed partial class PartyLedgerView : HookComponent
                     }
                     : null
             });
+            if (!compact)
+            {
+                cols.Add(new()
+                {
+                    Title = "Remarks",
+                    PropertyName = nameof(PartyLedgerRow.Remarks),
+                    Width = new GridLength(1.2, GridUnitType.Star),
+                    NullText = "—",
+                    ValueGetter = x => string.IsNullOrWhiteSpace(((PartyLedgerRow)x).Remarks) ? null : ((PartyLedgerRow)x).Remarks
+                });
+            }
             return cols;
         }
 
@@ -364,8 +386,16 @@ public sealed partial class PartyLedgerView : HookComponent
                     UiHelpers.Chip("Last 30 Days", period == "30days", () => setPeriod("30days")),
                     UiHelpers.Chip("Last Month", period == "lastmonth", () => setPeriod("lastmonth")),
                     UiHelpers.Chip("All Time", period == "all", () => setPeriod("all")),
+                    UiHelpers.Chip("Custom Range", period == "custom", () => setPeriod("custom")),
                     UiHelpers.Chip(includeVoided ? "Voided: Shown" : "Include Voided", includeVoided, () => setIncludeVoided(!includeVoided))
-                ]).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(6)
+                ]).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(6),
+                period == "custom"
+                    ? new ShinyFlexLayout([
+                        new ShinyTextEntry().Placeholder("Start YYYY-MM-DD").Text(customStartText).OnTextChanged((_, e) => setCustomStartText(e.NewTextValue ?? string.Empty)).WidthRequest(148).HeightRequest(34),
+                        new ShinyTextEntry().Placeholder("End YYYY-MM-DD").Text(customEndText).OnTextChanged((_, e) => setCustomEndText(e.NewTextValue ?? string.Empty)).WidthRequest(148).HeightRequest(34),
+                        new ShinyButton().Text("Apply").Type(ButtonType.Primary).Appearance(ButtonAppearance.Filled).HeightRequest(34).OnClicked(() => _ = LoadAsync("custom", includeVoided))
+                    ]).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(6)
+                    : null
             ).GridRow(1),
 
             report is not null

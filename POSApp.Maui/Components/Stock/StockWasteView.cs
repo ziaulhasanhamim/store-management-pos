@@ -95,6 +95,11 @@ public sealed partial class StockWasteView : HookComponent
         var (submitting, setSubmitting) = UseState(false);
 
         var (history, setHistory) = UseState<IReadOnlyList<StockAdjustmentHistory>>([]);
+        var (historyPage, setHistoryPage) = UseState(1);
+        var (histFromText, setHistFromText) = UseState(string.Empty);
+        var (histToText, setHistToText) = UseState(string.Empty);
+        var (histLocFilter, setHistLocFilter) = UseState<string?>(null);
+        var (histReasonFilter, setHistReasonFilter) = UseState<StockAdjustmentReason?>(null);
         var (loadingHist, setLoadingHist) = UseState(false);
         var (selectedDetail, setSelectedDetail) = UseState<StockAdjustmentDetail?>(null);
         var (loadingDetail, setLoadingDetail) = UseState(false);
@@ -922,15 +927,30 @@ public sealed partial class StockWasteView : HookComponent
                     .WithKey($"waste:history:detail:{selectedDetail.Id}");
             }
 
-            var totalHistLoss = history.Sum(h => h.Value);
-            return Grid("Auto,Auto,*", "*",
+            var hasFrom = DateOnly.TryParseExact(histFromText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var fromD);
+            var hasTo = DateOnly.TryParseExact(histToText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var toD);
+            var filteredHist = history.Where(h =>
+            {
+                if (hasFrom && h.Date < fromD) return false;
+                if (hasTo && h.Date > toD) return false;
+                if (!string.IsNullOrWhiteSpace(histLocFilter) && !string.Equals(h.Location, histLocFilter, StringComparison.OrdinalIgnoreCase)) return false;
+                if (histReasonFilter.HasValue && h.Reason != histReasonFilter.Value) return false;
+                return true;
+            }).ToList();
+            const int histPageSize = 25;
+            var totalHistPages = Math.Max(1, (int)Math.Ceiling(filteredHist.Count / (double)histPageSize));
+            var safeHistPage = Math.Clamp(historyPage, 1, totalHistPages);
+            var pageSlice = filteredHist.Skip((safeHistPage - 1) * histPageSize).Take(histPageSize).ToList();
+
+            var totalHistLoss = filteredHist.Sum(h => h.Value);
+            return Grid("Auto,Auto,Auto,*,Auto", "*",
                 Grid("Auto", "*,Auto",
                     VStack(2,
                         Label("Recent Write-Offs")
                             .TextColor(BrandTheme.TextPrimary)
                             .FontSize(15)
                             .FontAttributes(FontAttributes.Bold),
-                        Label($"{history.Count} record(s) · Tap a row to inspect full details")
+                        Label($"{filteredHist.Count} record(s) · Tap a row to inspect full details")
                             .TextColor(BrandTheme.TextMuted)
                             .FontSize(11)
                     ).VCenter().GridColumn(0),
@@ -946,17 +966,26 @@ public sealed partial class StockWasteView : HookComponent
                 .Margin(0, 0, 0, 8)
                 .GridRow(0),
 
+                new ShinyFlexLayout([
+                    new ShinyTextEntry().Placeholder("From YYYY-MM-DD").Text(histFromText).OnTextChanged((_, e) => { setHistFromText(e.NewTextValue ?? string.Empty); setHistoryPage(1); }).WidthRequest(132).HeightRequest(34),
+                    new ShinyTextEntry().Placeholder("To YYYY-MM-DD").Text(histToText).OnTextChanged((_, e) => { setHistToText(e.NewTextValue ?? string.Empty); setHistoryPage(1); }).WidthRequest(132).HeightRequest(34),
+                    UiHelpers.Chip("All Locations", histLocFilter is null, () => { setHistLocFilter(null); setHistoryPage(1); }),
+                    ..history.Select(h => h.Location).Distinct().OrderBy(n => n).Select(loc => UiHelpers.Chip(loc, histLocFilter == loc, () => { setHistLocFilter(loc); setHistoryPage(1); })),
+                    UiHelpers.Chip("All Reasons", !histReasonFilter.HasValue, () => { setHistReasonFilter(null); setHistoryPage(1); }),
+                    ..WasteReasons.Select(r => UiHelpers.Chip(ReasonLabel(r), histReasonFilter == r, () => { setHistReasonFilter(r); setHistoryPage(1); }))
+                ]).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(4).Margin(0, 0, 0, 8).GridRow(1),
+
                 Grid("Auto", canViewCost ? "*,*" : "*",
-                    UiHelpers.KpiTile("Records", $"{history.Count}", "Write-offs", BrandTheme.Primary, _tier == LayoutTier.Phone).GridColumn(0),
+                    UiHelpers.KpiTile("Records", $"{filteredHist.Count}", "Write-offs", BrandTheme.Primary, _tier == LayoutTier.Phone).GridColumn(0),
                     canViewCost
                         ? UiHelpers.KpiTile("Value Impact", UiHelpers.Money(totalHistLoss, currency), "Stock loss total", BrandTheme.Danger, _tier == LayoutTier.Phone).GridColumn(1)
                         : null
                 ).ColumnSpacing(8)
                 .Margin(0, 0, 0, 8)
-                .GridRow(1),
+                .GridRow(2),
 
                 new ShinyDataGrid<StockAdjustmentHistory>()
-                    .ItemsSource(history)
+                    .ItemsSource(pageSlice)
                     .Columns($"waste:hist:{_tier}:{canViewCost}:{BrandTheme.IsDark}:{currency}", () =>
                     {
                         var cols = new List<DataGridColumn>
@@ -993,7 +1022,14 @@ public sealed partial class StockWasteView : HookComponent
                     {
                         if (row is not null) _ = LoadDetailAsync(row.Id);
                     })
-                    .GridRow(2)
+                    .GridRow(3),
+                totalHistPages > 1
+                    ? Grid("Auto", "Auto,*,Auto",
+                        new ShinyButton().Text("← Prev").Type(ButtonType.Secondary).Appearance(ButtonAppearance.Outlined).HeightRequest(32).IsEnabled(safeHistPage > 1).OnClicked(() => setHistoryPage(safeHistPage - 1)).GridColumn(0),
+                        Label($"Page {safeHistPage} of {totalHistPages}").TextColor(BrandTheme.TextMuted).FontSize(11).HorizontalTextAlignment(TextAlignment.Center).VCenter().GridColumn(1),
+                        new ShinyButton().Text("Next →").Type(ButtonType.Secondary).Appearance(ButtonAppearance.Outlined).HeightRequest(32).IsEnabled(safeHistPage < totalHistPages).OnClicked(() => setHistoryPage(safeHistPage + 1)).GridColumn(2)
+                    ).Margin(0, 8, 0, 0).GridRow(4)
+                    : BoxView().HeightRequest(0).GridRow(4)
             )
             .WithKey("waste:history:list");
         }

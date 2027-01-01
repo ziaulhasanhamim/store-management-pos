@@ -98,7 +98,9 @@ internal static class ReportPageChrome
         string? search = null,
         string? sort = null,
         int? id = null,
-        bool includeVoided = false)
+        bool includeVoided = false,
+        string? reason = null,
+        IReadOnlyList<string>? columns = null)
     {
         try
         {
@@ -116,6 +118,8 @@ internal static class ReportPageChrome
                 format: format,
                 id: id,
                 includeVoided: includeVoided,
+                columns: columns,
+                reason: reason,
                 ct: CancellationToken.None);
 
             if (bytes.Length == 0)
@@ -145,6 +149,36 @@ internal static class ReportPageChrome
         }
     }
 
+    public static async Task PrintPdfAsync(
+        NativePrintService printer,
+        AppDataCache cache,
+        AppBrandConfig brand,
+        IToaster? toaster,
+        ReportPrintDocument doc,
+        string fileStem)
+    {
+        try
+        {
+            var profile = cache.Get<AppCustomizationSettings>("store:profile");
+            var pdfBytes = InvoicePdfRenderer.RenderReportTablePdf(doc, profile, brand);
+            var safeStem = string.Concat(fileStem.Select(ch => char.IsLetterOrDigit(ch) || ch is '-' or '_' ? ch : '_'));
+            var fileName = $"{safeStem}_{DateTime.Now:yyyyMMdd_HHmm}.pdf";
+            var ok = await printer.PrintPdfAsync(pdfBytes, fileName, doc.Title);
+            if (toaster is not null)
+            {
+                if (ok) await toaster.SuccessAsync($"Opened print dialog for {doc.Title}");
+                else await toaster.InfoAsync("Print cancelled or unavailable");
+            }
+        }
+        catch (Exception ex)
+        {
+            if (toaster is not null)
+            {
+                await toaster.DangerAsync($"Print PDF failed: {ex.Message}");
+            }
+        }
+    }
+
     public static VisualNode Header(
         string title,
         string subtitle,
@@ -156,7 +190,9 @@ internal static class ReportPageChrome
         Func<Task>? onExportCsv = null,
         Func<Task>? onExportJson = null,
         bool exporting = false,
-        LayoutTier tier = LayoutTier.Desktop)
+        LayoutTier tier = LayoutTier.Desktop,
+        Func<Task>? onPrintPdf = null,
+        bool printing = false)
     {
         var actions = new List<VisualNode>
         {
@@ -168,6 +204,18 @@ internal static class ReportPageChrome
                 .IsBusy(loading)
                 .OnClicked(async () => await onRefresh())
         };
+
+        if (onPrintPdf is not null)
+        {
+            actions.Add(
+                new ShinyButton()
+                    .Text(printing ? "Printing…" : "Print PDF (⌘P)")
+                    .Type(ButtonType.Primary)
+                    .Appearance(ButtonAppearance.Filled)
+                    .HeightRequest(36)
+                    .IsBusy(printing)
+                    .OnClicked(async () => await onPrintPdf()));
+        }
 
         if (onExportCsv is not null)
         {

@@ -5,9 +5,22 @@ using SkiaSharp;
 
 namespace POSApp.Maui.Services;
 
+public sealed record ReportKpiCard(string Label, string Value, string? Sub = null);
+
+public sealed record ReportPrintDocument(
+    string Title,
+    string Subtitle,
+    string FilterStrip,
+    IReadOnlyList<ReportKpiCard> Kpis,
+    IReadOnlyList<string> Headers,
+    IReadOnlyList<IReadOnlyList<string>> Rows,
+    IReadOnlyList<bool>? RightAlign = null,
+    IReadOnlyList<float>? ColumnWeights = null,
+    bool Landscape = false);
+
 /// <summary>
 /// Pure-SkiaSharp vector PDF generator for A4 invoices, 80mm thermal receipts,
-/// purchase receipts, thermal barcode rolls, and party ledger statements.
+/// purchase receipts, thermal barcode rolls, party ledger statements, and report tables.
 /// </summary>
 public static class InvoicePdfRenderer
 {
@@ -1159,6 +1172,220 @@ public static class InvoicePdfRenderer
         }
 
         DrawText(canvas!, $"Statement generated {DateTime.Now:yyyy-MM-dd HH:mm} · Page {page}", xR, A4Height - 18f, fSmall, InkLight, SKTextAlign.Right);
+        doc.EndPage();
+        doc.Close();
+        return stream.ToArray();
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // 6. GENERIC REPORT TABLE PDF — A4 Portrait or Landscape
+    // ─────────────────────────────────────────────────────────────────────────
+    public static byte[] RenderReportTablePdf(
+        ReportPrintDocument report,
+        AppCustomizationSettings? profile = null,
+        AppBrandConfig? brand = null)
+    {
+        var pageW = report.Landscape ? A4Height : A4Width;
+        var pageH = report.Landscape ? A4Width : A4Height;
+        const float margin = 30f;
+        var contentW = pageW - margin * 2f;
+        var x0 = margin;
+        var xR = pageW - margin;
+
+        var storeName = brand is not null
+            ? ResolveStoreName(profile, brand)
+            : (!string.IsNullOrWhiteSpace(profile?.StoreName) ? profile.StoreName.Trim() : "RetailPOS");
+
+        using var stream = new MemoryStream();
+        using var doc = SKDocument.CreatePdf(stream);
+
+        using var fStore = new SKFont(BoldFace, 14f);
+        using var fTitle = new SKFont(BoldFace, 12.5f);
+        using var fSub = new SKFont(RegularFace, 7.6f);
+        using var fKpiLbl = new SKFont(BoldFace, 6.4f);
+        using var fKpiVal = new SKFont(BoldFace, 9.6f);
+        using var fHdr = new SKFont(BoldFace, 6.8f);
+        using var fCell = new SKFont(RegularFace, 6.9f);
+        using var fCellBold = new SKFont(BoldFace, 6.9f);
+        using var fFoot = new SKFont(RegularFace, 6.5f);
+
+        var colCount = Math.Max(1, report.Headers.Count);
+        var weights = new float[colCount];
+        float totalWeight = 0f;
+        for (int c = 0; c < colCount; c++)
+        {
+            var w = report.ColumnWeights is not null && c < report.ColumnWeights.Count && report.ColumnWeights[c] > 0f
+                ? report.ColumnWeights[c]
+                : (c == 0 ? 1.8f : 1f);
+            weights[c] = w;
+            totalWeight += w;
+        }
+        var colWidths = new float[colCount];
+        var colStarts = new float[colCount];
+        var cx = x0;
+        for (int c = 0; c < colCount; c++)
+        {
+            colStarts[c] = cx;
+            colWidths[c] = contentW * (weights[c] / totalWeight);
+            cx += colWidths[c];
+        }
+
+        bool IsRight(int c) => report.RightAlign is not null && c < report.RightAlign.Count && report.RightAlign[c];
+
+        var generatedStamp = DateTime.Now.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+
+        SKCanvas? canvas = null;
+        float y = 0f;
+        int page = 0;
+
+        void DrawTableHeader()
+        {
+            using var hdrBg = FillPaint(AccentSkyBg);
+            canvas!.DrawRect(x0, y, contentW, 18f, hdrBg);
+            DrawLine(canvas, x0, y, xR, y, InkBlack, 1.1f);
+            DrawLine(canvas, x0, y + 18f, xR, y + 18f, InkBlack, 1.0f);
+            for (int c = 0; c < colCount; c++)
+            {
+                var headerText = report.Headers.Count > c ? report.Headers[c].ToUpperInvariant() : string.Empty;
+                var maxW = Math.Max(12f, colWidths[c] - 6f);
+                var clipped = TruncateToWidth(headerText, fHdr, maxW);
+                var tx = IsRight(c) ? colStarts[c] + colWidths[c] - 3f : colStarts[c] + 3f;
+                var align = IsRight(c) ? SKTextAlign.Right : SKTextAlign.Left;
+                DrawText(canvas, clipped, tx, y + 11.5f, fHdr, InkBlack, align);
+            }
+            y += 20f;
+        }
+
+        void StartPage(bool continuation)
+        {
+            if (canvas is not null)
+            {
+                DrawText(canvas, $"{report.Title} · Generated {generatedStamp} · Page {page}", xR, pageH - 14f, fFoot, InkLight, SKTextAlign.Right);
+                doc.EndPage();
+            }
+
+            page++;
+            canvas = doc.BeginPage(pageW, pageH);
+            canvas.Clear(SKColors.White);
+            y = margin;
+
+            if (!continuation)
+            {
+                DrawText(canvas, storeName.ToUpperInvariant(), x0, y + 12f, fStore, InkBlack);
+                DrawText(canvas, report.Title.ToUpperInvariant(), xR, y + 12f, fTitle, AccentSky, SKTextAlign.Right);
+                y += 19f;
+                if (!string.IsNullOrWhiteSpace(report.Subtitle))
+                {
+                    DrawText(canvas, TruncateToWidth(report.Subtitle, fSub, contentW * 0.65f), x0, y + 4f, fSub, InkMuted);
+                }
+                DrawText(canvas, $"Generated {generatedStamp}", xR, y + 4f, fSub, InkLight, SKTextAlign.Right);
+                y += 10f;
+                DrawLine(canvas, x0, y, xR, y, AccentSkyLight, 1.5f);
+                y += 10f;
+
+                if (!string.IsNullOrWhiteSpace(report.FilterStrip))
+                {
+                    using var pillBg = FillPaint(ZebraBg);
+                    using var pillSt = StrokePaint(RuleLight, 0.7f);
+                    var stripRect = new SKRoundRect(new SKRect(x0, y, xR, y + 16f), 3f, 3f);
+                    canvas.DrawRoundRect(stripRect, pillBg);
+                    canvas.DrawRoundRect(stripRect, pillSt);
+                    DrawText(canvas, TruncateToWidth(report.FilterStrip, fFoot, contentW - 12f), x0 + 6f, y + 10.5f, fFoot, InkDark);
+                    y += 22f;
+                }
+
+                if (report.Kpis.Count > 0)
+                {
+                    var kCount = Math.Min(report.Kpis.Count, 5);
+                    var gap = 6f;
+                    var boxW = (contentW - gap * (kCount - 1)) / kCount;
+                    for (int k = 0; k < kCount; k++)
+                    {
+                        var kpi = report.Kpis[k];
+                        var kx = x0 + k * (boxW + gap);
+                        using var bg = FillPaint(ZebraBg);
+                        using var st = StrokePaint(RuleLight, 0.75f);
+                        var rr = new SKRoundRect(new SKRect(kx, y, kx + boxW, y + 34f), 4f, 4f);
+                        canvas.DrawRoundRect(rr, bg);
+                        canvas.DrawRoundRect(rr, st);
+                        DrawText(canvas, TruncateToWidth(kpi.Label.ToUpperInvariant(), fKpiLbl, boxW - 10f), kx + 6f, y + 10f, fKpiLbl, InkLight);
+                        DrawText(canvas, TruncateToWidth(kpi.Value, fKpiVal, boxW - 10f), kx + 6f, y + 23f, fKpiVal, InkBlack);
+                        if (!string.IsNullOrWhiteSpace(kpi.Sub))
+                        {
+                            DrawText(canvas, TruncateToWidth(kpi.Sub, fFoot, boxW - 10f), kx + 6f, y + 31f, fFoot, InkMuted);
+                        }
+                    }
+                    y += 42f;
+                }
+            }
+            else
+            {
+                DrawText(canvas, $"{storeName} — {report.Title} (continued)", x0, y + 9f, fSub, InkMuted);
+                y += 16f;
+            }
+
+            if (report.Headers.Count > 0)
+            {
+                DrawTableHeader();
+            }
+        }
+
+        StartPage(false);
+
+        if (report.Rows.Count == 0)
+        {
+            DrawText(canvas!, "No rows matched the current filters.", x0 + 4f, y + 14f, fSub, InkMuted);
+        }
+        else
+        {
+            for (int r = 0; r < report.Rows.Count; r++)
+            {
+                var row = report.Rows[r];
+                var wrappedCols = new List<string>[colCount];
+                int maxLines = 1;
+                for (int c = 0; c < colCount; c++)
+                {
+                    var text = c < row.Count ? row[c] ?? string.Empty : string.Empty;
+                    var maxW = Math.Max(10f, colWidths[c] - 6f);
+                    var lines = WrapText(text, fCell, maxW);
+                    if (lines.Count == 0) lines.Add(string.Empty);
+                    wrappedCols[c] = lines;
+                    if (lines.Count > maxLines) maxLines = lines.Count;
+                }
+
+                var rowH = Math.Max(13f, maxLines * 8.6f + 4.5f);
+                if (y + rowH > pageH - margin - 18f)
+                {
+                    StartPage(true);
+                }
+
+                if (r % 2 == 1)
+                {
+                    using var zbg = FillPaint(ZebraBg);
+                    canvas!.DrawRect(x0, y, contentW, rowH, zbg);
+                }
+
+                for (int c = 0; c < colCount; c++)
+                {
+                    var lines = wrappedCols[c];
+                    var right = IsRight(c);
+                    var tx = right ? colStarts[c] + colWidths[c] - 3f : colStarts[c] + 3f;
+                    var align = right ? SKTextAlign.Right : SKTextAlign.Left;
+                    var font = c == 0 ? fCellBold : fCell;
+                    var ly = y + 9.2f;
+                    for (int li = 0; li < lines.Count; li++)
+                    {
+                        DrawText(canvas!, lines[li], tx, ly, font, InkDark, align);
+                        ly += 8.6f;
+                    }
+                }
+
+                y += rowH;
+                DrawLine(canvas!, x0, y, xR, y, RuleLight, 0.45f);
+            }
+        }
+
+        DrawText(canvas!, $"{report.Title} · Generated {generatedStamp} · {report.Rows.Count} row(s) · Page {page}", xR, pageH - 14f, fFoot, InkLight, SKTextAlign.Right);
         doc.EndPage();
         doc.Close();
         return stream.ToArray();

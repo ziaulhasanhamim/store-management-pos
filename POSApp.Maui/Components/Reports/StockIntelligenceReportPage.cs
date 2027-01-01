@@ -23,6 +23,8 @@ public sealed partial class StockIntelligenceReportPage : HookComponent
     [Inject] IReportsClient _reportsClient;
     [Inject] AppDataCache _cache;
     [Inject] DeviceEssentials _essentials;
+    [Inject] NativePrintService _printer;
+    [Inject] PrintCoordinator _printCoordinator;
     [Inject] IToaster? _toaster;
 
     private static readonly (string Key, string Label)[] SegmentChips =
@@ -66,11 +68,13 @@ public sealed partial class StockIntelligenceReportPage : HookComponent
         var (report, setReport) = UseState<StockIntelligenceReportData?>(_cache.Get<StockIntelligenceReportData>(CacheKey(null)));
         var (loading, setLoading) = UseState(false);
         var (exporting, setExporting) = UseState(false);
+        var (printing, setPrinting) = UseState(false);
         var (error, setError) = UseState<string?>(null);
 
         var mountedRef = UseRef(true);
         var ctsRef = UseRef<CancellationTokenSource?>(null);
         var searchCtsRef = UseRef<CancellationTokenSource?>(null);
+        var printActiveRef = UseRef<Func<Task>>(() => Task.CompletedTask);
 
         async Task DebounceSearchAsync(string next)
         {
@@ -130,12 +134,36 @@ public sealed partial class StockIntelligenceReportPage : HookComponent
             _ = LoadAsync(forceRefresh: false);
         }, [locationId]);
 
+        async Task PrintPdfAsync()
+        {
+            if (report is null || printing) return;
+            setPrinting(true);
+            try
+            {
+                var doc = new ReportPrintDocument(
+                    Title: "Stock Intelligence",
+                    Subtitle: $"Updated {report.ModelTrainedAt.LocalDateTime:yyyy-MM-dd HH:mm}",
+                    FilterStrip: $"Segment: {segment} · SKUs: {report.Items.Count}",
+                    Kpis: [new("Urgent Reorder", $"{report.UrgentReorderSkuCount}"), new("Dead Stock", $"{report.DeadStockSkuCount}"), new("Inventory Value", canViewCost ? UiHelpers.ShortMoney(report.TotalInventoryInvestment, currency) : "Restricted")],
+                    Headers: ["Product", "Priority", "Cover (d)", "Stock", "Order Qty", "Est. Cost", "Margin %"],
+                    Rows: report.Items.Select(r => (IReadOnlyList<string>)[r.ProductName, r.ReorderUrgency.ToString(), $"{r.DaysOfSupply:0}", $"{r.CurrentStock:0.##}", $"{r.RecommendedOrderQty:0.##}", canViewCost ? UiHelpers.Money(r.EstimatedOrderCost, currency) : "—", canViewCost ? $"{r.RealizedMarginPercent:0.0}%" : "—"]).ToList(),
+                    RightAlign: [false, false, true, true, true, true, true],
+                    Landscape: true);
+                await ReportPageChrome.PrintPdfAsync(_printer, _cache, _brand, _toaster, doc, "StockIntelligence");
+            }
+            finally { setPrinting(false); }
+        }
+
+        printActiveRef.Current = PrintPdfAsync;
+
         UseEffect(() =>
         {
             mountedRef.Current = true;
+            var reg = _printCoordinator.Register(() => printActiveRef.Current(), "Stock Intelligence Report");
             return () =>
             {
                 mountedRef.Current = false;
+                reg.Dispose();
                 RequestCancellation.CancelSlot(ctsRef);
                 RequestCancellation.CancelSlot(searchCtsRef);
             };
@@ -214,7 +242,9 @@ public sealed partial class StockIntelligenceReportPage : HookComponent
                     onExportCsv: () => ExportAsync("csv"),
                     onExportJson: () => ExportAsync("json"),
                     exporting: exporting,
-                    tier: _tier),
+                    tier: _tier,
+                    onPrintPdf: PrintPdfAsync,
+                    printing: printing),
 
                 new ShinyFlexLayout(
                     SegmentChips.Select(c => UiHelpers.Chip(c.Label, segment == c.Key, () => setSegment(c.Key))).ToArray()

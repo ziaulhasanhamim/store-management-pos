@@ -54,7 +54,9 @@ public sealed partial class PayrollView : HookComponent
         var (board, setBoard) = UseState<PayrollBoardData?>(_cache.Get<PayrollBoardData>("money:payroll"));
         var (loading, setLoading) = UseState(false);
         var (saving, setSaving) = UseState(false);
+        var (editingPayrollId, setEditingPayrollId) = UseState<int?>(null);
         var (error, setError) = UseState<string?>(null);
+        var canManageUsers = _session.CurrentSession?.HasPermission("ManageUsers") == true;
 
         // Employee editor state
         var (editEmpId, setEditEmpId) = UseState<int?>(null);
@@ -379,8 +381,20 @@ public sealed partial class PayrollView : HookComponent
         var allEmployees = board?.Setup.AllEmployees ?? employees;
         var pagination = subTab == "employees" ? board?.Setup.Pagination : board?.Finance.PayrollPagination;
 
+        if (editingPayrollId.HasValue)
+        {
+            return Grid("*", "*",
+                new RecordEditModal()
+                    .Kind("payroll")
+                    .RecordId(editingPayrollId.Value)
+                    .Tier(_tier)
+                    .OnClose(() => setEditingPayrollId(null))
+                    .OnChanged(_result => _ = LoadAsync())
+            ).Padding(pad).WithKey($"payroll:admin-edit:{editingPayrollId.Value}");
+        }
+
         return Grid("Auto,Auto,Auto,*,Auto", "*",
-            Grid(compact ? "Auto,Auto" : "Auto", compact ? "*" : "*,Auto,Auto",
+            Grid(compact ? "Auto,Auto,Auto" : "Auto", compact ? "*" : "*,Auto,Auto,Auto",
                 UiHelpers.SegmentedTabs(
                     [("payouts", "Payouts & History"), ("employees", "Employees & Salaries")],
                     subTab,
@@ -403,7 +417,17 @@ public sealed partial class PayrollView : HookComponent
                     .HeightRequest(36)
                     .OnClicked(LoadAsync)
                     .GridRow(compact ? 1 : 0)
-                    .GridColumn(compact ? 0 : 2)
+                    .GridColumn(compact ? 0 : 2),
+                canManageUsers && board?.Finance.Payroll.FirstOrDefault() is { } latestPay
+                    ? new ShinyButton()
+                        .Text("Edit / Void Record")
+                        .Type(ButtonType.Secondary)
+                        .Appearance(ButtonAppearance.Tonal)
+                        .HeightRequest(36)
+                        .OnClicked(() => setEditingPayrollId(latestPay.Id))
+                        .GridRow(compact ? 2 : 0)
+                        .GridColumn(compact ? 0 : 3)
+                    : null
             ).ColumnSpacing(8).RowSpacing(8).GridRow(0),
 
             VStack(10,

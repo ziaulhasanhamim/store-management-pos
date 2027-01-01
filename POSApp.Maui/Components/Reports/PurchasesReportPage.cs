@@ -24,6 +24,8 @@ public sealed partial class PurchasesReportPage : HookComponent
     [Inject] IReportsClient _reportsClient;
     [Inject] AppDataCache _cache;
     [Inject] DeviceEssentials _essentials;
+    [Inject] NativePrintService _printer;
+    [Inject] PrintCoordinator _printCoordinator;
     [Inject] IToaster? _toaster;
 
     private LayoutTier _tier = LayoutTier.Desktop;
@@ -59,6 +61,8 @@ public sealed partial class PurchasesReportPage : HookComponent
         var (dateError, setDateError) = UseState<string?>(null);
 
         var (locationId, setLocationId) = UseState<int?>(null);
+        var (statusFilter, setStatusFilter) = UseState<string?>(null);
+        var (sortFilter, setSortFilter) = UseState("date_desc");
         var (searchText, setSearchText) = UseState(string.Empty);
         var (appliedSearch, setAppliedSearch) = UseState(string.Empty);
         var (page, setPage) = UseState(1);
@@ -66,12 +70,14 @@ public sealed partial class PurchasesReportPage : HookComponent
         var (report, setReport) = UseState<ReportPage?>(_cache.Get<ReportPage>(CacheKey("month", null, null, null, "", 1)));
         var (loading, setLoading) = UseState(false);
         var (exporting, setExporting) = UseState(false);
+        var (printing, setPrinting) = UseState(false);
         var (error, setError) = UseState<string?>(null);
         var (viewingReceiptId, setViewingReceiptId) = UseState<int?>(null);
 
         var mountedRef = UseRef(true);
         var ctsRef = UseRef<CancellationTokenSource?>(null);
         var searchCtsRef = UseRef<CancellationTokenSource?>(null);
+        var printActiveRef = UseRef<Func<Task>>(() => Task.CompletedTask);
 
         async Task DebounceSearchAsync(string next)
         {
@@ -116,6 +122,8 @@ public sealed partial class PurchasesReportPage : HookComponent
                     pageSize: PageSize,
                     search: string.IsNullOrWhiteSpace(appliedSearch) ? null : appliedSearch,
                     locationId: locationId,
+                    sort: sortFilter,
+                    status: statusFilter,
                     ct: CancellationToken.None);
                 if (mountedRef.Current && !token.IsCancellationRequested)
                 {
@@ -139,14 +147,43 @@ public sealed partial class PurchasesReportPage : HookComponent
         UseEffect(() =>
         {
             _ = LoadAsync();
-        }, [period, customStart, customEnd, locationId, appliedSearch, page]);
+        }, [period, customStart, customEnd, locationId, statusFilter, sortFilter, appliedSearch, page]);
+
+        async Task PrintPdfAsync()
+        {
+            if (report is null || printing) return;
+            setPrinting(true);
+            try
+            {
+                var doc = new ReportPrintDocument(
+                    Title: "Purchases & Receiving",
+                    Subtitle: ReportPageChrome.PeriodLabel(period, customStart, customEnd),
+                    FilterStrip: $"Status: {statusFilter ?? "All"} · Rows: {report.Rows.Count} of {report.Count}",
+                    Kpis: [new("Total Purchases", UiHelpers.ShortMoney(report.Total, currency), $"{report.Count} receipts"), new("Paid", UiHelpers.ShortMoney(report.Paid, currency)), new("Due", UiHelpers.ShortMoney(Math.Max(0m, report.Total - report.Paid), currency))],
+                    Headers: ["Receipt #", "Date", "Supplier", "Status", "Total", "Paid", "Due"],
+                    Rows: report.Rows.Select(r => (IReadOnlyList<string>)
+                    [
+                        r.Number, r.At.LocalDateTime.ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture),
+                        r.Party, r.Total < 0m ? "Return" : r.Paid >= r.Total ? "Paid" : "Due",
+                        UiHelpers.Money(r.Total, currency), UiHelpers.Money(r.Paid, currency), UiHelpers.Money(Math.Max(0m, r.Total - r.Paid), currency)
+                    ]).ToList(),
+                    RightAlign: [false, false, false, false, true, true, true],
+                    Landscape: true);
+                await ReportPageChrome.PrintPdfAsync(_printer, _cache, _brand, _toaster, doc, "PurchasesReport");
+            }
+            finally { setPrinting(false); }
+        }
+
+        printActiveRef.Current = PrintPdfAsync;
 
         UseEffect(() =>
         {
             mountedRef.Current = true;
+            var reg = _printCoordinator.Register(() => printActiveRef.Current(), "Purchases Report");
             return () =>
             {
                 mountedRef.Current = false;
+                reg.Dispose();
                 RequestCancellation.CancelSlot(ctsRef);
                 RequestCancellation.CancelSlot(searchCtsRef);
             };
@@ -228,7 +265,9 @@ public sealed partial class PurchasesReportPage : HookComponent
                     onExportCsv: () => ExportAsync("csv"),
                     onExportJson: () => ExportAsync("json"),
                     exporting: exporting,
-                    tier: _tier),
+                    tier: _tier,
+                    onPrintPdf: PrintPdfAsync,
+                    printing: printing),
 
                 ReportPageChrome.PeriodBar(period, next =>
                 {
@@ -246,6 +285,15 @@ public sealed partial class PurchasesReportPage : HookComponent
                     setPage(1);
                     setLocationId(loc);
                 }),
+
+                new ShinyFlexLayout([
+                    UiHelpers.Chip("All Status", statusFilter is null, () => { setPage(1); setStatusFilter(null); }),
+                    UiHelpers.Chip("Paid", statusFilter == "paid", () => { setPage(1); setStatusFilter("paid"); }),
+                    UiHelpers.Chip("Due", statusFilter == "due", () => { setPage(1); setStatusFilter("due"); }),
+                    UiHelpers.Chip("Return", statusFilter == "return", () => { setPage(1); setStatusFilter("return"); }),
+                    UiHelpers.Chip("Newest", sortFilter == "date_desc", () => setSortFilter("date_desc")),
+                    UiHelpers.Chip("Highest Total", sortFilter == "total_desc", () => setSortFilter("total_desc"))
+                ]).Wrap(Microsoft.Maui.Layouts.FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(4),
 
                 ReportPageChrome.SearchBar(searchText, "Search receipt #, supplier or invoice…", val =>
                 {
@@ -302,6 +350,27 @@ public sealed partial class PurchasesReportPage : HookComponent
                         ValueGetter = x => ((ReportRow)x).Paid,
                         TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—"
                     });
+                    if (_tier != LayoutTier.Phone)
+                    {
+                        cols.Add(new()
+                        {
+                            Title = "Due",
+                            Width = new GridLength(0.95, GridUnitType.Star),
+                            Alignment = DataGridCellAlignment.End,
+                            ValueGetter = x => Math.Max(0m, ((ReportRow)x).Total - ((ReportRow)x).Paid),
+                            TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—"
+                        });
+                        cols.Add(new()
+                        {
+                            Title = "Status",
+                            Width = new GridLength(0.8, GridUnitType.Star),
+                            ValueGetter = x =>
+                            {
+                                var r = (ReportRow)x;
+                                return r.Total < 0m ? "Return" : r.Paid >= r.Total ? "Paid" : "Due";
+                            }
+                        });
+                    }
                     return cols;
                 })
                 .SummaryRows(() =>

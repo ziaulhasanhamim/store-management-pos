@@ -22,7 +22,10 @@ public sealed partial class StatementsReportPage : HookComponent
     [Inject] AppBrandConfig _brand;
     [Inject] SessionController _session;
     [Inject] IReportsClient _reportsClient;
+    [Inject] AppDataCache _cache;
     [Inject] DeviceEssentials _essentials;
+    [Inject] NativePrintService _printer;
+    [Inject] PrintCoordinator _printCoordinator;
     [Inject] IToaster? _toaster;
 
     private LayoutTier _tier = LayoutTier.Desktop;
@@ -69,10 +72,12 @@ public sealed partial class StatementsReportPage : HookComponent
         var (balanceReport, setBalanceReport) = UseState<BalanceStatement?>(null);
         var (stockReport, setStockReport) = UseState<StockStatement?>(null);
         var (loading, setLoading) = UseState(false);
+        var (printing, setPrinting) = UseState(false);
         var (error, setError) = UseState<string?>(null);
 
         var mountedRef = UseRef(true);
         var ctsRef = UseRef<CancellationTokenSource?>(null);
+        var printActiveRef = UseRef<Func<Task>>(() => Task.CompletedTask);
 
         async Task LoadAsync()
         {
@@ -140,12 +145,65 @@ public sealed partial class StatementsReportPage : HookComponent
             _ = LoadAsync();
         }, [ledgerTab, period, customStart, customEnd, drawerId, productId, locationId, page]);
 
+        async Task PrintPdfAsync()
+        {
+            if (printing) return;
+            setPrinting(true);
+            try
+            {
+                if (ledgerTab == "stock" && stockReport is not null)
+                {
+                    var doc = new ReportPrintDocument(
+                        Title: $"Stock Ledger · {stockReport.ProductName}",
+                        Subtitle: ReportPageChrome.PeriodLabel(period, customStart, customEnd),
+                        FilterStrip: $"Location: {stockReport.LocationName ?? "All"} · Unit: {stockReport.Unit}",
+                        Kpis: [new("Opening", $"{stockReport.OpeningQuantity:0.##}"), new("In", $"+{stockReport.InQuantity:0.##}"), new("Out", $"-{stockReport.OutQuantity:0.##}"), new("Closing", $"{stockReport.ClosingQuantity:0.##}")],
+                        Headers: ["Date", "Type", "Ref", "Location", "Change", "Balance", "Unit Cost", "Value Impact", "Notes"],
+                        Rows: stockReport.Rows.Select(r => (IReadOnlyList<string>)
+                        [
+                            r.Date.ToString("yyyy-MM-dd"), r.Type, r.Reference, r.LocationName,
+                            $"{(r.QuantityChange > 0 ? "+" : "")}{r.QuantityChange:0.##}",
+                            $"{r.RunningBalance:0.##}",
+                            canViewCost ? UiHelpers.Money(r.UnitCost, currency) : "—",
+                            canViewCost ? UiHelpers.Money(r.ValueChange, currency) : "—",
+                            r.Notes ?? ""
+                        ]).ToList(),
+                        RightAlign: [false, false, false, false, true, true, true, true, false],
+                        Landscape: true);
+                    await ReportPageChrome.PrintPdfAsync(_printer, _cache, _brand, _toaster, doc, $"StockLedger_{stockReport.ProductId}");
+                }
+                else if (balanceReport is not null)
+                {
+                    var accTitle = ledgerTab == "bank" ? "Bank Ledger" : "Cash Ledger";
+                    var doc = new ReportPrintDocument(
+                        Title: accTitle,
+                        Subtitle: ReportPageChrome.PeriodLabel(period, customStart, customEnd),
+                        FilterStrip: $"Account: {accTitle} · Entries: {balanceReport.Count}",
+                        Kpis: [new("Opening", UiHelpers.ShortMoney(balanceReport.Opening, currency)), new("Money In", UiHelpers.ShortMoney(balanceReport.MoneyIn, currency)), new("Money Out", UiHelpers.ShortMoney(balanceReport.MoneyOut, currency)), new("Closing", UiHelpers.ShortMoney(balanceReport.Closing, currency))],
+                        Headers: ["Date", "Type", "Ref", "Notes", "Amount", "Balance"],
+                        Rows: balanceReport.Rows.Select(r => (IReadOnlyList<string>)
+                        [
+                            r.Date.ToString("yyyy-MM-dd"), r.Type, r.Reference, r.Notes ?? "",
+                            UiHelpers.Money(r.Amount, currency), UiHelpers.Money(r.Balance, currency)
+                        ]).ToList(),
+                        RightAlign: [false, false, false, false, true, true],
+                        Landscape: true);
+                    await ReportPageChrome.PrintPdfAsync(_printer, _cache, _brand, _toaster, doc, $"Statement_{ledgerTab}");
+                }
+            }
+            finally { setPrinting(false); }
+        }
+
+        printActiveRef.Current = PrintPdfAsync;
+
         UseEffect(() =>
         {
             mountedRef.Current = true;
+            var reg = _printCoordinator.Register(() => printActiveRef.Current(), "Statement Report");
             return () =>
             {
                 mountedRef.Current = false;
+                reg.Dispose();
                 RequestCancellation.CancelSlot(ctsRef);
             };
         }, []);
@@ -228,7 +286,9 @@ public sealed partial class StatementsReportPage : HookComponent
                     LoadAsync,
                     ShareAsync,
                     loading,
-                    tier: _tier),
+                    tier: _tier,
+                    onPrintPdf: PrintPdfAsync,
+                    printing: printing),
 
                 new ShinyFlexLayout(tabChips.ToArray())
                     .Wrap(FlexWrap.Wrap)
@@ -341,8 +401,10 @@ public sealed partial class StatementsReportPage : HookComponent
                             cols.Add(new() { Title = "Location", Width = new GridLength(1.0, GridUnitType.Star), ValueGetter = x => ((StockStatementRow)x).LocationName });
                             if (canViewCost)
                             {
-                                cols.Add(new() { Title = "Value Δ", Width = new GridLength(1.0, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((StockStatementRow)x).ValueChange, TextFormatter = v => v is decimal vc ? UiHelpers.Money(vc, currency) : "—" });
+                                cols.Add(new() { Title = "Unit Cost", Width = new GridLength(0.9, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((StockStatementRow)x).UnitCost, TextFormatter = v => v is decimal uc ? UiHelpers.Money(uc, currency) : "—" });
+                                cols.Add(new() { Title = "Value Impact", Width = new GridLength(1.0, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((StockStatementRow)x).ValueChange, TextFormatter = v => v is decimal vc ? UiHelpers.Money(vc, currency) : "—" });
                             }
+                            cols.Add(new() { Title = "Notes", Width = new GridLength(1.15, GridUnitType.Star), NullText = "—", ValueGetter = x => ((StockStatementRow)x).Notes });
                         }
                         return cols;
                     })

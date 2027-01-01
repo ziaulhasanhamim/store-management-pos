@@ -87,7 +87,9 @@ public sealed partial class SaleBillPanel : HookComponent
         var (loading, setLoading) = UseState(false);
         var (printing, setPrinting) = UseState(false);
         var (voiding, setVoiding) = UseState(false);
+        var (showAdminEdit, setShowAdminEdit) = UseState(false);
         var (error, setError) = UseState<string?>(null);
+        var canManageUsers = _session.CurrentSession?.HasPermission("ManageUsers") == true;
 
         var mountedRef = UseRef(true);
         var loadCtsRef = UseRef<CancellationTokenSource?>(null);
@@ -859,6 +861,22 @@ public sealed partial class SaleBillPanel : HookComponent
             .MaximumWidthRequest(340)
             .HCenter();
 
+        if (showAdminEdit)
+        {
+            return Grid("*", "*",
+                new RecordEditModal()
+                    .Kind("sale")
+                    .RecordId(bill.Id)
+                    .Tier(_tier)
+                    .OnClose(() => setShowAdminEdit(false))
+                    .OnChanged(_result =>
+                    {
+                        _ = LoadBillAsync(bill.Id);
+                        _onVoided?.Invoke(bill);
+                    })
+            ).WithKey($"bill:admin-edit:{bill.Id}");
+        }
+
         return Grid("Auto,Auto,*", "*",
             // Row 0: Wrapping Action Toolbar
             UiHelpers.Card(
@@ -946,6 +964,15 @@ public sealed partial class SaleBillPanel : HookComponent
                                     .IsEnabled(!voiding)
                                     .HeightRequest(36)
                                     .OnClicked(VoidSaleAsync)
+                                : null,
+
+                            canManageUsers
+                                ? new ShinyButton()
+                                    .Text("Edit / Void Record")
+                                    .Type(ButtonType.Secondary)
+                                    .Appearance(ButtonAppearance.Tonal)
+                                    .HeightRequest(36)
+                                    .OnClicked(() => setShowAdminEdit(true))
                                 : null
                         }.OfType<VisualNode>().ToArray())
                     .Wrap(FlexWrap.Wrap)

@@ -1,3 +1,4 @@
+using System.Globalization;
 using MauiReactor;
 using static MauiReactor.Component;
 using MauiReactor.Shapes;
@@ -10,18 +11,37 @@ using ButtonAppearance = Shiny.Maui.Controls.ButtonAppearance;
 using ButtonType = Shiny.Maui.Controls.ButtonType;
 using FontAttributes = Microsoft.Maui.Controls.FontAttributes;
 using LineBreakMode = Microsoft.Maui.LineBreakMode;
+using PillType = Shiny.Maui.Controls.PillType;
 
 namespace POSApp.Maui.Components;
 
+internal sealed record ParkedDraftMeta(
+    string? Note,
+    int ItemCount,
+    decimal TotalUnits,
+    string LinePreview,
+    DateTimeOffset? ParkedAt);
+
 internal static class PosParkedDraftsSheet
 {
+    public static string FormatRelativeAge(DateTimeOffset? at)
+    {
+        if (!at.HasValue) return string.Empty;
+        var span = DateTimeOffset.UtcNow - at.Value.ToUniversalTime();
+        if (span.TotalSeconds < 60) return "just now";
+        if (span.TotalMinutes < 60) return $"{(int)span.TotalMinutes}m ago";
+        if (span.TotalHours < 24) return $"{(int)span.TotalHours}h ago";
+        return $"{(int)span.TotalDays}d ago";
+    }
+
     public static VisualNode Render(
         IReadOnlyList<SalesDraftRow> drafts,
         string currency,
         bool busy,
         Action onClose,
         Action<SalesDraftRow> onResume,
-        Action<SalesDraftRow> onDiscard)
+        Action<SalesDraftRow> onDiscard,
+        IReadOnlyDictionary<Guid, ParkedDraftMeta>? metadata = null)
     {
         return Border(
             Grid("Auto,1,*", "*",
@@ -65,18 +85,53 @@ internal static class PosParkedDraftsSheet
                     .CellPadding(new Thickness(14, 12))
                     .EmptyText(busy ? "Loading parked carts…" : "No parked carts")
                     .RenderItem(row =>
-                        Border(
+                    {
+                        ParkedDraftMeta? meta = null;
+                        metadata?.TryGetValue(row.RequestId, out meta);
+                        var age = FormatRelativeAge(meta?.ParkedAt);
+                        var countPart = meta is not null && meta.ItemCount > 0
+                            ? $"{meta.ItemCount.ToString(CultureInfo.InvariantCulture)} {(meta.ItemCount == 1 ? "item" : "items")}"
+                            : null;
+                        var summaryBadge = countPart is not null && !string.IsNullOrEmpty(age)
+                            ? $"{countPart} · {age}"
+                            : countPart ?? (string.IsNullOrEmpty(age) ? null : age);
+
+                        return Border(
                             Grid("Auto", "*,Auto",
-                                VStack(2,
-                                    Label(string.IsNullOrWhiteSpace(row.Number) ? "Draft" : $"#{row.Number}")
-                                        .TextColor(BrandTheme.TextPrimary)
-                                        .FontSize(13)
-                                        .FontAttributes(FontAttributes.Bold)
-                                        .LineBreakMode(LineBreakMode.TailTruncation),
+                                VStack(3,
+                                    HStack(6,
+                                        Label(string.IsNullOrWhiteSpace(row.Number) ? "Draft" : $"#{row.Number}")
+                                            .TextColor(BrandTheme.TextPrimary)
+                                            .FontSize(13)
+                                            .FontAttributes(FontAttributes.Bold)
+                                            .LineBreakMode(LineBreakMode.TailTruncation)
+                                            .VCenter(),
+                                        !string.IsNullOrWhiteSpace(summaryBadge)
+                                            ? new PillView()
+                                                .Text(summaryBadge)
+                                                .Type(PillType.Info)
+                                                .FontSize(9)
+                                                .VCenter()
+                                            : null
+                                    ),
                                     Label(string.IsNullOrWhiteSpace(row.Customer) ? "Walk-in" : row.Customer)
                                         .TextColor(BrandTheme.TextSecondary)
                                         .FontSize(11)
-                                        .LineBreakMode(LineBreakMode.TailTruncation)
+                                        .LineBreakMode(LineBreakMode.TailTruncation),
+                                    !string.IsNullOrWhiteSpace(meta?.Note)
+                                        ? Label($"Note: {meta.Note}")
+                                            .TextColor(BrandTheme.PrimaryText)
+                                            .FontSize(10)
+                                            .FontAttributes(FontAttributes.Bold)
+                                            .LineBreakMode(LineBreakMode.TailTruncation)
+                                        : null,
+                                    !string.IsNullOrWhiteSpace(meta?.LinePreview)
+                                        ? Label(meta.LinePreview)
+                                            .TextColor(BrandTheme.TextMuted)
+                                            .FontSize(10)
+                                            .LineBreakMode(LineBreakMode.TailTruncation)
+                                            .MaxLines(2)
+                                        : null
                                 )
                                 .VCenter()
                                 .GridColumn(0),
@@ -119,8 +174,9 @@ internal static class PosParkedDraftsSheet
                         .BackgroundColor(BrandTheme.CardElevated)
                         .Stroke(BrandTheme.CardBorder)
                         .StrokeThickness(1)
-                        .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.TileRadius)),
-                        renderKey: $"{currency}:{busy}")
+                        .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.TileRadius));
+                    },
+                        renderKey: $"{currency}:{busy}:{metadata?.Count ?? 0}")
                     .GridRow(2)
             )
         )

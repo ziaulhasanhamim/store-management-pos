@@ -23,6 +23,8 @@ public sealed partial class CustomerAnalyticsReportPage : HookComponent
     [Inject] IReportsClient _reportsClient;
     [Inject] AppDataCache _cache;
     [Inject] DeviceEssentials _essentials;
+    [Inject] NativePrintService _printer;
+    [Inject] PrintCoordinator _printCoordinator;
     [Inject] IToaster? _toaster;
 
     private static readonly (string Key, string Label)[] SegmentChips =
@@ -75,11 +77,13 @@ public sealed partial class CustomerAnalyticsReportPage : HookComponent
 
         var (report, setReport) = UseState<CustomerAnalyticsReport?>(_cache.Get<CustomerAnalyticsReport>(CacheKey(defaultRange.Start, defaultRange.End, "all", "")));
         var (loading, setLoading) = UseState(false);
+        var (printing, setPrinting) = UseState(false);
         var (error, setError) = UseState<string?>(null);
 
         var mountedRef = UseRef(true);
         var ctsRef = UseRef<CancellationTokenSource?>(null);
         var searchCtsRef = UseRef<CancellationTokenSource?>(null);
+        var printActiveRef = UseRef<Func<Task>>(() => Task.CompletedTask);
 
         async Task DebounceSearchAsync(string next)
         {
@@ -143,12 +147,36 @@ public sealed partial class CustomerAnalyticsReportPage : HookComponent
             _ = LoadAsync();
         }, [period, customStart, customEnd, segment, appliedSearch]);
 
+        async Task PrintPdfAsync()
+        {
+            if (report is null || printing) return;
+            setPrinting(true);
+            try
+            {
+                var doc = new ReportPrintDocument(
+                    Title: "Customer Analytics",
+                    Subtitle: ReportPageChrome.PeriodLabel(period, customStart, customEnd),
+                    FilterStrip: $"Segment: {segment} · Customers: {report.Customers.Count}",
+                    Kpis: [new("Active", $"{report.ActiveCustomers}/{report.TotalCustomers}"), new("Repeat Rate", $"{report.RepeatBuyerRatePercent:0.0}%"), new("Avg LTV", UiHelpers.ShortMoney(report.AverageCustomerLifetimeValue, currency)), new("Total Due", UiHelpers.ShortMoney(report.TotalOutstandingDue, currency))],
+                    Headers: ["Customer", "Segment", "Orders", "Spend", "Avg Order", "Due", "Last Order (d)"],
+                    Rows: report.Customers.Select(c => (IReadOnlyList<string>)[c.Name, c.Segment.ToString(), $"{c.OrderCount}", UiHelpers.Money(c.TotalSpend, currency), UiHelpers.Money(c.AverageOrderValue, currency), UiHelpers.Money(c.CurrentBalance, currency), c.DaysSinceLastOrder?.ToString() ?? "—"]).ToList(),
+                    RightAlign: [false, false, true, true, true, true, true],
+                    Landscape: true);
+                await ReportPageChrome.PrintPdfAsync(_printer, _cache, _brand, _toaster, doc, "CustomerAnalytics");
+            }
+            finally { setPrinting(false); }
+        }
+
+        printActiveRef.Current = PrintPdfAsync;
+
         UseEffect(() =>
         {
             mountedRef.Current = true;
+            var reg = _printCoordinator.Register(() => printActiveRef.Current(), "Customer Analytics Report");
             return () =>
             {
                 mountedRef.Current = false;
+                reg.Dispose();
                 RequestCancellation.CancelSlot(ctsRef);
                 RequestCancellation.CancelSlot(searchCtsRef);
             };
@@ -202,7 +230,9 @@ public sealed partial class CustomerAnalyticsReportPage : HookComponent
                     () => LoadAsync(useCache: false),
                     ShareAsync,
                     loading,
-                    tier: _tier),
+                    tier: _tier,
+                    onPrintPdf: PrintPdfAsync,
+                    printing: printing),
 
                 ReportPageChrome.PeriodBar(period, next =>
                 {

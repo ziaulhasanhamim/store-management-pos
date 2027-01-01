@@ -104,7 +104,8 @@ public sealed class CustomerService(IServiceScopeFactory scopes, IConfiguration?
                 customer.Balance == null ? 0 : customer.Balance.OpeningBalance,
                 customer.Balance == null ? 0 : customer.Balance.CurrentBalance)
             {
-                IsArchived = customer.IsDeleted
+                IsArchived = customer.IsDeleted,
+                Address = customer.Address
             });
 
     public async Task<CustomerAccount?> ReadAsync(ClaimsPrincipal actor, int id, CancellationToken ct = default, int page = 1, int pageSize = 30)
@@ -115,7 +116,10 @@ public sealed class CustomerService(IServiceScopeFactory scopes, IConfiguration?
         var customer = await db.Customers.AsNoTracking().Where(customer => customer.Id == id && !customer.IsDeleted)
             .Select(customer => new CustomerRow(customer.Id, customer.Name, customer.Phone,
                 customer.Balance == null ? 0 : customer.Balance.OpeningBalance,
-                customer.Balance == null ? 0 : customer.Balance.CurrentBalance)).SingleOrDefaultAsync(ct);
+                customer.Balance == null ? 0 : customer.Balance.CurrentBalance)
+            {
+                Address = customer.Address
+            }).SingleOrDefaultAsync(ct);
         if (customer is null)
         {
             return null;

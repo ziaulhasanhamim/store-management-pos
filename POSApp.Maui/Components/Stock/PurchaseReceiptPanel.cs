@@ -68,7 +68,9 @@ public sealed partial class PurchaseReceiptPanel : HookComponent
         var (profile, setProfile) = UseState<AppCustomizationSettings?>(_cache.Get<AppCustomizationSettings>("store:profile"));
         var (loading, setLoading) = UseState(false);
         var (printing, setPrinting) = UseState(false);
+        var (showAdminEdit, setShowAdminEdit) = UseState(false);
         var (error, setError) = UseState<string?>(null);
+        var canManageUsers = _session.CurrentSession?.HasPermission("ManageUsers") == true;
 
         var mountedRef = UseRef(true);
         var loadCtsRef = UseRef<CancellationTokenSource?>(null);
@@ -318,6 +320,18 @@ public sealed partial class PurchaseReceiptPanel : HookComponent
             return cols;
         }
 
+        if (showAdminEdit && _receiptId > 0)
+        {
+            return Grid("*", "*",
+                new RecordEditModal()
+                    .Kind("purchase")
+                    .RecordId(_receiptId)
+                    .Tier(_tier)
+                    .OnClose(() => setShowAdminEdit(false))
+                    .OnChanged(_result => _ = LoadDetailAsync(_receiptId))
+            ).WithKey($"purchase:admin-edit:{_receiptId}");
+        }
+
         return Grid("Auto,*,Auto", "*",
             // Header
             UiHelpers.Card(
@@ -369,7 +383,15 @@ public sealed partial class PurchaseReceiptPanel : HookComponent
                                 .Type(ButtonType.Secondary)
                                 .Appearance(ButtonAppearance.Outlined)
                                 .HeightRequest(34)
-                                .OnClicked(() => _ = ShareSummaryAsync(detail))
+                                .OnClicked(() => _ = ShareSummaryAsync(detail)),
+                            canManageUsers
+                                ? new ShinyButton()
+                                    .Text("Edit / Void Record")
+                                    .Type(ButtonType.Secondary)
+                                    .Appearance(ButtonAppearance.Tonal)
+                                    .HeightRequest(34)
+                                    .OnClicked(() => setShowAdminEdit(true))
+                                : null
                         }.OfType<VisualNode>().ToArray())
                     .Wrap(Microsoft.Maui.Layouts.FlexWrap.Wrap)
                     .ColumnSpacing(8)

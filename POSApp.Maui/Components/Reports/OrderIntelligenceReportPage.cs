@@ -28,6 +28,8 @@ public sealed partial class OrderIntelligenceReportPage : HookComponent
     [Inject] AppNavigationState _navState;
     [Inject] AppDataCache _cache;
     [Inject] DeviceEssentials _essentials;
+    [Inject] NativePrintService _printer;
+    [Inject] PrintCoordinator _printCoordinator;
     [Inject] IToaster? _toaster;
 
     private LayoutTier _tier = LayoutTier.Desktop;
@@ -60,11 +62,13 @@ public sealed partial class OrderIntelligenceReportPage : HookComponent
         var (report, setReport) = UseState<SupplierOrderIntelligenceData?>(_cache.Get<SupplierOrderIntelligenceData>(CacheKey(null, null, false)));
         var (loading, setLoading) = UseState(false);
         var (exporting, setExporting) = UseState(false);
+        var (printing, setPrinting) = UseState(false);
         var (openingReceiving, setOpeningReceiving) = UseState(false);
         var (error, setError) = UseState<string?>(null);
 
         var mountedRef = UseRef(true);
         var ctsRef = UseRef<CancellationTokenSource?>(null);
+        var printActiveRef = UseRef<Func<Task>>(() => Task.CompletedTask);
 
         UseEffect(() =>
         {
@@ -141,12 +145,42 @@ public sealed partial class OrderIntelligenceReportPage : HookComponent
             _ = LoadAsync(forceRefresh: false);
         }, [supplierId, locationId, includeAll]);
 
+        async Task PrintPdfAsync()
+        {
+            if (report is null || printing) return;
+            setPrinting(true);
+            try
+            {
+                var doc = new ReportPrintDocument(
+                    Title: "Order Intelligence",
+                    Subtitle: $"Supplier: {report.SupplierName ?? "Select supplier"} · {report.CoverageDays}d cover · {report.InferredCadenceDays}d cadence",
+                    FilterStrip: $"Recommended SKUs: {report.RecommendedSkuCount} ({report.UrgentSkuCount} urgent)",
+                    Kpis: [new("Recommended", $"{report.RecommendedSkuCount}"), new("Urgent", $"{report.UrgentSkuCount}"), new("Cadence", $"{report.InferredCadenceDays}d"), new("Target Cover", $"{report.CoverageDays}d")],
+                    Headers: ["Product", "Priority", "Order Qty", "Cover (d)", "Stock", "Est. Cost"],
+                    Rows: report.Items.Select(r => (IReadOnlyList<string>)
+                    [
+                        r.ProductName, r.Priority.ToString(), $"{r.RecommendedOrderQty:0.##}",
+                        $"{(r.PredictedCoverDays > 0 ? r.PredictedCoverDays : (int)Math.Round(r.DaysOfSupply))}",
+                        $"{r.CurrentStock:0.##}",
+                        canViewCostPerm && report.CanSeeCost ? UiHelpers.Money(r.EstimatedLineCost, currency) : "—"
+                    ]).ToList(),
+                    RightAlign: [false, false, true, true, true, true],
+                    Landscape: true);
+                await ReportPageChrome.PrintPdfAsync(_printer, _cache, _brand, _toaster, doc, "OrderIntelligence");
+            }
+            finally { setPrinting(false); }
+        }
+
+        printActiveRef.Current = PrintPdfAsync;
+
         UseEffect(() =>
         {
             mountedRef.Current = true;
+            var reg = _printCoordinator.Register(() => printActiveRef.Current(), "Order Intelligence Report");
             return () =>
             {
                 mountedRef.Current = false;
+                reg.Dispose();
                 RequestCancellation.CancelSlot(ctsRef);
             };
         }, []);
@@ -253,7 +287,9 @@ public sealed partial class OrderIntelligenceReportPage : HookComponent
                     onExportCsv: () => ExportAsync("csv"),
                     onExportJson: () => ExportAsync("json"),
                     exporting: exporting,
-                    tier: _tier),
+                    tier: _tier,
+                    onPrintPdf: PrintPdfAsync,
+                    printing: printing),
 
                 _tier == LayoutTier.Phone
                     ? VStack(8,

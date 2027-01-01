@@ -36,10 +36,22 @@ public sealed partial class PartyPaymentsView : HookComponent
     [Inject] SessionController _session;
     [Inject] IMoneyEntryClient _moneyClient;
     [Inject] IFinanceBookClient _financeClient;
+    [Inject] AppNavigationState _navState;
     [Inject] AppDataCache _cache;
     [Inject] DeviceEssentials _essentials;
     [Inject] IDialogService? _dialogs;
     [Inject] IToaster? _toaster;
+
+    private sealed record PaymentReceiptCardData(
+        string PartyKind,
+        string PartyName,
+        decimal Amount,
+        PaymentMethod Method,
+        decimal PreviousBalance,
+        decimal NewBalance,
+        string? Reference,
+        string Notes,
+        DateTimeOffset At);
 
     private LayoutTier _tier = LayoutTier.Desktop;
 
@@ -81,6 +93,7 @@ public sealed partial class PartyPaymentsView : HookComponent
         var (notes, setNotes) = UseState(string.Empty);
         var (selectedRow, setSelectedRow) = UseState<MoneyEntryRow?>(null);
         var (editingRow, setEditingRow) = UseState<MoneyEntryRow?>(null);
+        var (lastReceipt, setLastReceipt) = UseState<PaymentReceiptCardData?>(null);
 
         // Balance adjustment state
         var (adjOpening, setAdjOpening) = UseState(false);
@@ -89,6 +102,7 @@ public sealed partial class PartyPaymentsView : HookComponent
 
         var loadCtsRef = UseRef<CancellationTokenSource?>(null);
         var searchCtsRef = UseRef<CancellationTokenSource?>(null);
+        var pendingPrefillRef = UseRef<(string Kind, int PartyId, string? Name, decimal? Due)?>(null);
 
         DateOnly ParseDate() =>
             DateOnly.TryParseExact(dateText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d)
@@ -146,6 +160,27 @@ public sealed partial class PartyPaymentsView : HookComponent
 
         UseEffect(() =>
         {
+            if (_navState.ConsumePartyPrefill() is { } prefill)
+            {
+                pendingPrefillRef.Current = prefill;
+                var targetMode = prefill.Kind == "supplier" ? "supplier-payments" : "customer-payments";
+                setSubMode("record");
+                if (targetMode != mode)
+                {
+                    setMode(targetMode);
+                }
+                else
+                {
+                    setSelectedPartyId(prefill.PartyId);
+                    if (!string.IsNullOrWhiteSpace(prefill.Name)) setSelectedPartyName(prefill.Name);
+                    if (prefill.Due.HasValue)
+                    {
+                        setSelectedPartyBalance(prefill.Due.Value);
+                        setAmountText(prefill.Due.Value.ToString("0.00", CultureInfo.InvariantCulture));
+                    }
+                    pendingPrefillRef.Current = null;
+                }
+            }
             return () =>
             {
                 RequestCancellation.CancelSlot(loadCtsRef);
@@ -155,9 +190,24 @@ public sealed partial class PartyPaymentsView : HookComponent
 
         UseEffect(() =>
         {
-            setSelectedPartyId(null);
-            setSelectedPartyName(null);
-            setSelectedPartyBalance(0m);
+            if (pendingPrefillRef.Current is { } p
+                && ((p.Kind == "supplier" && mode == "supplier-payments") || (p.Kind != "supplier" && mode == "customer-payments")))
+            {
+                setSelectedPartyId(p.PartyId);
+                setSelectedPartyName(p.Name);
+                setSelectedPartyBalance(p.Due ?? 0m);
+                if (p.Due.HasValue && p.Due.Value > 0m)
+                {
+                    setAmountText(p.Due.Value.ToString("0.00", CultureInfo.InvariantCulture));
+                }
+                pendingPrefillRef.Current = null;
+            }
+            else
+            {
+                setSelectedPartyId(null);
+                setSelectedPartyName(null);
+                setSelectedPartyBalance(0m);
+            }
             setPartySearch(string.Empty);
             setCustomerMatches([]);
             setSelectedRow(null);
@@ -254,6 +304,19 @@ public sealed partial class PartyPaymentsView : HookComponent
                         ? $"Payment updated · {UiHelpers.Money(parsedAmount, currency)}"
                         : $"Payment saved · {UiHelpers.Money(parsedAmount, currency)}");
                 }
+                var savedRef = string.IsNullOrWhiteSpace(receipt) ? null : receipt.Trim();
+                var savedNotes = notes.Trim();
+                var prevBal = selectedPartyBalance;
+                setLastReceipt(new PaymentReceiptCardData(
+                    PartyKind: isCustomer ? "Customer" : "Supplier",
+                    PartyName: selectedPartyName ?? $"#{selectedPartyId.Value}",
+                    Amount: parsedAmount,
+                    Method: method,
+                    PreviousBalance: prevBal,
+                    NewBalance: afterBalance,
+                    Reference: savedRef,
+                    Notes: savedNotes,
+                    At: DateTimeOffset.Now));
                 setWarnings(res.Warnings ?? []);
                 setEditingRow(null);
                 setAmountText(string.Empty);
@@ -683,7 +746,46 @@ public sealed partial class PartyPaymentsView : HookComponent
                 : null,
 
             error is not null ? UiHelpers.ErrorBanner(error) : null,
-            warningBanner
+            warningBanner,
+            lastReceipt is not null
+                ? Border(
+                    VStack(8,
+                        Grid("Auto", "*,Auto",
+                            VStack(2,
+                                Label($"Payment Receipt · {lastReceipt.PartyKind}")
+                                    .TextColor(BrandTheme.SuccessSoftFg).FontSize(13).FontAttributes(FontAttributes.Bold),
+                                Label($"{lastReceipt.PartyName} · {UiHelpers.Money(lastReceipt.Amount, currency)} ({lastReceipt.Method}) · {lastReceipt.At:MMM d, HH:mm}")
+                                    .TextColor(BrandTheme.TextPrimary).FontSize(12).FontAttributes(FontAttributes.Bold),
+                                Label($"Prev {UiHelpers.Money(lastReceipt.PreviousBalance, currency)} → New {UiHelpers.Money(lastReceipt.NewBalance, currency)}{(string.IsNullOrWhiteSpace(lastReceipt.Reference) ? "" : $" · Ref {lastReceipt.Reference}")}")
+                                    .TextColor(BrandTheme.TextSecondary).FontSize(11)
+                            ).GridColumn(0),
+                            new ShinyFlexLayout([
+                                new ShinyButton()
+                                    .Text("Share / Print")
+                                    .Type(ButtonType.Primary)
+                                    .Appearance(ButtonAppearance.Filled)
+                                    .HeightRequest(32)
+                                    .OnClicked(async () =>
+                                    {
+                                        var txt = $"{_brand.StoreName} — {lastReceipt.PartyKind} Payment Receipt\nDate: {lastReceipt.At:yyyy-MM-dd HH:mm}\nParty: {lastReceipt.PartyName}\nAmount: {UiHelpers.Money(lastReceipt.Amount, currency)}\nMethod: {lastReceipt.Method}\nPrevious Balance: {UiHelpers.Money(lastReceipt.PreviousBalance, currency)}\nNew Balance: {UiHelpers.Money(lastReceipt.NewBalance, currency)}{(string.IsNullOrWhiteSpace(lastReceipt.Reference) ? "" : $"\nRef: {lastReceipt.Reference}")}{(string.IsNullOrWhiteSpace(lastReceipt.Notes) ? "" : $"\nNotes: {lastReceipt.Notes}")}";
+                                        var shared = await _essentials.ShareTextAsync("Payment Receipt", txt);
+                                        if (_toaster is not null) await _toaster.InfoAsync(shared ? "Payment receipt shared" : "Receipt copied to clipboard");
+                                    }),
+                                new ShinyButton()
+                                    .Text("Dismiss")
+                                    .Type(ButtonType.Secondary)
+                                    .Appearance(ButtonAppearance.Text)
+                                    .HeightRequest(32)
+                                    .OnClicked(() => setLastReceipt(null))
+                            ]).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(4).VCenter().GridColumn(1)
+                        )
+                    ).Padding(12, 10)
+                )
+                .BackgroundColor(BrandTheme.SuccessSoft)
+                .Stroke(BrandTheme.SuccessSoftBorder)
+                .StrokeThickness(1)
+                .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ControlRadius))
+                : null
         );
 
         return Grid("Auto,*", "*",

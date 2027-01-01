@@ -35,6 +35,7 @@ public sealed partial class ShinyTextEntry : Component<ShinyTextEntryState>
     [Prop] private double? _heightRequest;
     [Prop] private double? _widthRequest;
     [Prop] private Thickness? _margin;
+    [Prop] private TextAlignment? _horizontalTextAlignment;
 
     public ShinyTextEntry Margin(double horizontal, double vertical)
     {
@@ -110,6 +111,10 @@ public sealed partial class ShinyTextEntry : Component<ShinyTextEntryState>
     private void SyncFocusSubscription(ShinyTextEntryControl control)
     {
         var inner = FindInnerEntry(control);
+        if (inner is not null && _horizontalTextAlignment is { } align && inner.HorizontalTextAlignment != align)
+        {
+            inner.HorizontalTextAlignment = align;
+        }
         if (ReferenceEquals(State.InnerEntry, inner))
         {
             return;

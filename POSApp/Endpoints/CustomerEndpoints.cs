@@ -45,6 +45,15 @@ public static class CustomerEndpoints
         customer.Name = name;
         customer.NormalizedName = NameNormalization.Normalize(name);
         customer.Phone = phone;
+        if (input.Address is not null)
+        {
+            var addr = string.IsNullOrWhiteSpace(input.Address) ? null : input.Address.Trim();
+            if (addr?.Length > 500)
+            {
+                throw new ValidationException("Address must be up to 500 characters.");
+            }
+            customer.Address = addr;
+        }
         customer.UpdatedAt = DateTimeOffset.UtcNow;
         customer.UpdatedByUserId = actorId;
         await db.SaveChangesAsync(ct);
@@ -56,7 +65,8 @@ public static class CustomerEndpoints
             customer.Balance?.OpeningBalance ?? 0m,
             customer.Balance?.CurrentBalance ?? 0m)
         {
-            IsArchived = customer.IsDeleted
+            IsArchived = customer.IsDeleted,
+            Address = customer.Address
         };
         return Results.Ok(row);
     }

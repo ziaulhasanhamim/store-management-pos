@@ -17,6 +17,8 @@ public sealed partial class SalesTimingReportPage : HookComponent
     [Inject] IReportsClient _reportsClient;
     [Inject] AppDataCache _cache;
     [Inject] DeviceEssentials _essentials;
+    [Inject] NativePrintService _printer;
+    [Inject] PrintCoordinator _printCoordinator;
     [Inject] IToaster? _toaster;
 
     private static readonly string[] WeekdayNames = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
@@ -54,10 +56,12 @@ public sealed partial class SalesTimingReportPage : HookComponent
 
         var (report, setReport) = UseState<SalesTimingReport?>(_cache.Get<SalesTimingReport>(CacheKey(defaultRange.Start, defaultRange.End, null)));
         var (loading, setLoading) = UseState(false);
+        var (printing, setPrinting) = UseState(false);
         var (error, setError) = UseState<string?>(null);
 
         var mountedRef = UseRef(true);
         var ctsRef = UseRef<CancellationTokenSource?>(null);
+        var printActiveRef = UseRef<Func<Task>>(() => Task.CompletedTask);
 
         async Task LoadAsync(bool useCache = true)
         {
@@ -99,12 +103,36 @@ public sealed partial class SalesTimingReportPage : HookComponent
             _ = LoadAsync();
         }, [period, customStart, customEnd, locationId]);
 
+        async Task PrintPdfAsync()
+        {
+            if (report is null || printing) return;
+            setPrinting(true);
+            try
+            {
+                var doc = new ReportPrintDocument(
+                    Title: "Sales Timing & Heatmap",
+                    Subtitle: $"{ReportPageChrome.PeriodLabel(period, customStart, customEnd)} · {report.TimeZone}",
+                    FilterStrip: $"Weekdays: {report.Weekdays.Count} · Hours: {report.Hours.Count}",
+                    Kpis: [new("Total Orders", $"{report.Weekdays.Sum(w => w.Sales):N0}"), new("Net Sales", UiHelpers.ShortMoney(report.Weekdays.Sum(w => w.NetSales), currency))],
+                    Headers: ["Hour", "Sales", "Returns", "Net Sales"],
+                    Rows: report.Hours.Select((b, i) => (IReadOnlyList<string>)[$"{i:00}:00", $"{b.Sales}", $"{b.Returns}", UiHelpers.Money(b.NetSales, currency)]).ToList(),
+                    RightAlign: [false, true, true, true],
+                    Landscape: false);
+                await ReportPageChrome.PrintPdfAsync(_printer, _cache, _brand, _toaster, doc, "SalesTiming");
+            }
+            finally { setPrinting(false); }
+        }
+
+        printActiveRef.Current = PrintPdfAsync;
+
         UseEffect(() =>
         {
             mountedRef.Current = true;
+            var reg = _printCoordinator.Register(() => printActiveRef.Current(), "Sales Timing Report");
             return () =>
             {
                 mountedRef.Current = false;
+                reg.Dispose();
                 RequestCancellation.CancelSlot(ctsRef);
             };
         }, []);
@@ -240,7 +268,9 @@ public sealed partial class SalesTimingReportPage : HookComponent
                     () => LoadAsync(useCache: false),
                     ShareAsync,
                     loading,
-                    tier: _tier),
+                    tier: _tier,
+                    onPrintPdf: PrintPdfAsync,
+                    printing: printing),
 
                 ReportPageChrome.PeriodBar(period, next =>
                 {

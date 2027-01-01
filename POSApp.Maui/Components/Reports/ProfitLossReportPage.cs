@@ -23,6 +23,8 @@ public sealed partial class ProfitLossReportPage : HookComponent
     [Inject] IReportsClient _reportsClient;
     [Inject] AppDataCache _cache;
     [Inject] DeviceEssentials _essentials;
+    [Inject] NativePrintService _printer;
+    [Inject] PrintCoordinator _printCoordinator;
     [Inject] IToaster? _toaster;
 
     private LayoutTier _tier = LayoutTier.Desktop;
@@ -58,10 +60,12 @@ public sealed partial class ProfitLossReportPage : HookComponent
 
         var (report, setReport) = UseState<ProfitReport?>(_cache.Get<ProfitReport>(CacheKey("month", null, null, "month")));
         var (loading, setLoading) = UseState(false);
+        var (printing, setPrinting) = UseState(false);
         var (error, setError) = UseState<string?>(null);
 
         var mountedRef = UseRef(true);
         var ctsRef = UseRef<CancellationTokenSource?>(null);
+        var printActiveRef = UseRef<Func<Task>>(() => Task.CompletedTask);
 
         async Task LoadAsync(bool useCache = true)
         {
@@ -110,12 +114,38 @@ public sealed partial class ProfitLossReportPage : HookComponent
             _ = LoadAsync();
         }, [period, customStart, customEnd, groupBy]);
 
+        async Task PrintPdfAsync()
+        {
+            if (report is null || printing) return;
+            setPrinting(true);
+            try
+            {
+                var gp = report.Revenue - report.Cogs;
+                var np = ProfitLossCalculator.NetProfit(report);
+                var doc = new ReportPrintDocument(
+                    Title: "Profit & Loss (P&L)",
+                    Subtitle: $"{ReportPageChrome.PeriodLabel(period, customStart, customEnd)} · Grouped by {groupBy}",
+                    FilterStrip: $"Gross Sales: {UiHelpers.Money(report.GrossSales, currency)} · Returns: {UiHelpers.Money(report.Returns, currency)} · Discounts: {UiHelpers.Money(report.Discount, currency)}",
+                    Kpis: [new("Net Revenue", UiHelpers.ShortMoney(report.Revenue, currency)), new("Gross Profit", UiHelpers.ShortMoney(gp, currency)), new("OpEx & Salaries", UiHelpers.ShortMoney(report.Expenses + report.Salaries, currency)), new("Net Profit", UiHelpers.ShortMoney(np, currency), $"{ProfitLossCalculator.NetMarginPercent(report):0.0}%")],
+                    Headers: ["Period", "Revenue", "COGS", "Expenses", "Salaries", "Net Profit"],
+                    Rows: report.Periods.Select(p => (IReadOnlyList<string>)[p.Label, UiHelpers.Money(p.Revenue, currency), UiHelpers.Money(p.Cogs, currency), UiHelpers.Money(p.Expenses, currency), UiHelpers.Money(p.Salaries, currency), UiHelpers.Money(ProfitLossCalculator.NetProfit(p), currency)]).ToList(),
+                    RightAlign: [false, true, true, true, true, true],
+                    Landscape: false);
+                await ReportPageChrome.PrintPdfAsync(_printer, _cache, _brand, _toaster, doc, "ProfitAndLoss");
+            }
+            finally { setPrinting(false); }
+        }
+
+        printActiveRef.Current = PrintPdfAsync;
+
         UseEffect(() =>
         {
             mountedRef.Current = true;
+            var reg = _printCoordinator.Register(() => printActiveRef.Current(), "Profit & Loss Report");
             return () =>
             {
                 mountedRef.Current = false;
+                reg.Dispose();
                 RequestCancellation.CancelSlot(ctsRef);
             };
         }, []);
@@ -196,7 +226,9 @@ public sealed partial class ProfitLossReportPage : HookComponent
                     () => LoadAsync(useCache: false),
                     ShareAsync,
                     loading,
-                    tier: _tier),
+                    tier: _tier,
+                    onPrintPdf: PrintPdfAsync,
+                    printing: printing),
 
                 ReportPageChrome.PeriodBar(period, next =>
                 {

@@ -8,6 +8,7 @@ using POSApp.Maui.Resources.Styles;
 using POSApp.Maui.Services;
 using POSApp.Shared.DTOs;
 using POSApp.Shared.Services;
+using Shiny.Maui.Controls.Dialogs;
 using Shiny.Maui.Controls.Toast;
 using ButtonAppearance = Shiny.Maui.Controls.ButtonAppearance;
 using ButtonType = Shiny.Maui.Controls.ButtonType;
@@ -28,6 +29,7 @@ public sealed partial class BankView : HookComponent
     [Inject] IFinanceBookClient _financeClient;
     [Inject] AppDataCache _cache;
     [Inject] DeviceEssentials _essentials;
+    [Inject] IDialogService? _dialogs;
     [Inject] IToaster? _toaster;
 
     private LayoutTier _tier = LayoutTier.Desktop;
@@ -53,6 +55,7 @@ public sealed partial class BankView : HookComponent
         var (error, setError) = UseState<string?>(null);
 
         var (transferAction, setTransferAction) = UseState("deposit");
+        var (ownerAction, setOwnerAction) = UseState("contribution");
         var (adjustAction, setAdjustAction) = UseState("adjustment");
         var (amountText, setAmountText) = UseState(string.Empty);
         var (dateText, setDateText) = UseState(today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
@@ -101,7 +104,12 @@ public sealed partial class BankView : HookComponent
         async Task SubmitAsync()
         {
             if (saving) return;
-            var action = mode == "transfer" ? transferAction : adjustAction;
+            var action = mode switch
+            {
+                "transfer" => transferAction,
+                "owner" => ownerAction,
+                _ => adjustAction
+            };
             if (!decimal.TryParse(amountText, NumberStyles.Any, CultureInfo.InvariantCulture, out var amount)
                 || (action == "adjustment" ? amount == 0 : amount <= 0))
             {
@@ -119,6 +127,25 @@ public sealed partial class BankView : HookComponent
             {
                 setError("Add a reason note for direct bank adjustments.");
                 return;
+            }
+
+            if (_dialogs is not null)
+            {
+                var actionTitle = action switch
+                {
+                    "deposit" => "Cash → Bank Deposit",
+                    "withdraw" => "Bank → Cash Withdrawal",
+                    "contribution" => "Owner Contribution",
+                    "owner-withdrawal" => "Owner Draw",
+                    "opening" => "Opening Bank Balance",
+                    _ => "Bank Adjustment"
+                };
+                var ok = await _dialogs.Confirm(
+                    $"Confirm {actionTitle}",
+                    $"Post {actionTitle} of {UiHelpers.Money(amount, currency)} on {date:MMM d, yyyy}?",
+                    "Confirm",
+                    "Cancel");
+                if (!ok) return;
             }
 
             setSaving(true);
@@ -140,6 +167,8 @@ public sealed partial class BankView : HookComponent
                     {
                         "deposit" => "Deposited cash into bank",
                         "withdraw" => "Withdrew bank funds to cash",
+                        "contribution" => "Owner contribution recorded",
+                        "owner-withdrawal" => "Owner draw recorded",
                         "opening" => "Opening balance saved",
                         _ => "Bank adjustment recorded"
                     };
@@ -223,18 +252,25 @@ public sealed partial class BankView : HookComponent
             VStack(10,
                 new ShinyFlexLayout([
                     UiHelpers.Chip("Cash ↔ Bank Transfer", mode == "transfer", () => { setMode("transfer"); setError(null); }),
+                    UiHelpers.Chip("Owner Equity", mode == "owner", () => { setMode("owner"); setError(null); }),
                     UiHelpers.Chip("Direct Adjustment", mode == "adjust", () => { setMode("adjust"); setError(null); })
                 ]).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(6),
 
-                mode == "transfer"
-                    ? new ShinyFlexLayout([
+                (mode switch
+                {
+                    "transfer" => new ShinyFlexLayout([
                         UiHelpers.Chip("Cash → Bank (Deposit)", transferAction == "deposit", () => setTransferAction("deposit")),
                         UiHelpers.Chip("Bank → Cash (Withdraw)", transferAction == "withdraw", () => setTransferAction("withdraw"))
-                    ]).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(6)
-                    : new ShinyFlexLayout([
+                    ]).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(6),
+                    "owner" => new ShinyFlexLayout([
+                        UiHelpers.Chip("Owner Contribution (+)", ownerAction == "contribution", () => setOwnerAction("contribution")),
+                        UiHelpers.Chip("Owner Draw (−)", ownerAction == "owner-withdrawal", () => setOwnerAction("owner-withdrawal"))
+                    ]).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(6),
+                    _ => new ShinyFlexLayout([
                         UiHelpers.Chip("Adjustment (+ / -)", adjustAction == "adjustment", () => setAdjustAction("adjustment")),
                         UiHelpers.Chip("Opening Balance", adjustAction == "opening", () => setAdjustAction("opening"))
-                    ]).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(6),
+                    ]).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(6)
+                }).WithKey($"bank:mode:{mode}"),
 
                 Grid(compact ? "Auto,Auto" : "Auto", compact ? "*" : "*,*",
                     new ShinyTextEntry()
@@ -260,9 +296,12 @@ public sealed partial class BankView : HookComponent
                     .HeightRequest(42),
 
                 new ShinyButton()
-                    .Text(saving ? "Saving…" : mode == "transfer"
-                        ? (transferAction == "deposit" ? "Post Deposit" : "Post Withdrawal")
-                        : (adjustAction == "opening" ? "Save Opening Balance" : "Post Adjustment"))
+                    .Text(saving ? "Saving…" : mode switch
+                    {
+                        "transfer" => transferAction == "deposit" ? "Post Deposit" : "Post Withdrawal",
+                        "owner" => ownerAction == "contribution" ? "Post Owner Contribution" : "Post Owner Draw",
+                        _ => adjustAction == "opening" ? "Save Opening Balance" : "Post Adjustment"
+                    })
                     .Type(ButtonType.Primary)
                     .Appearance(ButtonAppearance.Filled)
                     .IsBusy(saving)

@@ -1,11 +1,16 @@
 using MauiReactor;
 using static MauiReactor.Component;
+using MauiReactor.Shapes;
 using Microsoft.Maui;
+using Microsoft.Maui.Layouts;
 using POSApp.Maui.Controls;
 using POSApp.Maui.Resources.Styles;
 using POSApp.Maui.Services;
 using POSApp.Shared.DTOs;
+using POSApp.Shared.Services;
 using ButtonGroupSelectionMode = Shiny.Maui.Controls.ButtonGroupSelectionMode;
+using FontAttributes = Microsoft.Maui.Controls.FontAttributes;
+using PillType = Shiny.Maui.Controls.PillType;
 
 namespace POSApp.Maui.Components;
 
@@ -14,6 +19,8 @@ public sealed partial class MoneyHubView : HookComponent
     [Inject] SessionController _session;
     [Inject] AppNavigationState _navState;
     [Inject] AppDataCache _cache;
+    [Inject] IFinanceBookClient _financeClient;
+    [Inject] AppBrandConfig _brand;
 
     private sealed record SubTab(string Key, string Label);
 
@@ -84,6 +91,7 @@ public sealed partial class MoneyHubView : HookComponent
         }, canReports, canClearing, canParties, canDebtBanking, canPayroll, onlineDeliveryEnabled);
 
         var (activeSubTab, setActiveSubTab) = UseState(ResolveInitialSubTab(tabs));
+        var (overview, setOverview) = UseState<DayOverview?>(_cache.Get<DayOverview>("money:overview"));
 
         UseEffect(() =>
         {
@@ -92,11 +100,41 @@ public sealed partial class MoneyHubView : HookComponent
             {
                 setActiveSubTab(requested);
             }
+            _ = ResultTaskExtensions.TryAsync(async () =>
+            {
+                var ov = await _financeClient.GetOverviewAsync();
+                _cache.Set("money:overview", ov);
+                setOverview(ov);
+                return true;
+            });
         }, []);
 
         var effectiveTab = tabs.Any(t => t.Key == activeSubTab) ? activeSubTab : "drawer";
         var selectedIndex = Math.Max(0, tabs.FindIndex(t => t.Key == effectiveTab));
         var padH = _tier == LayoutTier.Phone ? 14 : 20;
+        var currency = current?.CurrencyCode ?? _brand.Currency;
+
+        VisualNode? RenderWorkdayStrip() => overview is null
+            ? null
+            : Border(
+                new ShinyFlexLayout([
+                    new PillView()
+                        .Text(overview.ClosedAt.HasValue ? $"Workday {overview.Date:MMM d} · CLOSED" : $"Workday {overview.Date:MMM d} · OPEN")
+                        .Type(overview.ClosedAt.HasValue ? PillType.Warning : PillType.Success)
+                        .FontSize(10).VCenter(),
+                    Label($"Open {UiHelpers.ShortMoney(overview.OpeningCash, currency)}")
+                        .TextColor(BrandTheme.TextSecondary).FontSize(11).VCenter(),
+                    Label($"In +{UiHelpers.ShortMoney(overview.CashIn, currency)}")
+                        .TextColor(BrandTheme.Success).FontSize(11).FontAttributes(FontAttributes.Bold).VCenter(),
+                    Label($"Out −{UiHelpers.ShortMoney(overview.CashOut, currency)}")
+                        .TextColor(BrandTheme.Danger).FontSize(11).FontAttributes(FontAttributes.Bold).VCenter(),
+                    Label($"Expected {UiHelpers.ShortMoney(overview.ExpectedCash, currency)}")
+                        .TextColor(BrandTheme.TextPrimary).FontSize(11).FontAttributes(FontAttributes.Bold).VCenter()
+                ]).Wrap(FlexWrap.Wrap).ColumnSpacing(12).RowSpacing(4).Padding(padH, 6)
+            )
+            .BackgroundColor(BrandTheme.CardElevated)
+            .Stroke(BrandTheme.CardBorder)
+            .StrokeThickness(1);
 
         VisualNode RenderContent() => effectiveTab switch
         {
@@ -116,7 +154,9 @@ public sealed partial class MoneyHubView : HookComponent
             return RenderContent();
         }
 
-        return Grid("Auto,1,*", "*",
+        return Grid("Auto,Auto,1,*", "*",
+            RenderWorkdayStrip()?.GridRow(0),
+
             HScrollView(
                 new ButtonGroup(
                     tabs.Select(t => new ShinyButton().Text(t.Label).HeightRequest(36)).ToArray()
@@ -137,18 +177,18 @@ public sealed partial class MoneyHubView : HookComponent
             )
             .Padding(padH, 10)
             .BackgroundColor(BrandTheme.CardSurface)
-            .GridRow(0),
+            .GridRow(1),
 
             BoxView()
                 .HeightRequest(1)
                 .Color(BrandTheme.CardBorder)
                 .HFill()
-                .GridRow(1),
+                .GridRow(2),
 
             Grid("*", "*",
                 RenderContent().WithKey($"money:{effectiveTab}")
             )
-            .GridRow(2)
+            .GridRow(3)
         );
     }
 }

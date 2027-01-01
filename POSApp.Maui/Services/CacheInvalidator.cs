@@ -58,4 +58,13 @@ public static class CacheInvalidator
         cache.Remove("store:profile");
         cache.Remove("dashboard");
     }
+
+    public static void InvalidateAll(AppDataCache cache)
+    {
+        InvalidateSale(cache);
+        InvalidateStock(cache);
+        InvalidateMoney(cache);
+        InvalidateParties(cache);
+        InvalidateStoreProfile(cache);
+    }
 }

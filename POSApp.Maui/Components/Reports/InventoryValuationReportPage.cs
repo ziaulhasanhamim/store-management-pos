@@ -25,6 +25,8 @@ public sealed partial class InventoryValuationReportPage : HookComponent
     [Inject] IReportsClient _reportsClient;
     [Inject] AppDataCache _cache;
     [Inject] DeviceEssentials _essentials;
+    [Inject] NativePrintService _printer;
+    [Inject] PrintCoordinator _printCoordinator;
     [Inject] IToaster? _toaster;
 
     private LayoutTier _tier = LayoutTier.Desktop;
@@ -59,11 +61,13 @@ public sealed partial class InventoryValuationReportPage : HookComponent
         var (report, setReport) = UseState<InventoryValueReport?>(_cache.Get<InventoryValueReport>(CacheKey(null, "", 1)));
         var (loading, setLoading) = UseState(false);
         var (exporting, setExporting) = UseState(false);
+        var (printing, setPrinting) = UseState(false);
         var (error, setError) = UseState<string?>(null);
 
         var mountedRef = UseRef(true);
         var ctsRef = UseRef<CancellationTokenSource?>(null);
         var searchCtsRef = UseRef<CancellationTokenSource?>(null);
+        var printActiveRef = UseRef<Func<Task>>(() => Task.CompletedTask);
 
         async Task DebounceSearchAsync(string next)
         {
@@ -126,12 +130,36 @@ public sealed partial class InventoryValuationReportPage : HookComponent
             _ = LoadAsync();
         }, [locationId, appliedSearch, page]);
 
+        async Task PrintPdfAsync()
+        {
+            if (report is null || printing) return;
+            setPrinting(true);
+            try
+            {
+                var doc = new ReportPrintDocument(
+                    Title: "Inventory Valuation",
+                    Subtitle: $"Current stock valuation · {report.Count} SKUs",
+                    FilterStrip: $"Location: {(locationId.HasValue ? report.Locations.FirstOrDefault(l => l.Id == locationId)?.Name ?? $"#{locationId}" : "All")}",
+                    Kpis: [new("Stock Value", canViewCost ? UiHelpers.ShortMoney(report.TotalValue, currency) : "Restricted"), new("Active SKUs", $"{report.Count}"), new("Locations", $"{report.Locations.Count}")],
+                    Headers: ["Product", "Category", "Supplier", "Qty", "Unit Cost", "Stock Value"],
+                    Rows: report.Rows.Select(r => (IReadOnlyList<string>)[r.Name, r.Category ?? "—", r.Supplier, $"{r.Quantity:0.##}", canViewCost ? UiHelpers.Money(r.UnitCost, currency) : "—", canViewCost ? UiHelpers.Money(r.Value, currency) : "—"]).ToList(),
+                    RightAlign: [false, false, false, true, true, true],
+                    Landscape: true);
+                await ReportPageChrome.PrintPdfAsync(_printer, _cache, _brand, _toaster, doc, "InventoryValuation");
+            }
+            finally { setPrinting(false); }
+        }
+
+        printActiveRef.Current = PrintPdfAsync;
+
         UseEffect(() =>
         {
             mountedRef.Current = true;
+            var reg = _printCoordinator.Register(() => printActiveRef.Current(), "Inventory Valuation Report");
             return () =>
             {
                 mountedRef.Current = false;
+                reg.Dispose();
                 RequestCancellation.CancelSlot(ctsRef);
                 RequestCancellation.CancelSlot(searchCtsRef);
             };
@@ -186,7 +214,9 @@ public sealed partial class InventoryValuationReportPage : HookComponent
                     onExportCsv: () => ExportAsync("csv"),
                     onExportJson: () => ExportAsync("json"),
                     exporting: exporting,
-                    tier: _tier),
+                    tier: _tier,
+                    onPrintPdf: PrintPdfAsync,
+                    printing: printing),
 
                 ReportPageChrome.LocationChips(report?.Locations ?? [], locationId, loc =>
                 {

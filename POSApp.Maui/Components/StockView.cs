@@ -208,6 +208,10 @@ public sealed partial class StockView : HookComponent
         // Inspector state (4 tabs)
         var (selectedDetail, setSelectedDetail) = UseState<ItemDetail?>(null);
         var (detailLoading, setDetailLoading) = UseState(false);
+        var (detailHistoryLocId, setDetailHistoryLocId) = UseState<int?>(null);
+        var (detailHistoryPage, setDetailHistoryPage) = UseState(1);
+        var (exportColumns, setExportColumns) = UseState<HashSet<string>>([]);
+        var (showExportPicker, setShowExportPicker) = UseState(false);
         var (inspectorTab, setInspectorTab) = UseState("overview"); // "overview" | "barcodes" | "stock" | "cost"
         var (labelCopies, setLabelCopies) = UseState(1);
 
@@ -469,12 +473,12 @@ public sealed partial class StockView : HookComponent
             _ = LoadItemsNowAsync(queryRef.Current, targetPage, targetCatId, targetSupplierId, targetLocationId, targetStockFilter, targetArchive, effSort, effMin, effMax);
         }
 
-        async Task LoadDetailAsync(int id)
+        async Task LoadDetailAsync(int id, int? locId = null, int page = 1)
         {
             var cts = RequestCancellation.Replace(detailCtsRef, out var ct);
             setDetailLoading(true);
             setError(null);
-            var res = await _catalogClient.GetItemAsync(id, ct: ct).ToResultAsync(ct);
+            var res = await _catalogClient.GetItemAsync(id, locationId: locId, page: page, pageSize: 50, ct: ct).ToResultAsync(ct);
             RequestCancellation.ReleaseOwned(detailCtsRef, cts);
             if (!mountedRef.Current || ct.IsCancellationRequested) return;
             if (res.IsFailure)
@@ -490,6 +494,8 @@ public sealed partial class StockView : HookComponent
             if (res.TryGetOk(out var detail))
             {
                 setSelectedDetail(detail);
+                setDetailHistoryLocId(locId);
+                setDetailHistoryPage(page);
             }
             setEditingProductId(null);
             setLabelCopies(1);
@@ -500,6 +506,7 @@ public sealed partial class StockView : HookComponent
             if (exporting) return;
             setExporting(true); setError(null);
             var trimmed = string.IsNullOrWhiteSpace(queryRef.Current) ? null : queryRef.Current.Trim();
+            IReadOnlyList<string>? selectedCols = exportColumns.Count > 0 ? exportColumns.ToList() : null;
             var res = await ResultTaskExtensions.TryAsync(async () =>
             {
                 var (bytes, fileName) = await _reportsClient.DownloadExportAsync(
@@ -509,6 +516,7 @@ public sealed partial class StockView : HookComponent
                     categoryId: categoryId,
                     search: trimmed,
                     format: format,
+                    columns: selectedCols,
                     ct: CancellationToken.None);
                 var shared = await _essentials.SaveAndShareFileAsync(fileName, bytes, $"Export Products ({format.ToUpperInvariant()})");
                 return (fileName, shared);
@@ -956,6 +964,45 @@ public sealed partial class StockView : HookComponent
                     ValueGetter = x => ((ItemRow)x).Cost,
                     TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—"
                 });
+                cols.Add(new()
+                {
+                    Title = "Stock Value",
+                    PropertyName = "StockValue",
+                    Width = new GridLength(114, GridUnitType.Absolute),
+                    Alignment = DataGridCellAlignment.End,
+                    NullText = "—",
+                    ValueGetter = x =>
+                    {
+                        var row = (ItemRow)x;
+                        if (row.IsNonStocked || !row.Cost.HasValue) return (decimal?)null;
+                        return row.Stock * row.Cost.Value;
+                    },
+                    TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—"
+                });
+            }
+
+            if (_tier == LayoutTier.Desktop)
+            {
+                var itemAttrKeys = (itemsPage?.Items ?? [])
+                    .SelectMany(i => i.Attributes)
+                    .Where(a => a.ShowInItems && !string.IsNullOrWhiteSpace(a.Key))
+                    .GroupBy(a => a.Key, StringComparer.OrdinalIgnoreCase)
+                    .Select(g => (Key: g.Key, Label: g.First().DisplayName))
+                    .Take(5)
+                    .ToList();
+
+                foreach (var (attrKey, attrLabel) in itemAttrKeys)
+                {
+                    var capturedKey = attrKey;
+                    cols.Add(new()
+                    {
+                        Title = attrLabel,
+                        PropertyName = $"attr_{capturedKey}",
+                        Width = new GridLength(110, GridUnitType.Absolute),
+                        NullText = "—",
+                        ValueGetter = x => ((ItemRow)x).Attributes.FirstOrDefault(a => string.Equals(a.Key, capturedKey, StringComparison.OrdinalIgnoreCase))?.Value
+                    });
+                }
             }
 
             return cols;
@@ -1109,46 +1156,59 @@ public sealed partial class StockView : HookComponent
                 ),
 
                 "stock" => VStack(8,
+                    new ShinyFlexLayout([
+                        UiHelpers.Chip("All Locations", !detailHistoryLocId.HasValue, () => _ = LoadDetailAsync(item.Id, null, 1)),
+                        ..locations.Select(l => UiHelpers.Chip(l.Name, detailHistoryLocId == l.Id, () => _ = LoadDetailAsync(item.Id, l.Id, 1)))
+                    ]).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(4),
                     selectedDetail.History.Count == 0
                         ? UiHelpers.EmptyState("No stock movements", "Stock receipts, sales, and adjustments will appear here.")
                         : VStack(6,
-                            selectedDetail.History.Select(ev =>
-                                Border(
-                                    Grid("Auto", "*,Auto",
-                                        VStack(2,
-                                            Label($"{ev.Type} · {ev.Location}")
-                                                .TextColor(BrandTheme.TextPrimary)
-                                                .FontSize(12)
-                                                .FontAttributes(FontAttributes.Bold),
-                                            Label($"{ev.At.ToLocalTime():MMM d, yyyy HH:mm}{(string.IsNullOrWhiteSpace(ev.Receipt) ? "" : $" · {ev.Receipt}")}")
-                                                .TextColor(BrandTheme.TextMuted)
-                                                .FontSize(10),
-                                            !string.IsNullOrWhiteSpace(ev.Notes)
-                                                ? Label(ev.Notes)
-                                                    .TextColor(BrandTheme.TextSecondary)
-                                                    .FontSize(10)
-                                                    .LineBreakMode(LineBreakMode.WordWrap)
-                                                : null
-                                        ).GridColumn(0),
-                                        VStack(2,
-                                            Label($"{ev.Quantity:+0.##;-0.##;0} {item.Unit}")
-                                                .TextColor(ev.Quantity < 0 ? BrandTheme.Danger : BrandTheme.Success)
-                                                .FontSize(12)
-                                                .FontAttributes(FontAttributes.Bold)
-                                                .HorizontalTextAlignment(TextAlignment.End),
-                                            canViewCost && ev.Cost.HasValue
-                                                ? Label($"@{ev.Cost.Value:N2}")
+                            [
+                                ..selectedDetail.History.Select(ev =>
+                                    Border(
+                                        Grid("Auto", "*,Auto",
+                                            VStack(2,
+                                                Label($"{ev.Type} · {ev.Location}")
+                                                    .TextColor(BrandTheme.TextPrimary)
+                                                    .FontSize(12)
+                                                    .FontAttributes(FontAttributes.Bold),
+                                                Label($"{ev.At.ToLocalTime():MMM d, yyyy HH:mm}{(string.IsNullOrWhiteSpace(ev.Receipt) ? "" : $" · {ev.Receipt}")}")
                                                     .TextColor(BrandTheme.TextMuted)
-                                                    .FontSize(10)
-                                                    .HorizontalTextAlignment(TextAlignment.End)
-                                                : null
-                                        ).VCenter().GridColumn(1)
-                                    ).Padding(10, 8)
-                                )
-                                .BackgroundColor(BrandTheme.CardElevated)
-                                .Stroke(BrandTheme.CardBorder)
-                                .StrokeThickness(1)
-                                .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ChipRadius)))
+                                                    .FontSize(10),
+                                                !string.IsNullOrWhiteSpace(ev.Notes)
+                                                    ? Label(ev.Notes)
+                                                        .TextColor(BrandTheme.TextSecondary)
+                                                        .FontSize(10)
+                                                        .LineBreakMode(LineBreakMode.WordWrap)
+                                                    : null
+                                            ).GridColumn(0),
+                                            VStack(2,
+                                                Label($"{ev.Quantity:+0.##;-0.##;0} {item.Unit}")
+                                                    .TextColor(ev.Quantity < 0 ? BrandTheme.Danger : BrandTheme.Success)
+                                                    .FontSize(12)
+                                                    .FontAttributes(FontAttributes.Bold)
+                                                    .HorizontalTextAlignment(TextAlignment.End),
+                                                canViewCost && ev.Cost.HasValue
+                                                    ? Label($"@{ev.Cost.Value:N2}")
+                                                        .TextColor(BrandTheme.TextMuted)
+                                                        .FontSize(10)
+                                                        .HorizontalTextAlignment(TextAlignment.End)
+                                                    : null
+                                            ).VCenter().GridColumn(1)
+                                        ).Padding(10, 8)
+                                    )
+                                    .BackgroundColor(BrandTheme.CardElevated)
+                                    .Stroke(BrandTheme.CardBorder)
+                                    .StrokeThickness(1)
+                                    .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ChipRadius))),
+                                selectedDetail.HistoryPagination is { } hp && hp.Pages > 1
+                                    ? Grid("Auto", "Auto,*,Auto",
+                                        new ShinyButton().Text("← Prev").Type(ButtonType.Secondary).Appearance(ButtonAppearance.Outlined).HeightRequest(30).IsEnabled(detailHistoryPage > 1).OnClicked(() => _ = LoadDetailAsync(item.Id, detailHistoryLocId, detailHistoryPage - 1)).GridColumn(0),
+                                        Label($"Page {detailHistoryPage} of {hp.Pages}").TextColor(BrandTheme.TextMuted).FontSize(10).HorizontalTextAlignment(TextAlignment.Center).VCenter().GridColumn(1),
+                                        new ShinyButton().Text("Next →").Type(ButtonType.Secondary).Appearance(ButtonAppearance.Outlined).HeightRequest(30).IsEnabled(detailHistoryPage < hp.Pages).OnClicked(() => _ = LoadDetailAsync(item.Id, detailHistoryLocId, detailHistoryPage + 1)).GridColumn(2)
+                                    )
+                                    : null
+                            ]
                         )
                 ),
 
@@ -1758,6 +1818,12 @@ public sealed partial class StockView : HookComponent
                                 }
                             }),
                         new ShinyButton()
+                            .Text(showExportPicker ? "Columns ▴" : (exportColumns.Count > 0 ? $"Columns ({exportColumns.Count}) ▾" : "Columns ▾"))
+                            .Type(ButtonType.Secondary)
+                            .Appearance(ButtonAppearance.Outlined)
+                            .HeightRequest(36)
+                            .OnClicked(() => setShowExportPicker(!showExportPicker)),
+                        new ShinyButton()
                             .Text("Export CSV")
                             .Type(ButtonType.Secondary)
                             .Appearance(ButtonAppearance.Tonal)
@@ -1780,6 +1846,27 @@ public sealed partial class StockView : HookComponent
 
                 // Row 2: Always-visible Location selector + Filter Chips + Searchable Pickers
                 VStack(8,
+                    showExportPicker
+                        ? Border(
+                            new ShinyFlexLayout([
+                                Label("EXPORT COLUMNS:")
+                                    .TextColor(BrandTheme.TextMuted)
+                                    .FontSize(10)
+                                    .FontAttributes(FontAttributes.Bold)
+                                    .VCenter(),
+                                ..new[] { ("id", "ID"), ("name", "Name"), ("barcode", "Barcode"), ("category", "Category"), ("supplier", "Supplier"), ("stock", "Stock"), ("price", "Price"), ("cost", "Cost"), ("stockValue", "Stock Value") }
+                                    .Select(col => UiHelpers.Chip(col.Item2, exportColumns.Contains(col.Item1), () =>
+                                    {
+                                        var next = new HashSet<string>(exportColumns, StringComparer.OrdinalIgnoreCase);
+                                        if (!next.Add(col.Item1)) next.Remove(col.Item1);
+                                        setExportColumns(next);
+                                    })),
+                                exportColumns.Count > 0
+                                    ? UiHelpers.Chip("Reset (All)", false, () => setExportColumns([]))
+                                    : null
+                            ]).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(4).Padding(10, 8)
+                        ).BackgroundColor(BrandTheme.CardElevated).Stroke(BrandTheme.CardBorder).StrokeThickness(1).StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ChipRadius))
+                        : null,
                     locations.Count > 0
                         ? new ShinyFlexLayout([
                             Label("LOCATION:")

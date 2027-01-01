@@ -57,7 +57,17 @@ public sealed partial class StockTakeView : HookComponent
         ("uncounted", "Uncounted"),
         ("counted", "Counted"),
         ("differences", "Discrepancies"),
-        ("matched", "Matched")
+        ("matched", "Matched"),
+        ("not-added", "Not Added"),
+        ("recount", "Recount Needed")
+    ];
+
+    private static readonly string[] ReasonPresets =
+    [
+        "Routine cycle count",
+        "Year-end audit",
+        "Shrinkage check",
+        "Discrepancy review"
     ];
 
     private LayoutTier _tier = LayoutTier.Desktop;
@@ -130,7 +140,11 @@ public sealed partial class StockTakeView : HookComponent
 
         var (selectedProductId, setSelectedProductId) = UseState<int?>(null);
         var (padQtyText, setPadQtyText) = UseState(string.Empty);
+        var (addToCurrentMode, setAddToCurrentMode) = UseState(false);
+        var (applyReason, setApplyReason) = UseState("Routine cycle count");
+        var (showAdminEdit, setShowAdminEdit) = UseState(false);
         var (error, setError) = UseState<string?>(null);
+        var canManageUsers = _session.CurrentSession?.HasPermission("ManageUsers") == true;
 
         var mountedRef = UseRef(true);
         var searchCtsRef = UseRef<CancellationTokenSource?>(null);
@@ -388,10 +402,14 @@ public sealed partial class StockTakeView : HookComponent
         {
             if (activePage is null || !activePage.CanEdit || busyAction) return;
             setMoreActionsOpen(false);
-            var targets = activePage.Items.Where(i => !i.Counted.HasValue).ToList();
+            var targets = activePage.Items
+                .Where(i => !i.Counted.HasValue && (!categoryFilterId.HasValue || i.CategoryId == categoryFilterId.Value))
+                .ToList();
             if (targets.Count == 0)
             {
-                if (_toaster is not null) await _toaster.InfoAsync("All items are already counted.");
+                if (_toaster is not null) await _toaster.InfoAsync(categoryFilterId.HasValue
+                    ? "All items in the selected category are already counted."
+                    : "All items are already counted.");
                 return;
             }
 
@@ -469,12 +487,18 @@ public sealed partial class StockTakeView : HookComponent
             var shortages = listData?.Shortages ?? activePage.Items.Count(i => i.Counted.HasValue && (i.Difference ?? 0m) < 0m);
             var extras = listData?.Extras ?? activePage.Items.Count(i => i.Counted.HasValue && (i.Difference ?? 0m) > 0m);
             var netVariance = activePage.Items.Sum(i => i.Value ?? 0m);
+            var maxAbsUnitDiff = activePage.Items.Where(i => i.Difference.HasValue).Select(i => Math.Abs(i.Difference!.Value)).DefaultIfEmpty(0m).Max();
+            var maxAbsValDiff = activePage.Items.Where(i => i.Value.HasValue).Select(i => Math.Abs(i.Value!.Value)).DefaultIfEmpty(0m).Max();
+            var isLargeVariance = maxAbsUnitDiff >= 10m || maxAbsValDiff >= 5000m || Math.Abs(netVariance) >= 5000m;
 
             if (_dialogs is not null)
             {
                 var varianceLine = canViewCost ? $"\nNet Value Impact: {UiHelpers.Money(netVariance, currency)}" : "";
-                var msg = $"Counted: {counted} / {totalScoped}\nShortages: {shortages} · Extras: {extras}{varianceLine}\n\nApply adjustments to inventory?";
-                var ok = await _dialogs.Confirm("Review & Apply Stock Take", msg, "Apply Stock Take", "Cancel");
+                var guardrail = isLargeVariance
+                    ? $"\n\n⚠ LARGE VARIANCE DETECTED (≥10 units or ≥5,000 value). Double-check recount rows before posting!"
+                    : "";
+                var msg = $"Reason: {(string.IsNullOrWhiteSpace(applyReason) ? "Stock take" : applyReason.Trim())}\nCounted: {counted} / {totalScoped}\nShortages: {shortages} · Extras: {extras}{varianceLine}{guardrail}\n\nApply adjustments to inventory?";
+                var ok = await _dialogs.Confirm(isLargeVariance ? "⚠ Confirm Large-Variance Apply" : "Review & Apply Stock Take", msg, "Apply Stock Take", "Cancel");
                 if (!ok) return;
             }
 
@@ -482,7 +506,10 @@ public sealed partial class StockTakeView : HookComponent
             setError(null);
             var res = await _stockTakeClient.ApplyAsync(
                 activeTakeId.Value,
-                new StockTakeApply(Guid.NewGuid(), activePage.Revision, Confirmed: true)).ToResultAsync();
+                new StockTakeApply(Guid.NewGuid(), activePage.Revision, Confirmed: true)
+                {
+                    Reason = string.IsNullOrWhiteSpace(applyReason) ? null : applyReason.Trim()
+                }).ToResultAsync();
             if (!mountedRef.Current) return;
             if (res.IsFailure)
             {
@@ -959,7 +986,15 @@ public sealed partial class StockTakeView : HookComponent
                                             .OnClicked(() => setReviewMode(false))
                                         : BoxView().WidthRequest(0).HeightRequest(0)
                             )
-                            : BoxView().WidthRequest(0).HeightRequest(0)
+                            : canManageUsers && activeTakeId.HasValue
+                                ? new ShinyButton()
+                                    .Text("Edit / Void Record")
+                                    .Type(ButtonType.Secondary)
+                                    .Appearance(ButtonAppearance.Tonal)
+                                    .HeightRequest(32)
+                                    .FontSize(11)
+                                    .OnClicked(() => setShowAdminEdit(true))
+                                : BoxView().WidthRequest(0).HeightRequest(0)
                     ])
                     .Wrap(FlexWrap.Wrap)
                     .JustifyContent(FlexJustify.SpaceBetween)
@@ -1251,15 +1286,28 @@ public sealed partial class StockTakeView : HookComponent
                                 .Wrap(FlexWrap.Wrap)
                                 .ColumnSpacing(6)
                                 .RowSpacing(6),
+                                new ShinyFlexLayout([
+                                    UiHelpers.Chip(addToCurrentMode ? "+ Add to current ON" : "+ Add to current", addToCurrentMode, () => setAddToCurrentMode(!addToCurrentMode))
+                                ]).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(4),
                                 new ShinyButton()
-                                    .Text(busyAction ? "Saving…" : "Save Count")
+                                    .Text(busyAction ? "Saving…" : (addToCurrentMode ? "Add to Count" : "Save Count"))
                                     .Type(ButtonType.Primary)
                                     .Appearance(ButtonAppearance.Filled)
                                     .IsBusy(busyAction)
                                     .IsEnabled(!busyAction)
                                     .HeightRequest(42)
                                     .HFill()
-                                    .OnClicked(() => SaveCountAsync(selectedLine.ProductId, ParseNullableDecimal(padQtyText), $"Saved {selectedLine.Name}"))
+                                    .OnClicked(() =>
+                                    {
+                                        var entered = ParseNullableDecimal(padQtyText);
+                                        var targetQty = addToCurrentMode && entered.HasValue
+                                            ? (selectedLine.Counted ?? 0m) + entered.Value
+                                            : entered;
+                                        var msg = addToCurrentMode && entered.HasValue
+                                            ? $"Added {entered.Value:0.###} to {selectedLine.Name} (now {targetQty:0.###})"
+                                            : $"Saved {selectedLine.Name}";
+                                        return SaveCountAsync(selectedLine.ProductId, targetQty, msg);
+                                    })
                             )
                             : Label("This stock take is applied and read-only.")
                                 .TextColor(BrandTheme.TextMuted)
@@ -1268,6 +1316,18 @@ public sealed partial class StockTakeView : HookComponent
                 ),
                 padding: 14,
                 radius: BrandTheme.TileRadius);
+        }
+
+        if (showAdminEdit && activeTakeId.HasValue)
+        {
+            return Grid("*", "*",
+                new RecordEditModal()
+                    .Kind("stock-take")
+                    .RecordId(activeTakeId.Value)
+                    .Tier(_tier)
+                    .OnClose(() => setShowAdminEdit(false))
+                    .OnChanged(_result => _ = LoadHistoryAsync())
+            ).Padding(pad).WithKey($"stocktake:admin-edit:{activeTakeId.Value}");
         }
 
         // STEP 2: REVIEW DISCREPANCIES VIEW
@@ -1375,23 +1435,33 @@ public sealed partial class StockTakeView : HookComponent
                             .EmptyText("No discrepancies found — all counted items match expected stock!")
                             .GridRow(2),
 
-                        HStack(8,
-                            new ShinyButton()
-                                .Text("← Back to counting")
-                                .Type(ButtonType.Secondary)
-                                .Appearance(ButtonAppearance.Outlined)
-                                .HeightRequest(40)
-                                .OnClicked(() => setReviewMode(false)),
-                            new ShinyButton()
-                                .Text(busyAction ? "Applying…" : "Confirm & Apply Stock Take")
-                                .Type(ButtonType.Primary)
-                                .Appearance(ButtonAppearance.Filled)
-                                .IsBusy(busyAction)
-                                .IsEnabled(!busyAction)
-                                .HeightRequest(40)
-                                .OnClicked(ApplyTakeAsync)
+                        VStack(8,
+                            new ShinyFlexLayout([
+                                Label("Apply Reason:").TextColor(BrandTheme.TextSecondary).FontSize(11).FontAttributes(FontAttributes.Bold).VCenter(),
+                                ..ReasonPresets.Select(preset => UiHelpers.Chip(preset, applyReason == preset, () => setApplyReason(preset)))
+                            ]).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(4),
+                            new ShinyTextEntry()
+                                .Placeholder("Enter stock take reason…")
+                                .Text(applyReason)
+                                .OnTextChanged((_, e) => setApplyReason(e.NewTextValue ?? string.Empty))
+                                .HeightRequest(38),
+                            HStack(8,
+                                new ShinyButton()
+                                    .Text("← Back to counting")
+                                    .Type(ButtonType.Secondary)
+                                    .Appearance(ButtonAppearance.Outlined)
+                                    .HeightRequest(40)
+                                    .OnClicked(() => setReviewMode(false)),
+                                new ShinyButton()
+                                    .Text(busyAction ? "Applying…" : "Confirm & Apply Stock Take")
+                                    .Type(ButtonType.Primary)
+                                    .Appearance(ButtonAppearance.Filled)
+                                    .IsBusy(busyAction)
+                                    .IsEnabled(!busyAction)
+                                    .HeightRequest(40)
+                                    .OnClicked(ApplyTakeAsync)
+                            ).HEnd()
                         )
-                        .HEnd()
                         .Margin(0, 10, 0, 0)
                         .GridRow(3)
                     ),

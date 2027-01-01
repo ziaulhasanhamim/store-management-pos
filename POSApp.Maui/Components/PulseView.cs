@@ -21,6 +21,7 @@ public sealed partial class PulseView : HookComponent
     [Inject] AppBrandConfig _brand;
     [Inject] SessionController _session;
     [Inject] IDashboardClient _dashboardClient;
+    [Inject] IFinanceBookClient _financeClient;
     [Inject] AppDataCache _cache;
 
     private LayoutTier _tier = LayoutTier.Desktop;
@@ -42,11 +43,13 @@ public sealed partial class PulseView : HookComponent
     {
 
         var (data, setData) = UseState<DashboardData?>(_cache.Get<DashboardData>("dashboard"));
+        var (overview, setOverview) = UseState<DayOverview?>(_cache.Get<DayOverview>("money:overview"));
         var (pace, setPace) = UseState<DashboardMonthPaceResult?>(_cache.Get<DashboardMonthPaceResult>("month_pace"));
         var (loading, setLoading) = UseState(_cache.Get<DashboardData>("dashboard") is null);
         var (paceLoading, setPaceLoading) = UseState(false);
         var (error, setError) = UseState<string?>(null);
         var (feedTab, setFeedTab) = UseState("sales");
+        var (viewingSaleId, setViewingSaleId) = UseState<int?>(null);
 
         var mountedRef = UseRef(true);
         var loadCtsRef = UseRef<CancellationTokenSource?>(null);
@@ -103,7 +106,19 @@ public sealed partial class PulseView : HookComponent
                 setPaceLoading(false);
             }
 
-            _ = await ResultTaskExtensions.TryAsync(() => Task.WhenAll(LoadDashboardAsync(), LoadPaceAsync()), ct);
+            async Task LoadOverviewAsync()
+            {
+                if (!canManageDrawer && !canViewFinancialReports) return;
+                var res = await _financeClient.GetOverviewAsync(ct).ToResultAsync(ct);
+                if (!mountedRef.Current || ct.IsCancellationRequested) return;
+                if (res.TryGetOk(out var ov) && ov is not null)
+                {
+                    _cache.Set("money:overview", ov);
+                    setOverview(ov);
+                }
+            }
+
+            _ = await ResultTaskExtensions.TryAsync(() => Task.WhenAll(LoadDashboardAsync(), LoadPaceAsync(), LoadOverviewAsync()), ct);
             RequestCancellation.ReleaseOwned(loadCtsRef, cts);
         }
 
@@ -124,6 +139,19 @@ public sealed partial class PulseView : HookComponent
         var currency = _session.CurrentSession?.CurrencyCode ?? _brand.Currency;
         var username = _session.CurrentSession?.Username ?? "Operator";
 
+        if (viewingSaleId.HasValue)
+        {
+            return Grid("*", "*",
+                new SaleBillPanel()
+                    .SaleId(viewingSaleId.Value)
+                    .Tier(_tier)
+                    .OnClose(() => setViewingSaleId(null))
+                    .OnVoided(_bill => _ = LoadAsync())
+            )
+            .Padding(compact ? 14 : 24)
+            .WithKey($"pulse:bill:{viewingSaleId.Value}");
+        }
+
         var alerts = new List<BusinessAlertItem>();
         if (data?.BusinessAlerts is { Count: > 0 }) alerts.AddRange(data.BusinessAlerts);
         if (pace?.Alerts is { Count: > 0 })
@@ -139,8 +167,9 @@ public sealed partial class PulseView : HookComponent
 
         var feedIndex = feedTab switch
         {
-            "stock" => 1,
-            "alerts" => 2,
+            "deliveries" => 1,
+            "stock" => 2,
+            "alerts" => 3,
             _ => 0
         };
 
@@ -220,6 +249,46 @@ public sealed partial class PulseView : HookComponent
             // Live KPI Strip (permission-gated)
             BuildKpiStrip(data, currency, compact, wide, canMakeSales, canManageInventory, canManageDrawer, canViewFinancialReports),
 
+            // Workday Board (from IFinanceBookClient.GetOverviewAsync)
+            overview is not null && (canManageDrawer || canViewFinancialReports)
+                ? UiHelpers.Card(
+                    VStack(10,
+                        Grid("Auto", "*,Auto",
+                            HStack(8,
+                                Label("Workday Board")
+                                    .TextColor(BrandTheme.TextPrimary)
+                                    .FontSize(15)
+                                    .FontAttributes(FontAttributes.Bold)
+                                    .VCenter(),
+                                new PillView()
+                                    .Text(overview.ClosedAt.HasValue ? "CLOSED" : "OPEN")
+                                    .Type(overview.ClosedAt.HasValue ? PillType.Warning : PillType.Success)
+                                    .FontSize(10)
+                                    .VCenter()
+                            ).GridColumn(0),
+                            Label(overview.Date.ToString("ddd, MMM d, yyyy"))
+                                .TextColor(BrandTheme.TextMuted)
+                                .FontSize(11)
+                                .VCenter()
+                                .GridColumn(1)
+                        ),
+                        compact
+                            ? Grid("Auto,Auto", "*,*",
+                                UiHelpers.KpiTile("Opening Cash", UiHelpers.ShortMoney(overview.OpeningCash, currency), "Start of day", BrandTheme.Info, true).GridRow(0).GridColumn(0),
+                                UiHelpers.KpiTile("Cash In", UiHelpers.ShortMoney(overview.CashIn, currency), "Receipts & inflow", BrandTheme.Success, true).GridRow(0).GridColumn(1),
+                                UiHelpers.KpiTile("Cash Out", UiHelpers.ShortMoney(overview.CashOut, currency), "Expenses & payouts", BrandTheme.Danger, true).GridRow(1).GridColumn(0),
+                                UiHelpers.KpiTile("Expected Cash", UiHelpers.ShortMoney(overview.ExpectedCash, currency), overview.CountedCash.HasValue ? $"Counted {UiHelpers.ShortMoney(overview.CountedCash.Value, currency)}" : "Unverified", BrandTheme.Primary, true).GridRow(1).GridColumn(1)
+                            ).RowSpacing(8).ColumnSpacing(8)
+                            : Grid("Auto", "*,*,*,*",
+                                UiHelpers.KpiTile("Opening Cash", UiHelpers.ShortMoney(overview.OpeningCash, currency), "Start of day", BrandTheme.Info).GridColumn(0),
+                                UiHelpers.KpiTile("Cash In", UiHelpers.ShortMoney(overview.CashIn, currency), "Receipts & inflow", BrandTheme.Success).GridColumn(1),
+                                UiHelpers.KpiTile("Cash Out", UiHelpers.ShortMoney(overview.CashOut, currency), "Expenses & payouts", BrandTheme.Danger).GridColumn(2),
+                                UiHelpers.KpiTile("Expected Cash", UiHelpers.ShortMoney(overview.ExpectedCash, currency), overview.CountedCash.HasValue ? $"Counted {UiHelpers.ShortMoney(overview.CountedCash.Value, currency)}" : "Not yet counted", BrandTheme.Primary).GridColumn(3)
+                            ).ColumnSpacing(10)
+                    ),
+                    padding: 16)
+                : null,
+
             // Lazy Month Pace Card + Quick Actions Launchpad
             canSeePace
                 ? (wide
@@ -255,6 +324,9 @@ public sealed partial class PulseView : HookComponent
                                 .Text($"Sales ({data?.RecentSales.Count ?? 0})")
                                 .HeightRequest(34),
                             new ShinyButton()
+                                .Text($"Deliveries ({data?.Receipts.Count ?? 0})")
+                                .HeightRequest(34),
+                            new ShinyButton()
                                 .Text($"Stock ({data?.StockAlerts.Count ?? 0})")
                                 .HeightRequest(34),
                             new ShinyButton()
@@ -267,8 +339,9 @@ public sealed partial class PulseView : HookComponent
                         {
                             var next = e.SelectedIndex switch
                             {
-                                1 => "stock",
-                                2 => "alerts",
+                                1 => "deliveries",
+                                2 => "stock",
+                                3 => "alerts",
                                 _ => "sales"
                             };
                             if (next != feedTab)
@@ -283,12 +356,13 @@ public sealed partial class PulseView : HookComponent
 
                     new SkeletonView(
                     [
-                        feedTab switch
+                        (feedTab switch
                         {
+                            "deliveries" => RenderRecentDeliveriesFeed(data?.Receipts ?? [], currency),
                             "stock" => RenderStockAlertsFeed(data?.StockAlerts ?? []),
                             "alerts" => RenderBusinessAlertsFeed(alerts, _onNavigate),
-                            _ => RenderRecentSalesFeed(data?.RecentSales ?? [], currency)
-                        }
+                            _ => RenderRecentSalesFeed(data?.RecentSales ?? [], currency, id => setViewingSaleId(id))
+                        }).WithKey($"pulse:feed:{feedTab}")
                     ])
                     .IsBusy(loading && data is null)
                     .ItemCount(4)
@@ -451,13 +525,21 @@ public sealed partial class PulseView : HookComponent
         }
         if (canManageInventory || canViewFinancialReports)
         {
-            tiles.Add(UiHelpers.KpiTile(data?.StockValue is not null ? "Stock Value" : "Supplier Due",
+            tiles.Add(UiHelpers.KpiTile(
+                "Inventory Valuation",
                 data is null ? "—"
                     : data.StockValue is { } sv ? UiHelpers.ShortMoney(sv, currency)
-                    : data.SupplierDue is { } sd ? UiHelpers.ShortMoney(sd, currency)
                     : $"{data.Items} SKUs",
                 data is null ? "Loading…" : $"{data.Items} items · {data.Stock:0.##} units",
                 BrandTheme.Info, compact));
+        }
+        if (data?.SupplierDue is { } sd && (canManageInventory || canViewFinancialReports))
+        {
+            tiles.Add(UiHelpers.KpiTile(
+                "Supplier Due",
+                UiHelpers.ShortMoney(sd, currency),
+                "Open payables balance",
+                sd > 0m ? BrandTheme.Warning : BrandTheme.Success, compact));
         }
 
         if (tiles.Count == 0)
@@ -484,10 +566,10 @@ public sealed partial class PulseView : HookComponent
     {
         var actions = new List<(string Key, string Title, string Hint, Color Accent)>();
         if (canMakeSales) actions.Add(("pos", "Express POS", "Barcode & checkout", BrandTheme.Primary));
-        if (canManageInventory || canMakeSales) actions.Add(("catalog", "Catalog & Items", "Inventory inspector", BrandTheme.Success));
-        if (canManageDrawer || canViewFinancialReports) actions.Add(("money", "Cash Drawer", "Count & expenses", BrandTheme.Warning));
-        if (canMakeSales) actions.Add(("customers", "Customers", "Dues & ledgers", BrandTheme.Info));
-        if (canManageInventory) actions.Add(("suppliers", "Suppliers", "Payables & accounts", BrandTheme.Primary));
+        if (canManageInventory) actions.Add(("receiving", "Receive Stock", "Supplier delivery", BrandTheme.Success));
+        if (canManageInventory) actions.Add(("catalog", "Add Item", "Catalog & pricing", BrandTheme.Info));
+        if (canManageInventory) actions.Add(("stock", "Stock Take", "Count & reconcile", BrandTheme.Warning));
+        if (canManageDrawer || canViewFinancialReports) actions.Add(("money", "Day Finance", "Drawer & expenses", BrandTheme.Primary));
         if (canMakeSales || canManageInventory || canViewFinancialReports) actions.Add(("reports", "Reports", "Sales & loss stats", BrandTheme.Success));
 
         if (actions.Count == 0)
@@ -546,7 +628,7 @@ public sealed partial class PulseView : HookComponent
             padding: 18);
     }
 
-    private static VisualNode RenderRecentSalesFeed(IReadOnlyList<RecentSaleRow> sales, string currency)
+    private static VisualNode RenderRecentSalesFeed(IReadOnlyList<RecentSaleRow> sales, string currency, Action<int> onOpenBill)
     {
         if (sales.Count == 0)
         {
@@ -575,14 +657,69 @@ public sealed partial class PulseView : HookComponent
                         )
                         .GridColumn(0),
 
-                        Label(UiHelpers.Money(row.Total, currency))
-                            .TextColor(BrandTheme.Success)
-                            .FontSize(13)
-                            .FontAttributes(FontAttributes.Bold)
-                            .VCenter()
-                            .GridColumn(1)
+                        HStack(6,
+                            Label(UiHelpers.Money(row.Total, currency))
+                                .TextColor(BrandTheme.Success)
+                                .FontSize(13)
+                                .FontAttributes(FontAttributes.Bold)
+                                .VCenter(),
+                            Label("›")
+                                .TextColor(BrandTheme.TextMuted)
+                                .FontSize(16)
+                                .VCenter()
+                        )
+                        .VCenter()
+                        .GridColumn(1)
                     )
                     .Padding(12, 10)
+                )
+                .BackgroundColor(BrandTheme.CardElevated)
+                .Stroke(BrandTheme.CardBorder)
+                .StrokeThickness(1)
+                .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ControlRadius))
+                .OnTapped(() => onOpenBill(row.Id)))
+        );
+    }
+
+    private static VisualNode RenderRecentDeliveriesFeed(IReadOnlyList<ReceiptRow> receipts, string currency)
+    {
+        if (receipts.Count == 0)
+        {
+            return UiHelpers.EmptyState("No recent deliveries", "Received supplier deliveries will appear here.");
+        }
+
+        return VStack(8,
+            receipts.Take(12).Select(r =>
+                Border(
+                    Grid("Auto", "*,Auto",
+                        VStack(2,
+                            HStack(8,
+                                Label(r.Number)
+                                    .TextColor(BrandTheme.TextPrimary)
+                                    .FontSize(13)
+                                    .FontAttributes(FontAttributes.Bold),
+                                new PillView()
+                                    .Text(r.Total < 0 ? "RETURN" : "RECEIPT")
+                                    .Type(r.Total < 0 ? PillType.Warning : PillType.Success)
+                                    .FontSize(10)
+                            ),
+                            Label($"{r.Supplier} · {r.At.ToLocalTime():MMM d, HH:mm}")
+                                .TextColor(BrandTheme.TextMuted)
+                                .FontSize(11)
+                                .LineBreakMode(LineBreakMode.TailTruncation)
+                        ).GridColumn(0),
+                        VStack(1,
+                            Label(UiHelpers.Money(r.Total, currency))
+                                .TextColor(BrandTheme.TextPrimary)
+                                .FontSize(13)
+                                .FontAttributes(FontAttributes.Bold)
+                                .HorizontalTextAlignment(TextAlignment.End),
+                            Label($"Paid {UiHelpers.ShortMoney(r.Paid, currency)}")
+                                .TextColor(BrandTheme.TextMuted)
+                                .FontSize(10)
+                                .HorizontalTextAlignment(TextAlignment.End)
+                        ).VCenter().GridColumn(1)
+                    ).Padding(12, 10)
                 )
                 .BackgroundColor(BrandTheme.CardElevated)
                 .Stroke(BrandTheme.CardBorder)

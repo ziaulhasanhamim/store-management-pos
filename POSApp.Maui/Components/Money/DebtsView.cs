@@ -53,7 +53,9 @@ public sealed partial class DebtsView : HookComponent
         var (selectedLenderId, setSelectedLenderId) = UseState<int?>(null);
         var (loading, setLoading) = UseState(false);
         var (saving, setSaving) = UseState(false);
+        var (editingDebtId, setEditingDebtId) = UseState<int?>(null);
         var (error, setError) = UseState<string?>(null);
+        var canManageUsers = _session.CurrentSession?.HasPermission("ManageUsers") == true;
 
         var (showAddLender, setShowAddLender) = UseState(false);
         var (newLenderName, setNewLenderName) = UseState(string.Empty);
@@ -280,8 +282,20 @@ public sealed partial class DebtsView : HookComponent
         var lInfo = debtPage?.LenderPagination;
         var hInfo = debtPage?.HistoryPagination;
 
+        if (editingDebtId.HasValue)
+        {
+            return Grid("*", "*",
+                new RecordEditModal()
+                    .Kind("debt")
+                    .RecordId(editingDebtId.Value)
+                    .Tier(_tier)
+                    .OnClose(() => setEditingDebtId(null))
+                    .OnChanged(_result => _ = LoadAsync())
+            ).Padding(pad).WithKey($"debt:admin-edit:{editingDebtId.Value}");
+        }
+
         return Grid("Auto,Auto,Auto,*,Auto", "*",
-            Grid("Auto", "*,Auto,Auto",
+            Grid("Auto", "*,Auto,Auto,Auto",
                 Label("Debts & Loans")
                     .TextColor(BrandTheme.TextPrimary)
                     .FontSize(16)
@@ -303,7 +317,17 @@ public sealed partial class DebtsView : HookComponent
                     .IsBusy(loading)
                     .HeightRequest(34)
                     .OnClicked(LoadAsync)
-                    .GridColumn(2)
+                    .GridColumn(2),
+                canManageUsers && debtPage?.History.FirstOrDefault() is { } latestDebt
+                    ? new ShinyButton()
+                        .Text("Edit / Void Record")
+                        .Type(ButtonType.Secondary)
+                        .Appearance(ButtonAppearance.Tonal)
+                        .HeightRequest(34)
+                        .Margin(8, 0, 0, 0)
+                        .OnClicked(() => setEditingDebtId(latestDebt.Id))
+                        .GridColumn(3)
+                    : null
             ).GridRow(0),
 
             VStack(10,

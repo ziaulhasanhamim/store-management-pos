@@ -28,6 +28,7 @@ namespace POSApp.Maui.Components;
 public sealed partial class StockTransferView : HookComponent
 {
     [Inject] IReceivingClient _receivingClient;
+    [Inject] SessionController _session;
     [Inject] AppDataCache _cache;
     [Inject] DeviceEssentials _essentials;
     [Inject] IDialogService? _dialogs;
@@ -72,6 +73,8 @@ public sealed partial class StockTransferView : HookComponent
         var (historyPage, setHistoryPage) = UseState<PagedResult<TransferRow>?>(null);
         var (historyPageNum, setHistoryPageNum) = UseState(1);
         var (loadingHistory, setLoadingHistory) = UseState(false);
+        var (editingTransferId, setEditingTransferId) = UseState<int?>(null);
+        var canManageUsers = _session.CurrentSession?.HasPermission("ManageUsers") == true;
 
         var queryRef = UseRef(string.Empty);
         var searchCtsRef = UseRef<CancellationTokenSource?>(null);
@@ -720,16 +723,40 @@ public sealed partial class StockTransferView : HookComponent
             .RowSpacing(10);
         }
 
+        if (editingTransferId.HasValue)
+        {
+            return Grid("*", "*",
+                new RecordEditModal()
+                    .Kind("stock-transfer")
+                    .RecordId(editingTransferId.Value)
+                    .Tier(_tier)
+                    .OnClose(() => setEditingTransferId(null))
+                    .OnChanged(_result => _ = LoadHistoryAsync(historyPageNum))
+            ).WithKey($"transfer:admin-edit:{editingTransferId.Value}");
+        }
+
         return Grid("Auto,*", "*",
-            new ButtonGroup(
-            [
-                new ShinyButton().Text("New Transfer").HeightRequest(34),
-                new ShinyButton().Text("Transfer History").HeightRequest(34)
-            ])
-            .SelectionMode(ButtonGroupSelectionMode.Single)
-            .SelectedIndex(subView == "history" ? 1 : 0)
-            .OnSelectionChanged((_, e) => setSubView(e.SelectedIndex == 1 ? "history" : "new"))
-            .HStart()
+            Grid("Auto", "*,Auto",
+                new ButtonGroup(
+                [
+                    new ShinyButton().Text("New Transfer").HeightRequest(34),
+                    new ShinyButton().Text("Transfer History").HeightRequest(34)
+                ])
+                .SelectionMode(ButtonGroupSelectionMode.Single)
+                .SelectedIndex(subView == "history" ? 1 : 0)
+                .OnSelectionChanged((_, e) => setSubView(e.SelectedIndex == 1 ? "history" : "new"))
+                .HStart()
+                .GridColumn(0),
+                canManageUsers && subView == "history" && historyPage?.Items.FirstOrDefault() is { } latestXfer
+                    ? new ShinyButton()
+                        .Text("Edit / Void Record")
+                        .Type(ButtonType.Secondary)
+                        .Appearance(ButtonAppearance.Tonal)
+                        .HeightRequest(34)
+                        .OnClicked(() => setEditingTransferId(latestXfer.Id))
+                        .GridColumn(1)
+                    : null
+            )
             .GridRow(0),
 
             RenderBody().GridRow(1)

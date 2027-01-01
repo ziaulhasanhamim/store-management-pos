@@ -12,7 +12,10 @@ public sealed record StockTakeCount(int ProductId, decimal? Quantity)
 }
 public sealed record StockTakeSave(long Revision, string Reason, IReadOnlyList<StockTakeCount> Counts);
 public sealed record StockTakeRefresh(long Revision);
-public sealed record StockTakeApply(Guid RequestId, long Revision, bool Confirmed);
+public sealed record StockTakeApply(Guid RequestId, long Revision, bool Confirmed)
+{
+    public string? Reason { get; init; }
+}
 
 public sealed record StockTakeRow(int Id, string Location, DateOnly Date, int Counted, int Items,
     decimal VarianceValue, DateTimeOffset? CompletedAt);

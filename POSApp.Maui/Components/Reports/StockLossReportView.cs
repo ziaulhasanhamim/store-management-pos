@@ -25,6 +25,8 @@ public sealed partial class StockLossReportView : HookComponent
     [Inject] IReportsClient _reportsClient;
     [Inject] AppDataCache _cache;
     [Inject] DeviceEssentials _essentials;
+    [Inject] NativePrintService _printer;
+    [Inject] PrintCoordinator _printCoordinator;
     [Inject] IToaster? _toaster;
 
     private LayoutTier _tier = LayoutTier.Desktop;
@@ -50,8 +52,8 @@ public sealed partial class StockLossReportView : HookComponent
         var defaultRange = ReportPageChrome.ResolveDateRange("month");
         const int PageSize = ReportPageChrome.DefaultPageSize;
 
-        string CacheKey(string p, DateOnly? s, DateOnly? e, int? loc, string q, int pg) =>
-            $"reports:loss:{p}:{s}:{e}:{loc}:{q}:{pg}";
+        string CacheKey(string p, DateOnly? s, DateOnly? e, int? loc, string? rsn, int? cat, int? sup, string q, int pg) =>
+            $"reports:loss:{p}:{s}:{e}:{loc}:{rsn}:{cat}:{sup}:{q}:{pg}";
 
         var (period, setPeriod) = UseState("month");
         var (startInput, setStartInput) = UseState(defaultRange.Start.ToString("yyyy-MM-dd"));
@@ -61,18 +63,23 @@ public sealed partial class StockLossReportView : HookComponent
         var (dateError, setDateError) = UseState<string?>(null);
 
         var (locationId, setLocationId) = UseState<int?>(null);
+        var (reasonFilter, setReasonFilter) = UseState<string?>(null);
+        var (categoryId, setCategoryId) = UseState<int?>(null);
+        var (supplierId, setSupplierId) = UseState<int?>(null);
         var (searchText, setSearchText) = UseState(string.Empty);
         var (appliedSearch, setAppliedSearch) = UseState(string.Empty);
         var (page, setPage) = UseState(1);
 
-        var (report, setReport) = UseState<StockLossReportPage?>(_cache.Get<StockLossReportPage>(CacheKey("month", null, null, null, "", 1)));
+        var (report, setReport) = UseState<StockLossReportPage?>(_cache.Get<StockLossReportPage>(CacheKey("month", null, null, null, null, null, null, "", 1)));
         var (loading, setLoading) = UseState(false);
         var (exporting, setExporting) = UseState(false);
+        var (printing, setPrinting) = UseState(false);
         var (error, setError) = UseState<string?>(null);
 
         var mountedRef = UseRef(true);
         var ctsRef = UseRef<CancellationTokenSource?>(null);
         var searchCtsRef = UseRef<CancellationTokenSource?>(null);
+        var printActiveRef = UseRef<Func<Task>>(() => Task.CompletedTask);
 
         async Task DebounceSearchAsync(string next)
         {
@@ -97,7 +104,7 @@ public sealed partial class StockLossReportView : HookComponent
             var isCustom = period == "custom";
             var s = isCustom ? customStart : null;
             var e = isCustom ? customEnd : null;
-            var key = CacheKey(period, s, e, locationId, appliedSearch, page);
+            var key = CacheKey(period, s, e, locationId, reasonFilter, categoryId, supplierId, appliedSearch, page);
 
             if (useCache && _cache.Get<StockLossReportPage>(key) is { } cached)
             {
@@ -114,6 +121,9 @@ public sealed partial class StockLossReportView : HookComponent
                     start: s,
                     end: e,
                     locationId: locationId,
+                    reason: reasonFilter,
+                    categoryId: categoryId,
+                    supplierId: supplierId,
                     search: string.IsNullOrWhiteSpace(appliedSearch) ? null : appliedSearch,
                     page: page,
                     pageSize: PageSize,
@@ -140,14 +150,46 @@ public sealed partial class StockLossReportView : HookComponent
         UseEffect(() =>
         {
             _ = LoadAsync();
-        }, [period, customStart, customEnd, locationId, appliedSearch, page]);
+        }, [period, customStart, customEnd, locationId, reasonFilter, categoryId, supplierId, appliedSearch, page]);
+
+        async Task PrintPdfAsync()
+        {
+            if (report is null || printing) return;
+            setPrinting(true);
+            try
+            {
+                var rows = report.Rows.Select(x => (IReadOnlyList<string>)
+                [
+                    x.OccurredAt.LocalDateTime.ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture),
+                    x.ProductName, x.LocationName, x.Reason, $"{x.Quantity:0.##} {x.Unit}",
+                    canViewCost ? UiHelpers.Money(x.UnitCost, currency) : "—",
+                    canViewCost ? UiHelpers.Money(x.TotalLoss, currency) : "—",
+                    x.Notes ?? ""
+                ]).ToList();
+                var doc = new ReportPrintDocument(
+                    Title: "Stock Loss & Waste",
+                    Subtitle: ReportPageChrome.PeriodLabel(period, customStart, customEnd),
+                    FilterStrip: $"Reason: {reasonFilter ?? "All"} · Events: {report.Pagination?.Total ?? report.Rows.Count}",
+                    Kpis: [new("Loss Value", canViewCost ? UiHelpers.ShortMoney(report.TotalFinancialLoss, currency) : "Restricted"), new("Units Lost", $"{report.TotalQuantity:0.##}"), new("Reasons", $"{report.Reasons.Count}")],
+                    Headers: ["Date & Time", "Product", "Location", "Reason", "Qty", "Unit Cost", "Total Loss", "Notes"],
+                    Rows: rows,
+                    RightAlign: [false, false, false, false, true, true, true, false],
+                    Landscape: true);
+                await ReportPageChrome.PrintPdfAsync(_printer, _cache, _brand, _toaster, doc, "StockLoss");
+            }
+            finally { setPrinting(false); }
+        }
+
+        printActiveRef.Current = PrintPdfAsync;
 
         UseEffect(() =>
         {
             mountedRef.Current = true;
+            var reg = _printCoordinator.Register(() => printActiveRef.Current(), "Stock Loss Report");
             return () =>
             {
                 mountedRef.Current = false;
+                reg.Dispose();
                 RequestCancellation.CancelSlot(ctsRef);
                 RequestCancellation.CancelSlot(searchCtsRef);
             };
@@ -182,7 +224,7 @@ public sealed partial class StockLossReportView : HookComponent
                     _reportsClient, _essentials, _toaster,
                     kind: "stock-loss", format: format,
                     period: period, start: s, end: e,
-                    locationId: locationId, search: appliedSearch);
+                    locationId: locationId, categoryId: categoryId, supplierId: supplierId, reason: reasonFilter, search: appliedSearch);
             }
             finally
             {
@@ -221,7 +263,9 @@ public sealed partial class StockLossReportView : HookComponent
                     onExportCsv: () => ExportAsync("csv"),
                     onExportJson: () => ExportAsync("json"),
                     exporting: exporting,
-                    tier: _tier),
+                    tier: _tier,
+                    onPrintPdf: PrintPdfAsync,
+                    printing: printing),
 
                 ReportPageChrome.PeriodBar(period, next =>
                 {
@@ -239,6 +283,27 @@ public sealed partial class StockLossReportView : HookComponent
                     setPage(1);
                     setLocationId(loc);
                 }),
+
+                (report?.Reasons.Count ?? 0) > 0
+                    ? new ShinyFlexLayout([
+                        UiHelpers.Chip("All Reasons", reasonFilter is null, () => { setPage(1); setReasonFilter(null); }),
+                        ..report!.Reasons.Select(r => UiHelpers.Chip(
+                            $"{r.Reason} ({(canViewCost ? UiHelpers.ShortMoney(r.Amount, currency) : $"{r.Quantity:0.##}")})",
+                            reasonFilter == r.Reason,
+                            () => { setPage(1); setReasonFilter(reasonFilter == r.Reason ? null : r.Reason); }))
+                    ]).Wrap(Microsoft.Maui.Layouts.FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(4)
+                    : null,
+
+                (report?.Categories.Count ?? 0) > 0 || (report?.Suppliers.Count ?? 0) > 0
+                    ? Grid("Auto", "*,*",
+                        (report?.Categories.Count ?? 0) > 0
+                            ? new SearchablePicker<Lookup>().Placeholder("All Categories…").Items(report!.Categories).IdSelector(c => c.Id).LabelSelector(c => c.Name).SelectedId(categoryId).AllowClear(true).OnSelectedId(id => { setPage(1); setCategoryId(id); }).GridColumn(0)
+                            : BoxView().HeightRequest(0).GridColumn(0),
+                        (report?.Suppliers.Count ?? 0) > 0
+                            ? new SearchablePicker<Lookup>().Placeholder("All Suppliers…").Items(report!.Suppliers).IdSelector(s => s.Id).LabelSelector(s => s.Name).SelectedId(supplierId).AllowClear(true).OnSelectedId(id => { setPage(1); setSupplierId(id); }).GridColumn(1)
+                            : BoxView().HeightRequest(0).GridColumn(1)
+                    ).ColumnSpacing(8)
+                    : null,
 
                 ReportPageChrome.SearchBar(searchText, "Search product, barcode, reason or note…", val =>
                 {
@@ -274,12 +339,12 @@ public sealed partial class StockLossReportView : HookComponent
                     {
                         cols.Add(new()
                         {
-                            Title = "Date",
-                            Width = new GridLength(0.9, GridUnitType.Star),
+                            Title = "Date & Time",
+                            Width = new GridLength(1.1, GridUnitType.Star),
                             ValueGetter = x => ((StockLossReportRow)x).OccurredAt,
-                            TextFormatter = v => v is DateTimeOffset dt ? dt.LocalDateTime.ToString("dd MMM") : "—"
+                            TextFormatter = v => v is DateTimeOffset dt ? dt.LocalDateTime.ToString("dd MMM HH:mm") : "—"
                         });
-                        cols.Add(new() { Title = "Location", Width = new GridLength(1.1, GridUnitType.Star), ValueGetter = x => ((StockLossReportRow)x).LocationName });
+                        cols.Add(new() { Title = "Location", Width = new GridLength(1.0, GridUnitType.Star), ValueGetter = x => ((StockLossReportRow)x).LocationName });
                     }
                     cols.Add(new() { Title = "Reason", Width = new GridLength(1.05, GridUnitType.Star), ValueGetter = x => ((StockLossReportRow)x).Reason });
                     cols.Add(new()
@@ -292,6 +357,10 @@ public sealed partial class StockLossReportView : HookComponent
                     });
                     if (canViewCost)
                     {
+                        if (_tier != LayoutTier.Phone)
+                        {
+                            cols.Add(new() { Title = "Unit Cost", Width = new GridLength(0.9, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((StockLossReportRow)x).UnitCost, TextFormatter = v => v is decimal uc ? UiHelpers.Money(uc, currency) : "—" });
+                        }
                         cols.Add(new()
                         {
                             Title = "Loss",
@@ -305,6 +374,10 @@ public sealed partial class StockLossReportView : HookComponent
                                 FontAttributes = FontAttributes.Bold
                             }
                         });
+                    }
+                    if (_tier != LayoutTier.Phone)
+                    {
+                        cols.Add(new() { Title = "Notes", Width = new GridLength(1.15, GridUnitType.Star), NullText = "—", ValueGetter = x => ((StockLossReportRow)x).Notes });
                     }
                     return cols;
                 })

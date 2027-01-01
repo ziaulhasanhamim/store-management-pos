@@ -25,6 +25,8 @@ public sealed partial class ItemSalesReportPage : HookComponent
     [Inject] IReportsClient _reportsClient;
     [Inject] AppDataCache _cache;
     [Inject] DeviceEssentials _essentials;
+    [Inject] NativePrintService _printer;
+    [Inject] PrintCoordinator _printCoordinator;
     [Inject] IToaster? _toaster;
 
     private LayoutTier _tier = LayoutTier.Desktop;
@@ -68,11 +70,13 @@ public sealed partial class ItemSalesReportPage : HookComponent
         var (report, setReport) = UseState<ProductSalesReport?>(_cache.Get<ProductSalesReport>(CacheKey("month", null, null, null, "", 1)));
         var (loading, setLoading) = UseState(false);
         var (exporting, setExporting) = UseState(false);
+        var (printing, setPrinting) = UseState(false);
         var (error, setError) = UseState<string?>(null);
 
         var mountedRef = UseRef(true);
         var ctsRef = UseRef<CancellationTokenSource?>(null);
         var searchCtsRef = UseRef<CancellationTokenSource?>(null);
+        var printActiveRef = UseRef<Func<Task>>(() => Task.CompletedTask);
 
         async Task DebounceSearchAsync(string next)
         {
@@ -142,12 +146,36 @@ public sealed partial class ItemSalesReportPage : HookComponent
             _ = LoadAsync();
         }, [period, customStart, customEnd, locationId, appliedSearch, page]);
 
+        async Task PrintPdfAsync()
+        {
+            if (report is null || printing) return;
+            setPrinting(true);
+            try
+            {
+                var doc = new ReportPrintDocument(
+                    Title: "Item Sales Report",
+                    Subtitle: ReportPageChrome.PeriodLabel(period, customStart, customEnd),
+                    FilterStrip: $"SKUs: {report.Count} · Search: {(string.IsNullOrWhiteSpace(appliedSearch) ? "None" : appliedSearch)}",
+                    Kpis: [new("Net Revenue", UiHelpers.ShortMoney(report.Total, currency)), new("Discounts", UiHelpers.ShortMoney(report.Discount, currency)), new("Cost", canViewCost ? UiHelpers.ShortMoney(report.Cost, currency) : "Restricted"), new("Profit", canViewCost ? UiHelpers.ShortMoney(report.Profit, currency) : "Restricted")],
+                    Headers: ["Product", "Category", "Qty", "Avg Price", "Total", "Cost", "Profit"],
+                    Rows: report.Rows.Select(r => (IReadOnlyList<string>)[r.Name, r.Category ?? "—", $"{r.Quantity:0.##}", r.AveragePrice.HasValue ? UiHelpers.Money(r.AveragePrice.Value, currency) : "—", UiHelpers.Money(r.Total, currency), canViewCost ? UiHelpers.Money(r.Cost, currency) : "—", canViewCost ? UiHelpers.Money(r.Profit, currency) : "—"]).ToList(),
+                    RightAlign: [false, false, true, true, true, true, true],
+                    Landscape: true);
+                await ReportPageChrome.PrintPdfAsync(_printer, _cache, _brand, _toaster, doc, "ItemSales");
+            }
+            finally { setPrinting(false); }
+        }
+
+        printActiveRef.Current = PrintPdfAsync;
+
         UseEffect(() =>
         {
             mountedRef.Current = true;
+            var reg = _printCoordinator.Register(() => printActiveRef.Current(), "Item Sales Report");
             return () =>
             {
                 mountedRef.Current = false;
+                reg.Dispose();
                 RequestCancellation.CancelSlot(ctsRef);
                 RequestCancellation.CancelSlot(searchCtsRef);
             };
@@ -224,7 +252,9 @@ public sealed partial class ItemSalesReportPage : HookComponent
                     onExportCsv: () => ExportAsync("csv"),
                     onExportJson: () => ExportAsync("json"),
                     exporting: exporting,
-                    tier: _tier),
+                    tier: _tier,
+                    onPrintPdf: PrintPdfAsync,
+                    printing: printing),
 
                 ReportPageChrome.PeriodBar(period, next =>
                 {

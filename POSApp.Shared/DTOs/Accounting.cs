@@ -451,5 +451,8 @@ public sealed record OperatingDay(DateOnly Date, bool Opened, bool Closed,
 public sealed record BalanceIssue(string Account, string Reference, decimal Stored, decimal Expected);
 public sealed record PayrollBoardData(FinancePage Finance, PayrollSetup Setup);
 public sealed record VoidCountInput(string Reason);
-public sealed record PartyUpdateInput(string Name, string? Phone);
+public sealed record PartyUpdateInput(string Name, string? Phone)
+{
+    public string? Address { get; init; }
+}
 

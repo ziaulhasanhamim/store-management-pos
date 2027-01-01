@@ -11,6 +11,14 @@ public sealed class AppNavigationState
 
     public string? PendingMoneyTab { get; set; }
 
+    public int? PendingPartyId { get; set; }
+
+    public string? PendingPartyKind { get; set; }
+
+    public string? PendingPartyName { get; set; }
+
+    public decimal? PendingPartyDue { get; set; }
+
     public Action<string>? NavigateHandler { get; set; }
 
     public void NavigateTo(string key) => NavigateHandler?.Invoke(key);
@@ -41,9 +49,37 @@ public sealed class AppNavigationState
         return value;
     }
 
+    public void OpenPartyPayment(string kind, int partyId, string? name = null, decimal? due = null)
+    {
+        PendingPartyKind = kind;
+        PendingPartyId = partyId;
+        PendingPartyName = name;
+        PendingPartyDue = due;
+        PendingMoneyTab = "payments";
+        NavigateHandler?.Invoke("money");
+    }
+
+    public (string Kind, int PartyId, string? Name, decimal? Due)? ConsumePartyPrefill()
+    {
+        if (PendingPartyId is not { } id || string.IsNullOrWhiteSpace(PendingPartyKind))
+        {
+            return null;
+        }
+        var result = (PendingPartyKind, id, PendingPartyName, PendingPartyDue);
+        PendingPartyId = null;
+        PendingPartyKind = null;
+        PendingPartyName = null;
+        PendingPartyDue = null;
+        return result;
+    }
+
     public void Clear()
     {
         PendingReceivingPrefill = null;
         PendingMoneyTab = null;
+        PendingPartyId = null;
+        PendingPartyKind = null;
+        PendingPartyName = null;
+        PendingPartyDue = null;
     }
 }

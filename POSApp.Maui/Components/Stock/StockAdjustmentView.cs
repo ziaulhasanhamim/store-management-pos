@@ -124,9 +124,24 @@ public sealed partial class StockAdjustmentView : HookComponent
         var (error, setError) = UseState<string?>(null);
 
         var (history, setHistory) = UseState<IReadOnlyList<StockAdjustmentHistory>>([]);
+        var (historyPage, setHistoryPage) = UseState(1);
+        var (histFromText, setHistFromText) = UseState(string.Empty);
+        var (histToText, setHistToText) = UseState(string.Empty);
+        var (histLocFilter, setHistLocFilter) = UseState<string?>(null);
+        var (histReasonFilter, setHistReasonFilter) = UseState<StockAdjustmentReason?>(null);
         var (loadingHistory, setLoadingHistory) = UseState(false);
         var (selectedDetail, setSelectedDetail) = UseState<StockAdjustmentDetail?>(null);
         var (loadingDetail, setLoadingDetail) = UseState(false);
+        var (showAdminEdit, setShowAdminEdit) = UseState(false);
+        var canManageUsers = _session.CurrentSession?.HasPermission("ManageUsers") == true;
+
+        // Inline + New Item quick-create state
+        var (showNewItem, setShowNewItem) = UseState(false);
+        var (newItemName, setNewItemName) = UseState(string.Empty);
+        var (newItemBarcode, setNewItemBarcode) = UseState(string.Empty);
+        var (newItemPrice, setNewItemPrice) = UseState(string.Empty);
+        var (newItemCost, setNewItemCost) = UseState(string.Empty);
+        var (creatingItem, setCreatingItem) = UseState(false);
 
         var mountedRef = UseRef(true);
         var searchCtsRef = UseRef<CancellationTokenSource?>(null);
@@ -967,17 +982,109 @@ public sealed partial class StockAdjustmentView : HookComponent
                         Label("No supplier invoice or payment. Use positive quantities to add stock or negative quantities to reduce it. Average cost updates when adding stock.")
                             .TextColor(BrandTheme.TextMuted)
                             .FontSize(11)
-                            .LineBreakMode(LineBreakMode.WordWrap)
+                            .LineBreakMode(LineBreakMode.WordWrap),
+
+                        new ShinyButton()
+                            .Text(showNewItem ? "Cancel New Item" : "+ New Item")
+                            .Type(ButtonType.Secondary)
+                            .Appearance(ButtonAppearance.Tonal)
+                            .HeightRequest(34)
+                            .HStart()
+                            .OnClicked(() => setShowNewItem(!showNewItem)),
+
+                        showNewItem
+                            ? Border(
+                                VStack(6,
+                                    Label("Quick-Create Product").TextColor(BrandTheme.TextPrimary).FontSize(12).FontAttributes(FontAttributes.Bold),
+                                    new ShinyTextEntry().Placeholder("Product name *").Text(newItemName).OnTextChanged((_, e) => setNewItemName(e.NewTextValue ?? string.Empty)).HeightRequest(38),
+                                    new ShinyTextEntry().Placeholder("Barcode (optional)").Text(newItemBarcode).OnTextChanged((_, e) => setNewItemBarcode(e.NewTextValue ?? string.Empty)).HeightRequest(38),
+                                    Grid("Auto", "*,*",
+                                        new ShinyTextEntry().Placeholder("Selling Price").Text(newItemPrice).OnTextChanged((_, e) => setNewItemPrice(e.NewTextValue ?? string.Empty)).HeightRequest(38).GridColumn(0),
+                                        new ShinyTextEntry().Placeholder("Cost Price").Text(newItemCost).OnTextChanged((_, e) => setNewItemCost(e.NewTextValue ?? string.Empty)).HeightRequest(38).GridColumn(1)
+                                    ).ColumnSpacing(6),
+                                    new ShinyButton()
+                                        .Text(creatingItem ? "Creating…" : "Create Item")
+                                        .Type(ButtonType.Primary)
+                                        .Appearance(ButtonAppearance.Filled)
+                                        .IsBusy(creatingItem)
+                                        .HeightRequest(36)
+                                        .OnClicked(CreateQuickItemAsync)
+                                ).Padding(10)
+                            ).BackgroundColor(BrandTheme.CardElevated).Stroke(BrandTheme.CardBorder).StrokeThickness(1).StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ChipRadius))
+                            : null
                     )
                 ),
                 padding: 16);
 
+        async Task CreateQuickItemAsync()
+        {
+            if (creatingItem) return;
+            var name = newItemName.Trim();
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                setError("Enter a product name.");
+                return;
+            }
+            setCreatingItem(true); setError(null);
+            var optsRes = await _receivingClient.OptionsAsync().ToResultAsync();
+            var catsRes = await _catalogClient.GetCategoriesAsync().ToResultAsync();
+            var supId = optsRes.TryGetOk(out var o) ? o?.Suppliers.FirstOrDefault()?.Id ?? 0 : 0;
+            var catId = catsRes.TryGetOk(out var c) ? c?.FirstOrDefault()?.Id ?? 0 : 0;
+            if (supId <= 0 || catId <= 0)
+            {
+                setCreatingItem(false);
+                setError("Create at least one category and supplier first.");
+                return;
+            }
+            var res = await _receivingClient.SaveProductAsync(new ProductInput
+            {
+                Name = name,
+                Barcode = string.IsNullOrWhiteSpace(newItemBarcode) ? null : newItemBarcode.Trim(),
+                GenerateBarcodeWhenEmpty = string.IsNullOrWhiteSpace(newItemBarcode),
+                Unit = "piece",
+                SellingPrice = ParseNonNegCost(newItemPrice),
+                CostPrice = ParseNonNegCost(newItemCost),
+                CategoryId = catId,
+                SupplierId = supId
+            }).ToResultAsync();
+            if (!mountedRef.Current) return;
+            setCreatingItem(false);
+            if (res.IsFailure)
+            {
+                setError(res.UserMessage("Could not create item."));
+                return;
+            }
+            CacheInvalidator.InvalidateStock(_cache);
+            setShowNewItem(false);
+            setNewItemName(string.Empty);
+            setNewItemBarcode(string.Empty);
+            setNewItemPrice(string.Empty);
+            setNewItemCost(string.Empty);
+            if (_toaster is not null) await _toaster.SuccessAsync($"Created '{name}' — search or add it above.");
+        }
+
         VisualNode RenderHistoryDetailView(StockAdjustmentDetail d)
         {
+            if (showAdminEdit)
+            {
+                return Grid("*", "*",
+                    new RecordEditModal()
+                        .Kind("stock-adjustment")
+                        .RecordId(d.Id)
+                        .Tier(_tier)
+                        .OnClose(() => setShowAdminEdit(false))
+                        .OnChanged(_result =>
+                        {
+                            setShowAdminEdit(false);
+                            setSelectedDetail(null);
+                            _ = LoadHistoryAsync();
+                        })
+                ).WithKey($"adj:admin-edit:{d.Id}");
+            }
             var netVal = d.Items.Sum(i => i.Quantity * i.UnitCost);
             return Grid("Auto,Auto,*,Auto", "*",
                 UiHelpers.Card(
-                    Grid("Auto", "Auto,*,Auto",
+                    Grid("Auto", "Auto,*,Auto,Auto",
                         new ShinyButton()
                             .Text("← Back to History")
                             .Type(ButtonType.Secondary)
@@ -999,6 +1106,17 @@ public sealed partial class StockAdjustmentView : HookComponent
                         .Margin(12, 0)
                         .VCenter()
                         .GridColumn(1),
+                        canManageUsers
+                            ? new ShinyButton()
+                                .Text("Edit / Void Record")
+                                .Type(ButtonType.Secondary)
+                                .Appearance(ButtonAppearance.Tonal)
+                                .HeightRequest(34)
+                                .Margin(0, 0, 8, 0)
+                                .OnClicked(() => setShowAdminEdit(true))
+                                .VCenter()
+                                .GridColumn(2)
+                            : BoxView().WidthRequest(0).HeightRequest(0).GridColumn(2),
                         canViewCost
                             ? Badge(
                                 $"{(netVal > 0m ? "+" : "")}{UiHelpers.Money(netVal, currency)}",
@@ -1006,8 +1124,8 @@ public sealed partial class StockAdjustmentView : HookComponent
                                 netVal < 0m ? BrandTheme.DangerSoft : netVal > 0m ? BrandTheme.SuccessSoft : BrandTheme.SurfaceSubtle,
                                 12,
                                 netVal < 0m ? BrandTheme.DangerSoftBorder : netVal > 0m ? BrandTheme.SuccessSoftBorder : BrandTheme.CardBorder)
-                                .GridColumn(2)
-                            : Badge($"{d.Items.Count} items", BrandTheme.TextSecondary, BrandTheme.SurfaceSubtle, 11).GridColumn(2)
+                                .GridColumn(3)
+                            : Badge($"{d.Items.Count} items", BrandTheme.TextSecondary, BrandTheme.SurfaceSubtle, 11).GridColumn(3)
                     ),
                     padding: 14)
                     .Margin(0, 0, 0, 10)
@@ -1135,10 +1253,25 @@ public sealed partial class StockAdjustmentView : HookComponent
                 return RenderHistoryDetailView(selectedDetail).WithKey($"adj:detail:{selectedDetail.Id}");
             }
 
-            return Grid("Auto,*", "*",
+            var hasFrom = DateOnly.TryParseExact(histFromText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var fromD);
+            var hasTo = DateOnly.TryParseExact(histToText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var toD);
+            var filteredHist = history.Where(h =>
+            {
+                if (hasFrom && h.Date < fromD) return false;
+                if (hasTo && h.Date > toD) return false;
+                if (!string.IsNullOrWhiteSpace(histLocFilter) && !string.Equals(h.Location, histLocFilter, StringComparison.OrdinalIgnoreCase)) return false;
+                if (histReasonFilter.HasValue && h.Reason != histReasonFilter.Value) return false;
+                return true;
+            }).ToList();
+            const int histPageSize = 25;
+            var totalHistPages = Math.Max(1, (int)Math.Ceiling(filteredHist.Count / (double)histPageSize));
+            var safeHistPage = Math.Clamp(historyPage, 1, totalHistPages);
+            var pageSlice = filteredHist.Skip((safeHistPage - 1) * histPageSize).Take(histPageSize).ToList();
+
+            return Grid("Auto,Auto,*,Auto", "*",
                 Grid("Auto", "*,Auto",
                     VStack(1,
-                        Label("Adjustment History")
+                        Label($"Adjustment History ({filteredHist.Count})")
                             .TextColor(BrandTheme.TextPrimary)
                             .FontSize(15)
                             .FontAttributes(FontAttributes.Bold),
@@ -1155,11 +1288,20 @@ public sealed partial class StockAdjustmentView : HookComponent
                         .VCenter()
                         .GridColumn(1)
                 )
-                .Margin(0, 0, 0, 10)
+                .Margin(0, 0, 0, 8)
                 .GridRow(0),
 
+                new ShinyFlexLayout([
+                    new ShinyTextEntry().Placeholder("From YYYY-MM-DD").Text(histFromText).OnTextChanged((_, e) => { setHistFromText(e.NewTextValue ?? string.Empty); setHistoryPage(1); }).WidthRequest(132).HeightRequest(34),
+                    new ShinyTextEntry().Placeholder("To YYYY-MM-DD").Text(histToText).OnTextChanged((_, e) => { setHistToText(e.NewTextValue ?? string.Empty); setHistoryPage(1); }).WidthRequest(132).HeightRequest(34),
+                    UiHelpers.Chip("All Locations", histLocFilter is null, () => { setHistLocFilter(null); setHistoryPage(1); }),
+                    ..history.Select(h => h.Location).Distinct().OrderBy(n => n).Select(loc => UiHelpers.Chip(loc, histLocFilter == loc, () => { setHistLocFilter(loc); setHistoryPage(1); })),
+                    UiHelpers.Chip("All Reasons", !histReasonFilter.HasValue, () => { setHistReasonFilter(null); setHistoryPage(1); }),
+                    ..AllReasons.Select(r => UiHelpers.Chip(ReasonLabel(r), histReasonFilter == r, () => { setHistReasonFilter(r); setHistoryPage(1); }))
+                ]).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(4).Margin(0, 0, 0, 8).GridRow(1),
+
                 new ShinyDataGrid<StockAdjustmentHistory>()
-                    .ItemsSource(history)
+                    .ItemsSource(pageSlice)
                     .Columns($"adj:hist:{_tier}:{canViewCost}:{BrandTheme.IsDark}:{currency}", () =>
                     {
                         var cols = new List<DataGridColumn>
@@ -1204,7 +1346,14 @@ public sealed partial class StockAdjustmentView : HookComponent
                     {
                         if (row is not null) _ = InspectAdjustmentAsync(row.Id);
                     })
-                    .GridRow(1)
+                    .GridRow(2),
+                totalHistPages > 1
+                    ? Grid("Auto", "Auto,*,Auto",
+                        new ShinyButton().Text("← Prev").Type(ButtonType.Secondary).Appearance(ButtonAppearance.Outlined).HeightRequest(32).IsEnabled(safeHistPage > 1).OnClicked(() => setHistoryPage(safeHistPage - 1)).GridColumn(0),
+                        Label($"Page {safeHistPage} of {totalHistPages}").TextColor(BrandTheme.TextMuted).FontSize(11).HorizontalTextAlignment(TextAlignment.Center).VCenter().GridColumn(1),
+                        new ShinyButton().Text("Next →").Type(ButtonType.Secondary).Appearance(ButtonAppearance.Outlined).HeightRequest(32).IsEnabled(safeHistPage < totalHistPages).OnClicked(() => setHistoryPage(safeHistPage + 1)).GridColumn(2)
+                    ).Margin(0, 8, 0, 0).GridRow(3)
+                    : BoxView().HeightRequest(0).GridRow(3)
             ).WithKey("adj:history");
         }
 
