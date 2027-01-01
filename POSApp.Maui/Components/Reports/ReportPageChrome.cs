@@ -22,6 +22,15 @@ internal static class ReportPageChrome
 {
     public const int DefaultPageSize = 30;
 
+    public static double EstimateDataGridHeight(int rowCount, bool dense = false, bool hasSummary = false)
+    {
+        if (rowCount <= 0) return 180;
+        var headerHeight = 40;
+        var rowHeight = dense ? 38 : 44;
+        var summaryHeight = hasSummary ? 42 : 0;
+        return headerHeight + (rowCount * rowHeight) + summaryHeight + 12;
+    }
+
     public static readonly (string Key, string Label)[] Periods =
     [
         ("today", "Today"),

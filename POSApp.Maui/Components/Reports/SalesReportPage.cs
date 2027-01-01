@@ -6,7 +6,6 @@ using POSApp.Maui.Services;
 using POSApp.Shared.DTOs;
 using POSApp.Shared.Services;
 using Shiny.Maui.Controls.Toast;
-using DataGridAggregateType = Shiny.Maui.Controls.DataGrid.DataGridAggregateType;
 using DataGridCellAlignment = Shiny.Maui.Controls.DataGrid.DataGridCellAlignment;
 using DataGridColumn = Shiny.Maui.Controls.DataGrid.DataGridColumn;
 using DataGridFilterMode = Shiny.Maui.Controls.DataGrid.DataGridFilterMode;
@@ -253,8 +252,11 @@ public sealed partial class SalesReportPage : HookComponent
 
         var showProfit = canViewCost && report?.CanViewCosts == true && report.Profit.HasValue;
         var label = ReportPageChrome.PeriodLabel(period, customStart, customEnd);
+        var pageRows = report?.Rows ?? [];
+        var pageTotalSum = pageRows.Sum(r => r.Total);
+        var pagePaidSum = pageRows.Sum(r => r.Paid);
 
-        return Grid("Auto,*,Auto", "*",
+        return ScrollView(
             VStack(10,
                 ReportPageChrome.Header(
                     "Sales Report",
@@ -324,112 +326,109 @@ public sealed partial class SalesReportPage : HookComponent
                         showProfit
                             ? UiHelpers.KpiTile("Gross Profit", UiHelpers.ShortMoney(report!.Profit!.Value, currency), report.Cost.HasValue ? $"Cost {UiHelpers.ShortMoney(report.Cost.Value, currency)}" : "After COGS", BrandTheme.Info, _tier == LayoutTier.Phone)
                             : UiHelpers.KpiTile("Due", UiHelpers.ShortMoney(Math.Max(0m, report.Total - report.Paid), currency), "Unpaid balance", BrandTheme.Warning, _tier == LayoutTier.Phone))
-                    : null
-            )
-            .Margin(0, 0, 0, 10)
-            .GridRow(0),
+                    : null,
 
-            new ShinyDataGrid<ReportRow>()
-                .ItemsSource(report?.Rows ?? [])
-                .Columns($"report:sales:{_tier}:{BrandTheme.IsDark}:{currency}:{canViewCost && report?.CanViewCosts == true}", () =>
-                {
-                    var cols = new List<DataGridColumn>
+                new ShinyDataGrid<ReportRow>()
+                    .ItemsSource(pageRows)
+                    .Columns($"report:sales:{_tier}:{BrandTheme.IsDark}:{currency}:{canViewCost && report?.CanViewCosts == true}", () =>
                     {
-                        new() { Title = "Receipt #", Width = new GridLength(1.2, GridUnitType.Star), ValueGetter = x => ((ReportRow)x).Number },
-                        new() { Title = "Customer", Width = new GridLength(1.5, GridUnitType.Star), ValueGetter = x => ((ReportRow)x).Party }
-                    };
-                    if (_tier != LayoutTier.Phone)
-                    {
+                        var cols = new List<DataGridColumn>
+                        {
+                            new() { Title = "Receipt #", Width = new GridLength(1.2, GridUnitType.Star), ValueGetter = x => ((ReportRow)x).Number },
+                            new() { Title = "Customer", Width = new GridLength(1.5, GridUnitType.Star), ValueGetter = x => ((ReportRow)x).Party }
+                        };
+                        if (_tier != LayoutTier.Phone)
+                        {
+                            cols.Add(new()
+                            {
+                                Title = "Date",
+                                Width = new GridLength(1.0, GridUnitType.Star),
+                                ValueGetter = x => ((ReportRow)x).At,
+                                TextFormatter = v => v is DateTimeOffset dt ? dt.LocalDateTime.ToString("dd MMM") : v?.ToString() ?? "—"
+                            });
+                        }
                         cols.Add(new()
                         {
-                            Title = "Date",
-                            Width = new GridLength(1.0, GridUnitType.Star),
-                            ValueGetter = x => ((ReportRow)x).At,
-                            TextFormatter = v => v is DateTimeOffset dt ? dt.LocalDateTime.ToString("dd MMM") : v?.ToString() ?? "—"
-                        });
-                    }
-                    cols.Add(new()
-                    {
-                        Title = "Total",
-                        Width = new GridLength(1.1, GridUnitType.Star),
-                        Alignment = DataGridCellAlignment.End,
-                        ValueGetter = x => ((ReportRow)x).Total,
-                        TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—"
-                    });
-                    cols.Add(new()
-                    {
-                        Title = "Paid",
-                        Width = new GridLength(1.1, GridUnitType.Star),
-                        Alignment = DataGridCellAlignment.End,
-                        ValueGetter = x => ((ReportRow)x).Paid,
-                        TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—"
-                    });
-                    if (_tier != LayoutTier.Phone)
-                    {
-                        cols.Add(new()
-                        {
-                            Title = "Due",
-                            Width = new GridLength(0.95, GridUnitType.Star),
+                            Title = "Total",
+                            Width = new GridLength(1.1, GridUnitType.Star),
                             Alignment = DataGridCellAlignment.End,
-                            ValueGetter = x => Math.Max(0m, ((ReportRow)x).Total - ((ReportRow)x).Paid),
+                            ValueGetter = x => ((ReportRow)x).Total,
                             TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—"
                         });
                         cols.Add(new()
                         {
-                            Title = "Status",
-                            Width = new GridLength(0.8, GridUnitType.Star),
-                            ValueGetter = x =>
-                            {
-                                var r = (ReportRow)x;
-                                return r.Total < 0m ? "Return" : r.Paid >= r.Total ? "Paid" : "Due";
-                            }
-                        });
-                    }
-                    if (_tier != LayoutTier.Phone && canViewCost && report?.CanViewCosts == true)
-                    {
-                        cols.Add(new()
-                        {
-                            Title = "Profit",
-                            Width = new GridLength(1.0, GridUnitType.Star),
+                            Title = "Paid",
+                            Width = new GridLength(1.1, GridUnitType.Star),
                             Alignment = DataGridCellAlignment.End,
-                            ValueGetter = x => ((ReportRow)x).Profit,
-                            TextFormatter = v => v is decimal p ? UiHelpers.Money(p, currency) : "—"
+                            ValueGetter = x => ((ReportRow)x).Paid,
+                            TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—"
                         });
-                    }
-                    return cols;
-                })
-                .SummaryRows(() =>
-                [
-                    new DataGridSummaryRow
-                    {
-                        Cells =
+                        if (_tier != LayoutTier.Phone)
                         {
-                            new DataGridSummaryCell { Column = "Receipt #", Text = "Page Total" },
-                            new DataGridSummaryCell { Column = "Total", Aggregate = DataGridAggregateType.Sum },
-                            new DataGridSummaryCell { Column = "Paid", Aggregate = DataGridAggregateType.Sum }
+                            cols.Add(new()
+                            {
+                                Title = "Due",
+                                Width = new GridLength(0.95, GridUnitType.Star),
+                                Alignment = DataGridCellAlignment.End,
+                                ValueGetter = x => Math.Max(0m, ((ReportRow)x).Total - ((ReportRow)x).Paid),
+                                TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—"
+                            });
+                            cols.Add(new()
+                            {
+                                Title = "Status",
+                                Width = new GridLength(0.8, GridUnitType.Star),
+                                ValueGetter = x =>
+                                {
+                                    var r = (ReportRow)x;
+                                    return r.Total < 0m ? "Return" : r.Paid >= r.Total ? "Paid" : "Due";
+                                }
+                            });
                         }
-                    }
-                ])
-                .SortMode(DataGridSortMode.Single)
-                .FilterMode(DataGridFilterMode.Menu)
-                .SelectionMode(DataGridSelectionMode.Single)
-                .Striped(true)
-                .Bordered(true)
-                .Dense(_tier == LayoutTier.Phone)
-                .IsLoading(loading)
-                .EmptyText("No sales in this period")
-                .OnItemSelected(row =>
-                {
-                    if (row is not null && row.Id > 0)
+                        if (_tier != LayoutTier.Phone && canViewCost && report?.CanViewCosts == true)
+                        {
+                            cols.Add(new()
+                            {
+                                Title = "Profit",
+                                Width = new GridLength(1.0, GridUnitType.Star),
+                                Alignment = DataGridCellAlignment.End,
+                                ValueGetter = x => ((ReportRow)x).Profit,
+                                TextFormatter = v => v is decimal p ? UiHelpers.Money(p, currency) : "—"
+                            });
+                        }
+                        return cols;
+                    })
+                    .SummaryRows(() =>
+                    [
+                        new DataGridSummaryRow
+                        {
+                            Cells =
+                            {
+                                new DataGridSummaryCell { Column = "Receipt #", Text = "Page Total", Bold = true },
+                                new DataGridSummaryCell { Column = "Total", Text = UiHelpers.Money(pageTotalSum, currency), Bold = true, Alignment = DataGridCellAlignment.End },
+                                new DataGridSummaryCell { Column = "Paid", Text = UiHelpers.Money(pagePaidSum, currency), Bold = true, Alignment = DataGridCellAlignment.End }
+                            }
+                        }
+                    ])
+                    .SortMode(DataGridSortMode.Single)
+                    .FilterMode(DataGridFilterMode.Menu)
+                    .SelectionMode(DataGridSelectionMode.Single)
+                    .Striped(true)
+                    .Bordered(true)
+                    .Dense(_tier == LayoutTier.Phone)
+                    .HeightRequest(ReportPageChrome.EstimateDataGridHeight(pageRows.Count, dense: _tier == LayoutTier.Phone, hasSummary: true))
+                    .IsLoading(loading)
+                    .EmptyText("No sales in this period")
+                    .OnItemSelected(row =>
                     {
-                        setViewingSaleId(row.Id);
-                    }
-                })
-                .GridRow(1),
+                        if (row is not null && row.Id > 0)
+                        {
+                            setViewingSaleId(row.Id);
+                        }
+                    }),
 
-            ReportPageChrome.PaginationFooter(page, report?.Count ?? 0, PageSize, setPage, loading)
-                .Margin(0, 8, 0, 0)
-                .GridRow(2)
+                ReportPageChrome.PaginationFooter(page, report?.Count ?? 0, PageSize, setPage, loading)
+            )
+            .Padding(0, 0, 0, 16)
         );
     }
 }

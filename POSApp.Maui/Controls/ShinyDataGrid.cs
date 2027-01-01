@@ -57,6 +57,7 @@ public sealed partial class ShinyDataGrid<T> : Component<ShinyDataGridState<T>> 
     [Prop] private int _frozenColumns;
     [Prop] private int _pageSize;
     [Prop] private double? _rowHeight;
+    [Prop] private double? _heightRequest;
     [Prop] private bool _isLoading;
     [Prop] private string _emptyText = "No records found";
     [Prop] private Thickness? _margin;
@@ -96,6 +97,11 @@ public sealed partial class ShinyDataGrid<T> : Component<ShinyDataGridState<T>> 
         if (_rowHeight is > 0 and var rowHeight)
         {
             grid.RowHeight(rowHeight);
+        }
+
+        if (_heightRequest is > 0 and var heightRequest)
+        {
+            grid.HeightRequest(heightRequest);
         }
 
         if (_margin is { } margin)

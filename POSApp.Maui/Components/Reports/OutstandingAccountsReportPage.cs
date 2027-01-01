@@ -172,8 +172,9 @@ public sealed partial class OutstandingAccountsReportPage : HookComponent
 
         var pageSize = report?.Rows.Pagination.Size ?? ReportPageChrome.DefaultPageSize;
         var totalRows = report?.Rows.Pagination.Total ?? 0;
+        var pageRows = report?.Rows.Items ?? [];
 
-        return Grid("Auto,*,Auto", "*",
+        return ScrollView(
             VStack(10,
                 ReportPageChrome.Header(
                     "Outstanding Accounts",
@@ -227,43 +228,40 @@ public sealed partial class OutstandingAccountsReportPage : HookComponent
                                 .GridColumn(1)
                         ),
                         padding: 10)
-                    : null
-            )
-            .Margin(0, 0, 0, 10)
-            .GridRow(0),
+                    : null,
 
-            new ShinyDataGrid<OutstandingAccount>()
-                .ItemsSource(report?.Rows.Items ?? [])
-                .Columns($"report:outstanding:{BrandTheme.IsDark}:{currency}:{isSuppliers}:{isCredits}", () =>
-                [
-                    new DataGridColumn { Title = isSuppliers ? "Supplier" : "Customer", Width = new GridLength(2.2, GridUnitType.Star), ValueGetter = x => ((OutstandingAccount)x).Name },
-                    new DataGridColumn
-                    {
-                        Title = isCredits ? "Credit Balance" : "Due Balance",
-                        Width = new GridLength(1.2, GridUnitType.Star),
-                        Alignment = DataGridCellAlignment.End,
-                        ValueGetter = x => Math.Abs(((OutstandingAccount)x).Balance),
-                        TextFormatter = v => v is decimal b ? UiHelpers.Money(b, currency) : "—",
-                        CellStyle = _ => new DataGridCellStyle
+                new ShinyDataGrid<OutstandingAccount>()
+                    .ItemsSource(pageRows)
+                    .Columns($"report:outstanding:{BrandTheme.IsDark}:{currency}:{isSuppliers}:{isCredits}", () =>
+                    [
+                        new DataGridColumn { Title = isSuppliers ? "Supplier" : "Customer", Width = new GridLength(2.2, GridUnitType.Star), ValueGetter = x => ((OutstandingAccount)x).Name },
+                        new DataGridColumn
                         {
-                            TextColor = isCredits ? BrandTheme.Info : BrandTheme.Warning,
-                            FontAttributes = FontAttributes.Bold
+                            Title = isCredits ? "Credit Balance" : "Due Balance",
+                            Width = new GridLength(1.2, GridUnitType.Star),
+                            Alignment = DataGridCellAlignment.End,
+                            ValueGetter = x => Math.Abs(((OutstandingAccount)x).Balance),
+                            TextFormatter = v => v is decimal b ? UiHelpers.Money(b, currency) : "—",
+                            CellStyle = _ => new DataGridCellStyle
+                            {
+                                TextColor = isCredits ? BrandTheme.Info : BrandTheme.Warning,
+                                FontAttributes = FontAttributes.Bold
+                            }
                         }
-                    }
-                ])
-                .SortMode(DataGridSortMode.Single)
-                .FilterMode(DataGridFilterMode.Menu)
-                .Striped(true)
-                .Bordered(true)
-                .Dense(_tier == LayoutTier.Phone)
-                .IsLoading(loading)
-                .EmptyText($"No {partyLabel.ToLowerInvariant()} with {modeLabel.ToLowerInvariant()}")
-                .OnItemSelected(setSelectedRow)
-                .GridRow(1),
+                    ])
+                    .SortMode(DataGridSortMode.Single)
+                    .FilterMode(DataGridFilterMode.Menu)
+                    .Striped(true)
+                    .Bordered(true)
+                    .Dense(_tier == LayoutTier.Phone)
+                    .HeightRequest(ReportPageChrome.EstimateDataGridHeight(pageRows.Count, dense: _tier == LayoutTier.Phone))
+                    .IsLoading(loading)
+                    .EmptyText($"No {partyLabel.ToLowerInvariant()} with {modeLabel.ToLowerInvariant()}")
+                    .OnItemSelected(setSelectedRow),
 
-            ReportPageChrome.PaginationFooter(page, totalRows, pageSize, setPage, loading)
-                .Margin(0, 8, 0, 0)
-                .GridRow(2)
+                ReportPageChrome.PaginationFooter(page, totalRows, pageSize, setPage, loading)
+            )
+            .Padding(0, 0, 0, 16)
         );
     }
 }

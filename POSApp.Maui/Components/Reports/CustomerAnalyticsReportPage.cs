@@ -208,8 +208,9 @@ public sealed partial class CustomerAnalyticsReportPage : HookComponent
         }
 
         var label = ReportPageChrome.PeriodLabel(period, customStart, customEnd);
+        var customerRows = report?.Customers ?? [];
 
-        return Grid("Auto,*", "*",
+        return ScrollView(
             VStack(10,
                 ReportPageChrome.Header(
                     "Customer Analytics",
@@ -262,63 +263,62 @@ public sealed partial class CustomerAnalyticsReportPage : HookComponent
                         UiHelpers.KpiTile("Repeat Rate", $"{report.RepeatBuyerRatePercent:0.0}%", $"{report.RepeatCustomers} repeat buyers", BrandTheme.Success, _tier == LayoutTier.Phone),
                         UiHelpers.KpiTile("Avg LTV", UiHelpers.ShortMoney(report.AverageCustomerLifetimeValue, currency), $"Walk-in {report.WalkInSharePercent:0.0}%", BrandTheme.Info, _tier == LayoutTier.Phone),
                         UiHelpers.KpiTile("Total Due", UiHelpers.ShortMoney(report.TotalOutstandingDue, currency), $"Named {UiHelpers.ShortMoney(report.NamedCustomerSales, currency)}", BrandTheme.Warning, _tier == LayoutTier.Phone))
-                    : null
-            )
-            .Margin(0, 0, 0, 10)
-            .GridRow(0),
+                    : null,
 
-            new ShinyDataGrid<CustomerAnalyticsRow>()
-                .ItemsSource(report?.Customers ?? [])
-                .Columns($"report:customers:{_tier}:{BrandTheme.IsDark}:{currency}:{showProfit}", () =>
-                {
-                    var cols = new List<DataGridColumn>
+                new ShinyDataGrid<CustomerAnalyticsRow>()
+                    .ItemsSource(customerRows)
+                    .Columns($"report:customers:{_tier}:{BrandTheme.IsDark}:{currency}:{showProfit}", () =>
                     {
-                        new() { Title = "Customer", Width = new GridLength(1.6, GridUnitType.Star), ValueGetter = x => ((CustomerAnalyticsRow)x).Name },
-                        new()
+                        var cols = new List<DataGridColumn>
                         {
-                            Title = "Segment",
-                            Width = new GridLength(0.95, GridUnitType.Star),
-                            ValueGetter = x => ((CustomerAnalyticsRow)x).Segment.ToString(),
-                            CellStyle = x =>
+                            new() { Title = "Customer", Width = new GridLength(1.6, GridUnitType.Star), ValueGetter = x => ((CustomerAnalyticsRow)x).Name },
+                            new()
                             {
-                                var seg = ((CustomerAnalyticsRow)x).Segment;
-                                return new DataGridCellStyle
+                                Title = "Segment",
+                                Width = new GridLength(0.95, GridUnitType.Star),
+                                ValueGetter = x => ((CustomerAnalyticsRow)x).Segment.ToString(),
+                                CellStyle = x =>
                                 {
-                                    TextColor = seg switch
+                                    var seg = ((CustomerAnalyticsRow)x).Segment;
+                                    return new DataGridCellStyle
                                     {
-                                        CustomerSegment.Vip => BrandTheme.Success,
-                                        CustomerSegment.Loyal => BrandTheme.PrimaryText,
-                                        CustomerSegment.AtRisk => BrandTheme.Warning,
-                                        CustomerSegment.Dormant => BrandTheme.Danger,
-                                        _ => BrandTheme.TextSecondary
-                                    },
-                                    FontAttributes = seg is CustomerSegment.Vip or CustomerSegment.AtRisk ? FontAttributes.Bold : FontAttributes.None
-                                };
-                            }
-                        },
-                        new() { Title = "Orders", Width = new GridLength(0.7, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((CustomerAnalyticsRow)x).OrderCount },
-                        new() { Title = "Spend", Width = new GridLength(1.1, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((CustomerAnalyticsRow)x).TotalSpend, TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—" }
-                    };
-                    if (_tier != LayoutTier.Phone)
-                    {
-                        cols.Add(new() { Title = "Avg Order", Width = new GridLength(0.95, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((CustomerAnalyticsRow)x).AverageOrderValue, TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—" });
-                        if (showProfit)
+                                        TextColor = seg switch
+                                        {
+                                            CustomerSegment.Vip => BrandTheme.Success,
+                                            CustomerSegment.Loyal => BrandTheme.PrimaryText,
+                                            CustomerSegment.AtRisk => BrandTheme.Warning,
+                                            CustomerSegment.Dormant => BrandTheme.Danger,
+                                            _ => BrandTheme.TextSecondary
+                                        },
+                                        FontAttributes = seg is CustomerSegment.Vip or CustomerSegment.AtRisk ? FontAttributes.Bold : FontAttributes.None
+                                    };
+                                }
+                            },
+                            new() { Title = "Orders", Width = new GridLength(0.7, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((CustomerAnalyticsRow)x).OrderCount },
+                            new() { Title = "Spend", Width = new GridLength(1.1, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((CustomerAnalyticsRow)x).TotalSpend, TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—" }
+                        };
+                        if (_tier != LayoutTier.Phone)
                         {
-                            cols.Add(new() { Title = "Est. Profit", Width = new GridLength(1.0, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((CustomerAnalyticsRow)x).EstimatedProfit, TextFormatter = v => v is decimal p ? UiHelpers.Money(p, currency) : "—" });
+                            cols.Add(new() { Title = "Avg Order", Width = new GridLength(0.95, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((CustomerAnalyticsRow)x).AverageOrderValue, TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—" });
+                            if (showProfit)
+                            {
+                                cols.Add(new() { Title = "Est. Profit", Width = new GridLength(1.0, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((CustomerAnalyticsRow)x).EstimatedProfit, TextFormatter = v => v is decimal p ? UiHelpers.Money(p, currency) : "—" });
+                            }
+                            cols.Add(new() { Title = "Due", Width = new GridLength(0.95, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((CustomerAnalyticsRow)x).CurrentBalance, TextFormatter = v => v is decimal b ? UiHelpers.Money(b, currency) : "—" });
+                            cols.Add(new() { Title = "Last Order", Width = new GridLength(0.85, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((CustomerAnalyticsRow)x).DaysSinceLastOrder, TextFormatter = v => v is int d ? $"{d}d ago" : "—" });
                         }
-                        cols.Add(new() { Title = "Due", Width = new GridLength(0.95, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((CustomerAnalyticsRow)x).CurrentBalance, TextFormatter = v => v is decimal b ? UiHelpers.Money(b, currency) : "—" });
-                        cols.Add(new() { Title = "Last Order", Width = new GridLength(0.85, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((CustomerAnalyticsRow)x).DaysSinceLastOrder, TextFormatter = v => v is int d ? $"{d}d ago" : "—" });
-                    }
-                    return cols;
-                })
-                .SortMode(DataGridSortMode.Single)
-                .FilterMode(DataGridFilterMode.Menu)
-                .Striped(true)
-                .Bordered(true)
-                .Dense(_tier == LayoutTier.Phone)
-                .IsLoading(loading)
-                .EmptyText("No customers match the selected filters")
-                .GridRow(1)
+                        return cols;
+                    })
+                    .SortMode(DataGridSortMode.Single)
+                    .FilterMode(DataGridFilterMode.Menu)
+                    .Striped(true)
+                    .Bordered(true)
+                    .Dense(_tier == LayoutTier.Phone)
+                    .HeightRequest(ReportPageChrome.EstimateDataGridHeight(customerRows.Count, dense: _tier == LayoutTier.Phone))
+                    .IsLoading(loading)
+                    .EmptyText("No customers match the selected filters")
+            )
+            .Padding(0, 0, 0, 16)
         );
     }
 }

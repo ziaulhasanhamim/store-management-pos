@@ -104,6 +104,8 @@ public static class MauiProgram
         services.AddSingleton(_ => new AppDataCache());
         services.AddSingleton(_ => new LocalDraftStore());
         services.AddSingleton(_ => new AppNavigationState());
+        PickerOverlayService.Shared = new PickerOverlayService();
+        services.AddSingleton(_ => PickerOverlayService.Shared);
         services.AddSingleton(_ => new PosPreferences());
         services.AddSingleton(_ => new PrintCoordinator());
         services.AddSingleton(_ => new SoundFeedbackService());

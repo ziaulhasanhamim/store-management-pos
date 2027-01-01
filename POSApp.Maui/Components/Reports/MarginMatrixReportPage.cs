@@ -251,7 +251,7 @@ public sealed partial class MarginMatrixReportPage : HookComponent
             ? (report?.IsFallback == true ? "AI Forecast (fallback heuristic)" : "AI Forecast clustering")
             : "Historical volume vs margin";
 
-        return Grid("Auto,*", "*",
+        return ScrollView(
             VStack(10,
                 ReportPageChrome.Header(
                     "Profit Margin Matrix",
@@ -315,78 +315,77 @@ public sealed partial class MarginMatrixReportPage : HookComponent
                         UiHelpers.KpiTile("Cash Cows", $"{report.CashCowsCount}", "High vol · low margin", BrandTheme.Info, _tier == LayoutTier.Phone),
                         UiHelpers.KpiTile("Opportunities", $"{report.OpportunitiesCount}", "Low vol · high margin", BrandTheme.Warning, _tier == LayoutTier.Phone),
                         UiHelpers.KpiTile("Laggards", $"{report.LaggardsCount}", "Low vol · low margin", BrandTheme.Danger, _tier == LayoutTier.Phone))
-                    : null
-            )
-            .Margin(0, 0, 0, 10)
-            .GridRow(0),
+                    : null,
 
-            new ShinyDataGrid<MarginMatrixRow>()
-                .ItemsSource(filtered)
-                .Columns($"report:margin-matrix:{_tier}:{BrandTheme.IsDark}:{currency}:{canViewCost}:{mode}", () =>
-                {
-                    var cols = new List<DataGridColumn>
+                new ShinyDataGrid<MarginMatrixRow>()
+                    .ItemsSource(filtered)
+                    .Columns($"report:margin-matrix:{_tier}:{BrandTheme.IsDark}:{currency}:{canViewCost}:{mode}", () =>
                     {
-                        new() { Title = "Product", Width = new GridLength(1.65, GridUnitType.Star), ValueGetter = x => ((MarginMatrixRow)x).ProductName },
-                        new()
+                        var cols = new List<DataGridColumn>
                         {
-                            Title = "Quadrant",
-                            Width = new GridLength(0.95, GridUnitType.Star),
-                            ValueGetter = x => ((MarginMatrixRow)x).Quadrant switch
+                            new() { Title = "Product", Width = new GridLength(1.65, GridUnitType.Star), ValueGetter = x => ((MarginMatrixRow)x).ProductName },
+                            new()
                             {
-                                MarginQuadrant.Star => "Star",
-                                MarginQuadrant.CashCow => "Cash Cow",
-                                MarginQuadrant.Opportunity => "Opportunity",
-                                MarginQuadrant.Laggard => "Laggard",
-                                _ => "—"
-                            },
-                            CellStyle = x =>
-                            {
-                                var q = ((MarginMatrixRow)x).Quadrant;
-                                return new DataGridCellStyle
+                                Title = "Quadrant",
+                                Width = new GridLength(0.95, GridUnitType.Star),
+                                ValueGetter = x => ((MarginMatrixRow)x).Quadrant switch
                                 {
-                                    TextColor = q switch
+                                    MarginQuadrant.Star => "Star",
+                                    MarginQuadrant.CashCow => "Cash Cow",
+                                    MarginQuadrant.Opportunity => "Opportunity",
+                                    MarginQuadrant.Laggard => "Laggard",
+                                    _ => "—"
+                                },
+                                CellStyle = x =>
+                                {
+                                    var q = ((MarginMatrixRow)x).Quadrant;
+                                    return new DataGridCellStyle
                                     {
-                                        MarginQuadrant.Star => BrandTheme.Success,
-                                        MarginQuadrant.CashCow => BrandTheme.Info,
-                                        MarginQuadrant.Opportunity => BrandTheme.Warning,
-                                        MarginQuadrant.Laggard => BrandTheme.Danger,
-                                        _ => BrandTheme.TextMuted
-                                    },
-                                    FontAttributes = FontAttributes.Bold
-                                };
+                                        TextColor = q switch
+                                        {
+                                            MarginQuadrant.Star => BrandTheme.Success,
+                                            MarginQuadrant.CashCow => BrandTheme.Info,
+                                            MarginQuadrant.Opportunity => BrandTheme.Warning,
+                                            MarginQuadrant.Laggard => BrandTheme.Danger,
+                                            _ => BrandTheme.TextMuted
+                                        },
+                                        FontAttributes = FontAttributes.Bold
+                                    };
+                                }
+                            },
+                            new() { Title = "Units", Width = new GridLength(0.75, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((MarginMatrixRow)x).UnitsSold, TextFormatter = v => v is decimal u ? $"{u:0.##}" : "—" }
+                        };
+                        if (_tier != LayoutTier.Phone)
+                        {
+                            cols.Add(new() { Title = "Category", Width = new GridLength(0.95, GridUnitType.Star), ValueGetter = x => ((MarginMatrixRow)x).CategoryName });
+                            cols.Add(new() { Title = "Supplier", Width = new GridLength(0.95, GridUnitType.Star), NullText = "—", ValueGetter = x => ((MarginMatrixRow)x).SupplierName });
+                            cols.Add(new() { Title = "Revenue", Width = new GridLength(1.05, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((MarginMatrixRow)x).TotalRevenue, TextFormatter = v => v is decimal r ? UiHelpers.Money(r, currency) : "—" });
+                            if (canViewCost)
+                            {
+                                cols.Add(new() { Title = "Total Cost", Width = new GridLength(1.0, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((MarginMatrixRow)x).TotalCost, TextFormatter = v => v is decimal c ? UiHelpers.Money(c, currency) : "—" });
+                                cols.Add(new() { Title = "Profit", Width = new GridLength(1.0, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((MarginMatrixRow)x).TotalProfit, TextFormatter = v => v is decimal p ? UiHelpers.Money(p, currency) : "—" });
                             }
-                        },
-                        new() { Title = "Units", Width = new GridLength(0.75, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((MarginMatrixRow)x).UnitsSold, TextFormatter = v => v is decimal u ? $"{u:0.##}" : "—" }
-                    };
-                    if (_tier != LayoutTier.Phone)
-                    {
-                        cols.Add(new() { Title = "Category", Width = new GridLength(0.95, GridUnitType.Star), ValueGetter = x => ((MarginMatrixRow)x).CategoryName });
-                        cols.Add(new() { Title = "Supplier", Width = new GridLength(0.95, GridUnitType.Star), NullText = "—", ValueGetter = x => ((MarginMatrixRow)x).SupplierName });
-                        cols.Add(new() { Title = "Revenue", Width = new GridLength(1.05, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((MarginMatrixRow)x).TotalRevenue, TextFormatter = v => v is decimal r ? UiHelpers.Money(r, currency) : "—" });
+                        }
                         if (canViewCost)
                         {
-                            cols.Add(new() { Title = "Total Cost", Width = new GridLength(1.0, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((MarginMatrixRow)x).TotalCost, TextFormatter = v => v is decimal c ? UiHelpers.Money(c, currency) : "—" });
-                            cols.Add(new() { Title = "Profit", Width = new GridLength(1.0, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((MarginMatrixRow)x).TotalProfit, TextFormatter = v => v is decimal p ? UiHelpers.Money(p, currency) : "—" });
+                            cols.Add(new() { Title = "Margin %", Width = new GridLength(0.85, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((MarginMatrixRow)x).MarginPercent, TextFormatter = v => v is decimal m ? $"{m:0.0}%" : "—" });
                         }
-                    }
-                    if (canViewCost)
-                    {
-                        cols.Add(new() { Title = "Margin %", Width = new GridLength(0.85, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((MarginMatrixRow)x).MarginPercent, TextFormatter = v => v is decimal m ? $"{m:0.0}%" : "—" });
-                    }
-                    if (_tier != LayoutTier.Phone)
-                    {
-                        cols.Add(new() { Title = "Strategic Action", Width = new GridLength(1.3, GridUnitType.Star), ValueGetter = x => StrategicAction(((MarginMatrixRow)x).Quadrant) });
-                    }
-                    return cols;
-                })
-                .SortMode(DataGridSortMode.Single)
-                .FilterMode(DataGridFilterMode.Menu)
-                .Striped(true)
-                .Bordered(true)
-                .Dense(_tier == LayoutTier.Phone)
-                .IsLoading(loading)
-                .EmptyText("No products in this margin quadrant")
-                .GridRow(1)
+                        if (_tier != LayoutTier.Phone)
+                        {
+                            cols.Add(new() { Title = "Strategic Action", Width = new GridLength(1.3, GridUnitType.Star), ValueGetter = x => StrategicAction(((MarginMatrixRow)x).Quadrant) });
+                        }
+                        return cols;
+                    })
+                    .SortMode(DataGridSortMode.Single)
+                    .FilterMode(DataGridFilterMode.Menu)
+                    .Striped(true)
+                    .Bordered(true)
+                    .Dense(_tier == LayoutTier.Phone)
+                    .HeightRequest(ReportPageChrome.EstimateDataGridHeight(filtered.Count, dense: _tier == LayoutTier.Phone))
+                    .IsLoading(loading)
+                    .EmptyText("No products in this margin quadrant")
+            )
+            .Padding(0, 0, 0, 16)
         );
     }
 }

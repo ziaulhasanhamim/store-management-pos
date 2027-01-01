@@ -289,10 +289,13 @@ public sealed partial class ExpenseReportPage : HookComponent
             padding: 14);
 
         var label = ReportPageChrome.PeriodLabel(period, customStart, customEnd);
-
         var (viewTab, setViewTab) = UseState("overview");
+        var pagedItems = (report?.Items ?? [])
+            .Skip((entriesPage - 1) * ReportPageChrome.DefaultPageSize)
+            .Take(ReportPageChrome.DefaultPageSize)
+            .ToList();
 
-        return Grid("Auto,*,Auto", "*",
+        return ScrollView(
             VStack(10,
                 ReportPageChrome.Header(
                     "Expense Analysis",
@@ -333,39 +336,38 @@ public sealed partial class ExpenseReportPage : HookComponent
                 UiHelpers.SegmentedTabs(
                     [("overview", "Overview"), ("entries", $"Entries ({report?.Items.Count ?? 0})")],
                     viewTab,
-                    setViewTab)
-            )
-            .GridRow(0),
+                    setViewTab),
 
-            viewTab == "entries"
-                ? new ShinyDataGrid<ExpenseReportItemDto>()
-                    .ItemsSource((report?.Items ?? []).Skip((entriesPage - 1) * ReportPageChrome.DefaultPageSize).Take(ReportPageChrome.DefaultPageSize).ToList())
-                    .Columns($"report:expenses:{_tier}:{BrandTheme.IsDark}:{currency}", () =>
-                    {
-                        var cols = new List<DataGridColumn>
-                        {
-                            new() { Title = "Category", Width = new GridLength(1.25, GridUnitType.Star), ValueGetter = x => ((ExpenseReportItemDto)x).CategoryName },
-                            new() { Title = "Notes", Width = new GridLength(1.6, GridUnitType.Star), ValueGetter = x => ((ExpenseReportItemDto)x).Notes }
-                        };
-                        if (_tier != LayoutTier.Phone)
-                        {
-                            cols.Add(new() { Title = "Date", Width = new GridLength(0.9, GridUnitType.Star), ValueGetter = x => ((ExpenseReportItemDto)x).OccurredAt, TextFormatter = v => v is DateTimeOffset dt ? dt.LocalDateTime.ToString("dd MMM") : "—" });
-                            cols.Add(new() { Title = "Location", Width = new GridLength(1.0, GridUnitType.Star), ValueGetter = x => ((ExpenseReportItemDto)x).LocationName });
-                            cols.Add(new() { Title = "Method", Width = new GridLength(0.85, GridUnitType.Star), ValueGetter = x => ((ExpenseReportItemDto)x).Method.ToString() });
-                        }
-                        cols.Add(new() { Title = "Amount", Width = new GridLength(1.05, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((ExpenseReportItemDto)x).Amount, TextFormatter = v => v is decimal a ? UiHelpers.Money(a, currency) : "—" });
-                        return cols;
-                    })
-                    .SortMode(DataGridSortMode.Single)
-                    .FilterMode(DataGridFilterMode.Menu)
-                    .Striped(true)
-                    .Bordered(true)
-                    .Dense(_tier == LayoutTier.Phone)
-                    .IsLoading(loading)
-                    .EmptyText("No expenses recorded in this period")
-                    .GridRow(1)
-                : ScrollView(
-                    VStack(12,
+                viewTab == "entries"
+                    ? VStack(10,
+                        new ShinyDataGrid<ExpenseReportItemDto>()
+                            .ItemsSource(pagedItems)
+                            .Columns($"report:expenses:{_tier}:{BrandTheme.IsDark}:{currency}", () =>
+                            {
+                                var cols = new List<DataGridColumn>
+                                {
+                                    new() { Title = "Category", Width = new GridLength(1.25, GridUnitType.Star), ValueGetter = x => ((ExpenseReportItemDto)x).CategoryName },
+                                    new() { Title = "Notes", Width = new GridLength(1.6, GridUnitType.Star), ValueGetter = x => ((ExpenseReportItemDto)x).Notes }
+                                };
+                                if (_tier != LayoutTier.Phone)
+                                {
+                                    cols.Add(new() { Title = "Date", Width = new GridLength(0.9, GridUnitType.Star), ValueGetter = x => ((ExpenseReportItemDto)x).OccurredAt, TextFormatter = v => v is DateTimeOffset dt ? dt.LocalDateTime.ToString("dd MMM") : "—" });
+                                    cols.Add(new() { Title = "Location", Width = new GridLength(1.0, GridUnitType.Star), ValueGetter = x => ((ExpenseReportItemDto)x).LocationName });
+                                    cols.Add(new() { Title = "Method", Width = new GridLength(0.85, GridUnitType.Star), ValueGetter = x => ((ExpenseReportItemDto)x).Method.ToString() });
+                                }
+                                cols.Add(new() { Title = "Amount", Width = new GridLength(1.05, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((ExpenseReportItemDto)x).Amount, TextFormatter = v => v is decimal a ? UiHelpers.Money(a, currency) : "—" });
+                                return cols;
+                            })
+                            .SortMode(DataGridSortMode.Single)
+                            .FilterMode(DataGridFilterMode.Menu)
+                            .Striped(true)
+                            .Bordered(true)
+                            .Dense(_tier == LayoutTier.Phone)
+                            .HeightRequest(ReportPageChrome.EstimateDataGridHeight(pagedItems.Count, dense: _tier == LayoutTier.Phone))
+                            .IsLoading(loading)
+                            .EmptyText("No expenses recorded in this period"),
+                        ReportPageChrome.PaginationFooter(entriesPage, report?.Items.Count ?? 0, ReportPageChrome.DefaultPageSize, setEntriesPage, loading))
+                    : VStack(12,
                         report is not null
                             ? ReportPageChrome.KpiGrid(_tier,
                                 UiHelpers.KpiTile("Total Expenses", UiHelpers.ShortMoney(report.TotalExpenses, currency), $"{report.Items.Count} entries", BrandTheme.Danger, _tier == LayoutTier.Phone),
@@ -381,16 +383,8 @@ public sealed partial class ExpenseReportPage : HookComponent
                             ).ColumnSpacing(12)
                             : VStack(10, catBreakdownCard, locComparisonCard)
                     )
-                    .Padding(0, 0, 0, 24)
-                )
-                .GridRow(1),
-
-            viewTab == "entries"
-                ? ReportPageChrome.PaginationFooter(entriesPage, report?.Items.Count ?? 0, ReportPageChrome.DefaultPageSize, setEntriesPage, loading)
-                    .Margin(0, 8, 0, 0)
-                    .GridRow(2)
-                : BoxView().HeightRequest(0).GridRow(2)
-        )
-        .RowSpacing(10);
+            )
+            .Padding(0, 0, 0, 16)
+        );
     }
 }

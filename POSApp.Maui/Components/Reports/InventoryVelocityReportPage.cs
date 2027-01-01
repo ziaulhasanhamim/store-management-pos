@@ -210,7 +210,7 @@ public sealed partial class InventoryVelocityReportPage : HookComponent
 
         var totalTiedCapital = filtered.Sum(i => i.TiedUpCapital);
 
-        return Grid("Auto,*", "*",
+        return ScrollView(
             VStack(10,
                 ReportPageChrome.Header(
                     "Inventory Velocity & Dead Stock",
@@ -267,79 +267,78 @@ public sealed partial class InventoryVelocityReportPage : HookComponent
                         canViewCost
                             ? UiHelpers.KpiTile("Shown Capital", UiHelpers.ShortMoney(totalTiedCapital, currency), $"{filtered.Count} SKUs filtered", BrandTheme.Info, _tier == LayoutTier.Phone)
                             : UiHelpers.KpiTile("Threshold", $"{daysThreshold} days", "Dead-stock cutoff", BrandTheme.Info, _tier == LayoutTier.Phone))
-                    : null
-            )
-            .Margin(0, 0, 0, 10)
-            .GridRow(0),
+                    : null,
 
-            new ShinyDataGrid<InventoryVelocityRow>()
-                .ItemsSource(filtered)
-                .Columns($"report:velocity:{_tier}:{BrandTheme.IsDark}:{currency}:{canViewCost}", () =>
-                {
-                    var cols = new List<DataGridColumn>
+                new ShinyDataGrid<InventoryVelocityRow>()
+                    .ItemsSource(filtered)
+                    .Columns($"report:velocity:{_tier}:{BrandTheme.IsDark}:{currency}:{canViewCost}", () =>
                     {
-                        new() { Title = "Product", Width = new GridLength(1.65, GridUnitType.Star), ValueGetter = x => ((InventoryVelocityRow)x).ProductName },
-                        new()
+                        var cols = new List<DataGridColumn>
                         {
-                            Title = "Tier",
-                            Width = new GridLength(0.85, GridUnitType.Star),
-                            ValueGetter = x => ((InventoryVelocityRow)x).Tier.ToString(),
-                            CellStyle = x =>
+                            new() { Title = "Product", Width = new GridLength(1.65, GridUnitType.Star), ValueGetter = x => ((InventoryVelocityRow)x).ProductName },
+                            new()
                             {
-                                var t = ((InventoryVelocityRow)x).Tier;
-                                return new DataGridCellStyle
+                                Title = "Tier",
+                                Width = new GridLength(0.85, GridUnitType.Star),
+                                ValueGetter = x => ((InventoryVelocityRow)x).Tier.ToString(),
+                                CellStyle = x =>
                                 {
-                                    TextColor = t switch
+                                    var t = ((InventoryVelocityRow)x).Tier;
+                                    return new DataGridCellStyle
                                     {
-                                        StockVelocityTier.Fast => BrandTheme.Success,
-                                        StockVelocityTier.Normal => BrandTheme.Info,
-                                        StockVelocityTier.Slow => BrandTheme.Warning,
-                                        StockVelocityTier.Dead => BrandTheme.Danger,
-                                        _ => BrandTheme.TextMuted
-                                    },
-                                    FontAttributes = FontAttributes.Bold
-                                };
+                                        TextColor = t switch
+                                        {
+                                            StockVelocityTier.Fast => BrandTheme.Success,
+                                            StockVelocityTier.Normal => BrandTheme.Info,
+                                            StockVelocityTier.Slow => BrandTheme.Warning,
+                                            StockVelocityTier.Dead => BrandTheme.Danger,
+                                            _ => BrandTheme.TextMuted
+                                        },
+                                        FontAttributes = FontAttributes.Bold
+                                    };
+                                }
+                            },
+                            new()
+                            {
+                                Title = "On Hand",
+                                Width = new GridLength(0.8, GridUnitType.Star),
+                                Alignment = DataGridCellAlignment.End,
+                                ValueGetter = x => ((InventoryVelocityRow)x).QuantityOnHand,
+                                TextFormatter = v => v is decimal q ? $"{q:0.##}" : "—"
+                            },
+                            new()
+                            {
+                                Title = "Idle Days",
+                                Width = new GridLength(0.8, GridUnitType.Star),
+                                Alignment = DataGridCellAlignment.End,
+                                ValueGetter = x => ((InventoryVelocityRow)x).DaysSinceLastSale,
+                                TextFormatter = v => v is int d ? $"{d}d" : "—"
                             }
-                        },
-                        new()
+                        };
+                        if (_tier != LayoutTier.Phone)
                         {
-                            Title = "On Hand",
-                            Width = new GridLength(0.8, GridUnitType.Star),
-                            Alignment = DataGridCellAlignment.End,
-                            ValueGetter = x => ((InventoryVelocityRow)x).QuantityOnHand,
-                            TextFormatter = v => v is decimal q ? $"{q:0.##}" : "—"
-                        },
-                        new()
-                        {
-                            Title = "Idle Days",
-                            Width = new GridLength(0.8, GridUnitType.Star),
-                            Alignment = DataGridCellAlignment.End,
-                            ValueGetter = x => ((InventoryVelocityRow)x).DaysSinceLastSale,
-                            TextFormatter = v => v is int d ? $"{d}d" : "—"
+                            cols.Add(new() { Title = "Category", Width = new GridLength(1.0, GridUnitType.Star), ValueGetter = x => ((InventoryVelocityRow)x).CategoryName });
+                            cols.Add(new() { Title = "Sold (Period)", Width = new GridLength(0.85, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((InventoryVelocityRow)x).UnitsSoldPeriod, TextFormatter = v => v is decimal u ? $"{u:0.##}" : "—" });
+                            cols.Add(new() { Title = "Last Sold", Width = new GridLength(0.9, GridUnitType.Star), NullText = "Never", ValueGetter = x => ((InventoryVelocityRow)x).LastSoldDate?.ToString("yyyy-MM-dd") });
+                            if (canViewCost)
+                            {
+                                cols.Add(new() { Title = "Cost Price", Width = new GridLength(0.9, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((InventoryVelocityRow)x).CostPrice, TextFormatter = v => v is decimal c ? UiHelpers.Money(c, currency) : "—" });
+                                cols.Add(new() { Title = "Tied Capital", Width = new GridLength(1.1, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((InventoryVelocityRow)x).TiedUpCapital, TextFormatter = v => v is decimal c ? UiHelpers.Money(c, currency) : "—" });
+                            }
+                            cols.Add(new() { Title = "Supplier", Width = new GridLength(1.1, GridUnitType.Star), ValueGetter = x => ((InventoryVelocityRow)x).SupplierName });
                         }
-                    };
-                    if (_tier != LayoutTier.Phone)
-                    {
-                        cols.Add(new() { Title = "Category", Width = new GridLength(1.0, GridUnitType.Star), ValueGetter = x => ((InventoryVelocityRow)x).CategoryName });
-                        cols.Add(new() { Title = "Sold (Period)", Width = new GridLength(0.85, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((InventoryVelocityRow)x).UnitsSoldPeriod, TextFormatter = v => v is decimal u ? $"{u:0.##}" : "—" });
-                        cols.Add(new() { Title = "Last Sold", Width = new GridLength(0.9, GridUnitType.Star), NullText = "Never", ValueGetter = x => ((InventoryVelocityRow)x).LastSoldDate?.ToString("yyyy-MM-dd") });
-                        if (canViewCost)
-                        {
-                            cols.Add(new() { Title = "Cost Price", Width = new GridLength(0.9, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((InventoryVelocityRow)x).CostPrice, TextFormatter = v => v is decimal c ? UiHelpers.Money(c, currency) : "—" });
-                            cols.Add(new() { Title = "Tied Capital", Width = new GridLength(1.1, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((InventoryVelocityRow)x).TiedUpCapital, TextFormatter = v => v is decimal c ? UiHelpers.Money(c, currency) : "—" });
-                        }
-                        cols.Add(new() { Title = "Supplier", Width = new GridLength(1.1, GridUnitType.Star), ValueGetter = x => ((InventoryVelocityRow)x).SupplierName });
-                    }
-                    return cols;
-                })
-                .SortMode(DataGridSortMode.Single)
-                .FilterMode(DataGridFilterMode.Menu)
-                .Striped(true)
-                .Bordered(true)
-                .Dense(_tier == LayoutTier.Phone)
-                .IsLoading(loading)
-                .EmptyText("No items match this velocity filter")
-                .GridRow(1)
+                        return cols;
+                    })
+                    .SortMode(DataGridSortMode.Single)
+                    .FilterMode(DataGridFilterMode.Menu)
+                    .Striped(true)
+                    .Bordered(true)
+                    .Dense(_tier == LayoutTier.Phone)
+                    .HeightRequest(ReportPageChrome.EstimateDataGridHeight(filtered.Count, dense: _tier == LayoutTier.Phone))
+                    .IsLoading(loading)
+                    .EmptyText("No items match this velocity filter")
+            )
+            .Padding(0, 0, 0, 16)
         );
     }
 }

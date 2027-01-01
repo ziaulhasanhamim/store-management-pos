@@ -253,7 +253,9 @@ public sealed partial class OrderIntelligenceReportPage : HookComponent
         var cheaperAlternates = (report?.Items ?? []).Count(i => !string.IsNullOrWhiteSpace(i.CheaperAlternateSupplierName));
         var activeSupplierId = supplierId ?? report?.SupplierId;
 
-        return Grid("Auto,*", "*",
+        var orderRows = report?.Items ?? [];
+
+        return ScrollView(
             VStack(10,
                 ReportPageChrome.Header(
                     "Order Intelligence",
@@ -350,100 +352,99 @@ public sealed partial class OrderIntelligenceReportPage : HookComponent
                             : UiHelpers.KpiTile("Historical SKUs", $"{report.TotalHistoricalSkus}", $"{report.TotalReceiptsWithSupplier} receipts", BrandTheme.Primary, _tier == LayoutTier.Phone),
                         UiHelpers.KpiTile("Payable Due", showCost ? UiHelpers.ShortMoney(report.CurrentPayable, currency) : "Restricted", report.LastOrderDate.HasValue ? $"Last order {report.LastOrderDate:MMM d}" : "No orders", BrandTheme.Warning, _tier == LayoutTier.Phone),
                         UiHelpers.KpiTile("Cadence", $"{report.InferredCadenceDays}d", $"Target cover {report.CoverageDays}d", BrandTheme.Info, _tier == LayoutTier.Phone))
-                    : null
-            )
-            .Margin(0, 0, 0, 10)
-            .GridRow(0),
+                    : null,
 
-            new ShinyDataGrid<SupplierOrderItemRow>()
-                .ItemsSource(report?.Items ?? [])
-                .Columns($"report:order-intel:{_tier}:{BrandTheme.IsDark}:{currency}:{showCost}", () =>
-                {
-                    var cols = new List<DataGridColumn>
+                new ShinyDataGrid<SupplierOrderItemRow>()
+                    .ItemsSource(orderRows)
+                    .Columns($"report:order-intel:{_tier}:{BrandTheme.IsDark}:{currency}:{showCost}", () =>
                     {
-                        new() { Title = "Product", Width = new GridLength(1.6, GridUnitType.Star), ValueGetter = x => ((SupplierOrderItemRow)x).ProductName },
-                        new()
+                        var cols = new List<DataGridColumn>
                         {
-                            Title = "Priority",
-                            Width = new GridLength(0.95, GridUnitType.Star),
-                            ValueGetter = x => ((SupplierOrderItemRow)x).Priority.ToString(),
-                            CellStyle = x =>
+                            new() { Title = "Product", Width = new GridLength(1.6, GridUnitType.Star), ValueGetter = x => ((SupplierOrderItemRow)x).ProductName },
+                            new()
                             {
-                                var p = ((SupplierOrderItemRow)x).Priority;
-                                return new DataGridCellStyle
-                                {
-                                    TextColor = p switch
-                                    {
-                                        SupplierOrderPriority.MustOrder => BrandTheme.Danger,
-                                        SupplierOrderPriority.Recommended => BrandTheme.Warning,
-                                        SupplierOrderPriority.AvoidDeadStock => BrandTheme.DangerSoftFg,
-                                        SupplierOrderPriority.Healthy => BrandTheme.Success,
-                                        _ => BrandTheme.TextSecondary
-                                    },
-                                    FontAttributes = p is SupplierOrderPriority.MustOrder or SupplierOrderPriority.Recommended ? FontAttributes.Bold : FontAttributes.None
-                                };
-                            }
-                        },
-                        new()
-                        {
-                            Title = "Order Qty",
-                            Width = new GridLength(0.8, GridUnitType.Star),
-                            Alignment = DataGridCellAlignment.End,
-                            ValueGetter = x => ((SupplierOrderItemRow)x).RecommendedOrderQty,
-                            TextFormatter = v => v is decimal q ? $"{q:0.##}" : "—"
-                        },
-                        new()
-                        {
-                            Title = "Pred. Cover",
-                            Width = new GridLength(0.8, GridUnitType.Star),
-                            Alignment = DataGridCellAlignment.End,
-                            ValueGetter = x =>
-                            {
-                                var row = (SupplierOrderItemRow)x;
-                                return row.PredictedCoverDays > 0 ? row.PredictedCoverDays : (int)Math.Round(row.DaysOfSupply);
-                            },
-                            TextFormatter = v => v is int d ? $"{d}d" : "—"
-                        }
-                    };
-                    if (_tier != LayoutTier.Phone)
-                    {
-                        cols.Add(new() { Title = "Stock", Width = new GridLength(0.7, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((SupplierOrderItemRow)x).CurrentStock, TextFormatter = v => v is decimal s ? $"{s:0.##}" : "—" });
-                        if (showCost)
-                        {
-                            cols.Add(new() { Title = "Est. Cost", Width = new GridLength(1.0, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((SupplierOrderItemRow)x).EstimatedLineCost, TextFormatter = v => v is decimal c ? UiHelpers.Money(c, currency) : "—" });
-                            cols.Add(new()
-                            {
-                                Title = "Cheaper Alt",
-                                Width = new GridLength(1.25, GridUnitType.Star),
-                                ValueGetter = x =>
-                                {
-                                    var r = (SupplierOrderItemRow)x;
-                                    return !string.IsNullOrWhiteSpace(r.CheaperAlternateSupplierName) && r.CheaperAlternateUnitCost.HasValue
-                                        ? $"↓ {r.CheaperAlternateSupplierName} ({r.CheaperAlternateUnitCost.Value:N2})"
-                                        : "—";
-                                },
+                                Title = "Priority",
+                                Width = new GridLength(0.95, GridUnitType.Star),
+                                ValueGetter = x => ((SupplierOrderItemRow)x).Priority.ToString(),
                                 CellStyle = x =>
                                 {
-                                    var hasAlt = !string.IsNullOrWhiteSpace(((SupplierOrderItemRow)x).CheaperAlternateSupplierName);
+                                    var p = ((SupplierOrderItemRow)x).Priority;
                                     return new DataGridCellStyle
                                     {
-                                        TextColor = hasAlt ? BrandTheme.WarningSoftFg : BrandTheme.TextMuted,
-                                        FontAttributes = hasAlt ? FontAttributes.Bold : FontAttributes.None
+                                        TextColor = p switch
+                                        {
+                                            SupplierOrderPriority.MustOrder => BrandTheme.Danger,
+                                            SupplierOrderPriority.Recommended => BrandTheme.Warning,
+                                            SupplierOrderPriority.AvoidDeadStock => BrandTheme.DangerSoftFg,
+                                            SupplierOrderPriority.Healthy => BrandTheme.Success,
+                                            _ => BrandTheme.TextSecondary
+                                        },
+                                        FontAttributes = p is SupplierOrderPriority.MustOrder or SupplierOrderPriority.Recommended ? FontAttributes.Bold : FontAttributes.None
                                     };
                                 }
-                            });
+                            },
+                            new()
+                            {
+                                Title = "Order Qty",
+                                Width = new GridLength(0.8, GridUnitType.Star),
+                                Alignment = DataGridCellAlignment.End,
+                                ValueGetter = x => ((SupplierOrderItemRow)x).RecommendedOrderQty,
+                                TextFormatter = v => v is decimal q ? $"{q:0.##}" : "—"
+                            },
+                            new()
+                            {
+                                Title = "Pred. Cover",
+                                Width = new GridLength(0.8, GridUnitType.Star),
+                                Alignment = DataGridCellAlignment.End,
+                                ValueGetter = x =>
+                                {
+                                    var row = (SupplierOrderItemRow)x;
+                                    return row.PredictedCoverDays > 0 ? row.PredictedCoverDays : (int)Math.Round(row.DaysOfSupply);
+                                },
+                                TextFormatter = v => v is int d ? $"{d}d" : "—"
+                            }
+                        };
+                        if (_tier != LayoutTier.Phone)
+                        {
+                            cols.Add(new() { Title = "Stock", Width = new GridLength(0.7, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((SupplierOrderItemRow)x).CurrentStock, TextFormatter = v => v is decimal s ? $"{s:0.##}" : "—" });
+                            if (showCost)
+                            {
+                                cols.Add(new() { Title = "Est. Cost", Width = new GridLength(1.0, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((SupplierOrderItemRow)x).EstimatedLineCost, TextFormatter = v => v is decimal c ? UiHelpers.Money(c, currency) : "—" });
+                                cols.Add(new()
+                                {
+                                    Title = "Cheaper Alt",
+                                    Width = new GridLength(1.25, GridUnitType.Star),
+                                    ValueGetter = x =>
+                                    {
+                                        var r = (SupplierOrderItemRow)x;
+                                        return !string.IsNullOrWhiteSpace(r.CheaperAlternateSupplierName) && r.CheaperAlternateUnitCost.HasValue
+                                            ? $"↓ {r.CheaperAlternateSupplierName} ({r.CheaperAlternateUnitCost.Value:N2})"
+                                            : "—";
+                                    },
+                                    CellStyle = x =>
+                                    {
+                                        var hasAlt = !string.IsNullOrWhiteSpace(((SupplierOrderItemRow)x).CheaperAlternateSupplierName);
+                                        return new DataGridCellStyle
+                                        {
+                                            TextColor = hasAlt ? BrandTheme.WarningSoftFg : BrandTheme.TextMuted,
+                                            FontAttributes = hasAlt ? FontAttributes.Bold : FontAttributes.None
+                                        };
+                                    }
+                                });
+                            }
                         }
-                    }
-                    return cols;
-                })
-                .SortMode(DataGridSortMode.Single)
-                .FilterMode(DataGridFilterMode.Menu)
-                .Striped(true)
-                .Bordered(true)
-                .Dense(_tier == LayoutTier.Phone)
-                .IsLoading(loading)
-                .EmptyText(activeSupplierId.HasValue ? "No order suggestions for this supplier" : "Choose a supplier to view reorder recommendations")
-                .GridRow(1)
+                        return cols;
+                    })
+                    .SortMode(DataGridSortMode.Single)
+                    .FilterMode(DataGridFilterMode.Menu)
+                    .Striped(true)
+                    .Bordered(true)
+                    .Dense(_tier == LayoutTier.Phone)
+                    .HeightRequest(ReportPageChrome.EstimateDataGridHeight(orderRows.Count, dense: _tier == LayoutTier.Phone))
+                    .IsLoading(loading)
+                    .EmptyText(activeSupplierId.HasValue ? "No order suggestions for this supplier" : "Choose a supplier to view reorder recommendations")
+            )
+            .Padding(0, 0, 0, 16)
         );
     }
 }

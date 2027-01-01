@@ -271,8 +271,10 @@ public sealed partial class StatementsReportPage : HookComponent
 
         var totalRows = ledgerTab == "stock" ? stockReport?.TotalCount ?? 0 : balanceReport?.Count ?? 0;
         var activePageSize = ledgerTab == "stock" ? StockPageSize : BalancePageSize;
+        var stockRows = stockReport?.Rows ?? [];
+        var balanceRows = balanceReport?.Rows ?? [];
 
-        return Grid("Auto,*,Auto", "*",
+        return ScrollView(
             VStack(10,
                 ReportPageChrome.Header(
                     "Account & Stock Statements",
@@ -361,98 +363,95 @@ public sealed partial class StatementsReportPage : HookComponent
                             UiHelpers.KpiTile("Money In", UiHelpers.ShortMoney(balanceReport.MoneyIn, currency), "Total inflows", BrandTheme.Success, _tier == LayoutTier.Phone),
                             UiHelpers.KpiTile("Money Out", UiHelpers.ShortMoney(balanceReport.MoneyOut, currency), "Total outflows", BrandTheme.Danger, _tier == LayoutTier.Phone),
                             UiHelpers.KpiTile("Closing", UiHelpers.ShortMoney(balanceReport.Closing, currency), $"{balanceReport.Count} entries", BrandTheme.Primary, _tier == LayoutTier.Phone))
-                        : null
-            )
-            .Margin(0, 0, 0, 10)
-            .GridRow(0),
+                        : null,
 
-            ledgerTab == "stock"
-                ? new ShinyDataGrid<StockStatementRow>()
-                    .ItemsSource(stockReport?.Rows ?? [])
-                    .Columns($"report:stmt-stock:{_tier}:{BrandTheme.IsDark}:{currency}:{canViewCost}", () =>
-                    {
-                        var cols = new List<DataGridColumn>
+                ledgerTab == "stock"
+                    ? new ShinyDataGrid<StockStatementRow>()
+                        .ItemsSource(stockRows)
+                        .Columns($"report:stmt-stock:{_tier}:{BrandTheme.IsDark}:{currency}:{canViewCost}", () =>
                         {
-                            new() { Title = "Date", Width = new GridLength(0.85, GridUnitType.Star), ValueGetter = x => ((StockStatementRow)x).Date, TextFormatter = v => v is DateOnly d ? d.ToString("dd MMM") : "—" },
-                            new() { Title = "Type", Width = new GridLength(1.0, GridUnitType.Star), ValueGetter = x => ((StockStatementRow)x).Type },
-                            new()
+                            var cols = new List<DataGridColumn>
                             {
-                                Title = "Change",
-                                Width = new GridLength(0.85, GridUnitType.Star),
-                                Alignment = DataGridCellAlignment.End,
-                                ValueGetter = x => ((StockStatementRow)x).QuantityChange,
-                                TextFormatter = v => v is decimal q ? (q > 0 ? $"+{q:0.##}" : $"{q:0.##}") : "—",
-                                CellStyle = x => new DataGridCellStyle
+                                new() { Title = "Date", Width = new GridLength(0.85, GridUnitType.Star), ValueGetter = x => ((StockStatementRow)x).Date, TextFormatter = v => v is DateOnly d ? d.ToString("dd MMM") : "—" },
+                                new() { Title = "Type", Width = new GridLength(1.0, GridUnitType.Star), ValueGetter = x => ((StockStatementRow)x).Type },
+                                new()
                                 {
-                                    TextColor = ((StockStatementRow)x).QuantityChange >= 0m ? BrandTheme.Success : BrandTheme.Danger,
-                                    FontAttributes = FontAttributes.Bold
-                                }
-                            },
-                            new() { Title = "Balance", Width = new GridLength(0.85, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((StockStatementRow)x).RunningBalance, TextFormatter = v => v is decimal b ? $"{b:0.##}" : "—" }
-                        };
-                        if (_tier != LayoutTier.Phone)
-                        {
-                            cols.Add(new() { Title = "Reference", Width = new GridLength(1.1, GridUnitType.Star), ValueGetter = x => ((StockStatementRow)x).Reference });
-                            cols.Add(new() { Title = "Location", Width = new GridLength(1.0, GridUnitType.Star), ValueGetter = x => ((StockStatementRow)x).LocationName });
-                            if (canViewCost)
+                                    Title = "Change",
+                                    Width = new GridLength(0.85, GridUnitType.Star),
+                                    Alignment = DataGridCellAlignment.End,
+                                    ValueGetter = x => ((StockStatementRow)x).QuantityChange,
+                                    TextFormatter = v => v is decimal q ? (q > 0 ? $"+{q:0.##}" : $"{q:0.##}") : "—",
+                                    CellStyle = x => new DataGridCellStyle
+                                    {
+                                        TextColor = ((StockStatementRow)x).QuantityChange >= 0m ? BrandTheme.Success : BrandTheme.Danger,
+                                        FontAttributes = FontAttributes.Bold
+                                    }
+                                },
+                                new() { Title = "Balance", Width = new GridLength(0.85, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((StockStatementRow)x).RunningBalance, TextFormatter = v => v is decimal b ? $"{b:0.##}" : "—" }
+                            };
+                            if (_tier != LayoutTier.Phone)
                             {
-                                cols.Add(new() { Title = "Unit Cost", Width = new GridLength(0.9, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((StockStatementRow)x).UnitCost, TextFormatter = v => v is decimal uc ? UiHelpers.Money(uc, currency) : "—" });
-                                cols.Add(new() { Title = "Value Impact", Width = new GridLength(1.0, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((StockStatementRow)x).ValueChange, TextFormatter = v => v is decimal vc ? UiHelpers.Money(vc, currency) : "—" });
+                                cols.Add(new() { Title = "Reference", Width = new GridLength(1.1, GridUnitType.Star), ValueGetter = x => ((StockStatementRow)x).Reference });
+                                cols.Add(new() { Title = "Location", Width = new GridLength(1.0, GridUnitType.Star), ValueGetter = x => ((StockStatementRow)x).LocationName });
+                                if (canViewCost)
+                                {
+                                    cols.Add(new() { Title = "Unit Cost", Width = new GridLength(0.9, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((StockStatementRow)x).UnitCost, TextFormatter = v => v is decimal uc ? UiHelpers.Money(uc, currency) : "—" });
+                                    cols.Add(new() { Title = "Value Impact", Width = new GridLength(1.0, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((StockStatementRow)x).ValueChange, TextFormatter = v => v is decimal vc ? UiHelpers.Money(vc, currency) : "—" });
+                                }
+                                cols.Add(new() { Title = "Notes", Width = new GridLength(1.15, GridUnitType.Star), NullText = "—", ValueGetter = x => ((StockStatementRow)x).Notes });
                             }
-                            cols.Add(new() { Title = "Notes", Width = new GridLength(1.15, GridUnitType.Star), NullText = "—", ValueGetter = x => ((StockStatementRow)x).Notes });
-                        }
-                        return cols;
-                    })
-                    .SortMode(DataGridSortMode.Single)
-                    .FilterMode(DataGridFilterMode.Menu)
-                    .Striped(true)
-                    .Bordered(true)
-                    .Dense(_tier == LayoutTier.Phone)
-                    .IsLoading(loading)
-                    .EmptyText("No stock ledger movements in this period")
-                    .GridRow(1)
-                : new ShinyDataGrid<StatementRow>()
-                    .ItemsSource(balanceReport?.Rows ?? [])
-                    .Columns($"report:stmt-bal:{_tier}:{BrandTheme.IsDark}:{currency}:{ledgerTab}", () =>
-                    {
-                        var cols = new List<DataGridColumn>
+                            return cols;
+                        })
+                        .SortMode(DataGridSortMode.Single)
+                        .FilterMode(DataGridFilterMode.Menu)
+                        .Striped(true)
+                        .Bordered(true)
+                        .Dense(_tier == LayoutTier.Phone)
+                        .HeightRequest(ReportPageChrome.EstimateDataGridHeight(stockRows.Count, dense: _tier == LayoutTier.Phone))
+                        .IsLoading(loading)
+                        .EmptyText("No stock ledger movements in this period")
+                    : new ShinyDataGrid<StatementRow>()
+                        .ItemsSource(balanceRows)
+                        .Columns($"report:stmt-bal:{_tier}:{BrandTheme.IsDark}:{currency}:{ledgerTab}", () =>
                         {
-                            new() { Title = "Date", Width = new GridLength(0.85, GridUnitType.Star), ValueGetter = x => ((StatementRow)x).Date, TextFormatter = v => v is DateOnly d ? d.ToString("dd MMM") : "—" },
-                            new() { Title = "Type", Width = new GridLength(1.05, GridUnitType.Star), ValueGetter = x => ((StatementRow)x).Type },
-                            new()
+                            var cols = new List<DataGridColumn>
                             {
-                                Title = "Amount",
-                                Width = new GridLength(1.05, GridUnitType.Star),
-                                Alignment = DataGridCellAlignment.End,
-                                ValueGetter = x => ((StatementRow)x).Amount,
-                                TextFormatter = v => v is decimal a ? UiHelpers.Money(a, currency) : "—",
-                                CellStyle = x => new DataGridCellStyle
+                                new() { Title = "Date", Width = new GridLength(0.85, GridUnitType.Star), ValueGetter = x => ((StatementRow)x).Date, TextFormatter = v => v is DateOnly d ? d.ToString("dd MMM") : "—" },
+                                new() { Title = "Type", Width = new GridLength(1.05, GridUnitType.Star), ValueGetter = x => ((StatementRow)x).Type },
+                                new()
                                 {
-                                    TextColor = ((StatementRow)x).Amount >= 0m ? BrandTheme.Success : BrandTheme.Danger,
-                                    FontAttributes = FontAttributes.Bold
-                                }
-                            },
-                            new() { Title = "Balance", Width = new GridLength(1.1, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((StatementRow)x).Balance, TextFormatter = v => v is decimal b ? UiHelpers.Money(b, currency) : "—" }
-                        };
-                        if (_tier != LayoutTier.Phone)
-                        {
-                            cols.Add(new() { Title = "Reference", Width = new GridLength(1.05, GridUnitType.Star), ValueGetter = x => ((StatementRow)x).Reference });
-                            cols.Add(new() { Title = "Notes", Width = new GridLength(1.35, GridUnitType.Star), ValueGetter = x => ((StatementRow)x).Notes });
-                        }
-                        return cols;
-                    })
-                    .SortMode(DataGridSortMode.Single)
-                    .FilterMode(DataGridFilterMode.Menu)
-                    .Striped(true)
-                    .Bordered(true)
-                    .Dense(_tier == LayoutTier.Phone)
-                    .IsLoading(loading)
-                    .EmptyText($"No {ledgerTab} ledger entries in this period")
-                    .GridRow(1),
+                                    Title = "Amount",
+                                    Width = new GridLength(1.05, GridUnitType.Star),
+                                    Alignment = DataGridCellAlignment.End,
+                                    ValueGetter = x => ((StatementRow)x).Amount,
+                                    TextFormatter = v => v is decimal a ? UiHelpers.Money(a, currency) : "—",
+                                    CellStyle = x => new DataGridCellStyle
+                                    {
+                                        TextColor = ((StatementRow)x).Amount >= 0m ? BrandTheme.Success : BrandTheme.Danger,
+                                        FontAttributes = FontAttributes.Bold
+                                    }
+                                },
+                                new() { Title = "Balance", Width = new GridLength(1.1, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((StatementRow)x).Balance, TextFormatter = v => v is decimal b ? UiHelpers.Money(b, currency) : "—" }
+                            };
+                            if (_tier != LayoutTier.Phone)
+                            {
+                                cols.Add(new() { Title = "Reference", Width = new GridLength(1.05, GridUnitType.Star), ValueGetter = x => ((StatementRow)x).Reference });
+                                cols.Add(new() { Title = "Notes", Width = new GridLength(1.35, GridUnitType.Star), ValueGetter = x => ((StatementRow)x).Notes });
+                            }
+                            return cols;
+                        })
+                        .SortMode(DataGridSortMode.Single)
+                        .FilterMode(DataGridFilterMode.Menu)
+                        .Striped(true)
+                        .Bordered(true)
+                        .Dense(_tier == LayoutTier.Phone)
+                        .HeightRequest(ReportPageChrome.EstimateDataGridHeight(balanceRows.Count, dense: _tier == LayoutTier.Phone))
+                        .IsLoading(loading)
+                        .EmptyText($"No {ledgerTab} ledger entries in this period"),
 
-            ReportPageChrome.PaginationFooter(page, totalRows, activePageSize, setPage, loading)
-                .Margin(0, 8, 0, 0)
-                .GridRow(2)
+                ReportPageChrome.PaginationFooter(page, totalRows, activePageSize, setPage, loading)
+            )
+            .Padding(0, 0, 0, 16)
         );
     }
 }

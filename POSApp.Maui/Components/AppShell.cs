@@ -26,6 +26,7 @@ public sealed partial class AppShell : HookComponent
     [Inject] ConnectionStore _connection;
     [Inject] SessionController _session;
     [Inject] AppNavigationState _navState;
+    [Inject] PickerOverlayService _pickerOverlay;
     [Inject] DeviceEssentials _essentials;
     [Inject] PrintCoordinator _printCoordinator;
     [Inject] PosPreferences _posPrefs;
@@ -192,6 +193,7 @@ public sealed partial class AppShell : HookComponent
                     if (!mountedRef.Current) return;
                     if (loggedOut)
                     {
+                        _pickerOverlay.Close();
                         setActiveKey("pulse");
                         setMoreSection("account");
                     }
@@ -413,7 +415,8 @@ public sealed partial class AppShell : HookComponent
                         .OnNavigate(Navigate)
                         .OnClose(() => setShowEod(false))
                         .WithKey("shell:eod")
-                    : null
+                    : null,
+                new PickerOverlayHost().WithKey("shell:picker-overlay")
             ).WithKey($"shell:{tier}");
 
         return Window(

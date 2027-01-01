@@ -6,7 +6,6 @@ using POSApp.Maui.Services;
 using POSApp.Shared.DTOs;
 using POSApp.Shared.Services;
 using Shiny.Maui.Controls.Toast;
-using DataGridAggregateType = Shiny.Maui.Controls.DataGrid.DataGridAggregateType;
 using DataGridCellAlignment = Shiny.Maui.Controls.DataGrid.DataGridCellAlignment;
 using DataGridCellStyle = Shiny.Maui.Controls.DataGrid.DataGridCellStyle;
 using DataGridColumn = Shiny.Maui.Controls.DataGrid.DataGridColumn;
@@ -190,7 +189,11 @@ public sealed partial class InventoryValuationReportPage : HookComponent
             if (_toaster is not null) await _toaster.InfoAsync(shared ? "Report shared" : "Report copied to clipboard");
         }
 
-        return Grid("Auto,*,Auto", "*",
+        var pageRows = report?.Rows ?? [];
+        var pageQtySum = pageRows.Sum(r => r.Quantity);
+        var pageValSum = pageRows.Sum(r => r.Value);
+
+        return ScrollView(
             VStack(10,
                 ReportPageChrome.Header(
                     "Inventory Valuation",
@@ -231,70 +234,67 @@ public sealed partial class InventoryValuationReportPage : HookComponent
                         canViewCost && report.SupplierDue.HasValue
                             ? UiHelpers.KpiTile("Supplier Due", UiHelpers.ShortMoney(report.SupplierDue.Value, currency), "Current payable", BrandTheme.Warning, _tier == LayoutTier.Phone)
                             : UiHelpers.KpiTile("Suppliers", $"{report.Suppliers.Count}", "Active suppliers", BrandTheme.Primary, _tier == LayoutTier.Phone))
-                    : null
-            )
-            .Margin(0, 0, 0, 10)
-            .GridRow(0),
+                    : null,
 
-            new ShinyDataGrid<InventoryValueRow>()
-                .ItemsSource(report?.Rows ?? [])
-                .Columns($"report:inventory:{_tier}:{BrandTheme.IsDark}:{currency}:{canViewCost}", () =>
-                {
-                    var cols = new List<DataGridColumn>
+                new ShinyDataGrid<InventoryValueRow>()
+                    .ItemsSource(pageRows)
+                    .Columns($"report:inventory:{_tier}:{BrandTheme.IsDark}:{currency}:{canViewCost}", () =>
                     {
-                        new() { Title = "Product", Width = new GridLength(1.8, GridUnitType.Star), ValueGetter = x => ((InventoryValueRow)x).Name },
-                        new() { Title = "Qty", Width = new GridLength(0.8, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((InventoryValueRow)x).Quantity, TextFormatter = v => v is decimal q ? $"{q:0.##}" : "—" }
-                    };
-                    if (_tier != LayoutTier.Phone)
-                    {
-                        cols.Add(new() { Title = "Supplier", Width = new GridLength(1.2, GridUnitType.Star), ValueGetter = x => ((InventoryValueRow)x).Supplier });
-                        cols.Add(new() { Title = "Category", Width = new GridLength(1.0, GridUnitType.Star), ValueGetter = x => ((InventoryValueRow)x).Category ?? "—" });
+                        var cols = new List<DataGridColumn>
+                        {
+                            new() { Title = "Product", Width = new GridLength(1.8, GridUnitType.Star), ValueGetter = x => ((InventoryValueRow)x).Name },
+                            new() { Title = "Qty", Width = new GridLength(0.8, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((InventoryValueRow)x).Quantity, TextFormatter = v => v is decimal q ? $"{q:0.##}" : "—" }
+                        };
+                        if (_tier != LayoutTier.Phone)
+                        {
+                            cols.Add(new() { Title = "Supplier", Width = new GridLength(1.2, GridUnitType.Star), ValueGetter = x => ((InventoryValueRow)x).Supplier });
+                            cols.Add(new() { Title = "Category", Width = new GridLength(1.0, GridUnitType.Star), ValueGetter = x => ((InventoryValueRow)x).Category ?? "—" });
+                            if (canViewCost)
+                            {
+                                cols.Add(new() { Title = "Unit Cost", Width = new GridLength(1.0, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((InventoryValueRow)x).UnitCost, TextFormatter = v => v is decimal c ? UiHelpers.Money(c, currency) : "—" });
+                            }
+                        }
                         if (canViewCost)
                         {
-                            cols.Add(new() { Title = "Unit Cost", Width = new GridLength(1.0, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((InventoryValueRow)x).UnitCost, TextFormatter = v => v is decimal c ? UiHelpers.Money(c, currency) : "—" });
+                            cols.Add(new()
+                            {
+                                Title = "Stock Value",
+                                Width = new GridLength(1.15, GridUnitType.Star),
+                                Alignment = DataGridCellAlignment.End,
+                                ValueGetter = x => ((InventoryValueRow)x).Value,
+                                TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—",
+                                CellStyle = _ => new DataGridCellStyle { TextColor = BrandTheme.TextPrimary, FontAttributes = FontAttributes.Bold }
+                            });
                         }
-                    }
-                    if (canViewCost)
+                        return cols;
+                    })
+                    .SummaryRows(() =>
                     {
-                        cols.Add(new()
+                        var cells = new List<DataGridSummaryCell>
                         {
-                            Title = "Stock Value",
-                            Width = new GridLength(1.15, GridUnitType.Star),
-                            Alignment = DataGridCellAlignment.End,
-                            ValueGetter = x => ((InventoryValueRow)x).Value,
-                            TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—",
-                            CellStyle = _ => new DataGridCellStyle { TextColor = BrandTheme.TextPrimary, FontAttributes = FontAttributes.Bold }
-                        });
-                    }
-                    return cols;
-                })
-                .SummaryRows(() =>
-                {
-                    var cells = new List<DataGridSummaryCell>
-                    {
-                        new() { Column = "Product", Text = "Page Total" },
-                        new() { Column = "Qty", Aggregate = DataGridAggregateType.Sum }
-                    };
-                    if (canViewCost)
-                    {
-                        cells.Add(new() { Column = "Stock Value", Aggregate = DataGridAggregateType.Sum });
-                    }
-                    var summary = new DataGridSummaryRow();
-                    foreach (var c in cells) summary.Cells.Add(c);
-                    return [summary];
-                })
-                .SortMode(DataGridSortMode.Single)
-                .FilterMode(DataGridFilterMode.Menu)
-                .Striped(true)
-                .Bordered(true)
-                .Dense(_tier == LayoutTier.Phone)
-                .IsLoading(loading)
-                .EmptyText("No inventory items found")
-                .GridRow(1),
+                            new() { Column = "Product", Text = "Page Total", Bold = true },
+                            new() { Column = "Qty", Text = $"{pageQtySum:0.##}", Bold = true, Alignment = DataGridCellAlignment.End }
+                        };
+                        if (canViewCost)
+                        {
+                            cells.Add(new() { Column = "Stock Value", Text = UiHelpers.Money(pageValSum, currency), Bold = true, Alignment = DataGridCellAlignment.End });
+                        }
+                        var summary = new DataGridSummaryRow();
+                        foreach (var c in cells) summary.Cells.Add(c);
+                        return [summary];
+                    })
+                    .SortMode(DataGridSortMode.Single)
+                    .FilterMode(DataGridFilterMode.Menu)
+                    .Striped(true)
+                    .Bordered(true)
+                    .Dense(_tier == LayoutTier.Phone)
+                    .HeightRequest(ReportPageChrome.EstimateDataGridHeight(pageRows.Count, dense: _tier == LayoutTier.Phone, hasSummary: true))
+                    .IsLoading(loading)
+                    .EmptyText("No inventory items found"),
 
-            ReportPageChrome.PaginationFooter(page, report?.Count ?? 0, PageSize, setPage, loading)
-                .Margin(0, 8, 0, 0)
-                .GridRow(2)
+                ReportPageChrome.PaginationFooter(page, report?.Count ?? 0, PageSize, setPage, loading)
+            )
+            .Padding(0, 0, 0, 16)
         );
     }
 }

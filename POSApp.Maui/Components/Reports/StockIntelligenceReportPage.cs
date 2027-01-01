@@ -217,7 +217,7 @@ public sealed partial class StockIntelligenceReportPage : HookComponent
             ? $"Updated {report.ModelTrainedAt.LocalDateTime:MMM d, HH:mm}" + (report.IsCached ? " · cached" : " · fresh")
             : "Reorder urgency, days of supply & dead-stock capital";
 
-        return Grid("Auto,*", "*",
+        return ScrollView(
             VStack(10,
                 ReportPageChrome.Header(
                     "Stock Intelligence",
@@ -261,110 +261,109 @@ public sealed partial class StockIntelligenceReportPage : HookComponent
                         UiHelpers.KpiTile("Urgent Reorder", $"{report.UrgentReorderSkuCount} SKUs", canViewCost ? UiHelpers.ShortMoney(report.UrgentReorderValue, currency) : "Critical / Order Soon", BrandTheme.Danger, _tier == LayoutTier.Phone),
                         UiHelpers.KpiTile("Dead Stock", $"{report.DeadStockSkuCount} SKUs", canViewCost ? UiHelpers.ShortMoney(report.TrappedDeadStockValue, currency) : "Liquidation candidates", BrandTheme.Warning, _tier == LayoutTier.Phone),
                         UiHelpers.KpiTile("Top Performers", $"{report.CapitalCompounderCount + report.CashFlowAnchorCount}", $"{report.CapitalCompounderCount} compound · {report.CashFlowAnchorCount} anchor", BrandTheme.Success, _tier == LayoutTier.Phone))
-                    : null
-            )
-            .Margin(0, 0, 0, 10)
-            .GridRow(0),
+                    : null,
 
-            new ShinyDataGrid<StockIntelligenceRow>()
-                .ItemsSource(filtered)
-                .Columns($"report:stock-intel:{_tier}:{BrandTheme.IsDark}:{currency}:{canViewCost}", () =>
-                {
-                    var cols = new List<DataGridColumn>
+                new ShinyDataGrid<StockIntelligenceRow>()
+                    .ItemsSource(filtered)
+                    .Columns($"report:stock-intel:{_tier}:{BrandTheme.IsDark}:{currency}:{canViewCost}", () =>
                     {
-                        new() { Title = "Product", Width = new GridLength(1.65, GridUnitType.Star), ValueGetter = x => ((StockIntelligenceRow)x).ProductName },
-                        new()
+                        var cols = new List<DataGridColumn>
                         {
-                            Title = "Priority",
-                            Width = new GridLength(0.95, GridUnitType.Star),
-                            ValueGetter = x => ((StockIntelligenceRow)x).ReorderUrgency.ToString(),
-                            CellStyle = x =>
+                            new() { Title = "Product", Width = new GridLength(1.65, GridUnitType.Star), ValueGetter = x => ((StockIntelligenceRow)x).ProductName },
+                            new()
                             {
-                                var u = ((StockIntelligenceRow)x).ReorderUrgency;
-                                return new DataGridCellStyle
+                                Title = "Priority",
+                                Width = new GridLength(0.95, GridUnitType.Star),
+                                ValueGetter = x => ((StockIntelligenceRow)x).ReorderUrgency.ToString(),
+                                CellStyle = x =>
                                 {
-                                    TextColor = u switch
+                                    var u = ((StockIntelligenceRow)x).ReorderUrgency;
+                                    return new DataGridCellStyle
                                     {
-                                        StockReorderUrgency.Critical => BrandTheme.Danger,
-                                        StockReorderUrgency.OrderSoon => BrandTheme.Warning,
-                                        StockReorderUrgency.Liquidate => BrandTheme.DangerSoftFg,
-                                        StockReorderUrgency.Healthy => BrandTheme.Success,
-                                        _ => BrandTheme.TextMuted
-                                    },
-                                    FontAttributes = u is StockReorderUrgency.Critical or StockReorderUrgency.OrderSoon
-                                        ? FontAttributes.Bold
-                                        : FontAttributes.None
-                                };
-                            }
-                        },
-                        new()
-                        {
-                            Title = "Cover",
-                            Width = new GridLength(0.75, GridUnitType.Star),
-                            Alignment = DataGridCellAlignment.End,
-                            ValueGetter = x => ((StockIntelligenceRow)x).DaysOfSupply,
-                            TextFormatter = v => v is decimal d ? $"{d:0}d" : "—",
-                            CellStyle = x =>
+                                        TextColor = u switch
+                                        {
+                                            StockReorderUrgency.Critical => BrandTheme.Danger,
+                                            StockReorderUrgency.OrderSoon => BrandTheme.Warning,
+                                            StockReorderUrgency.Liquidate => BrandTheme.DangerSoftFg,
+                                            StockReorderUrgency.Healthy => BrandTheme.Success,
+                                            _ => BrandTheme.TextMuted
+                                        },
+                                        FontAttributes = u is StockReorderUrgency.Critical or StockReorderUrgency.OrderSoon
+                                            ? FontAttributes.Bold
+                                            : FontAttributes.None
+                                    };
+                                }
+                            },
+                            new()
                             {
-                                var row = (StockIntelligenceRow)x;
-                                return new DataGridCellStyle
+                                Title = "Cover",
+                                Width = new GridLength(0.75, GridUnitType.Star),
+                                Alignment = DataGridCellAlignment.End,
+                                ValueGetter = x => ((StockIntelligenceRow)x).DaysOfSupply,
+                                TextFormatter = v => v is decimal d ? $"{d:0}d" : "—",
+                                CellStyle = x =>
                                 {
-                                    TextColor = row.DaysOfSupply <= row.LeadTimeDays ? BrandTheme.Danger
-                                        : row.DaysOfSupply <= 14 ? BrandTheme.Warning
-                                        : BrandTheme.Success,
-                                    FontAttributes = FontAttributes.Bold
-                                };
+                                    var row = (StockIntelligenceRow)x;
+                                    return new DataGridCellStyle
+                                    {
+                                        TextColor = row.DaysOfSupply <= row.LeadTimeDays ? BrandTheme.Danger
+                                            : row.DaysOfSupply <= 14 ? BrandTheme.Warning
+                                            : BrandTheme.Success,
+                                        FontAttributes = FontAttributes.Bold
+                                    };
+                                }
+                            }
+                        };
+                        if (_tier != LayoutTier.Phone)
+                        {
+                            cols.Add(new()
+                            {
+                                Title = "Stock",
+                                Width = new GridLength(0.75, GridUnitType.Star),
+                                Alignment = DataGridCellAlignment.End,
+                                ValueGetter = x => ((StockIntelligenceRow)x).CurrentStock,
+                                TextFormatter = v => v is decimal s ? $"{s:0.##}" : "—"
+                            });
+                            cols.Add(new()
+                            {
+                                Title = "Order Qty",
+                                Width = new GridLength(0.85, GridUnitType.Star),
+                                Alignment = DataGridCellAlignment.End,
+                                ValueGetter = x => ((StockIntelligenceRow)x).RecommendedOrderQty,
+                                TextFormatter = v => v is decimal q ? $"{q:0.##}" : "—"
+                            });
+                            if (canViewCost)
+                            {
+                                cols.Add(new()
+                                {
+                                    Title = "Est. Cost",
+                                    Width = new GridLength(1.0, GridUnitType.Star),
+                                    Alignment = DataGridCellAlignment.End,
+                                    ValueGetter = x => ((StockIntelligenceRow)x).EstimatedOrderCost,
+                                    TextFormatter = v => v is decimal c ? UiHelpers.Money(c, currency) : "—"
+                                });
+                                cols.Add(new()
+                                {
+                                    Title = "Margin %",
+                                    Width = new GridLength(0.8, GridUnitType.Star),
+                                    Alignment = DataGridCellAlignment.End,
+                                    ValueGetter = x => ((StockIntelligenceRow)x).RealizedMarginPercent,
+                                    TextFormatter = v => v is decimal m ? $"{m:0.0}%" : "—"
+                                });
                             }
                         }
-                    };
-                    if (_tier != LayoutTier.Phone)
-                    {
-                        cols.Add(new()
-                        {
-                            Title = "Stock",
-                            Width = new GridLength(0.75, GridUnitType.Star),
-                            Alignment = DataGridCellAlignment.End,
-                            ValueGetter = x => ((StockIntelligenceRow)x).CurrentStock,
-                            TextFormatter = v => v is decimal s ? $"{s:0.##}" : "—"
-                        });
-                        cols.Add(new()
-                        {
-                            Title = "Order Qty",
-                            Width = new GridLength(0.85, GridUnitType.Star),
-                            Alignment = DataGridCellAlignment.End,
-                            ValueGetter = x => ((StockIntelligenceRow)x).RecommendedOrderQty,
-                            TextFormatter = v => v is decimal q ? $"{q:0.##}" : "—"
-                        });
-                        if (canViewCost)
-                        {
-                            cols.Add(new()
-                            {
-                                Title = "Est. Cost",
-                                Width = new GridLength(1.0, GridUnitType.Star),
-                                Alignment = DataGridCellAlignment.End,
-                                ValueGetter = x => ((StockIntelligenceRow)x).EstimatedOrderCost,
-                                TextFormatter = v => v is decimal c ? UiHelpers.Money(c, currency) : "—"
-                            });
-                            cols.Add(new()
-                            {
-                                Title = "Margin %",
-                                Width = new GridLength(0.8, GridUnitType.Star),
-                                Alignment = DataGridCellAlignment.End,
-                                ValueGetter = x => ((StockIntelligenceRow)x).RealizedMarginPercent,
-                                TextFormatter = v => v is decimal m ? $"{m:0.0}%" : "—"
-                            });
-                        }
-                    }
-                    return cols;
-                })
-                .SortMode(DataGridSortMode.Single)
-                .FilterMode(DataGridFilterMode.Menu)
-                .Striped(true)
-                .Bordered(true)
-                .Dense(_tier == LayoutTier.Phone)
-                .IsLoading(loading)
-                .EmptyText("No items match the selected filter")
-                .GridRow(1)
+                        return cols;
+                    })
+                    .SortMode(DataGridSortMode.Single)
+                    .FilterMode(DataGridFilterMode.Menu)
+                    .Striped(true)
+                    .Bordered(true)
+                    .Dense(_tier == LayoutTier.Phone)
+                    .HeightRequest(ReportPageChrome.EstimateDataGridHeight(filtered.Count, dense: _tier == LayoutTier.Phone))
+                    .IsLoading(loading)
+                    .EmptyText("No items match the selected filter")
+            )
+            .Padding(0, 0, 0, 16)
         );
     }
 }

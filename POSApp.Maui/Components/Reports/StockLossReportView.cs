@@ -6,7 +6,6 @@ using POSApp.Maui.Services;
 using POSApp.Shared.DTOs;
 using POSApp.Shared.Services;
 using Shiny.Maui.Controls.Toast;
-using DataGridAggregateType = Shiny.Maui.Controls.DataGrid.DataGridAggregateType;
 using DataGridCellAlignment = Shiny.Maui.Controls.DataGrid.DataGridCellAlignment;
 using DataGridCellStyle = Shiny.Maui.Controls.DataGrid.DataGridCellStyle;
 using DataGridColumn = Shiny.Maui.Controls.DataGrid.DataGridColumn;
@@ -238,8 +237,11 @@ public sealed partial class StockLossReportView : HookComponent
 
         var totalRows = report?.Pagination?.Total ?? report?.Rows.Count ?? 0;
         var label = ReportPageChrome.PeriodLabel(period, customStart, customEnd);
+        var pageRows = report?.Rows ?? [];
+        var pageQtySum = pageRows.Sum(r => r.Quantity);
+        var pageLossSum = pageRows.Sum(r => r.TotalLoss);
 
-        return Grid("Auto,*,Auto", "*",
+        return ScrollView(
             VStack(10,
                 ReportPageChrome.Header(
                     "Stock Loss & Waste",
@@ -310,92 +312,89 @@ public sealed partial class StockLossReportView : HookComponent
                             : UiHelpers.KpiTile("Reasons", $"{report.Reasons.Count}", "Active loss categories", BrandTheme.Danger, _tier == LayoutTier.Phone),
                         UiHelpers.KpiTile("Units Lost", $"{report.TotalQuantity:0.##}", "Quantity adjusted out", BrandTheme.Warning, _tier == LayoutTier.Phone),
                         UiHelpers.KpiTile("Events", $"{totalRows}", $"{report.Reasons.Count} reasons", BrandTheme.Info, _tier == LayoutTier.Phone))
-                    : null
-            )
-            .Margin(0, 0, 0, 10)
-            .GridRow(0),
+                    : null,
 
-            new ShinyDataGrid<StockLossReportRow>()
-                .ItemsSource(report?.Rows ?? [])
-                .Columns($"report:loss:{_tier}:{BrandTheme.IsDark}:{currency}:{canViewCost}", () =>
-                {
-                    var cols = new List<DataGridColumn>
+                new ShinyDataGrid<StockLossReportRow>()
+                    .ItemsSource(pageRows)
+                    .Columns($"report:loss:{_tier}:{BrandTheme.IsDark}:{currency}:{canViewCost}", () =>
                     {
-                        new() { Title = "Product", Width = new GridLength(1.7, GridUnitType.Star), ValueGetter = x => ((StockLossReportRow)x).ProductName }
-                    };
-                    if (_tier != LayoutTier.Phone)
-                    {
-                        cols.Add(new()
+                        var cols = new List<DataGridColumn>
                         {
-                            Title = "Date & Time",
-                            Width = new GridLength(1.1, GridUnitType.Star),
-                            ValueGetter = x => ((StockLossReportRow)x).OccurredAt,
-                            TextFormatter = v => v is DateTimeOffset dt ? dt.LocalDateTime.ToString("dd MMM HH:mm") : "—"
-                        });
-                        cols.Add(new() { Title = "Location", Width = new GridLength(1.0, GridUnitType.Star), ValueGetter = x => ((StockLossReportRow)x).LocationName });
-                    }
-                    cols.Add(new() { Title = "Reason", Width = new GridLength(1.05, GridUnitType.Star), ValueGetter = x => ((StockLossReportRow)x).Reason });
-                    cols.Add(new()
-                    {
-                        Title = "Qty",
-                        Width = new GridLength(0.75, GridUnitType.Star),
-                        Alignment = DataGridCellAlignment.End,
-                        ValueGetter = x => ((StockLossReportRow)x).Quantity,
-                        TextFormatter = v => v is decimal q ? $"{q:0.##}" : "—"
-                    });
-                    if (canViewCost)
-                    {
+                            new() { Title = "Product", Width = new GridLength(1.7, GridUnitType.Star), ValueGetter = x => ((StockLossReportRow)x).ProductName }
+                        };
                         if (_tier != LayoutTier.Phone)
                         {
-                            cols.Add(new() { Title = "Unit Cost", Width = new GridLength(0.9, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((StockLossReportRow)x).UnitCost, TextFormatter = v => v is decimal uc ? UiHelpers.Money(uc, currency) : "—" });
+                            cols.Add(new()
+                            {
+                                Title = "Date & Time",
+                                Width = new GridLength(1.1, GridUnitType.Star),
+                                ValueGetter = x => ((StockLossReportRow)x).OccurredAt,
+                                TextFormatter = v => v is DateTimeOffset dt ? dt.LocalDateTime.ToString("dd MMM HH:mm") : "—"
+                            });
+                            cols.Add(new() { Title = "Location", Width = new GridLength(1.0, GridUnitType.Star), ValueGetter = x => ((StockLossReportRow)x).LocationName });
                         }
+                        cols.Add(new() { Title = "Reason", Width = new GridLength(1.05, GridUnitType.Star), ValueGetter = x => ((StockLossReportRow)x).Reason });
                         cols.Add(new()
                         {
-                            Title = "Loss",
-                            Width = new GridLength(1.05, GridUnitType.Star),
+                            Title = "Qty",
+                            Width = new GridLength(0.75, GridUnitType.Star),
                             Alignment = DataGridCellAlignment.End,
-                            ValueGetter = x => ((StockLossReportRow)x).TotalLoss,
-                            TextFormatter = v => v is decimal l ? UiHelpers.Money(l, currency) : "—",
-                            CellStyle = _ => new DataGridCellStyle
-                            {
-                                TextColor = BrandTheme.Danger,
-                                FontAttributes = FontAttributes.Bold
-                            }
+                            ValueGetter = x => ((StockLossReportRow)x).Quantity,
+                            TextFormatter = v => v is decimal q ? $"{q:0.##}" : "—"
                         });
-                    }
-                    if (_tier != LayoutTier.Phone)
+                        if (canViewCost)
+                        {
+                            if (_tier != LayoutTier.Phone)
+                            {
+                                cols.Add(new() { Title = "Unit Cost", Width = new GridLength(0.9, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((StockLossReportRow)x).UnitCost, TextFormatter = v => v is decimal uc ? UiHelpers.Money(uc, currency) : "—" });
+                            }
+                            cols.Add(new()
+                            {
+                                Title = "Loss",
+                                Width = new GridLength(1.05, GridUnitType.Star),
+                                Alignment = DataGridCellAlignment.End,
+                                ValueGetter = x => ((StockLossReportRow)x).TotalLoss,
+                                TextFormatter = v => v is decimal l ? UiHelpers.Money(l, currency) : "—",
+                                CellStyle = _ => new DataGridCellStyle
+                                {
+                                    TextColor = BrandTheme.Danger,
+                                    FontAttributes = FontAttributes.Bold
+                                }
+                            });
+                        }
+                        if (_tier != LayoutTier.Phone)
+                        {
+                            cols.Add(new() { Title = "Notes", Width = new GridLength(1.15, GridUnitType.Star), NullText = "—", ValueGetter = x => ((StockLossReportRow)x).Notes });
+                        }
+                        return cols;
+                    })
+                    .SummaryRows(() =>
                     {
-                        cols.Add(new() { Title = "Notes", Width = new GridLength(1.15, GridUnitType.Star), NullText = "—", ValueGetter = x => ((StockLossReportRow)x).Notes });
-                    }
-                    return cols;
-                })
-                .SummaryRows(() =>
-                {
-                    var cells = new List<DataGridSummaryCell>
-                    {
-                        new() { Column = "Product", Text = "Page Total" },
-                        new() { Column = "Qty", Aggregate = DataGridAggregateType.Sum }
-                    };
-                    if (canViewCost)
-                    {
-                        cells.Add(new() { Column = "Loss", Aggregate = DataGridAggregateType.Sum });
-                    }
-                    var summary = new DataGridSummaryRow();
-                    foreach (var c in cells) summary.Cells.Add(c);
-                    return [summary];
-                })
-                .SortMode(DataGridSortMode.Single)
-                .FilterMode(DataGridFilterMode.Menu)
-                .Striped(true)
-                .Bordered(true)
-                .Dense(_tier == LayoutTier.Phone)
-                .IsLoading(loading)
-                .EmptyText("No stock loss events in this period")
-                .GridRow(1),
+                        var cells = new List<DataGridSummaryCell>
+                        {
+                            new() { Column = "Product", Text = "Page Total", Bold = true },
+                            new() { Column = "Qty", Text = $"{pageQtySum:0.##}", Bold = true, Alignment = DataGridCellAlignment.End }
+                        };
+                        if (canViewCost)
+                        {
+                            cells.Add(new() { Column = "Loss", Text = UiHelpers.Money(pageLossSum, currency), Bold = true, Alignment = DataGridCellAlignment.End });
+                        }
+                        var summary = new DataGridSummaryRow();
+                        foreach (var c in cells) summary.Cells.Add(c);
+                        return [summary];
+                    })
+                    .SortMode(DataGridSortMode.Single)
+                    .FilterMode(DataGridFilterMode.Menu)
+                    .Striped(true)
+                    .Bordered(true)
+                    .Dense(_tier == LayoutTier.Phone)
+                    .HeightRequest(ReportPageChrome.EstimateDataGridHeight(pageRows.Count, dense: _tier == LayoutTier.Phone, hasSummary: true))
+                    .IsLoading(loading)
+                    .EmptyText("No stock loss events in this period"),
 
-            ReportPageChrome.PaginationFooter(page, totalRows, PageSize, setPage, loading)
-                .Margin(0, 8, 0, 0)
-                .GridRow(2)
+                ReportPageChrome.PaginationFooter(page, totalRows, PageSize, setPage, loading)
+            )
+            .Padding(0, 0, 0, 16)
         );
     }
 }

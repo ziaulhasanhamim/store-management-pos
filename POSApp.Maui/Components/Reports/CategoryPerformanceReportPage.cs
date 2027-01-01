@@ -6,7 +6,6 @@ using POSApp.Maui.Services;
 using POSApp.Shared.DTOs;
 using POSApp.Shared.Services;
 using Shiny.Maui.Controls.Toast;
-using DataGridAggregateType = Shiny.Maui.Controls.DataGrid.DataGridAggregateType;
 using DataGridCellAlignment = Shiny.Maui.Controls.DataGrid.DataGridCellAlignment;
 using DataGridCellStyle = Shiny.Maui.Controls.DataGrid.DataGridCellStyle;
 using DataGridColumn = Shiny.Maui.Controls.DataGrid.DataGridColumn;
@@ -231,8 +230,16 @@ public sealed partial class CategoryPerformanceReportPage : HookComponent
         }
 
         var label = ReportPageChrome.PeriodLabel(period, customStart, customEnd);
+        var categoryRows = report?.Categories ?? [];
+        var boughtSum = categoryRows.Sum(c => c.PurchasedUnits);
+        var soldSum = categoryRows.Sum(c => c.UnitsSold);
+        var revenueSum = categoryRows.Sum(c => c.TotalRevenue);
+        var boughtValSum = categoryRows.Sum(c => c.PurchasedValue);
+        var wholesaleSum = categoryRows.Sum(c => c.TotalCost);
+        var netFlowSum = categoryRows.Sum(c => c.NetValueFlow);
+        var profitSum = categoryRows.Sum(c => c.GrossProfit);
 
-        return Grid("Auto,*", "*",
+        return ScrollView(
             VStack(10,
                 ReportPageChrome.Header(
                     "Category Performance",
@@ -308,157 +315,156 @@ public sealed partial class CategoryPerformanceReportPage : HookComponent
                                 valuePrefix: UiHelpers.CurrencySymbol(currency))
                         ),
                         padding: 12)
-                    : null
-            )
-            .Margin(0, 0, 0, 10)
-            .GridRow(0),
+                    : null,
 
-            new ShinyDataGrid<CategoryPerformanceRow>()
-                .ItemsSource(report?.Categories ?? [])
-                .Columns($"report:categories:{_tier}:{BrandTheme.IsDark}:{currency}:{showCost}", () =>
-                {
-                    var cols = new List<DataGridColumn>
+                new ShinyDataGrid<CategoryPerformanceRow>()
+                    .ItemsSource(categoryRows)
+                    .Columns($"report:categories:{_tier}:{BrandTheme.IsDark}:{currency}:{showCost}", () =>
                     {
-                        new() { Title = "Category", Width = new GridLength(1.6, GridUnitType.Star), ValueGetter = x => ((CategoryPerformanceRow)x).CategoryName },
-                        new() { Title = "Top Product", Width = new GridLength(1.3, GridUnitType.Star), NullText = "—", ValueGetter = x => ((CategoryPerformanceRow)x).TopProductName },
-                        new()
+                        var cols = new List<DataGridColumn>
                         {
-                            Title = "Bought",
-                            Width = new GridLength(0.85, GridUnitType.Star),
-                            Alignment = DataGridCellAlignment.End,
-                            ValueGetter = x => ((CategoryPerformanceRow)x).PurchasedUnits,
-                            TextFormatter = v => v is decimal d ? $"{d:0.##}" : "—"
-                        },
-                        new()
+                            new() { Title = "Category", Width = new GridLength(1.6, GridUnitType.Star), ValueGetter = x => ((CategoryPerformanceRow)x).CategoryName },
+                            new() { Title = "Top Product", Width = new GridLength(1.3, GridUnitType.Star), NullText = "—", ValueGetter = x => ((CategoryPerformanceRow)x).TopProductName },
+                            new()
+                            {
+                                Title = "Bought",
+                                Width = new GridLength(0.85, GridUnitType.Star),
+                                Alignment = DataGridCellAlignment.End,
+                                ValueGetter = x => ((CategoryPerformanceRow)x).PurchasedUnits,
+                                TextFormatter = v => v is decimal d ? $"{d:0.##}" : "—"
+                            },
+                            new()
+                            {
+                                Title = "Sold",
+                                Width = new GridLength(0.8, GridUnitType.Star),
+                                Alignment = DataGridCellAlignment.End,
+                                ValueGetter = x => ((CategoryPerformanceRow)x).UnitsSold,
+                                TextFormatter = v => v is decimal d ? $"{d:0.##}" : "—"
+                            }
+                        };
+
+                        if (_tier != LayoutTier.Phone)
                         {
-                            Title = "Sold",
-                            Width = new GridLength(0.8, GridUnitType.Star),
-                            Alignment = DataGridCellAlignment.End,
-                            ValueGetter = x => ((CategoryPerformanceRow)x).UnitsSold,
-                            TextFormatter = v => v is decimal d ? $"{d:0.##}" : "—"
+                            if (showCost)
+                            {
+                                cols.Add(new()
+                                {
+                                    Title = "Bought Val",
+                                    Width = new GridLength(1.05, GridUnitType.Star),
+                                    Alignment = DataGridCellAlignment.End,
+                                    ValueGetter = x => ((CategoryPerformanceRow)x).PurchasedValue,
+                                    TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—"
+                                });
+                                cols.Add(new()
+                                {
+                                    Title = "Wholesale",
+                                    Width = new GridLength(1.05, GridUnitType.Star),
+                                    Alignment = DataGridCellAlignment.End,
+                                    ValueGetter = x => ((CategoryPerformanceRow)x).TotalCost,
+                                    TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—"
+                                });
+                                cols.Add(new()
+                                {
+                                    Title = "Net Stock In",
+                                    Width = new GridLength(1.05, GridUnitType.Star),
+                                    Alignment = DataGridCellAlignment.End,
+                                    ValueGetter = x => ((CategoryPerformanceRow)x).NetValueFlow,
+                                    TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—",
+                                    CellStyle = x =>
+                                    {
+                                        var row = (CategoryPerformanceRow)x;
+                                        return new DataGridCellStyle
+                                        {
+                                            TextColor = row.NetValueFlow >= 0m ? BrandTheme.Info : BrandTheme.Warning,
+                                            FontAttributes = FontAttributes.Bold
+                                        };
+                                    }
+                                });
+                            }
+
+                            cols.Add(new()
+                            {
+                                Title = "Sell-Thru %",
+                                Width = new GridLength(0.85, GridUnitType.Star),
+                                Alignment = DataGridCellAlignment.End,
+                                ValueGetter = x => ((CategoryPerformanceRow)x).SellThroughPercent,
+                                TextFormatter = v => v is decimal st ? $"{st:0.0}%" : "—"
+                            });
                         }
-                    };
 
-                    if (_tier != LayoutTier.Phone)
-                    {
+                        cols.Add(new()
+                        {
+                            Title = "Revenue",
+                            Width = new GridLength(1.1, GridUnitType.Star),
+                            Alignment = DataGridCellAlignment.End,
+                            ValueGetter = x => ((CategoryPerformanceRow)x).TotalRevenue,
+                            TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—"
+                        });
+
                         if (showCost)
                         {
+                            if (_tier != LayoutTier.Phone)
+                            {
+                                cols.Add(new()
+                                {
+                                    Title = "Profit",
+                                    Width = new GridLength(1.05, GridUnitType.Star),
+                                    Alignment = DataGridCellAlignment.End,
+                                    ValueGetter = x => ((CategoryPerformanceRow)x).GrossProfit,
+                                    TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—"
+                                });
+                            }
                             cols.Add(new()
                             {
-                                Title = "Bought Val",
-                                Width = new GridLength(1.05, GridUnitType.Star),
+                                Title = "Margin %",
+                                Width = new GridLength(0.85, GridUnitType.Star),
                                 Alignment = DataGridCellAlignment.End,
-                                ValueGetter = x => ((CategoryPerformanceRow)x).PurchasedValue,
-                                TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—"
-                            });
-                            cols.Add(new()
-                            {
-                                Title = "Wholesale",
-                                Width = new GridLength(1.05, GridUnitType.Star),
-                                Alignment = DataGridCellAlignment.End,
-                                ValueGetter = x => ((CategoryPerformanceRow)x).TotalCost,
-                                TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—"
-                            });
-                            cols.Add(new()
-                            {
-                                Title = "Net Stock In",
-                                Width = new GridLength(1.05, GridUnitType.Star),
-                                Alignment = DataGridCellAlignment.End,
-                                ValueGetter = x => ((CategoryPerformanceRow)x).NetValueFlow,
-                                TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—",
+                                ValueGetter = x => ((CategoryPerformanceRow)x).MarginPercent,
+                                TextFormatter = v => v is decimal m ? $"{m:0.0}%" : "—",
                                 CellStyle = x =>
                                 {
                                     var row = (CategoryPerformanceRow)x;
                                     return new DataGridCellStyle
                                     {
-                                        TextColor = row.NetValueFlow >= 0m ? BrandTheme.Info : BrandTheme.Warning,
+                                        TextColor = row.MarginPercent >= 25m ? BrandTheme.Success : row.MarginPercent >= 10m ? BrandTheme.Warning : BrandTheme.Danger,
                                         FontAttributes = FontAttributes.Bold
                                     };
                                 }
                             });
                         }
 
-                        cols.Add(new()
-                        {
-                            Title = "Sell-Thru %",
-                            Width = new GridLength(0.85, GridUnitType.Star),
-                            Alignment = DataGridCellAlignment.End,
-                            ValueGetter = x => ((CategoryPerformanceRow)x).SellThroughPercent,
-                            TextFormatter = v => v is decimal st ? $"{st:0.0}%" : "—"
-                        });
-                    }
-
-                    cols.Add(new()
+                        return cols;
+                    })
+                    .SummaryRows(() =>
                     {
-                        Title = "Revenue",
-                        Width = new GridLength(1.1, GridUnitType.Star),
-                        Alignment = DataGridCellAlignment.End,
-                        ValueGetter = x => ((CategoryPerformanceRow)x).TotalRevenue,
-                        TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—"
-                    });
-
-                    if (showCost)
-                    {
-                        if (_tier != LayoutTier.Phone)
+                        var cells = new List<DataGridSummaryCell>
                         {
-                            cols.Add(new()
-                            {
-                                Title = "Profit",
-                                Width = new GridLength(1.05, GridUnitType.Star),
-                                Alignment = DataGridCellAlignment.End,
-                                ValueGetter = x => ((CategoryPerformanceRow)x).GrossProfit,
-                                TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—"
-                            });
+                            new() { Column = "Category", Text = "Total", Bold = true },
+                            new() { Column = "Bought", Text = $"{boughtSum:0.##}", Bold = true, Alignment = DataGridCellAlignment.End },
+                            new() { Column = "Sold", Text = $"{soldSum:0.##}", Bold = true, Alignment = DataGridCellAlignment.End },
+                            new() { Column = "Revenue", Text = UiHelpers.Money(revenueSum, currency), Bold = true, Alignment = DataGridCellAlignment.End }
+                        };
+                        if (_tier != LayoutTier.Phone && showCost)
+                        {
+                            cells.Add(new() { Column = "Bought Val", Text = UiHelpers.Money(boughtValSum, currency), Bold = true, Alignment = DataGridCellAlignment.End });
+                            cells.Add(new() { Column = "Wholesale", Text = UiHelpers.Money(wholesaleSum, currency), Bold = true, Alignment = DataGridCellAlignment.End });
+                            cells.Add(new() { Column = "Net Stock In", Text = UiHelpers.Money(netFlowSum, currency), Bold = true, Alignment = DataGridCellAlignment.End });
+                            cells.Add(new() { Column = "Profit", Text = UiHelpers.Money(profitSum, currency), Bold = true, Alignment = DataGridCellAlignment.End });
                         }
-                        cols.Add(new()
-                        {
-                            Title = "Margin %",
-                            Width = new GridLength(0.85, GridUnitType.Star),
-                            Alignment = DataGridCellAlignment.End,
-                            ValueGetter = x => ((CategoryPerformanceRow)x).MarginPercent,
-                            TextFormatter = v => v is decimal m ? $"{m:0.0}%" : "—",
-                            CellStyle = x =>
-                            {
-                                var row = (CategoryPerformanceRow)x;
-                                return new DataGridCellStyle
-                                {
-                                    TextColor = row.MarginPercent >= 25m ? BrandTheme.Success : row.MarginPercent >= 10m ? BrandTheme.Warning : BrandTheme.Danger,
-                                    FontAttributes = FontAttributes.Bold
-                                };
-                            }
-                        });
-                    }
-
-                    return cols;
-                })
-                .SummaryRows(() =>
-                {
-                    var cells = new List<DataGridSummaryCell>
-                    {
-                        new() { Column = "Category", Text = "Total" },
-                        new() { Column = "Bought", Aggregate = DataGridAggregateType.Sum },
-                        new() { Column = "Sold", Aggregate = DataGridAggregateType.Sum },
-                        new() { Column = "Revenue", Aggregate = DataGridAggregateType.Sum }
-                    };
-                    if (_tier != LayoutTier.Phone && showCost)
-                    {
-                        cells.Add(new() { Column = "Bought Val", Aggregate = DataGridAggregateType.Sum });
-                        cells.Add(new() { Column = "Wholesale", Aggregate = DataGridAggregateType.Sum });
-                        cells.Add(new() { Column = "Net Stock In", Aggregate = DataGridAggregateType.Sum });
-                        cells.Add(new() { Column = "Profit", Aggregate = DataGridAggregateType.Sum });
-                    }
-                    var summary = new DataGridSummaryRow();
-                    foreach (var c in cells) summary.Cells.Add(c);
-                    return [summary];
-                })
-                .SortMode(DataGridSortMode.Single)
-                .FilterMode(DataGridFilterMode.Menu)
-                .Striped(true)
-                .Bordered(true)
-                .Dense(_tier == LayoutTier.Phone)
-                .IsLoading(loading)
-                .EmptyText("No category data in this period")
-                .GridRow(1)
+                        var summary = new DataGridSummaryRow();
+                        foreach (var c in cells) summary.Cells.Add(c);
+                        return [summary];
+                    })
+                    .SortMode(DataGridSortMode.Single)
+                    .FilterMode(DataGridFilterMode.Menu)
+                    .Striped(true)
+                    .Bordered(true)
+                    .Dense(_tier == LayoutTier.Phone)
+                    .HeightRequest(ReportPageChrome.EstimateDataGridHeight(categoryRows.Count, dense: _tier == LayoutTier.Phone, hasSummary: true))
+                    .IsLoading(loading)
+                    .EmptyText("No category data in this period")
+            )
+            .Padding(0, 0, 0, 16)
         );
     }
 }

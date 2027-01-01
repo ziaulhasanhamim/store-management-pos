@@ -6,7 +6,6 @@ using POSApp.Maui.Services;
 using POSApp.Shared.DTOs;
 using POSApp.Shared.Services;
 using Shiny.Maui.Controls.Toast;
-using DataGridAggregateType = Shiny.Maui.Controls.DataGrid.DataGridAggregateType;
 using DataGridCellAlignment = Shiny.Maui.Controls.DataGrid.DataGridCellAlignment;
 using DataGridCellStyle = Shiny.Maui.Controls.DataGrid.DataGridCellStyle;
 using DataGridColumn = Shiny.Maui.Controls.DataGrid.DataGridColumn;
@@ -227,8 +226,12 @@ public sealed partial class ItemSalesReportPage : HookComponent
 
         var label = ReportPageChrome.PeriodLabel(period, customStart, customEnd);
         var marginPct = report is not null && report.Total > 0m ? (report.Profit / report.Total) * 100m : 0m;
+        var pageRows = report?.Rows ?? [];
+        var pageQtySum = pageRows.Sum(r => r.Quantity);
+        var pageTotalSum = pageRows.Sum(r => r.Total);
+        var pageProfitSum = pageRows.Sum(r => r.Profit);
 
-        return Grid("Auto,*,Auto", "*",
+        return ScrollView(
             VStack(10,
                 ReportPageChrome.Header(
                     "Item Sales Report",
@@ -281,76 +284,73 @@ public sealed partial class ItemSalesReportPage : HookComponent
                         canViewCost
                             ? UiHelpers.KpiTile("Realized Profit", UiHelpers.ShortMoney(report.Profit, currency), $"{marginPct:0.0}% margin", BrandTheme.Success, _tier == LayoutTier.Phone)
                             : UiHelpers.KpiTile("Active SKUs", $"{report.Count}", "With sales/returns", BrandTheme.Success, _tier == LayoutTier.Phone))
-                    : null
-            )
-            .Margin(0, 0, 0, 10)
-            .GridRow(0),
+                    : null,
 
-            new ShinyDataGrid<ProductSalesRow>()
-                .ItemsSource(report?.Rows ?? [])
-                .Columns($"report:items:{_tier}:{BrandTheme.IsDark}:{currency}:{canViewCost}", () =>
-                {
-                    var cols = new List<DataGridColumn>
+                new ShinyDataGrid<ProductSalesRow>()
+                    .ItemsSource(pageRows)
+                    .Columns($"report:items:{_tier}:{BrandTheme.IsDark}:{currency}:{canViewCost}", () =>
                     {
-                        new() { Title = "Product", Width = new GridLength(1.75, GridUnitType.Star), ValueGetter = x => ((ProductSalesRow)x).Name },
-                        new() { Title = "Qty", Width = new GridLength(0.75, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((ProductSalesRow)x).Quantity, TextFormatter = v => v is decimal q ? $"{q:0.##}" : "—" }
-                    };
-                    if (_tier != LayoutTier.Phone)
-                    {
-                        cols.Add(new() { Title = "Category", Width = new GridLength(1.0, GridUnitType.Star), ValueGetter = x => ((ProductSalesRow)x).Category ?? "—" });
-                        cols.Add(new() { Title = "Avg Price", Width = new GridLength(0.95, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((ProductSalesRow)x).AveragePrice, TextFormatter = v => v is decimal p ? UiHelpers.Money(p, currency) : "—" });
+                        var cols = new List<DataGridColumn>
+                        {
+                            new() { Title = "Product", Width = new GridLength(1.75, GridUnitType.Star), ValueGetter = x => ((ProductSalesRow)x).Name },
+                            new() { Title = "Qty", Width = new GridLength(0.75, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((ProductSalesRow)x).Quantity, TextFormatter = v => v is decimal q ? $"{q:0.##}" : "—" }
+                        };
+                        if (_tier != LayoutTier.Phone)
+                        {
+                            cols.Add(new() { Title = "Category", Width = new GridLength(1.0, GridUnitType.Star), ValueGetter = x => ((ProductSalesRow)x).Category ?? "—" });
+                            cols.Add(new() { Title = "Avg Price", Width = new GridLength(0.95, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((ProductSalesRow)x).AveragePrice, TextFormatter = v => v is decimal p ? UiHelpers.Money(p, currency) : "—" });
+                            if (canViewCost)
+                            {
+                                cols.Add(new() { Title = "Cost", Width = new GridLength(1.0, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((ProductSalesRow)x).Cost, TextFormatter = v => v is decimal c ? UiHelpers.Money(c, currency) : "—" });
+                            }
+                        }
+                        cols.Add(new() { Title = "Total", Width = new GridLength(1.1, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((ProductSalesRow)x).Total, TextFormatter = v => v is decimal t ? UiHelpers.Money(t, currency) : "—" });
                         if (canViewCost)
                         {
-                            cols.Add(new() { Title = "Cost", Width = new GridLength(1.0, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((ProductSalesRow)x).Cost, TextFormatter = v => v is decimal c ? UiHelpers.Money(c, currency) : "—" });
-                        }
-                    }
-                    cols.Add(new() { Title = "Total", Width = new GridLength(1.1, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((ProductSalesRow)x).Total, TextFormatter = v => v is decimal t ? UiHelpers.Money(t, currency) : "—" });
-                    if (canViewCost)
-                    {
-                        cols.Add(new()
-                        {
-                            Title = "Profit",
-                            Width = new GridLength(1.05, GridUnitType.Star),
-                            Alignment = DataGridCellAlignment.End,
-                            ValueGetter = x => ((ProductSalesRow)x).Profit,
-                            TextFormatter = v => v is decimal p ? UiHelpers.Money(p, currency) : "—",
-                            CellStyle = x => new DataGridCellStyle
+                            cols.Add(new()
                             {
-                                TextColor = ((ProductSalesRow)x).Profit >= 0m ? BrandTheme.Success : BrandTheme.Danger,
-                                FontAttributes = FontAttributes.Bold
-                            }
-                        });
-                    }
-                    return cols;
-                })
-                .SummaryRows(() =>
-                {
-                    var cells = new List<DataGridSummaryCell>
+                                Title = "Profit",
+                                Width = new GridLength(1.05, GridUnitType.Star),
+                                Alignment = DataGridCellAlignment.End,
+                                ValueGetter = x => ((ProductSalesRow)x).Profit,
+                                TextFormatter = v => v is decimal p ? UiHelpers.Money(p, currency) : "—",
+                                CellStyle = x => new DataGridCellStyle
+                                {
+                                    TextColor = ((ProductSalesRow)x).Profit >= 0m ? BrandTheme.Success : BrandTheme.Danger,
+                                    FontAttributes = FontAttributes.Bold
+                                }
+                            });
+                        }
+                        return cols;
+                    })
+                    .SummaryRows(() =>
                     {
-                        new() { Column = "Product", Text = "Page Total" },
-                        new() { Column = "Qty", Aggregate = DataGridAggregateType.Sum },
-                        new() { Column = "Total", Aggregate = DataGridAggregateType.Sum }
-                    };
-                    if (canViewCost)
-                    {
-                        cells.Add(new() { Column = "Profit", Aggregate = DataGridAggregateType.Sum });
-                    }
-                    var summary = new DataGridSummaryRow();
-                    foreach (var c in cells) summary.Cells.Add(c);
-                    return [summary];
-                })
-                .SortMode(DataGridSortMode.Single)
-                .FilterMode(DataGridFilterMode.Menu)
-                .Striped(true)
-                .Bordered(true)
-                .Dense(_tier == LayoutTier.Phone)
-                .IsLoading(loading)
-                .EmptyText("No item sales in this period")
-                .GridRow(1),
+                        var cells = new List<DataGridSummaryCell>
+                        {
+                            new() { Column = "Product", Text = "Page Total", Bold = true },
+                            new() { Column = "Qty", Text = $"{pageQtySum:0.##}", Bold = true, Alignment = DataGridCellAlignment.End },
+                            new() { Column = "Total", Text = UiHelpers.Money(pageTotalSum, currency), Bold = true, Alignment = DataGridCellAlignment.End }
+                        };
+                        if (canViewCost)
+                        {
+                            cells.Add(new() { Column = "Profit", Text = UiHelpers.Money(pageProfitSum, currency), Bold = true, Alignment = DataGridCellAlignment.End });
+                        }
+                        var summary = new DataGridSummaryRow();
+                        foreach (var c in cells) summary.Cells.Add(c);
+                        return [summary];
+                    })
+                    .SortMode(DataGridSortMode.Single)
+                    .FilterMode(DataGridFilterMode.Menu)
+                    .Striped(true)
+                    .Bordered(true)
+                    .Dense(_tier == LayoutTier.Phone)
+                    .HeightRequest(ReportPageChrome.EstimateDataGridHeight(pageRows.Count, dense: _tier == LayoutTier.Phone, hasSummary: true))
+                    .IsLoading(loading)
+                    .EmptyText("No item sales in this period"),
 
-            ReportPageChrome.PaginationFooter(page, report?.Count ?? 0, PageSize, setPage, loading)
-                .Margin(0, 8, 0, 0)
-                .GridRow(2)
+                ReportPageChrome.PaginationFooter(page, report?.Count ?? 0, PageSize, setPage, loading)
+            )
+            .Padding(0, 0, 0, 16)
         );
     }
 }

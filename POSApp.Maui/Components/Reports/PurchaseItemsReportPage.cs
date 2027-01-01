@@ -6,7 +6,6 @@ using POSApp.Maui.Services;
 using POSApp.Shared.DTOs;
 using POSApp.Shared.Services;
 using Shiny.Maui.Controls.Toast;
-using DataGridAggregateType = Shiny.Maui.Controls.DataGrid.DataGridAggregateType;
 using DataGridCellAlignment = Shiny.Maui.Controls.DataGrid.DataGridCellAlignment;
 using DataGridCellStyle = Shiny.Maui.Controls.DataGrid.DataGridCellStyle;
 using DataGridColumn = Shiny.Maui.Controls.DataGrid.DataGridColumn;
@@ -223,8 +222,11 @@ public sealed partial class PurchaseItemsReportPage : HookComponent
         }
 
         var label = ReportPageChrome.PeriodLabel(period, customStart, customEnd);
+        var pageRows = report?.Rows ?? [];
+        var pageNetQtySum = pageRows.Sum(r => r.NetQuantity);
+        var pageNetValSum = pageRows.Sum(r => r.NetValue);
 
-        return Grid("Auto,*,Auto", "*",
+        return ScrollView(
             VStack(10,
                 ReportPageChrome.Header(
                     "Purchase Items",
@@ -274,70 +276,67 @@ public sealed partial class PurchaseItemsReportPage : HookComponent
                             : UiHelpers.KpiTile("Purchased Units", $"{report.TotalPurchasedQuantity:0.##}", $"{report.Count} SKUs", BrandTheme.Info, _tier == LayoutTier.Phone),
                         UiHelpers.KpiTile("Net Units", $"{report.TotalNetQuantity:0.##}", $"Returned {report.TotalReturnedQuantity:0.##}", BrandTheme.Primary, _tier == LayoutTier.Phone),
                         UiHelpers.KpiTile("Suppliers", $"{report.DistinctSuppliers}", $"{report.TotalReceipts} receipts", BrandTheme.Success, _tier == LayoutTier.Phone))
-                    : null
-            )
-            .Margin(0, 0, 0, 10)
-            .GridRow(0),
+                    : null,
 
-            new ShinyDataGrid<PurchaseItemRow>()
-                .ItemsSource(report?.Rows ?? [])
-                .Columns($"report:purchase-items:{_tier}:{BrandTheme.IsDark}:{currency}:{canViewCost}", () =>
-                {
-                    var cols = new List<DataGridColumn>
+                new ShinyDataGrid<PurchaseItemRow>()
+                    .ItemsSource(pageRows)
+                    .Columns($"report:purchase-items:{_tier}:{BrandTheme.IsDark}:{currency}:{canViewCost}", () =>
                     {
-                        new() { Title = "Product", Width = new GridLength(1.8, GridUnitType.Star), ValueGetter = x => ((PurchaseItemRow)x).Name },
-                        new() { Title = "Net Qty", Width = new GridLength(0.85, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((PurchaseItemRow)x).NetQuantity, TextFormatter = v => v is decimal q ? $"{q:0.##}" : "—" }
-                    };
-                    if (_tier != LayoutTier.Phone)
-                    {
-                        cols.Add(new() { Title = "Supplier", Width = new GridLength(1.2, GridUnitType.Star), ValueGetter = x => ((PurchaseItemRow)x).SupplierSummary });
+                        var cols = new List<DataGridColumn>
+                        {
+                            new() { Title = "Product", Width = new GridLength(1.8, GridUnitType.Star), ValueGetter = x => ((PurchaseItemRow)x).Name },
+                            new() { Title = "Net Qty", Width = new GridLength(0.85, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((PurchaseItemRow)x).NetQuantity, TextFormatter = v => v is decimal q ? $"{q:0.##}" : "—" }
+                        };
+                        if (_tier != LayoutTier.Phone)
+                        {
+                            cols.Add(new() { Title = "Supplier", Width = new GridLength(1.2, GridUnitType.Star), ValueGetter = x => ((PurchaseItemRow)x).SupplierSummary });
+                            if (canViewCost)
+                            {
+                                cols.Add(new() { Title = "Avg Cost", Width = new GridLength(1.0, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((PurchaseItemRow)x).AverageUnitCost, TextFormatter = v => v is decimal c ? UiHelpers.Money(c, currency) : "—" });
+                            }
+                            cols.Add(new() { Title = "Returned", Width = new GridLength(0.8, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((PurchaseItemRow)x).ReturnedQuantity, TextFormatter = v => v is decimal r ? $"{r:0.##}" : "—" });
+                        }
                         if (canViewCost)
                         {
-                            cols.Add(new() { Title = "Avg Cost", Width = new GridLength(1.0, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((PurchaseItemRow)x).AverageUnitCost, TextFormatter = v => v is decimal c ? UiHelpers.Money(c, currency) : "—" });
+                            cols.Add(new()
+                            {
+                                Title = "Net Value",
+                                Width = new GridLength(1.1, GridUnitType.Star),
+                                Alignment = DataGridCellAlignment.End,
+                                ValueGetter = x => ((PurchaseItemRow)x).NetValue,
+                                TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—",
+                                CellStyle = _ => new DataGridCellStyle { TextColor = BrandTheme.TextPrimary, FontAttributes = FontAttributes.Bold }
+                            });
                         }
-                        cols.Add(new() { Title = "Returned", Width = new GridLength(0.8, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((PurchaseItemRow)x).ReturnedQuantity, TextFormatter = v => v is decimal r ? $"{r:0.##}" : "—" });
-                    }
-                    if (canViewCost)
+                        return cols;
+                    })
+                    .SummaryRows(() =>
                     {
-                        cols.Add(new()
+                        var cells = new List<DataGridSummaryCell>
                         {
-                            Title = "Net Value",
-                            Width = new GridLength(1.1, GridUnitType.Star),
-                            Alignment = DataGridCellAlignment.End,
-                            ValueGetter = x => ((PurchaseItemRow)x).NetValue,
-                            TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—",
-                            CellStyle = _ => new DataGridCellStyle { TextColor = BrandTheme.TextPrimary, FontAttributes = FontAttributes.Bold }
-                        });
-                    }
-                    return cols;
-                })
-                .SummaryRows(() =>
-                {
-                    var cells = new List<DataGridSummaryCell>
-                    {
-                        new() { Column = "Product", Text = "Page Total" },
-                        new() { Column = "Net Qty", Aggregate = DataGridAggregateType.Sum }
-                    };
-                    if (canViewCost)
-                    {
-                        cells.Add(new() { Column = "Net Value", Aggregate = DataGridAggregateType.Sum });
-                    }
-                    var row = new DataGridSummaryRow();
-                    foreach (var c in cells) row.Cells.Add(c);
-                    return [row];
-                })
-                .SortMode(DataGridSortMode.Single)
-                .FilterMode(DataGridFilterMode.Menu)
-                .Striped(true)
-                .Bordered(true)
-                .Dense(_tier == LayoutTier.Phone)
-                .IsLoading(loading)
-                .EmptyText("No purchase items in this period")
-                .GridRow(1),
+                            new() { Column = "Product", Text = "Page Total", Bold = true },
+                            new() { Column = "Net Qty", Text = $"{pageNetQtySum:0.##}", Bold = true, Alignment = DataGridCellAlignment.End }
+                        };
+                        if (canViewCost)
+                        {
+                            cells.Add(new() { Column = "Net Value", Text = UiHelpers.Money(pageNetValSum, currency), Bold = true, Alignment = DataGridCellAlignment.End });
+                        }
+                        var row = new DataGridSummaryRow();
+                        foreach (var c in cells) row.Cells.Add(c);
+                        return [row];
+                    })
+                    .SortMode(DataGridSortMode.Single)
+                    .FilterMode(DataGridFilterMode.Menu)
+                    .Striped(true)
+                    .Bordered(true)
+                    .Dense(_tier == LayoutTier.Phone)
+                    .HeightRequest(ReportPageChrome.EstimateDataGridHeight(pageRows.Count, dense: _tier == LayoutTier.Phone, hasSummary: true))
+                    .IsLoading(loading)
+                    .EmptyText("No purchase items in this period"),
 
-            ReportPageChrome.PaginationFooter(page, report?.Count ?? 0, PageSize, setPage, loading)
-                .Margin(0, 8, 0, 0)
-                .GridRow(2)
+                ReportPageChrome.PaginationFooter(page, report?.Count ?? 0, PageSize, setPage, loading)
+            )
+            .Padding(0, 0, 0, 16)
         );
     }
 }
