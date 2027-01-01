@@ -824,10 +824,17 @@ public sealed partial class StockView : HookComponent
             {
                 new()
                 {
-                    Title = "Product",
-                    PropertyName = nameof(ItemRow.Name),
-                    Width = new GridLength(2.6, GridUnitType.Star),
-                    ValueGetter = x => ((ItemRow)x).Name
+                    Title = "ID",
+                    PropertyName = nameof(ItemRow.Id),
+                    Width = new GridLength(70, GridUnitType.Absolute),
+                    Alignment = DataGridCellAlignment.Center,
+                    ValueGetter = x => ((ItemRow)x).Id,
+                    TextFormatter = v => v is int id ? $"#{id}" : "—",
+                    CellStyle = _ => new DataGridCellStyle
+                    {
+                        TextColor = BrandTheme.PrimarySoftFg,
+                        FontAttributes = FontAttributes.Bold
+                    }
                 }
             };
 
@@ -835,9 +842,37 @@ public sealed partial class StockView : HookComponent
             {
                 cols.Add(new()
                 {
+                    Title = "Barcode",
+                    PropertyName = nameof(ItemRow.Barcode),
+                    Width = new GridLength(118, GridUnitType.Absolute),
+                    NullText = "—",
+                    ValueGetter = x => ((ItemRow)x).Barcode,
+                    CellStyle = _ => new DataGridCellStyle
+                    {
+                        TextColor = BrandTheme.TextSecondary
+                    }
+                });
+            }
+
+            cols.Add(new()
+            {
+                Title = "Item",
+                PropertyName = nameof(ItemRow.Name),
+                Width = new GridLength(2.6, GridUnitType.Star),
+                ValueGetter = x => ((ItemRow)x).Name,
+                CellStyle = _ => new DataGridCellStyle
+                {
+                    FontAttributes = FontAttributes.Bold
+                }
+            });
+
+            if (_tier == LayoutTier.Desktop)
+            {
+                cols.Add(new()
+                {
                     Title = "Category",
                     PropertyName = nameof(ItemRow.Category),
-                    Width = new GridLength(1.3, GridUnitType.Star),
+                    Width = new GridLength(1.25, GridUnitType.Star),
                     NullText = "—",
                     ValueGetter = x => ((ItemRow)x).Category
                 });
@@ -845,21 +880,9 @@ public sealed partial class StockView : HookComponent
                 {
                     Title = "Supplier",
                     PropertyName = nameof(ItemRow.Supplier),
-                    Width = new GridLength(1.4, GridUnitType.Star),
+                    Width = new GridLength(1.25, GridUnitType.Star),
                     NullText = "—",
                     ValueGetter = x => ((ItemRow)x).Supplier
-                });
-            }
-
-            if (_tier == LayoutTier.Desktop)
-            {
-                cols.Add(new()
-                {
-                    Title = "Barcode",
-                    PropertyName = nameof(ItemRow.Barcode),
-                    Width = new GridLength(1.1, GridUnitType.Star),
-                    NullText = "—",
-                    ValueGetter = x => ((ItemRow)x).Barcode
                 });
             }
 
@@ -867,7 +890,7 @@ public sealed partial class StockView : HookComponent
             {
                 Title = "Stock",
                 PropertyName = nameof(ItemRow.Stock),
-                Width = new GridLength(0.85, GridUnitType.Star),
+                Width = new GridLength(100, GridUnitType.Absolute),
                 Alignment = DataGridCellAlignment.End,
                 ValueGetter = x => ((ItemRow)x).IsNonStocked ? (object)"Service" : ((ItemRow)x).Stock,
                 TextFormatter = v => v is decimal d ? $"{d:0.##}" : v?.ToString() ?? "—",
@@ -884,7 +907,7 @@ public sealed partial class StockView : HookComponent
             {
                 Title = "Price",
                 PropertyName = nameof(ItemRow.Price),
-                Width = new GridLength(1.05, GridUnitType.Star),
+                Width = new GridLength(106, GridUnitType.Absolute),
                 Alignment = DataGridCellAlignment.End,
                 ValueGetter = x => ((ItemRow)x).Price,
                 TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—"
@@ -896,7 +919,7 @@ public sealed partial class StockView : HookComponent
                 {
                     Title = "Cost",
                     PropertyName = nameof(ItemRow.Cost),
-                    Width = new GridLength(1.05, GridUnitType.Star),
+                    Width = new GridLength(106, GridUnitType.Absolute),
                     Alignment = DataGridCellAlignment.End,
                     NullText = "—",
                     ValueGetter = x => ((ItemRow)x).Cost,
@@ -1722,8 +1745,24 @@ public sealed partial class StockView : HookComponent
                 )
                 .GridRow(1),
 
-                // Row 2: Filter Chips + Searchable Pickers (Category, Supplier, Location) + Sort & Min/Max Stock
+                // Row 2: Always-visible Location selector + Filter Chips + Searchable Pickers
                 VStack(8,
+                    locations.Count > 0
+                        ? new ShinyFlexLayout([
+                            Label("LOCATION:")
+                                .TextColor(BrandTheme.TextMuted)
+                                .FontSize(10)
+                                .FontAttributes(FontAttributes.Bold)
+                                .VCenter(),
+                            UiHelpers.Chip("All Locations", locationFilterId is null, () => ApplyFilter(1, categoryId, supplierFilterId, null, stockFilter, archiveFilter)),
+                            ..locations.Select(loc =>
+                                UiHelpers.Chip(loc.Name, locationFilterId == loc.Id, () => ApplyFilter(1, categoryId, supplierFilterId, loc.Id, stockFilter, archiveFilter)))
+                        ])
+                        .Wrap(FlexWrap.Wrap)
+                        .ColumnSpacing(6)
+                        .RowSpacing(6)
+                        : null,
+
                     new ShinyFlexLayout([
                         UiHelpers.Chip("Active", archiveFilter is null, () => ApplyFilter(1, categoryId, supplierFilterId, locationFilterId, stockFilter, null)),
                         UiHelpers.Chip("Paused", archiveFilter == "partial", () => ApplyFilter(1, categoryId, supplierFilterId, locationFilterId, stockFilter, "partial")),
@@ -1852,7 +1891,8 @@ public sealed partial class StockView : HookComponent
                 // Row 4: DataGrid
                 new ShinyDataGrid<ItemRow>()
                     .ItemsSource(itemsPage?.Items ?? [])
-                    .Columns($"stock:{_tier}:{canViewCost}:{currency}:{archiveFilter ?? "active"}:{stockFilter}:{batchMode}:{BrandTheme.IsDark}", BuildColumns)
+                    .Columns($"stock:{_tier}:{canViewCost}:{currency}:{archiveFilter ?? "active"}:{stockFilter}:{locationFilterId ?? 0}:{batchMode}:{BrandTheme.IsDark}", BuildColumns)
+                    .RowHeight(_tier == LayoutTier.Phone ? 40 : 44)
                     .SortMode(DataGridSortMode.Single)
                     .FilterMode(DataGridFilterMode.Menu)
                     .SelectionMode(batchMode ? DataGridSelectionMode.Multiple : DataGridSelectionMode.Single)
