@@ -10,6 +10,7 @@ public static class StockTakeEndpoints
         group.MapGet("/{id:int}/list", BrowseAsync);
         group.MapPost("", StartAsync);
         group.MapPost("/{id:int}/counts", SaveAsync);
+        group.MapPost("/{id:int}/items", UpsertCountsAsync);
         group.MapPost("/{id:int}/refresh", RefreshAsync);
         group.MapPost("/{id:int}/apply", ApplyAsync);
         group.MapDelete("/{id:int}", DiscardDraftAsync);
@@ -34,6 +35,9 @@ public static class StockTakeEndpoints
 
     public static Task<StockTakePage> SaveAsync(int id, StockTakeSave input, HttpContext context, StockTakeService takes) =>
         takes.SaveAsync(context.User, id, input, context.RequestAborted);
+
+    public static Task<StockTakePage> UpsertCountsAsync(int id, StockTakeDeltaSave input, HttpContext context, StockTakeService takes) =>
+        takes.UpsertCountsAsync(context.User, id, input, context.RequestAborted);
 
     public static Task<StockTakePage> RefreshAsync(int id, StockTakeRefresh input, HttpContext context, StockTakeService takes) =>
         takes.RefreshAsync(context.User, id, input, context.RequestAborted);

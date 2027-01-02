@@ -54,6 +54,7 @@ public sealed partial class ShinyDataGrid<T> : Component<ShinyDataGridState<T>> 
     [Prop] private bool _bordered = true;
     [Prop] private bool _dense;
     [Prop] private bool _horizontalScroll;
+    private bool _serverPaginated;
     [Prop] private int _frozenColumns;
     [Prop] private int _pageSize;
     [Prop] private double? _rowHeight;
@@ -78,12 +79,30 @@ public sealed partial class ShinyDataGrid<T> : Component<ShinyDataGridState<T>> 
         return this;
     }
 
+    /// <summary>
+    /// Marks this grid as server-paginated, disabling client-side sorting and column filtering
+    /// so header interactions never silently sort or filter only the current page.
+    /// </summary>
+    public ShinyDataGrid<T> ServerPaginated(bool enabled = true)
+    {
+        _serverPaginated = enabled;
+        if (enabled)
+        {
+            _sortMode = DataGridSortMode.None;
+            _filterMode = DataGridFilterMode.Menu;
+        }
+        return this;
+    }
+
     public override VisualNode Render()
     {
+        var effectiveSort = _serverPaginated ? DataGridSortMode.None : _sortMode;
+        var effectiveFilter = _serverPaginated ? DataGridFilterMode.Menu : _filterMode;
+
         var grid = new DataGrid(AttachControl)
             .ItemsSource(_itemsSource)
-            .SortMode(_sortMode)
-            .FilterMode(_filterMode)
+            .SortMode(effectiveSort)
+            .FilterMode(effectiveFilter)
             .SelectionMode(_selectionMode)
             .Striped(_striped)
             .Bordered(_bordered)
@@ -164,19 +183,31 @@ public sealed partial class ShinyDataGrid<T> : Component<ShinyDataGridState<T>> 
             control.SelectionChanged += State.HandleSelectionChanged;
         }
 
-        var effectiveColumnsKey = $"{_columnsKey}|dark:{(BrandTheme.IsDark ? 1 : 0)}";
+        var effectiveColumnsKey = $"{_columnsKey}|dark:{(BrandTheme.IsDark ? 1 : 0)}|srv:{(_serverPaginated ? 1 : 0)}";
         var columnsChanged = !string.Equals(State.AppliedColumnsKey, effectiveColumnsKey, StringComparison.Ordinal);
         if (columnsChanged)
         {
             State.AppliedColumnsKey = effectiveColumnsKey;
             control.Columns.Clear();
+            var hasWrapColumn = false;
             if (_buildColumns is not null)
             {
                 foreach (var col in _buildColumns())
                 {
+                    if (_serverPaginated)
+                    {
+                        col.Sortable = false;
+                        col.Filterable = false;
+                    }
+                    if (col.Wrap) hasWrapColumn = true;
                     EnsureValueGetterCellTemplate(col, control);
                     control.Columns.Add(col);
                 }
+            }
+
+            if (hasWrapColumn && (!_rowHeight.HasValue || _rowHeight.Value < 54))
+            {
+                control.RowHeight = 56;
             }
         }
 
@@ -248,8 +279,9 @@ public sealed partial class ShinyDataGrid<T> : Component<ShinyDataGridState<T>> 
                 HorizontalOptions = LayoutOptions.Fill,
                 VerticalOptions = LayoutOptions.Fill,
                 VerticalTextAlignment = TextAlignment.Center,
+                FontSize = control.Dense ? 12 : 13,
                 LineBreakMode = col.Wrap ? LineBreakMode.WordWrap : LineBreakMode.TailTruncation,
-                Padding = control.Dense ? new Thickness(10, 6) : new Thickness(16, 12),
+                Padding = control.Dense ? new Thickness(12, 8) : new Thickness(16, 12),
                 MaxLines = col.MaxLines > 0 ? col.MaxLines : (col.Wrap ? -1 : 1)
             };
 
@@ -260,7 +292,7 @@ public sealed partial class ShinyDataGrid<T> : Component<ShinyDataGridState<T>> 
                     label.Text = string.Empty;
                     label.BackgroundColor = Colors.Transparent;
                     label.FontAttributes = FontAttributes.None;
-                    label.SetDynamicResource(Microsoft.Maui.Controls.Label.TextColorProperty, "Shiny.Color.OnSurfaceVariant");
+                    label.TextColor = BrandTheme.TextSecondary;
                     return;
                 }
 
@@ -271,15 +303,7 @@ public sealed partial class ShinyDataGrid<T> : Component<ShinyDataGridState<T>> 
                     : ResolveInitialAlignment(col.Alignment);
 
                 var style = cellStyle?.Invoke(typed) ?? highlight;
-                if (style?.TextColor is { } textColor)
-                {
-                    label.TextColor = textColor;
-                }
-                else
-                {
-                    label.SetDynamicResource(Microsoft.Maui.Controls.Label.TextColorProperty, "Shiny.Color.OnSurfaceVariant");
-                }
-
+                label.TextColor = style?.TextColor ?? (IsNumericValue(raw) ? BrandTheme.TextPrimary : BrandTheme.TextSecondary);
                 label.FontAttributes = style?.FontAttributes ?? FontAttributes.None;
                 label.BackgroundColor = style?.BackgroundColor
                     ?? (style?.Fill is { } fill ? fill.WithAlpha((float)(style.FillOpacity ?? 0.25)) : Colors.Transparent);

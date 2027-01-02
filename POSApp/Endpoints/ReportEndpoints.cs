@@ -129,6 +129,7 @@ public static class ReportEndpoints
         int? categoryId,
         int? supplierId,
         string? search,
+        string? sort,
         int? page,
         int? pageSize,
         HttpContext context,
@@ -145,7 +146,8 @@ public static class ReportEndpoints
             context.RequestAborted,
             supplierId: supplierId,
             categoryId: categoryId,
-            reason: reason);
+            reason: reason,
+            sort: sort);
 
     public static Task<PurchaseItemsReport> GetPurchaseItemsReportAsync(
         string? period,

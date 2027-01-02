@@ -1,5 +1,6 @@
 using System.Globalization;
 using MauiReactor;
+using MauiReactor.Shapes;
 using Microsoft.Maui;
 using Microsoft.Maui.Layouts;
 using POSApp.Maui.Controls;
@@ -24,7 +25,7 @@ namespace POSApp.Maui.Components;
 public sealed class PayrollViewState
 {
     public string SubTab { get; set; } = "payouts";
-    public string MonthText { get; set; } = new DateOnly(DateTime.Today.Year, DateTime.Today.Month, 1).ToString("yyyy-MM", CultureInfo.InvariantCulture);
+    public DateOnly SelectedMonth { get; set; } = new(DateTime.Today.Year, DateTime.Today.Month, 1);
     public int PageNum { get; set; } = 1;
     public string SearchText { get; set; } = string.Empty;
     public PayrollBoardData? Board { get; set; }
@@ -76,10 +77,7 @@ public sealed partial class PayrollView : Component<PayrollViewState>
     private bool CanManageUsers => _session.CurrentSession?.HasPermission("ManageUsers") == true;
     private static DateOnly DefaultMonth => new(DateTime.Today.Year, DateTime.Today.Month, 1);
 
-    private DateOnly ParseMonth() =>
-        DateOnly.TryParseExact(State.MonthText.Trim() + "-01", "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var m)
-            ? m
-            : DefaultMonth;
+    private DateOnly ParseMonth() => State.SelectedMonth;
 
     protected override void OnMounted()
     {
@@ -102,12 +100,12 @@ public sealed partial class PayrollView : Component<PayrollViewState>
         base.OnWillUnmount();
     }
 
-    private async Task LoadAsync(int? overridePage = null)
+    private async Task LoadAsync(int? overridePage = null, DateOnly? overrideMonth = null)
     {
         var cts = RequestCancellation.Replace(_loadCts, out var ct);
         var pageNum = overridePage ?? State.PageNum;
         var searchText = State.SearchText;
-        var month = ParseMonth();
+        var month = overrideMonth ?? ParseMonth();
 
         SetState(s =>
         {
@@ -497,14 +495,47 @@ public sealed partial class PayrollView : Component<PayrollViewState>
                     })
                 .GridRow(0)
                 .GridColumn(0),
-                new ShinyTextEntry()
-                    .Placeholder("YYYY-MM")
-                    .Text(State.MonthText)
-                    .OnTextChanged((_, e) => SetState(s => s.MonthText = e.NewTextValue ?? string.Empty))
-                    .WidthRequest(110)
-                    .HeightRequest(40)
-                    .GridRow(compact ? 1 : 0)
-                    .GridColumn(compact ? 0 : 1),
+                Border(
+                    HStack(4,
+                        new ShinyButton()
+                            .Text("←")
+                            .Type(ButtonType.Secondary)
+                            .Appearance(ButtonAppearance.Outlined)
+                            .HeightRequest(32)
+                            .WidthRequest(34)
+                            .OnClicked(() =>
+                            {
+                                var next = State.SelectedMonth.AddMonths(-1);
+                                SetState(s => { s.SelectedMonth = next; s.PageNum = 1; });
+                                _ = LoadAsync(1, next);
+                            }),
+                        Label(State.SelectedMonth.ToString("MMMM yyyy", CultureInfo.InvariantCulture))
+                            .TextColor(BrandTheme.TextPrimary)
+                            .FontSize(12)
+                            .FontAttributes(FontAttributes.Bold)
+                            .WidthRequest(116)
+                            .HorizontalTextAlignment(TextAlignment.Center)
+                            .VCenter(),
+                        new ShinyButton()
+                            .Text("→")
+                            .Type(ButtonType.Secondary)
+                            .Appearance(ButtonAppearance.Outlined)
+                            .HeightRequest(32)
+                            .WidthRequest(34)
+                            .OnClicked(() =>
+                            {
+                                var next = State.SelectedMonth.AddMonths(1);
+                                SetState(s => { s.SelectedMonth = next; s.PageNum = 1; });
+                                _ = LoadAsync(1, next);
+                            })
+                    ).Padding(4, 2)
+                )
+                .BackgroundColor(BrandTheme.SurfaceSubtle)
+                .Stroke(BrandTheme.CardBorder)
+                .StrokeThickness(1)
+                .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ControlRadius))
+                .GridRow(compact ? 1 : 0)
+                .GridColumn(compact ? 0 : 1),
                 new ShinyButton()
                     .Text(loading ? "Loading…" : "Load")
                     .Type(ButtonType.Secondary)

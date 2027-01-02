@@ -6,6 +6,7 @@ namespace POSApp.Maui.Services;
 public sealed class SessionController
 {
     private readonly IAuthClient _authClient;
+    private readonly BrowserAuthService _browserAuth;
     private readonly HttpReceivingClient _receivingClient;
     private readonly PersistedCookieHandler _cookieHandler;
     private readonly SessionStore _sessionStore;
@@ -19,6 +20,7 @@ public sealed class SessionController
 
     public SessionController(
         IAuthClient authClient,
+        BrowserAuthService browserAuth,
         HttpReceivingClient receivingClient,
         PersistedCookieHandler cookieHandler,
         SessionStore sessionStore,
@@ -26,6 +28,7 @@ public sealed class SessionController
         AppNavigationState navState)
     {
         _authClient = authClient;
+        _browserAuth = browserAuth;
         _receivingClient = receivingClient;
         _cookieHandler = cookieHandler;
         _sessionStore = sessionStore;
@@ -118,23 +121,43 @@ public sealed class SessionController
         try
         {
             var session = await _authClient.LoginAsync(new LoginRequest(username.Trim(), password), ct).ConfigureAwait(false);
-            _receivingClient.ClearAntiforgeryToken();
-            _cache.Clear();
-            _navState.Clear();
-
-            lock (_gate)
-            {
-                _currentSession = session;
-            }
-
-            _sessionStore.SaveSession(session);
-            NotifyChanged();
-            return session;
+            return ApplyAuthenticatedSession(session);
         }
         finally
         {
             lock (_gate) _suppressUnauthorized = false;
         }
+    }
+
+    public async Task<AuthSessionDto> LoginWithBrowserAsync(CancellationToken ct = default)
+    {
+        var exchangeRequest = await _browserAuth.AuthorizeAsync(ct).ConfigureAwait(false);
+        lock (_gate) _suppressUnauthorized = true;
+        try
+        {
+            var session = await _authClient.ExchangeMobileCodeAsync(exchangeRequest, ct).ConfigureAwait(false);
+            return ApplyAuthenticatedSession(session);
+        }
+        finally
+        {
+            lock (_gate) _suppressUnauthorized = false;
+        }
+    }
+
+    private AuthSessionDto ApplyAuthenticatedSession(AuthSessionDto session)
+    {
+        _receivingClient.ClearAntiforgeryToken();
+        _cache.Clear();
+        _navState.Clear();
+
+        lock (_gate)
+        {
+            _currentSession = session;
+        }
+
+        _sessionStore.SaveSession(session);
+        NotifyChanged();
+        return session;
     }
 
     public async Task<AuthSessionDto> ChangePasswordAsync(string currentPassword, string newPassword, CancellationToken ct = default)

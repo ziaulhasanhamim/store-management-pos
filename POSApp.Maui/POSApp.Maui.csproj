@@ -81,6 +81,7 @@
     <PackageReference Include="Shiny.Maui.Controls.Desktop" Version="$(ShinyControlsVersion)" />
     <PackageReference Include="Shiny.Maui.Controls.Drawn" Version="$(ShinyDrawnControlsVersion)" />
     <PackageReference Include="Shiny.Maui.Controls.Camera.Drawn" Version="$(ShinyDrawnControlsVersion)" />
+    <PackageReference Include="BetterErrors" Version="2.0.0" />
     <ProjectReference Include="..\POSApp.Shared\POSApp.Shared.csproj" />
   </ItemGroup>
 

@@ -113,12 +113,6 @@ public sealed class HttpFinanceBookClient(HttpReceivingClient http) : IFinanceBo
     public Task<IReadOnlyList<BalanceIssue>> GetBalanceChecksAsync(CancellationToken ct = default) =>
         http.ReadAsync<IReadOnlyList<BalanceIssue>>("api/finance/balance-checks", ct);
 
-    public Task<ReopenTarget> GetReopenTargetAsync(string kind, int id, DateOnly date, CancellationToken ct = default) =>
-        http.ReadAsync<ReopenTarget>($"api/finance/reopen?kind={Uri.EscapeDataString(kind)}&id={id}&date={date:yyyy-MM-dd}", ct);
-
-    public Task ReopenAsync(ReopenInput input, CancellationToken ct = default) =>
-        http.WriteNoContentAsync("api/finance/reopen", input, HttpMethod.Post, "api/auth/antiforgery");
-
     public Task<(byte[] Bytes, string FileName)> DownloadExcelAsync(string path, CancellationToken ct = default) =>
         http.ReadBytesAsync(path, ct);
 }

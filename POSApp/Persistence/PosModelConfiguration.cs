@@ -68,9 +68,13 @@ internal static class PosModelConfiguration
             entity.HasIndex(item => new { item.StockTakeId, item.ProductId }).IsUnique();
             entity.Property(item => item.ExpectedQuantity).HasPrecision(18, 3);
             entity.Property(item => item.CountedQuantity).HasPrecision(18, 3);
+            entity.Property(item => item.BaselineExpectedQuantity).HasPrecision(18, 3);
+            entity.Property(item => item.BaselineCountedQuantity).HasPrecision(18, 3);
+            entity.Property(item => item.PostCountMovementDelta).HasPrecision(18, 3);
             entity.Property(item => item.ProductName).HasMaxLength(200);
             entity.Property(item => item.Barcode).HasMaxLength(64);
             entity.Property(item => item.Unit).HasMaxLength(32);
+            entity.Property(item => item.RecountReason).HasMaxLength(500);
         });
         builder.Entity<InventoryMovement>().HasIndex(move => move.StockTakeItemId).IsUnique();
         builder.Entity<RecordChange>(entity =>

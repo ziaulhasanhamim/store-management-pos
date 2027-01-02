@@ -4,6 +4,8 @@ namespace POSApp.Shared.DTOs;
 
 public sealed record LoginRequest(string Username, string Password);
 
+public sealed record MobileAuthExchangeRequest(string Code, string CodeVerifier, string RedirectUri);
+
 public sealed record ChangePasswordRequest(string CurrentPassword, string NewPassword);
 
 public sealed record AuthSessionDto(

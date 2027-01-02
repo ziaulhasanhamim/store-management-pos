@@ -33,6 +33,14 @@ public sealed partial class StockAdjustmentService(IServiceScopeFactory scopes, 
             await using var scope = scopes.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
             var actorId = await StoreAccess.RequireAsync(db, actor, AppPolicies.ManageStockAdjustment, ct);
+            if (input.Date < AccountingCalendar.Today(configuration))
+            {
+                var isAdmin = await CashDrawerService.IsAdminAsync(db, actorId, ct);
+                if (!isAdmin)
+                {
+                    throw new UnauthorizedAccessException("Only administrators can record backdated stock adjustments.");
+                }
+            }
             await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
             var previous = await db.StockAdjustments.Include(adjustment => adjustment.Items)
                 .SingleOrDefaultAsync(adjustment => adjustment.RequestId == input.RequestId, ct);

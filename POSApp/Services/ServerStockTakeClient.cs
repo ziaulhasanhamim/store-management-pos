@@ -37,6 +37,8 @@ public sealed class ServerStockTakeClient : IStockTakeClient, IDisposable
         await takes.ReadAsync(await ActorAsync(), id);
     public async Task<StockTakePage> SaveAsync(int id, StockTakeSave input) =>
         await takes.SaveAsync(await ActorAsync(), id, input);
+    public async Task<StockTakePage> UpsertCountsAsync(int id, StockTakeDeltaSave input, CancellationToken ct = default) =>
+        await takes.UpsertCountsAsync(await ActorAsync(), id, input, ct);
     public async Task<StockTakePage> RefreshAsync(int id, StockTakeRefresh input) =>
         await takes.RefreshAsync(await ActorAsync(), id, input);
     public async Task<StockTakePage> ApplyAsync(int id, StockTakeApply input) =>

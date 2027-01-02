@@ -44,7 +44,7 @@ public sealed partial class FinanceSummaryView : HookComponent
         var today = DateOnly.FromDateTime(DateTime.Today);
 
         var (period, setPeriod) = UseState("day");
-        var (dateText, setDateText) = UseState(today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+        var (selectedDate, setSelectedDate) = UseState(today);
         var (locationId, setLocationId) = UseState<int?>(null);
         var (tab, setTab) = UseState("profit");
         var (summary, setSummary) = UseState<ClosingTotals?>(_cache.Get<ClosingTotals>("money:summary"));
@@ -54,15 +54,10 @@ public sealed partial class FinanceSummaryView : HookComponent
 
         var loadCtsRef = UseRef<CancellationTokenSource?>(null);
 
-        DateOnly ParseDate() =>
-            DateOnly.TryParseExact(dateText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d)
-                ? d
-                : today;
-
         async Task LoadAsync(DateOnly? overrideDate = null, string? overridePeriod = null, int? overrideLoc = null, bool useExplicitLoc = false)
         {
             var cts = RequestCancellation.Replace(loadCtsRef, out var ct);
-            var targetDate = overrideDate ?? ParseDate();
+            var targetDate = overrideDate ?? selectedDate;
             var targetPeriod = overridePeriod ?? period;
             var targetLoc = useExplicitLoc ? overrideLoc : locationId;
 
@@ -101,10 +96,8 @@ public sealed partial class FinanceSummaryView : HookComponent
 
         void ShiftDate(int delta)
         {
-            var d = ParseDate();
-            var next = period == "month" ? d.AddMonths(delta) : d.AddDays(delta);
-            var str = next.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-            setDateText(str);
+            var next = period == "month" ? selectedDate.AddMonths(delta) : selectedDate.AddDays(delta);
+            setSelectedDate(next);
             _ = LoadAsync(overrideDate: next);
         }
 
@@ -115,7 +108,7 @@ public sealed partial class FinanceSummaryView : HookComponent
             setError(null);
             var res = await ResultTaskExtensions.TryAsync(async () =>
             {
-                var d = ParseDate();
+                var d = selectedDate;
                 var path = $"api/finance/summary.xlsx?date={d:yyyy-MM-dd}&period={period}{(locationId.HasValue ? $"&locationId={locationId.Value}" : "")}";
                 var (bytes, fileName) = await _financeClient.DownloadExcelAsync(path, CancellationToken.None);
                 var shared = await _essentials.SaveAndShareFileAsync(fileName, bytes, $"Finance Summary ({period})");
@@ -153,12 +146,21 @@ public sealed partial class FinanceSummaryView : HookComponent
                             UiHelpers.Chip("Day", period == "day", () => { setPeriod("day"); _ = LoadAsync(overridePeriod: "day"); }),
                             UiHelpers.Chip("Month", period == "month", () => { setPeriod("month"); _ = LoadAsync(overridePeriod: "month"); }),
                             new ShinyButton().Text("‹").Type(ButtonType.Secondary).Appearance(ButtonAppearance.Outlined).HeightRequest(34).WidthRequest(38).OnClicked(() => ShiftDate(-1)),
-                            new ShinyTextEntry().Placeholder("YYYY-MM-DD").Text(dateText).OnTextChanged((_, e) => setDateText(e.NewTextValue ?? string.Empty)).WidthRequest(126).HeightRequest(40),
+                            new AppDatePicker()
+                                .Value(selectedDate)
+                                .Compact(true)
+                                .Placeholder("Select date…")
+                                .OnChanged(d =>
+                                {
+                                    var next = d ?? today;
+                                    setSelectedDate(next);
+                                    _ = LoadAsync(overrideDate: next);
+                                })
+                                .WidthRequest(168),
                             new ShinyButton().Text("›").Type(ButtonType.Secondary).Appearance(ButtonAppearance.Outlined).HeightRequest(34).WidthRequest(38).OnClicked(() => ShiftDate(1)),
                             new ShinyButton().Text("Today").Type(ButtonType.Secondary).Appearance(ButtonAppearance.Tonal).HeightRequest(34).OnClicked(() =>
                             {
-                                var str = today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-                                setDateText(str);
+                                setSelectedDate(today);
                                 _ = LoadAsync(overrideDate: today);
                             }),
                             new ShinyButton().Text(loading ? "Loading…" : "Apply").Type(ButtonType.Primary).Appearance(ButtonAppearance.Tonal).IsBusy(loading).HeightRequest(34).OnClicked(() => _ = LoadAsync()),

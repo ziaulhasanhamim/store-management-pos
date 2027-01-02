@@ -38,9 +38,9 @@ else if (Data is not null)
                     <Icon Name="dashboard" Class="size-3.5 text-slate-500" />
                     @(Data.LocationName ?? "All Locations")
                 </span>
-                <span class="inline-flex items-center gap-1.5 rounded-full @(Data.OpenDrawersCount > 0 ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-600") px-2.5 py-1 font-medium">
-                    <span class="size-1.5 rounded-full @(Data.OpenDrawersCount > 0 ? "bg-emerald-500 animate-pulse" : "bg-slate-400")"></span>
-                    @(Data.OpenDrawersCount > 0 ? $"{Data.OpenDrawersCount} drawer{(Data.OpenDrawersCount == 1 ? "" : "s")} open" : "Drawers closed")
+                <span class="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 text-emerald-700 px-2.5 py-1 font-medium">
+                    <span class="size-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
+                    Live continuous drawers
                 </span>
             </div>
         </div>
@@ -106,8 +106,8 @@ else if (Data is not null)
                     }
                 </div>
                 <span class="mt-2.5 flex items-center gap-1.5 text-[11px] text-blue-700/80 font-medium">
-                    <span class="size-1.5 rounded-full @(Data.OpenDrawersCount > 0 ? "bg-emerald-500 animate-pulse" : "bg-slate-400")"></span>
-                    @Data.OpenDrawersCount of @Data.TotalDrawersCount drawers open
+                    <span class="size-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
+                    @Data.TotalDrawersCount @(Data.TotalDrawersCount == 1 ? "drawer" : "drawers") live
                 </span>
             </a>
         </AuthorizeView>
@@ -160,7 +160,7 @@ else if (Data is not null)
             else
             {
                 <p>Counter Status</p>
-                <strong class="text-2xl!">@(Data.OpenDrawersCount > 0 ? "Open" : "Closed")</strong>
+                <strong class="text-2xl!">Live</strong>
                 <span class="metric-note">@(Data.LocationName ?? "Ready for sales")</span>
             }
         </div>
@@ -497,7 +497,7 @@ else if (Data is not null)
                                 <Icon Name="cash" Class="size-4" />
                             </div>
                             <span class="text-xs font-semibold text-slate-900">Cash Drawers</span>
-                            <span class="text-[10px] text-slate-500">Open or count</span>
+                            <span class="text-[10px] text-slate-500">Count &amp; manage</span>
                         </a>
                     </AuthorizeView>
 
@@ -576,16 +576,12 @@ else if (Data is not null)
             <section class="panel">
                 <div class="panel-heading">
                     <h2>Shop &amp; Register Summary</h2>
-                    <span class="inline-flex size-2 rounded-full @(Data.OpenDrawersCount > 0 ? "bg-emerald-500 animate-pulse" : "bg-slate-300")" title="@(Data.OpenDrawersCount > 0 ? "Registers active" : "No open registers")"></span>
+                    <span class="inline-flex size-2 rounded-full bg-emerald-500 animate-pulse" title="Continuous drawers live"></span>
                 </div>
                 <div class="p-4 space-y-3">
                     <div class="flex items-center justify-between text-xs">
                         <span class="text-slate-500">Active Location</span>
                         <span class="font-medium text-slate-800">@(Data.LocationName ?? "All Locations")</span>
-                    </div>
-                    <div class="flex items-center justify-between text-xs">
-                        <span class="text-slate-500">Open Drawers</span>
-                        <span class="font-medium text-slate-800">@Data.OpenDrawersCount of @Data.TotalDrawersCount</span>
                     </div>
                     <AuthorizeView Policy="@AppPolicies.ManageDrawer">
                         <div class="flex items-center justify-between text-xs">

@@ -24,9 +24,9 @@ public sealed class ServerMoneyEntryClient : IMoneyEntryClient, IDisposable
 
     private Task<AuthenticationState> StateAsync() => state ?? authentication.GetAuthenticationStateAsync();
 
-    public async Task<MoneyEntryPage> ReadAsync(string kind, DateOnly? date = null, int page = 1, int pageSize = 30)
+    public async Task<MoneyEntryPage> ReadAsync(string kind, DateOnly? date = null, int page = 1, int pageSize = 30, string? search = null, int? categoryId = null, string? sort = null)
     {
-        return await entries.ReadAsync((await StateAsync()).User, kind, date, page: page, pageSize: pageSize);
+        return await entries.ReadAsync((await StateAsync()).User, kind, date, page: page, pageSize: pageSize, search: search, categoryId: categoryId, sort: sort);
     }
 
     public async Task<MoneyEntryResult> SaveAsync(string kind, MoneyEntryCommand input)

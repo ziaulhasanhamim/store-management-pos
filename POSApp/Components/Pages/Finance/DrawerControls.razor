@@ -39,10 +39,6 @@
                             {
                                 <span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-emerald-100 text-emerald-800">Counted today</span>
                             }
-                            else if (location.SessionId != null)
-                            {
-                                <span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-emerald-100 text-emerald-800">Active</span>
-                            }
                             else
                             {
                                 <span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-slate-100 text-slate-700">Continuous</span>
@@ -137,10 +133,6 @@
     {
         <section class="panel mb-6 p-6">
             <h2 class="mb-4 font-semibold">Assign legacy drawers to their locations</h2>
-            @foreach (var drawer in Data.Unassigned.Where(drawer => drawer.SessionId != null))
-            {
-                <a href="@($"/cash-drawer?sessionId={drawer.SessionId}&view=drawer")" class="btn-secondary mb-4">Count legacy drawer #@drawer.Id</a>
-            }
             <form method="post" @formname="cash-assign" @onsubmit="AssignAsync" data-enhance data-submit-indication="true">
                 <AntiforgeryToken />
                 <label for="legacy-drawer" class="field-label">Existing drawer</label>
@@ -157,7 +149,7 @@
                         <option value="@location.Id">@location.Name</option>
                     }
                 </select>
-                <p class="mt-3 text-xs text-slate-500">Old cashier drawers had no reliable location. Assign to an unused location, or count and close the legacy drawer and move all its cash into an existing open location. Both transfer entries and the old history are retained.</p>
+                <p class="mt-3 text-xs text-slate-500">Old cashier drawers had no reliable location. Assign to an unused location, or consolidate all its cash into an existing location. Both transfer entries and the old history are retained.</p>
                 <button class="btn-secondary mt-4" data-pending-text="Assigning…">Assign / consolidate cash</button>
             </form>
         </section>

@@ -77,7 +77,7 @@ public sealed partial class RecordEditModal : HookComponent
         var (saving, setSaving) = UseState(false);
         var (error, setError) = UseState<string?>(null);
         var (partyId, setPartyId) = UseState<int?>(null);
-        var (timestampText, setTimestampText) = UseState(string.Empty);
+        var (editedTimestamp, setEditedTimestamp) = UseState<DateTime?>(null);
         var (reason, setReason) = UseState(string.Empty);
 
         var mountedRef = UseRef(true);
@@ -118,7 +118,7 @@ public sealed partial class RecordEditModal : HookComponent
 
             setSnapshot(dto);
             setPartyId(dto.PartyId);
-            setTimestampText(dto.At.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture));
+            setEditedTimestamp(dto.At.ToLocalTime().DateTime);
         }
 
         UseEffect(() =>
@@ -143,14 +143,9 @@ public sealed partial class RecordEditModal : HookComponent
             }
 
             DateTimeOffset? newTs = null;
-            if (snapshot.CanEditTimestamp && !string.IsNullOrWhiteSpace(timestampText))
+            if (snapshot.CanEditTimestamp && editedTimestamp is { } pickedDt)
             {
-                if (!DateTimeOffset.TryParse(timestampText.Trim(), CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out var parsedTs))
-                {
-                    setError("Enter a valid timestamp in YYYY-MM-DD HH:mm format.");
-                    return;
-                }
-                newTs = parsedTs;
+                newTs = new DateTimeOffset(pickedDt, TimeZoneInfo.Local.GetUtcOffset(pickedDt));
             }
 
             setSaving(true);
@@ -367,15 +362,12 @@ public sealed partial class RecordEditModal : HookComponent
                                                     : null,
 
                                                 snapshot.CanEditTimestamp
-                                                    ? VStack(4,
-                                                        Label("Timestamp (YYYY-MM-DD HH:mm)")
-                                                            .TextColor(BrandTheme.TextSecondary).FontSize(11).FontAttributes(FontAttributes.Bold),
-                                                        new ShinyTextEntry()
-                                                            .Placeholder("YYYY-MM-DD HH:mm")
-                                                            .Text(timestampText)
-                                                            .OnTextChanged((_, e) => setTimestampText(e.NewTextValue ?? string.Empty))
-                                                            .HeightRequest(40)
-                                                    )
+                                                    ? new AppDatePicker()
+                                                        .Label("Timestamp")
+                                                        .DateTimeValue(editedTimestamp ?? snapshot.At.ToLocalTime().DateTime)
+                                                        .IncludeTime(true)
+                                                        .Placeholder("Select date & time…")
+                                                        .OnDateTimeChanged(setEditedTimestamp)
                                                     : null,
 
                                                 VStack(4,

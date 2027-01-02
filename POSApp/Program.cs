@@ -98,6 +98,7 @@ builder.Services.AddCascadingAuthenticationState();
 builder.Services.AddPosIdentityValidation();
 builder.Services.AddScoped<UserAdministration>();
 builder.Services.AddSingleton<PasswordChangeTracker>();
+builder.Services.AddSingleton<MobileAuthCodeStore>();
 builder.Services.AddInventoryUi();
 builder.Services.AddHostedService<ImportWorker>();
 
@@ -172,6 +173,7 @@ app.Use(async (context, next) =>
 app.UseMiddleware<ReportLocationDefaults>();
 
 app.MapHealthChecks("/health");
+app.MapGet("/account/mobile-login", AuthEndpoints.MobileLoginAsync).RequireAuthorization();
 app.MapGroup("/api/inventory").MapInventoryEndpoints();
 app.MapGroup("/api/sales").MapSalesEndpoints();
 app.MapGroup("/api/finance").MapFinanceEndpoints();

@@ -17,6 +17,8 @@ public partial class StockTakeEditor
 
     private readonly SemaphoreSlim SaveGate = new(1, 1);
     private readonly string SessionId = Guid.NewGuid().ToString("N");
+    private readonly HashSet<int> DirtyProductIds = [];
+    private bool ReasonDirty;
     private long ChangeVersion;
     private long SavedVersion;
     private long BackupVersion;
@@ -29,7 +31,7 @@ public partial class StockTakeEditor
     private bool Disposed;
     private bool Saving;
     private string? StorageWarning;
-    private bool CountsDirty => ChangeVersion != SavedVersion || HasInvalid;
+    private bool CountsDirty => DirtyProductIds.Count > 0 || ReasonDirty || ChangeVersion != SavedVersion || HasInvalid;
     private bool Unsaved => CountsDirty;
     private string DraftKey => $"pos:stock-take:{DraftOwner}:{Data.Id}";
     private string DraftVersion => $"{SessionId}:{BackupVersion}";
@@ -90,17 +92,21 @@ public partial class StockTakeEditor
     private async Task RestoreDraftAsync(StockTakeLocalDraft draft)
     {
         Reason = draft.Reason;
+        ReasonDirty = Reason.Trim() != Data.Reason;
+        DirtyProductIds.Clear();
         Rows = draft.Rows.Select(saved =>
         {
             var server = Data.Items.FirstOrDefault(item => item.ProductId == saved.Item.ProductId);
-            var changed = server is not null && (server.Expected != saved.Item.Expected
-                || server.LastMovementId != saved.Item.LastMovementId || server.UnitCost != saved.Item.UnitCost);
+            if (server is null || server.Counted != saved.Count)
+            {
+                DirtyProductIds.Add(saved.Item.ProductId);
+            }
             return new CountRow
             {
                 Item = server ?? saved.Item,
-                Count = changed ? null : saved.Count,
+                Count = saved.Count,
                 Text = saved.Text,
-                Valid = !changed && saved.Valid
+                Valid = saved.Valid
             };
         }).ToList();
         if (ListData is not null)
@@ -154,6 +160,8 @@ public partial class StockTakeEditor
         await SaveGate.WaitAsync();
         try
         {
+            DirtyProductIds.Clear();
+            ReasonDirty = false;
             Load(await Takes.ReadAsync(Data.Id));
             Recovery = null;
             SavedVersion = ChangeVersion;
@@ -225,29 +233,89 @@ public partial class StockTakeEditor
             {
                 return true;
             }
+            var dirtyIds = DirtyProductIds.ToArray();
+            var updateReason = ReasonDirty;
+            var reasonSnapshot = Reason;
+            if (dirtyIds.Length == 0 && !updateReason)
+            {
+                SavedVersion = ChangeVersion;
+                if (DraftModule is not null)
+                {
+                    try
+                    {
+                        await DraftModule.InvokeVoidAsync("clear", DraftKey, DraftVersion);
+                    }
+                    catch (JSException)
+                    {
+                    }
+                }
+                return true;
+            }
             Saving = true;
             await RenderAsync();
             var version = ChangeVersion;
             var backupVersion = DraftVersion;
-            var counts = Rows.Select(row => new StockTakeCount(row.Item.ProductId, row.Count)
-            {
-                Snapshot = row.Item
-            }).ToArray();
-            var saved = await Takes.SaveAsync(Data.Id, new(Data.Revision, Reason, counts));
-            Data = saved;
-            foreach (var row in Rows)
-            {
-                var item = saved.Items.FirstOrDefault(i => i.ProductId == row.Item.ProductId);
-                if (item is not null)
+            var counts = dirtyIds
+                .Select(productId =>
                 {
-                    row.Item = item;
+                    var row = Rows.FirstOrDefault(r => r.Item.ProductId == productId);
+                    return new StockTakeCount(productId, row?.Count);
+                })
+                .ToArray();
+            var sentMap = counts.ToDictionary(c => c.ProductId, c => c.Quantity);
+            var saved = await Takes.UpsertCountsAsync(
+                Data.Id,
+                new StockTakeDeltaSave(updateReason ? reasonSnapshot : null, counts, updateReason));
+            Data = saved;
+
+            foreach (var (productId, sentQty) in sentMap)
+            {
+                var currentRow = Rows.FirstOrDefault(r => r.Item.ProductId == productId);
+                if ((currentRow?.Count) == sentQty)
+                {
+                    DirtyProductIds.Remove(productId);
+                }
+            }
+            if (updateReason && Reason == reasonSnapshot)
+            {
+                ReasonDirty = false;
+            }
+
+            var existingByProduct = Rows.ToDictionary(r => r.Item.ProductId);
+            foreach (var item in saved.Items)
+            {
+                if (existingByProduct.TryGetValue(item.ProductId, out var row))
+                {
+                    if (!DirtyProductIds.Contains(item.ProductId) && EditingId != item.ProductId)
+                    {
+                        row.Item = item;
+                        row.Count = item.Counted;
+                        row.Text = item.Counted?.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) ?? "";
+                        row.Valid = true;
+                    }
+                    else
+                    {
+                        row.Item = item;
+                    }
+                }
+                else
+                {
+                    Rows.Add(new CountRow
+                    {
+                        Item = item,
+                        Count = item.Counted,
+                        Text = item.Counted?.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) ?? ""
+                    });
                 }
             }
             SearchResults = SearchResults.Select(result => Rows.FirstOrDefault(row => row.Item.ProductId == result.Item.ProductId)
                 ?? result).ToList();
-            SavedVersion = version;
+            if (DirtyProductIds.Count == 0 && !ReasonDirty)
+            {
+                SavedVersion = version;
+            }
             Error = null;
-            if (version == ChangeVersion && backupVersion == DraftVersion)
+            if (DirtyProductIds.Count == 0 && !ReasonDirty && version == ChangeVersion && backupVersion == DraftVersion)
             {
                 if (DraftModule is not null)
                 {

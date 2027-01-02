@@ -292,19 +292,16 @@ public sealed partial class ItemSalesReportPage : HookComponent
                     {
                         var cols = new List<DataGridColumn>
                         {
-                            new() { Title = "Product", Width = new GridLength(1.75, GridUnitType.Star), ValueGetter = x => ((ProductSalesRow)x).Name },
-                            new() { Title = "Qty", Width = new GridLength(0.75, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((ProductSalesRow)x).Quantity, TextFormatter = v => v is decimal q ? $"{q:0.##}" : "—" }
+                            new() { Title = "Product", Width = new GridLength(220, GridUnitType.Absolute), Wrap = true, ValueGetter = x => ((ProductSalesRow)x).Name },
+                            new() { Title = "Qty", Width = new GridLength(90, GridUnitType.Absolute), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((ProductSalesRow)x).Quantity, TextFormatter = v => v is decimal q ? $"{q:0.##}" : "—" },
+                            new() { Title = "Category", Width = new GridLength(145, GridUnitType.Absolute), Wrap = true, ValueGetter = x => ((ProductSalesRow)x).Category ?? "—" },
+                            new() { Title = "Avg Price", Width = new GridLength(110, GridUnitType.Absolute), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((ProductSalesRow)x).AveragePrice, TextFormatter = v => v is decimal p ? UiHelpers.Money(p, currency) : "—" }
                         };
-                        if (_tier != LayoutTier.Phone)
+                        if (canViewCost)
                         {
-                            cols.Add(new() { Title = "Category", Width = new GridLength(1.0, GridUnitType.Star), ValueGetter = x => ((ProductSalesRow)x).Category ?? "—" });
-                            cols.Add(new() { Title = "Avg Price", Width = new GridLength(0.95, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((ProductSalesRow)x).AveragePrice, TextFormatter = v => v is decimal p ? UiHelpers.Money(p, currency) : "—" });
-                            if (canViewCost)
-                            {
-                                cols.Add(new() { Title = "Cost", Width = new GridLength(1.0, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((ProductSalesRow)x).Cost, TextFormatter = v => v is decimal c ? UiHelpers.Money(c, currency) : "—" });
-                            }
+                            cols.Add(new() { Title = "Cost", Width = new GridLength(110, GridUnitType.Absolute), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((ProductSalesRow)x).Cost, TextFormatter = v => v is decimal c ? UiHelpers.Money(c, currency) : "—" });
                         }
-                        cols.Add(new() { Title = "Total", Width = new GridLength(1.1, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((ProductSalesRow)x).Total, TextFormatter = v => v is decimal t ? UiHelpers.Money(t, currency) : "—" });
+                        cols.Add(new() { Title = "Total", Width = new GridLength(120, GridUnitType.Absolute), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((ProductSalesRow)x).Total, TextFormatter = v => v is decimal t ? UiHelpers.Money(t, currency) : "—" });
                         if (canViewCost)
                         {
                             cols.Add(new()
@@ -339,8 +336,9 @@ public sealed partial class ItemSalesReportPage : HookComponent
                         foreach (var c in cells) summary.Cells.Add(c);
                         return [summary];
                     })
-                    .SortMode(DataGridSortMode.Single)
-                    .FilterMode(DataGridFilterMode.Menu)
+                    .RowHeight(54)
+                    .ServerPaginated()
+                    .HorizontalScroll(true)
                     .Striped(true)
                     .Bordered(true)
                     .Dense(_tier == LayoutTier.Phone)

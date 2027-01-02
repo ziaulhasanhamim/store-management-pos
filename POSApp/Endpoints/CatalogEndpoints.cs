@@ -114,8 +114,12 @@ public static class CatalogEndpoints
             .Select(category => new Lookup(category.Id, category.Name))
             .ToListAsync(ct);
 
-    public static Task<IReadOnlyList<ProductCategoryRow>> GetCategoryRowsAsync(HttpContext context, InventoryService inventory) =>
-        inventory.CategoryRowsAsync(context.User, context.RequestAborted);
+    public static Task<IReadOnlyList<ProductCategoryRow>> GetCategoryRowsAsync(
+        string? search,
+        string? sort,
+        HttpContext context,
+        InventoryService inventory) =>
+        inventory.CategoryRowsAsync(context.User, context.RequestAborted, search, sort);
 
     public static Task<ItemLocationOptions> GetLocationsAsync(HttpContext context, InventoryService inventory) =>
         inventory.ItemLocationsAsync(context.User, context.RequestAborted);

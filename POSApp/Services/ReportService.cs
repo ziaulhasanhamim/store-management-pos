@@ -255,6 +255,7 @@ public sealed partial class ReportService(IServiceScopeFactory scopes, IConfigur
                 "id" => rows.OrderBy(row => row.Id),
                 "id-desc" => rows.OrderByDescending(row => row.Id),
                 "date" => rows.OrderBy(row => row.At),
+                "date-desc" => rows.OrderByDescending(row => row.At),
                 "party" => rows.OrderBy(row => row.Party),
                 "party-desc" => rows.OrderByDescending(row => row.Party),
                 "total" => rows.OrderBy(row => row.Total),
@@ -323,7 +324,7 @@ public sealed partial class ReportService(IServiceScopeFactory scopes, IConfigur
     public async Task<StockLossReportPage> StockLossReportAsync(
         ClaimsPrincipal actor, string? period, DateOnly? start, DateOnly? end,
         int? locationId = null, string? search = null, int page = 1, int pageSize = 50, CancellationToken ct = default,
-        int? supplierId = null, int? categoryId = null, string? reason = null)
+        int? supplierId = null, int? categoryId = null, string? reason = null, string? sort = null)
     {
         return await StoreOperation.RunAsync<StockLossReportPage>(async () =>
         {
@@ -374,9 +375,61 @@ public sealed partial class ReportService(IServiceScopeFactory scopes, IConfigur
                 };
             }
 
-            var rawRows = await movementsQuery
-                .OrderByDescending(m => m.OccurredAt)
-                .ThenByDescending(m => m.Id)
+            // Compute reason breakdown across the unfiltered date/search/location scope
+            var reasonSummaryRows = await movementsQuery
+                .Select(m => new
+                {
+                    m.Quantity,
+                    m.UnitCost,
+                    m.Notes,
+                    IsStockTake = m.StockTakeItemId != null
+                })
+                .ToListAsync(ct);
+
+            var reasons = reasonSummaryRows.GroupBy(r => DetermineReason(r.IsStockTake, r.Notes))
+                .Select(g => new StockLossReasonTotal(
+                    g.Key,
+                    g.Sum(x => -x.Quantity),
+                    g.Sum(x => decimal.Round(-x.Quantity * x.UnitCost, 2, MidpointRounding.AwayFromZero))))
+                .OrderByDescending(g => g.Amount)
+                .ToList();
+
+            // Push reason filter down to SQL before totals, sorting, and Skip/Take
+            var filteredQuery = ApplyStockLossReasonFilter(movementsQuery, reason);
+
+            var summary = await filteredQuery
+                .GroupBy(_ => 1)
+                .Select(g => new
+                {
+                    Count = g.Count(),
+                    TotalQuantity = g.Sum(m => (decimal?)(-m.Quantity)) ?? 0m,
+                    TotalLoss = g.Sum(m => (decimal?)(-m.Quantity * m.UnitCost)) ?? 0m
+                })
+                .FirstOrDefaultAsync(ct);
+
+            var totalCount = summary?.Count ?? 0;
+            var totalQuantity = summary?.TotalQuantity ?? 0m;
+            var totalFinancialLoss = summary?.TotalLoss ?? 0m;
+
+            var limit = Math.Clamp(pageSize, 1, 500);
+            var current = Math.Clamp(page, 1, Math.Max(1, (int)Math.Ceiling(totalCount / (double)limit)));
+
+            var orderedQuery = (sort?.Trim().ToLowerInvariant()) switch
+            {
+                "id" => filteredQuery.OrderBy(m => m.Id),
+                "id-desc" => filteredQuery.OrderByDescending(m => m.Id),
+                "date" => filteredQuery.OrderBy(m => m.OccurredAt).ThenBy(m => m.Id),
+                "date-desc" => filteredQuery.OrderByDescending(m => m.OccurredAt).ThenByDescending(m => m.Id),
+                "quantity" => filteredQuery.OrderBy(m => -m.Quantity).ThenByDescending(m => m.Id),
+                "quantity-desc" => filteredQuery.OrderByDescending(m => -m.Quantity).ThenByDescending(m => m.Id),
+                "value" => filteredQuery.OrderBy(m => -m.Quantity * m.UnitCost).ThenByDescending(m => m.Id),
+                "value-desc" => filteredQuery.OrderByDescending(m => -m.Quantity * m.UnitCost).ThenByDescending(m => m.Id),
+                _ => filteredQuery.OrderByDescending(m => m.OccurredAt).ThenByDescending(m => m.Id)
+            };
+
+            var pageEntities = await orderedQuery
+                .Skip((current - 1) * limit)
+                .Take(limit)
                 .Select(m => new
                 {
                     m.OccurredAt,
@@ -394,25 +447,7 @@ public sealed partial class ReportService(IServiceScopeFactory scopes, IConfigur
                 })
                 .ToListAsync(ct);
 
-            var reasons = rawRows.GroupBy(r => DetermineReason(r.IsStockTake, r.Notes))
-                .Select(g => new StockLossReasonTotal(
-                    g.Key,
-                    g.Sum(x => -x.Quantity),
-                    g.Sum(x => decimal.Round(-x.Quantity * x.UnitCost, 2, MidpointRounding.AwayFromZero))))
-                .OrderByDescending(g => g.Amount)
-                .ToList();
-
-            var filteredRows = string.IsNullOrWhiteSpace(reason)
-                ? rawRows
-                : rawRows.Where(r => string.Equals(DetermineReason(r.IsStockTake, r.Notes), reason.Trim(), StringComparison.OrdinalIgnoreCase)).ToList();
-
-            var totalQuantity = filteredRows.Sum(r => -r.Quantity);
-            var totalFinancialLoss = filteredRows.Sum(r => -r.Quantity * r.UnitCost);
-
-            var limit = Math.Clamp(pageSize, 1, 500);
-            var totalCount = filteredRows.Count;
-            var current = Math.Clamp(page, 1, Math.Max(1, (int)Math.Ceiling(totalCount / (double)limit)));
-            var pagedRows = filteredRows.Skip((current - 1) * limit).Take(limit)
+            var pagedRows = pageEntities
                 .Select(r => new StockLossReportRow(
                     r.OccurredAt,
                     r.LocationName,
@@ -445,6 +480,38 @@ public sealed partial class ReportService(IServiceScopeFactory scopes, IConfigur
                 Pagination = new PageInfo(current, limit, totalCount)
             };
         }, ct);
+    }
+
+    private static IQueryable<InventoryMovement> ApplyStockLossReasonFilter(IQueryable<InventoryMovement> query, string? reason)
+    {
+        if (string.IsNullOrWhiteSpace(reason))
+        {
+            return query;
+        }
+
+        return reason.Trim().ToLowerInvariant() switch
+        {
+            "stock take shortage" => query.Where(m => m.StockTakeItemId != null),
+            "damage / waste" => query.Where(m => m.StockTakeItemId == null && (m.Notes == null || m.Notes.Trim() == "")),
+            "damaged / broken" => query.Where(m => m.StockTakeItemId == null && m.Notes != null && m.Notes.ToLower().StartsWith("damaged")),
+            "expired" => query.Where(m => m.StockTakeItemId == null && m.Notes != null && m.Notes.ToLower().StartsWith("expired")),
+            "promotional gift / sample" => query.Where(m => m.StockTakeItemId == null && m.Notes != null
+                && (m.Notes.ToLower().StartsWith("promotional gift") || m.Notes.ToLower().StartsWith("gift"))),
+            "internal store use" => query.Where(m => m.StockTakeItemId == null && m.Notes != null
+                && (m.Notes.ToLower().StartsWith("internal store use") || m.Notes.ToLower().StartsWith("store use"))),
+            "loss / shrinkage" => query.Where(m => m.StockTakeItemId == null && m.Notes != null
+                && (m.Notes.ToLower().StartsWith("loss") || m.Notes.ToLower().StartsWith("shrinkage"))),
+            "manual write-off" => query.Where(m => m.StockTakeItemId == null && m.Notes != null && m.Notes.Trim() != ""
+                && !m.Notes.ToLower().StartsWith("damaged")
+                && !m.Notes.ToLower().StartsWith("expired")
+                && !m.Notes.ToLower().StartsWith("promotional gift")
+                && !m.Notes.ToLower().StartsWith("gift")
+                && !m.Notes.ToLower().StartsWith("internal store use")
+                && !m.Notes.ToLower().StartsWith("store use")
+                && !m.Notes.ToLower().StartsWith("loss")
+                && !m.Notes.ToLower().StartsWith("shrinkage")),
+            _ => query.Where(_ => false)
+        };
     }
 
     internal static string DetermineReason(bool isStockTake, string? notes)

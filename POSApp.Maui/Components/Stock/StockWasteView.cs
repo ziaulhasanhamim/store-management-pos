@@ -34,6 +34,7 @@ public sealed class StockWasteViewState
     public string DateText { get; set; } = DateOnly.FromDateTime(DateTime.Today).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
     public StockAdjustmentReason DefaultReason { get; set; } = StockAdjustmentReason.Damaged;
     public IReadOnlyList<StockAdjustmentProduct> SearchResults { get; set; } = [];
+    public Dictionary<int, decimal> StockByProductId { get; set; } = [];
     public bool Searching { get; set; }
     public string SearchQuery { get; set; } = string.Empty;
     public bool SearchFocused { get; set; }
@@ -215,7 +216,11 @@ public sealed partial class StockWasteView : Component<StockWasteViewState>
     private async Task SearchProductsAsync(int locId, string q, CancellationToken ct)
     {
         SetState(s => s.Searching = true);
-        var res = await _adjClient.SearchAsync(locId, q.Trim(), ct).ToResultAsync(ct);
+        var adjTask = _adjClient.SearchAsync(locId, q.Trim(), ct).ToResultAsync(ct);
+        var stockTask = _receivingClient.SearchAsync(q.Trim(), ct, locationId: locId, receivableOnly: false).ToResultAsync(ct);
+        await Task.WhenAll(adjTask, stockTask);
+        var res = await adjTask;
+        var stockRes = await stockTask;
         if (!_mounted || ct.IsCancellationRequested) return;
         if (res.IsFailure)
         {
@@ -235,6 +240,12 @@ public sealed partial class StockWasteView : Component<StockWasteViewState>
             if (res.TryGetOk(out var results) && results is not null)
             {
                 s.SearchResults = results;
+            }
+            if (stockRes.TryGetOk(out var stockItems) && stockItems is not null && stockItems.Count > 0)
+            {
+                var map = new Dictionary<int, decimal>(s.StockByProductId);
+                foreach (var row in stockItems) map[row.Id] = row.Stock;
+                s.StockByProductId = map;
             }
         });
     }
@@ -303,11 +314,24 @@ public sealed partial class StockWasteView : Component<StockWasteViewState>
         {
             s.LocationId = nextId;
             s.SearchQuery = string.Empty;
+            s.StockByProductId = [];
         });
         if (nextId.HasValue)
         {
             _ = DebouncedSearchAsync(nextId.Value, string.Empty);
         }
+    }
+
+    private async Task FetchItemStockAsync(int productId, int locId)
+    {
+        var res = await _catalogClient.GetItemAsync(productId, locationId: locId).ToResultAsync();
+        if (!_mounted || !res.TryGetOk(out var detail) || detail is null) return;
+        var locQty = detail.Locations.FirstOrDefault(l => l.Id == locId)?.Quantity ?? detail.Item.Stock;
+        SetState(s =>
+        {
+            var map = new Dictionary<int, decimal>(s.StockByProductId) { [productId] = locQty };
+            s.StockByProductId = map;
+        });
     }
 
     private void AddLine(StockAdjustmentProduct product)
@@ -332,6 +356,10 @@ public sealed partial class StockWasteView : Component<StockWasteViewState>
             }
             s.Lines = next;
         });
+        if (State.LocationId.HasValue && !State.StockByProductId.ContainsKey(product.Id))
+        {
+            _ = FetchItemStockAsync(product.Id, State.LocationId.Value);
+        }
         _essentials.HapticClick();
     }
 
@@ -489,9 +517,10 @@ public sealed partial class StockWasteView : Component<StockWasteViewState>
                     VStack(0,
                         visible.Select(prod =>
                         {
-                            var meta = string.IsNullOrWhiteSpace(prod.Barcode)
+                            var stockPart = State.StockByProductId.TryGetValue(prod.Id, out var qty) ? $" · {qty:0.##} {prod.Unit} in hand" : "";
+                            var meta = (string.IsNullOrWhiteSpace(prod.Barcode)
                                 ? prod.Unit
-                                : $"{prod.Barcode} · {prod.Unit}";
+                                : $"{prod.Barcode} · {prod.Unit}") + stockPart;
                             return Border(
                                 Grid("Auto", "*,Auto",
                                     VStack(2,
@@ -609,9 +638,11 @@ public sealed partial class StockWasteView : Component<StockWasteViewState>
                                                         .FontSize(13)
                                                         .FontAttributes(FontAttributes.Bold)
                                                         .LineBreakMode(LineBreakMode.TailTruncation),
-                                                    Label(string.IsNullOrWhiteSpace(line.Product.Barcode) ? line.Product.Unit : $"{line.Product.Barcode} · {line.Product.Unit}")
+                                                    Label((string.IsNullOrWhiteSpace(line.Product.Barcode) ? line.Product.Unit : $"{line.Product.Barcode} · {line.Product.Unit}")
+                                                        + (State.StockByProductId.TryGetValue(line.Product.Id, out var inHand) ? $" · {inHand:0.##} in hand" : ""))
                                                         .TextColor(BrandTheme.TextMuted)
                                                         .FontSize(10)
+                                                        .LineBreakMode(LineBreakMode.TailTruncation)
                                                 ).GridColumn(0),
                                                 canViewCost
                                                     ? Label($"−{UiHelpers.Money(lineLoss, currency)}")
@@ -744,36 +775,21 @@ public sealed partial class StockWasteView : Component<StockWasteViewState>
                             .StrokeThickness(1)
                             .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ControlRadius))
                             .OnTapped(WarnLocationLocked)
-                            : new SearchablePicker<Lookup>()
+                            : new LocationPicker()
                                 .Items(State.Locations)
-                                .IdSelector(l => l.Id)
-                                .LabelSelector(l => l.Name)
                                 .SelectedId(State.LocationId)
                                 .Placeholder("Select Location *")
-                                .SearchPlaceholder("Search locations…")
                                 .OnSelectedId(TrySelectLocation)
                     ),
 
                     // Write-off Date
                     VStack(6,
-                        Label("Write-off Date")
-                            .TextColor(BrandTheme.TextSecondary)
-                            .FontSize(11)
-                            .FontAttributes(FontAttributes.Bold),
-                        new ShinyTextEntry()
-                            .Placeholder("YYYY-MM-DD")
-                            .Text(State.DateText)
-                            .OnTextChanged((_, e) => SetState(s => s.DateText = e.NewTextValue ?? string.Empty))
-                            .HeightRequest(40),
-                        new ShinyFlexLayout([
-                            UiHelpers.Chip("Today", ParseWorkingDate() == DateOnly.FromDateTime(DateTime.Today), () =>
-                                SetState(s => s.DateText = DateOnly.FromDateTime(DateTime.Today).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture))),
-                            UiHelpers.Chip("Yesterday", ParseWorkingDate() == DateOnly.FromDateTime(DateTime.Today.AddDays(-1)), () =>
-                                SetState(s => s.DateText = DateOnly.FromDateTime(DateTime.Today.AddDays(-1)).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)))
-                        ])
-                        .Wrap(FlexWrap.Wrap)
-                        .ColumnSpacing(6)
-                        .RowSpacing(6)
+                        new AppDatePicker()
+                            .Label("Write-off Date")
+                            .Value(ParseWorkingDate())
+                            .MaxDate(DateOnly.FromDateTime(DateTime.Today))
+                            .Compact()
+                            .OnDateChanged(d => SetState(s => s.DateText = d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)))
                     ),
 
                     // Default Reason
@@ -1035,8 +1051,22 @@ public sealed partial class StockWasteView : Component<StockWasteViewState>
                 .GridRow(0),
 
                 new ShinyFlexLayout([
-                    new ShinyTextEntry().Placeholder("From YYYY-MM-DD").Text(State.HistFromText).OnTextChanged((_, e) => SetState(s => { s.HistFromText = e.NewTextValue ?? string.Empty; s.HistoryPage = 1; })).WidthRequest(132).HeightRequest(40),
-                    new ShinyTextEntry().Placeholder("To YYYY-MM-DD").Text(State.HistToText).OnTextChanged((_, e) => SetState(s => { s.HistToText = e.NewTextValue ?? string.Empty; s.HistoryPage = 1; })).WidthRequest(132).HeightRequest(40),
+                    ContentView(
+                        new AppDatePicker()
+                            .Value(hasFrom ? fromD : null)
+                            .Placeholder("From date…")
+                            .AllowClear()
+                            .Compact()
+                            .OnChanged(d => SetState(s => { s.HistFromText = d?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? string.Empty; s.HistoryPage = 1; }))
+                    ).WidthRequest(168),
+                    ContentView(
+                        new AppDatePicker()
+                            .Value(hasTo ? toD : null)
+                            .Placeholder("To date…")
+                            .AllowClear()
+                            .Compact()
+                            .OnChanged(d => SetState(s => { s.HistToText = d?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? string.Empty; s.HistoryPage = 1; }))
+                    ).WidthRequest(168),
                     UiHelpers.Chip("All Locations", State.HistLocFilter is null, () => SetState(s => { s.HistLocFilter = null; s.HistoryPage = 1; })),
                     ..State.History.Select(h => h.Location).Distinct().OrderBy(n => n).Select(loc => UiHelpers.Chip(loc, State.HistLocFilter == loc, () => SetState(s => { s.HistLocFilter = loc; s.HistoryPage = 1; }))),
                     UiHelpers.Chip("All Reasons", !State.HistReasonFilter.HasValue, () => SetState(s => { s.HistReasonFilter = null; s.HistoryPage = 1; })),

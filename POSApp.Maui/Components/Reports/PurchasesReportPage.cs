@@ -60,11 +60,28 @@ public sealed partial class PurchasesReportPage : HookComponent
         var (dateError, setDateError) = UseState<string?>(null);
 
         var (locationId, setLocationId) = UseState<int?>(null);
+        var (supplierId, setSupplierId) = UseState<int?>(null);
+        var (categoryId, setCategoryId) = UseState<int?>(null);
         var (statusFilter, setStatusFilter) = UseState<string?>(null);
-        var (sortFilter, setSortFilter) = UseState("date_desc");
+        var (sortFilter, setSortFilter) = UseState("date-desc");
+        var (filtersOpen, setFiltersOpen) = UseState(false);
+        var (showExportCols, setShowExportCols) = UseState(false);
+        var (exportColumns, setExportColumns) = UseState<HashSet<string>>([]);
+        var (expandedRow, setExpandedRow) = UseState<ReportRow?>(null);
         var (searchText, setSearchText) = UseState(string.Empty);
         var (appliedSearch, setAppliedSearch) = UseState(string.Empty);
         var (page, setPage) = UseState(1);
+
+        string[] exportAllCols = ["ID", "Type", "Date", "Item", "Barcode", "From", "To", "Quantity", "Unit cost", "Value"];
+        SortOption[] sortOptions =
+        [
+            new("date", "Date", true),
+            new("id", "ID"),
+            new("party", "Supplier"),
+            new("total", "Total", true),
+            new("paid", "Paid", true),
+            new("due", "Due", true)
+        ];
 
         var (report, setReport) = UseState<ReportPage?>(_cache.Get<ReportPage>(CacheKey("month", null, null, null, "", 1)));
         var (loading, setLoading) = UseState(false);
@@ -115,6 +132,8 @@ public sealed partial class PurchasesReportPage : HookComponent
                     search: string.IsNullOrWhiteSpace(appliedSearch) ? null : appliedSearch,
                     locationId: locationId,
                     sort: sortFilter,
+                    supplierId: supplierId,
+                    categoryId: categoryId,
                     status: statusFilter,
                     ct: CancellationToken.None);
                 if (mountedRef.Current && !token.IsCancellationRequested)
@@ -134,7 +153,7 @@ public sealed partial class PurchasesReportPage : HookComponent
         UseEffect(() =>
         {
             _ = LoadAsync();
-        }, [period, customStart, customEnd, locationId, statusFilter, sortFilter, appliedSearch, page]);
+        }, [period, customStart, customEnd, locationId, supplierId, categoryId, statusFilter, sortFilter, appliedSearch, page]);
 
         async Task PrintPdfAsync()
         {
@@ -213,7 +232,9 @@ public sealed partial class PurchasesReportPage : HookComponent
                     _reportsClient, _essentials, _toaster,
                     kind: "receiving", format: format,
                     period: period, start: s, end: e,
-                    locationId: locationId, search: appliedSearch);
+                    locationId: locationId, supplierId: supplierId, categoryId: categoryId,
+                    search: appliedSearch, sort: sortFilter,
+                    columns: exportColumns.Count > 0 ? exportColumns.ToList() : null);
             }
             finally
             {
@@ -243,7 +264,14 @@ public sealed partial class PurchasesReportPage : HookComponent
         var pageTotalSum = pageRows.Sum(r => r.Total);
         var pagePaidSum = pageRows.Sum(r => r.Paid);
 
-        return ScrollView(
+        var (curSortKey, curSortDesc) = ReportPageChrome.ParseSort(sortFilter);
+        var activeFilterCount =
+            (locationId.HasValue ? 1 : 0)
+            + (supplierId.HasValue ? 1 : 0)
+            + (categoryId.HasValue ? 1 : 0)
+            + (statusFilter is not null ? 1 : 0);
+
+        var body = ScrollView(
             VStack(10,
                 ReportPageChrome.Header(
                     "Purchases & Receiving",
@@ -252,12 +280,23 @@ public sealed partial class PurchasesReportPage : HookComponent
                     () => LoadAsync(useCache: false),
                     ShareAsync,
                     loading,
-                    onExportCsv: () => ExportAsync("csv"),
+                    onExportCsv: () => { setShowExportCols(!showExportCols); return Task.CompletedTask; },
                     onExportJson: () => ExportAsync("json"),
                     exporting: exporting,
                     tier: _tier,
                     onPrintPdf: PrintPdfAsync,
                     printing: printing),
+
+                showExportCols
+                    ? ReportPageChrome.ExportColumnsPanel(
+                        "Export CSV / JSON · Choose Columns",
+                        exportAllCols,
+                        exportColumns,
+                        setExportColumns,
+                        () => ExportAsync("csv"),
+                        () => ExportAsync("json"),
+                        exporting)
+                    : null,
 
                 ReportPageChrome.PeriodBar(period, next =>
                 {
@@ -270,26 +309,80 @@ public sealed partial class PurchasesReportPage : HookComponent
                     ? ReportPageChrome.CustomDateBar(startInput, endInput, setStartInput, setEndInput, ApplyCustomDates, dateError, _tier)
                     : null,
 
-                ReportPageChrome.LocationChips(report?.Locations ?? [], locationId, loc =>
-                {
-                    setPage(1);
-                    setLocationId(loc);
-                }),
+                new ServerTableToolbar()
+                    .Tier(_tier)
+                    .SearchText(searchText)
+                    .SearchPlaceholder("Search receipt #, supplier or invoice…")
+                    .OnSearchChanged(val =>
+                    {
+                        setSearchText(val);
+                        _ = DebounceSearchAsync(val);
+                    })
+                    .SortOptions(sortOptions)
+                    .SortKey(curSortKey)
+                    .SortDescending(curSortDesc)
+                    .OnSortChanged((k, desc) =>
+                    {
+                        setPage(1);
+                        setSortFilter(ReportPageChrome.BuildSort(k, desc));
+                    })
+                    .ShowFiltersButton(true)
+                    .FiltersOpen(filtersOpen)
+                    .ActiveFilterCount(activeFilterCount)
+                    .OnToggleFilters(() => setFiltersOpen(!filtersOpen))
+                    .OnClear(() =>
+                    {
+                        setSearchText(string.Empty);
+                        setAppliedSearch(string.Empty);
+                        setLocationId(null);
+                        setSupplierId(null);
+                        setCategoryId(null);
+                        setStatusFilter(null);
+                        setSortFilter("date-desc");
+                        setPage(1);
+                    }),
 
-                new ShinyFlexLayout([
-                    UiHelpers.Chip("All Status", statusFilter is null, () => { setPage(1); setStatusFilter(null); }),
-                    UiHelpers.Chip("Paid", statusFilter == "paid", () => { setPage(1); setStatusFilter("paid"); }),
-                    UiHelpers.Chip("Due", statusFilter == "due", () => { setPage(1); setStatusFilter("due"); }),
-                    UiHelpers.Chip("Return", statusFilter == "return", () => { setPage(1); setStatusFilter("return"); }),
-                    UiHelpers.Chip("Newest", sortFilter == "date_desc", () => setSortFilter("date_desc")),
-                    UiHelpers.Chip("Highest Total", sortFilter == "total_desc", () => setSortFilter("total_desc"))
-                ]).Wrap(Microsoft.Maui.Layouts.FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(4),
-
-                ReportPageChrome.SearchBar(searchText, "Search receipt #, supplier or invoice…", val =>
-                {
-                    setSearchText(val);
-                    _ = DebounceSearchAsync(val);
-                }),
+                filtersOpen
+                    ? UiHelpers.Card(
+                        VStack(8,
+                            Grid(_tier == LayoutTier.Phone ? "Auto,Auto,Auto" : "Auto", _tier == LayoutTier.Phone ? "*" : "*,*,*",
+                                new LocationPicker()
+                                    .Label("Location")
+                                    .Items(report?.Locations ?? [])
+                                    .SelectedId(locationId)
+                                    .AllLabel("All Locations")
+                                    .AllowClear()
+                                    .Compact()
+                                    .OnSelectedId(loc => { setPage(1); setLocationId(loc); })
+                                    .GridRow(0).GridColumn(0),
+                                new SupplierPicker()
+                                    .Label("Supplier")
+                                    .Items((report?.Suppliers ?? []).Select(s => new SupplierOption(s.Id, s.Name, 0m)).ToList())
+                                    .SelectedId(supplierId)
+                                    .AllLabel("All Suppliers")
+                                    .AllowClear()
+                                    .Compact()
+                                    .OnSelectedId(sup => { setPage(1); setSupplierId(sup); })
+                                    .GridRow(_tier == LayoutTier.Phone ? 1 : 0).GridColumn(_tier == LayoutTier.Phone ? 0 : 1),
+                                new CategoryPicker()
+                                    .Label("Category")
+                                    .Items((report?.Categories ?? []).Select(c => new ProductCategoryRow(c.Id, c.Name, null, 0)).ToList())
+                                    .SelectedId(categoryId)
+                                    .AllLabel("All Categories")
+                                    .AllowClear()
+                                    .Compact()
+                                    .OnSelectedId(cat => { setPage(1); setCategoryId(cat); })
+                                    .GridRow(_tier == LayoutTier.Phone ? 2 : 0).GridColumn(_tier == LayoutTier.Phone ? 0 : 2)
+                            ).ColumnSpacing(8).RowSpacing(6),
+                            new ShinyFlexLayout([
+                                UiHelpers.Chip("All Status", statusFilter is null, () => { setPage(1); setStatusFilter(null); }),
+                                UiHelpers.Chip("Paid", statusFilter == "paid", () => { setPage(1); setStatusFilter("paid"); }),
+                                UiHelpers.Chip("Due", statusFilter == "due", () => { setPage(1); setStatusFilter("due"); }),
+                                UiHelpers.Chip("Return", statusFilter == "return", () => { setPage(1); setStatusFilter("return"); })
+                            ]).Wrap(Microsoft.Maui.Layouts.FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(4)
+                        ),
+                        padding: 12)
+                    : null,
 
                 error is not null
                     ? ReportPageChrome.ErrorBanner(error, () => _ = LoadAsync(useCache: false))
@@ -306,59 +399,61 @@ public sealed partial class PurchasesReportPage : HookComponent
                     .ItemsSource(pageRows)
                     .Columns($"report:purchases:{_tier}:{BrandTheme.IsDark}:{currency}", () =>
                     {
-                        var cols = new List<DataGridColumn>
-                        {
-                            new() { Title = "Receipt #", Width = new GridLength(1.2, GridUnitType.Star), ValueGetter = x => ((ReportRow)x).Number },
-                            new() { Title = "Supplier", Width = new GridLength(1.6, GridUnitType.Star), ValueGetter = x => ((ReportRow)x).Party }
-                        };
-                        if (_tier != LayoutTier.Phone)
-                        {
-                            cols.Add(new()
+                        return (IReadOnlyList<DataGridColumn>)
+                        [
+                            new() { Title = "ID", Width = new GridLength(68, GridUnitType.Absolute), Alignment = DataGridCellAlignment.Center, ValueGetter = x => $"#{((ReportRow)x).Id}" },
+                            new() { Title = "Receipt #", Width = new GridLength(132, GridUnitType.Absolute), ValueGetter = x => ((ReportRow)x).Number },
+                            new() { Title = "Supplier", Width = new GridLength(200, GridUnitType.Absolute), Wrap = true, ValueGetter = x => ((ReportRow)x).Party },
+                            new()
                             {
                                 Title = "Date",
-                                Width = new GridLength(1.0, GridUnitType.Star),
+                                Width = new GridLength(110, GridUnitType.Absolute),
                                 ValueGetter = x => ((ReportRow)x).At,
-                                TextFormatter = v => v is DateTimeOffset dt ? dt.LocalDateTime.ToString("dd MMM") : "—"
-                            });
-                        }
-                        cols.Add(new()
-                        {
-                            Title = "Total",
-                            Width = new GridLength(1.1, GridUnitType.Star),
-                            Alignment = DataGridCellAlignment.End,
-                            ValueGetter = x => ((ReportRow)x).Total,
-                            TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—"
-                        });
-                        cols.Add(new()
-                        {
-                            Title = "Paid",
-                            Width = new GridLength(1.1, GridUnitType.Star),
-                            Alignment = DataGridCellAlignment.End,
-                            ValueGetter = x => ((ReportRow)x).Paid,
-                            TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—"
-                        });
-                        if (_tier != LayoutTier.Phone)
-                        {
-                            cols.Add(new()
+                                TextFormatter = v => v is DateTimeOffset dt ? dt.LocalDateTime.ToString("dd MMM HH:mm") : "—"
+                            },
+                            new()
+                            {
+                                Title = "Items",
+                                Width = new GridLength(116, GridUnitType.Absolute),
+                                Alignment = DataGridCellAlignment.Center,
+                                ValueGetter = x => ((ReportRow)x).Items.Count,
+                                TextFormatter = v => v is int cnt && cnt > 0 ? $"View {cnt} item{(cnt == 1 ? "" : "s")}" : "View receipt"
+                            },
+                            new()
+                            {
+                                Title = "Total",
+                                Width = new GridLength(115, GridUnitType.Absolute),
+                                Alignment = DataGridCellAlignment.End,
+                                ValueGetter = x => ((ReportRow)x).Total,
+                                TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—"
+                            },
+                            new()
+                            {
+                                Title = "Paid",
+                                Width = new GridLength(115, GridUnitType.Absolute),
+                                Alignment = DataGridCellAlignment.End,
+                                ValueGetter = x => ((ReportRow)x).Paid,
+                                TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—"
+                            },
+                            new()
                             {
                                 Title = "Due",
-                                Width = new GridLength(0.95, GridUnitType.Star),
+                                Width = new GridLength(108, GridUnitType.Absolute),
                                 Alignment = DataGridCellAlignment.End,
                                 ValueGetter = x => Math.Max(0m, ((ReportRow)x).Total - ((ReportRow)x).Paid),
                                 TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—"
-                            });
-                            cols.Add(new()
+                            },
+                            new()
                             {
                                 Title = "Status",
-                                Width = new GridLength(0.8, GridUnitType.Star),
+                                Width = new GridLength(86, GridUnitType.Absolute),
                                 ValueGetter = x =>
                                 {
                                     var r = (ReportRow)x;
                                     return r.Total < 0m ? "Return" : r.Paid >= r.Total ? "Paid" : "Due";
                                 }
-                            });
-                        }
-                        return cols;
+                            }
+                        ];
                     })
                     .SummaryRows(() =>
                     [
@@ -372,8 +467,9 @@ public sealed partial class PurchasesReportPage : HookComponent
                             }
                         }
                     ])
-                    .SortMode(DataGridSortMode.Single)
-                    .FilterMode(DataGridFilterMode.Menu)
+                    .RowHeight(54)
+                    .ServerPaginated()
+                    .HorizontalScroll(true)
                     .SelectionMode(DataGridSelectionMode.Single)
                     .Striped(true)
                     .Bordered(true)
@@ -385,7 +481,8 @@ public sealed partial class PurchasesReportPage : HookComponent
                     {
                         if (row is not null && row.Id > 0)
                         {
-                            setViewingReceiptId(row.Id);
+                            if (row.Items.Count > 0) setExpandedRow(row);
+                            else setViewingReceiptId(row.Id);
                         }
                     }),
 
@@ -393,5 +490,32 @@ public sealed partial class PurchasesReportPage : HookComponent
             )
             .Padding(0, 0, 0, 16)
         );
+
+        if (expandedRow is { } exp)
+        {
+            var modalItems = exp.Items.Select(it =>
+            {
+                var meta = $"#{it.ProductId}{(string.IsNullOrWhiteSpace(it.Barcode) ? "" : $" · {it.Barcode}")} · {it.Quantity:0.##} {it.Unit} @ {UiHelpers.Money(it.UnitPrice, currency)}";
+                return (it.Name, meta, UiHelpers.Money(it.Total, currency), (string?)null);
+            }).ToList();
+
+            return Grid("*", "*",
+                body,
+                ReportPageChrome.RowItemsModal(
+                    $"Receipt #{exp.Number} · {exp.Items.Count} item(s)",
+                    $"{exp.Party} · {exp.At.LocalDateTime:dd MMM yyyy HH:mm} · Total {UiHelpers.Money(exp.Total, currency)}",
+                    modalItems,
+                    onClose: () => setExpandedRow(null),
+                    primaryActionText: "Open Full Receipt",
+                    onPrimaryAction: () =>
+                    {
+                        var id = exp.Id;
+                        setExpandedRow(null);
+                        setViewingReceiptId(id);
+                    })
+            );
+        }
+
+        return body;
     }
 }

@@ -14,69 +14,60 @@ namespace POSApp.Tests.Integration.Services;
 public class CashDrawerAndFinanceServiceTests : PosIntegrationTestBase
 {
     [Test]
-    public async Task CashDrawer_OpenAdjustAndClose_MaintainsAccurateSessionAndMovements()
+    public async Task CashDrawer_ContinuousAdjustAndCount_MaintainsAccurateBalanceAndMovements()
     {
         await using var scope = CreateScope();
         var drawerService = scope.ServiceProvider.GetRequiredService<CashDrawerService>();
         var inventory = scope.ServiceProvider.GetRequiredService<InventoryService>();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
 
-        // Create a new location to test drawer full lifecycle from scratch
+        // Create a new location to test continuous drawer lifecycle from scratch
         var locId = await inventory.AddLocationAsync(AdminUser, "North Outlet", canSell: true);
 
-        // 1. Open drawer with 500 opening cash
-        var openInput = new OpenCashInput
+        // 1. Seed initial drawer balance via owner contribution adjustment
+        await drawerService.AdjustAsync(AdminUser, new CashAdjustmentInput
         {
             RequestId = Guid.NewGuid(),
-            StockLocationId = locId,
-            OpeningCash = 500m
-        };
-        var sessionId = await drawerService.OpenAsync(AdminUser, openInput);
-        await sessionId.Should().BeGreaterThan(0);
-
-        var sessionInDb = await db.CashSessions.AsNoTracking().SingleOrDefaultAsync(s => s.Id == sessionId);
-        await sessionInDb.Should().NotBeNull();
-        await sessionInDb!.OpeningCash.Should().BeEqualTo(500m);
-        await sessionInDb.ExpectedCash.Should().BeEqualTo(500m);
+            LocationId = locId,
+            Payout = false,
+            Amount = 500m,
+            Notes = "Initial float"
+        });
 
         // 2. Adjust cash: add 200 petty cash deposit
-        var adjustInput = new CashAdjustmentInput
+        await drawerService.AdjustAsync(AdminUser, new CashAdjustmentInput
         {
             RequestId = Guid.NewGuid(),
-            SessionId = sessionId,
+            LocationId = locId,
             Payout = false,
             Amount = 200m,
             Notes = "Midday cash addition"
-        };
-        await drawerService.AdjustAsync(AdminUser, adjustInput);
+        });
 
-        // Check via ReadAsync
-        var page = await drawerService.ReadAsync(AdminUser, sessionId);
-        await page.Current.Should().NotBeNull();
-        await page.Current!.Expected.Should().BeEqualTo(700m);
+        var drawer = await db.CashDrawers.AsNoTracking().SingleAsync(d => d.StockLocationId == locId);
+        await drawer.CurrentCash.Should().BeEqualTo(700m);
 
-        // 3. Close drawer with actual cash 700
-        var closeInput = new CloseCashInput
+        // 3. Submit physical cash count matching expected 700 (auto-accepted)
+        var countId = await drawerService.SubmitCountAsync(AdminUser, new CashCountInput
         {
-            SessionId = sessionId,
-            ExpectedCash = 700m,
-            ActualCash = 700m,
-            Confirmed = true,
-            Notes = "Clean close"
-        };
-        await drawerService.CloseAsync(AdminUser, closeInput);
+            RequestId = Guid.NewGuid(),
+            LocationId = locId,
+            CountedCash = 700m,
+            Notes = "Balanced continuous count"
+        });
+        await countId.Should().BeGreaterThan(0);
 
-        var closedSession = await db.CashSessions.AsNoTracking().SingleAsync(s => s.Id == sessionId);
-        await closedSession.ClosedAt.HasValue.Should().BeTrue();
-        await closedSession.ActualClosingCash.Should().BeEqualTo(700m);
-        await closedSession.Difference.Should().BeEqualTo(0m);
+        var countInDb = await db.CashCounts.AsNoTracking().SingleAsync(c => c.Id == countId);
+        await countInDb.Status.Should().BeEqualTo(CashCountStatus.Completed);
+        await countInDb.CountedCash.Should().BeEqualTo(700m);
+        await countInDb.ExpectedCash.Should().BeEqualTo(700m);
 
-        // 4. Verify ReadAsync reflects "Counted and closed", NOT "Open" (SessionId must be null!)
-        var pageAfterClose = await drawerService.ReadAsync(AdminUser);
-        var locRow = pageAfterClose.Locations.Single(l => l.Id == locId);
+        // 4. Verify ReadAsync reports continuous drawer without open/close flags
+        var page = await drawerService.ReadAsync(AdminUser);
+        var locRow = page.Locations.Single(l => l.Id == locId);
         await locRow.SessionId.Should().BeNull();
-        await locRow.ClosedToday.Should().BeTrue();
-        await locRow.ClosedSessionId.Should().BeEqualTo(sessionId);
+        await locRow.ClosedToday.Should().BeFalse();
+        await locRow.Balance.Should().BeEqualTo(700m);
     }
 
     [Test]
@@ -150,7 +141,7 @@ public class CashDrawerAndFinanceServiceTests : PosIntegrationTestBase
     }
 
     [Test]
-    public async Task CashDrawer_OpenPreseededDrawer_SetsOpeningBalanceAndExpectedCashCorrectly()
+    public async Task CashDrawer_ContinuousPreseededDrawer_AdjustUpdatesBalanceCorrectly()
     {
         await using var scope = CreateScope();
         var drawerService = scope.ServiceProvider.GetRequiredService<CashDrawerService>();
@@ -169,50 +160,19 @@ public class CashDrawerAndFinanceServiceTests : PosIntegrationTestBase
         db.CashDrawers.Add(preseededDrawer);
         await db.SaveChangesAsync();
 
-        // 2. Open drawer with 8300 opening cash
-        var openInput = new OpenCashInput
+        // 2. Add 8300 cash contribution on the continuous drawer
+        await drawerService.AdjustAsync(AdminUser, new CashAdjustmentInput
         {
             RequestId = Guid.NewGuid(),
-            StockLocationId = locId,
-            OpeningCash = 8300m
-        };
-        var sessionId = await drawerService.OpenAsync(AdminUser, openInput);
-        await sessionId.Should().BeGreaterThan(0);
+            LocationId = locId,
+            Payout = false,
+            Amount = 8300m,
+            Notes = "Initial drawer cash"
+        });
 
-        // 3. Verify drawer and session reflect 8300
-        var sessionInDb = await db.CashSessions.AsNoTracking().SingleAsync(s => s.Id == sessionId);
-        await sessionInDb.OpeningCash.Should().BeEqualTo(8300m);
-        await sessionInDb.ExpectedCash.Should().BeEqualTo(8300m);
-
+        // 3. Verify drawer reflects 8300
         var drawerInDb = await db.CashDrawers.AsNoTracking().SingleAsync(d => d.StockLocationId == locId);
-        await drawerInDb.OpeningBalance.Should().BeEqualTo(8300m);
         await drawerInDb.CurrentCash.Should().BeEqualTo(8300m);
-        await drawerInDb.OpeningDate.HasValue.Should().BeTrue();
-    }
-
-    [Test]
-    public async Task CashDrawer_Open_CreatesActiveShiftSession()
-    {
-        await using var scope = CreateScope();
-        var drawerService = scope.ServiceProvider.GetRequiredService<CashDrawerService>();
-        var inventory = scope.ServiceProvider.GetRequiredService<InventoryService>();
-        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-
-        var locId = await inventory.AddLocationAsync(AdminUser, "West Outlet", canSell: true);
-
-        var openInput = new OpenCashInput
-        {
-            RequestId = Guid.NewGuid(),
-            StockLocationId = locId,
-            OpeningCash = 1000m
-        };
-
-        await drawerService.OpenAsync(AdminUser, openInput);
-
-        var drawer = await db.CashDrawers.Include(d => d.CurrentSession).SingleAsync(d => d.StockLocationId == locId);
-        await drawer.CurrentSession.Should().NotBeNull();
-        await drawer.CurrentSession!.OpeningCash.Should().BeEqualTo(1000m);
-        await drawer.CurrentSession.ClosedAt.Should().BeNull();
     }
 
     [Test]

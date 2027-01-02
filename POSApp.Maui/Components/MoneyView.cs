@@ -14,6 +14,10 @@ using Shiny.Maui.Controls.Dialogs;
 using Shiny.Maui.Controls.Toast;
 using ButtonAppearance = Shiny.Maui.Controls.ButtonAppearance;
 using ButtonType = Shiny.Maui.Controls.ButtonType;
+using DataGridCellAlignment = Shiny.Maui.Controls.DataGrid.DataGridCellAlignment;
+using DataGridCellStyle = Shiny.Maui.Controls.DataGrid.DataGridCellStyle;
+using DataGridColumn = Shiny.Maui.Controls.DataGrid.DataGridColumn;
+using DataGridSelectionMode = Shiny.Maui.Controls.DataGrid.DataGridSelectionMode;
 using FontAttributes = Microsoft.Maui.Controls.FontAttributes;
 using LineBreakMode = Microsoft.Maui.LineBreakMode;
 using PillType = Shiny.Maui.Controls.PillType;
@@ -35,18 +39,18 @@ public sealed class MoneyViewState
     public string CountAmount { get; set; } = string.Empty;
     public string CountNotes { get; set; } = string.Empty;
     public bool CountBackdate { get; set; }
-    public string CountAtText { get; set; } = DateTime.Now.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+    public DateTime? CountAtDateTime { get; set; } = DateTime.Now;
     public bool ShowDenomGrid { get; set; }
     public Dictionary<int, int> DenomCounts { get; set; } = [];
     public bool PrintingShift { get; set; }
     public Dictionary<int, int> AssignLocByDrawer { get; set; } = [];
     public int CountsPage { get; set; } = 1;
-    public string CountsFromText { get; set; } = string.Empty;
-    public string CountsToText { get; set; } = string.Empty;
+    public DateOnly? CountsFromDate { get; set; }
+    public DateOnly? CountsToDate { get; set; }
 
     // Drawer extra ops state (transfer / adjust / expected-at)
     public string DrawerOp { get; set; } = "count";
-    public string ExpectedAsOfText { get; set; } = DateTime.Now.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+    public DateTime? ExpectedAsOfDateTime { get; set; } = DateTime.Now;
     public decimal? ExpectedLookupValue { get; set; }
     public bool ExpectedLookupBusy { get; set; }
     public int? XferSourceId { get; set; }
@@ -58,14 +62,22 @@ public sealed class MoneyViewState
     public string AdjNotes { get; set; } = string.Empty;
 
     // Expense state
-    public string ExpenseDateText { get; set; } = DateOnly.FromDateTime(DateTime.Today).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+    public DateOnly? ExpenseDateFilter { get; set; } = DateOnly.FromDateTime(DateTime.Today);
+    public int? ExpenseCategoryFilterId { get; set; }
+    public string ExpenseSearch { get; set; } = string.Empty;
+    public string ExpenseSortKey { get; set; } = "date";
+    public bool ExpenseSortDesc { get; set; } = true;
+    public int ExpensePageNum { get; set; } = 1;
+    public bool ExpenseFiltersOpen { get; set; }
+    public MoneyEntryRow? SelectedExpenseRow { get; set; }
     public MoneyEntryRow? EditingExpense { get; set; }
     public int? ExpCategoryId { get; set; }
     public string ExpAmount { get; set; } = string.Empty;
     public PaymentMethod ExpMethod { get; set; } = PaymentMethod.Cash;
     public string ExpNotes { get; set; } = string.Empty;
     public int? ExpLocationId { get; set; }
-    public bool BatchMode { get; set; }
+    public bool ExpBackdate { get; set; }
+    public DateTime? ExpBackdateDateTime { get; set; } = DateTime.Now;
     public List<MoneyView.BatchExpenseLine> BatchLines { get; set; } = [];
 
     // Expense categories manager state
@@ -108,16 +120,49 @@ public sealed partial class MoneyView : Component<MoneyViewState>
         "Cleaning"
     ];
 
-    public sealed record BatchExpenseLine(Guid Id, int CategoryId, string AmountText, PaymentMethod Method, string Notes);
+    private static readonly SortOption[] ExpenseSortOptions =
+    [
+        new("id", "ID", DefaultDescending: true),
+        new("date", "Date", DefaultDescending: true),
+        new("amount", "Amount", DefaultDescending: true),
+        new("category", "Category", DefaultDescending: false),
+        new("method", "Method", DefaultDescending: false)
+    ];
+
+    public sealed record BatchExpenseLine(
+        Guid Id,
+        int? CategoryId,
+        int? StockLocationId,
+        string AmountText,
+        PaymentMethod Method,
+        string Notes);
 
     private LayoutTier _tier = LayoutTier.Desktop;
+    private string? _initialTab;
+    private bool _lockTab;
     private bool _mounted;
     private readonly Ref<CancellationTokenSource?> _loadCts = new(null);
     private int? _selectedLocationId;
+    private string _expSearchLive = string.Empty;
+
+    private string ExpenseSortParam =>
+        State.ExpenseSortDesc ? $"{State.ExpenseSortKey}-desc" : State.ExpenseSortKey;
 
     public MoneyView Tier(LayoutTier tier)
     {
         _tier = tier;
+        return this;
+    }
+
+    public MoneyView InitialTab(string tab)
+    {
+        _initialTab = tab;
+        return this;
+    }
+
+    public MoneyView LockTab(bool lockTab = true)
+    {
+        _lockTab = lockTab;
         return this;
     }
 
@@ -126,6 +171,7 @@ public sealed partial class MoneyView : Component<MoneyViewState>
     private static DateOnly Today => DateOnly.FromDateTime(DateTime.Today);
     private bool CanRecordExpense => _session.CurrentSession?.HasPermission("RecordExpense") == true;
     private bool CanManageDrawer => _session.CurrentSession?.HasPermission("ManageDrawer") == true;
+    private bool IsAdmin => _session.CurrentSession?.HasPermission("ManageUsers") == true;
 
     private CashLocationRow? SelectedLoc =>
         State.Drawer?.Locations.FirstOrDefault(l => l.Id == State.SelectedLocationId)
@@ -136,15 +182,22 @@ public sealed partial class MoneyView : Component<MoneyViewState>
             ? SelectedLoc.Balance
             : State.Drawer?.CurrentCash ?? SelectedLoc?.Balance ?? 0m;
 
-    private DateOnly ParseExpenseDate() =>
-        DateOnly.TryParseExact(State.ExpenseDateText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d)
-            ? d
-            : Today;
+    private static List<BatchExpenseLine> EnsureSeededDraft(List<BatchExpenseLine> current, int? defaultCategoryId, int? defaultLocationId)
+    {
+        if (current.Count > 0) return current;
+        return [new BatchExpenseLine(Guid.NewGuid(), defaultCategoryId, defaultLocationId, string.Empty, PaymentMethod.Cash, string.Empty)];
+    }
 
     protected override void OnMounted()
     {
         base.OnMounted();
         _mounted = true;
+
+        var startTab = !string.IsNullOrEmpty(_initialTab) ? _initialTab : State.Tab;
+        if (!string.Equals(startTab, State.Tab, StringComparison.Ordinal))
+        {
+            State.Tab = startTab;
+        }
 
         var cachedDrawer = _cache.Get<CashDrawerPage>("money:drawer");
         var cachedExpenses = _cache.Get<MoneyEntryPage>("money:expenses");
@@ -165,8 +218,11 @@ public sealed partial class MoneyView : Component<MoneyViewState>
                 {
                     s.Expenses = cachedExpenses;
                     s.Categories = cachedExpenses.Categories;
-                    s.ExpCategoryId = cachedExpenses.Categories.FirstOrDefault(c => !c.IsArchived)?.Id;
-                    s.ExpLocationId = cachedExpenses.ResolvedCashLocationId ?? cachedExpenses.UserDefaultLocationId;
+                    var defCat = cachedExpenses.Categories.FirstOrDefault(c => !c.IsArchived)?.Id;
+                    var defLoc = cachedExpenses.ResolvedCashLocationId ?? cachedExpenses.UserDefaultLocationId ?? cachedExpenses.Locations.FirstOrDefault()?.Id;
+                    s.ExpCategoryId = defCat;
+                    s.ExpLocationId = defLoc;
+                    s.BatchLines = EnsureSeededDraft(s.BatchLines, defCat, defLoc);
                 }
             });
         }
@@ -181,7 +237,14 @@ public sealed partial class MoneyView : Component<MoneyViewState>
         base.OnWillUnmount();
     }
 
-    private async Task LoadAsync(DateOnly? overrideExpenseDate = null)
+    private async Task LoadAsync(
+        DateOnly? overrideExpenseDate = null,
+        bool useExplicitExpenseDate = false,
+        int? overrideExpensePage = null,
+        string? overrideExpenseSearch = null,
+        int? overrideCategoryFilterId = null,
+        bool useExplicitCategoryFilter = false,
+        string? overrideSort = null)
     {
         var cts = RequestCancellation.Replace(_loadCts, out var ct);
         var activeTab = State.Tab;
@@ -195,8 +258,20 @@ public sealed partial class MoneyView : Component<MoneyViewState>
 
         if (activeTab == "expenses")
         {
-            var targetDate = overrideExpenseDate ?? ParseExpenseDate();
-            var pageRes = await _moneyClient.ReadAsync("expenses", date: targetDate, page: 1, pageSize: 50).ToResultAsync(ct);
+            var targetDate = useExplicitExpenseDate ? overrideExpenseDate : State.ExpenseDateFilter;
+            var targetPage = overrideExpensePage ?? State.ExpensePageNum;
+            var targetSearch = overrideExpenseSearch ?? _expSearchLive;
+            var targetCatId = useExplicitCategoryFilter ? overrideCategoryFilterId : State.ExpenseCategoryFilterId;
+            var targetSort = overrideSort ?? ExpenseSortParam;
+
+            var pageRes = await _moneyClient.ReadAsync(
+                "expenses",
+                date: targetDate,
+                page: Math.Max(1, targetPage),
+                pageSize: 30,
+                search: string.IsNullOrWhiteSpace(targetSearch) ? null : targetSearch.Trim(),
+                categoryId: targetCatId,
+                sort: targetSort).ToResultAsync(ct);
             if (_mounted && !ct.IsCancellationRequested)
             {
                 if (pageRes.IsFailure)
@@ -209,7 +284,10 @@ public sealed partial class MoneyView : Component<MoneyViewState>
                 }
                 else if (pageRes.TryGetOk(out var page) && page is not null)
                 {
-                    if (targetDate == today) _cache.Set("money:expenses", page);
+                    if (targetDate == today && targetPage == 1 && string.IsNullOrWhiteSpace(targetSearch) && !targetCatId.HasValue)
+                    {
+                        _cache.Set("money:expenses", page);
+                    }
 
                     IReadOnlyList<ExpenseCategoryOption> catList = page.Categories;
                     var catRes = await _moneyClient.GetCategoriesAsync(ct).ToResultAsync(ct);
@@ -227,13 +305,27 @@ public sealed partial class MoneyView : Component<MoneyViewState>
                     {
                         s.Expenses = page;
                         s.Categories = catList;
+                        var defLoc = page.ResolvedCashLocationId ?? page.UserDefaultLocationId ?? page.Locations.FirstOrDefault()?.Id;
+                        var defCat = catList.FirstOrDefault(c => !c.IsArchived)?.Id;
                         if (!s.ExpLocationId.HasValue)
                         {
-                            s.ExpLocationId = page.ResolvedCashLocationId ?? page.UserDefaultLocationId ?? page.Locations.FirstOrDefault()?.Id;
+                            s.ExpLocationId = defLoc;
                         }
-                        if (!s.ExpCategoryId.HasValue && catList.FirstOrDefault(c => !c.IsArchived) is { } firstCat)
+                        if (!s.ExpCategoryId.HasValue && defCat.HasValue)
                         {
-                            s.ExpCategoryId = firstCat.Id;
+                            s.ExpCategoryId = defCat.Value;
+                        }
+                        if (s.BatchLines.Count == 0)
+                        {
+                            s.BatchLines = [new BatchExpenseLine(Guid.NewGuid(), s.ExpCategoryId ?? defCat, s.ExpLocationId ?? defLoc, string.Empty, PaymentMethod.Cash, string.Empty)];
+                        }
+                        else if (defCat.HasValue || defLoc.HasValue)
+                        {
+                            s.BatchLines = s.BatchLines.Select(line => line with
+                            {
+                                CategoryId = line.CategoryId ?? s.ExpCategoryId ?? defCat,
+                                StockLocationId = line.StockLocationId ?? s.ExpLocationId ?? defLoc
+                            }).ToList();
                         }
                         s.Loading = false;
                     });
@@ -300,9 +392,9 @@ public sealed partial class MoneyView : Component<MoneyViewState>
             SetState(s => s.Error = "Select a location first.");
             return;
         }
-        if (!DateTime.TryParseExact(State.ExpectedAsOfText.Trim(), ["yyyy-MM-dd HH:mm", "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd"], CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out var localDt))
+        if (State.ExpectedAsOfDateTime is not { } localDt)
         {
-            SetState(s => s.Error = "Enter a valid timestamp in YYYY-MM-DD HH:mm format.");
+            SetState(s => s.Error = "Select a date and time for the expected cash lookup.");
             return;
         }
         SetState(s =>
@@ -431,7 +523,6 @@ public sealed partial class MoneyView : Component<MoneyViewState>
         var res = await _drawerClient.AdjustAsync(new CashAdjustmentInput
         {
             RequestId = Guid.NewGuid(),
-            SessionId = selectedLoc?.SessionId ?? drawer.Current?.Id,
             LocationId = locId,
             Payout = adjIsPayout,
             Amount = amount,
@@ -538,7 +629,7 @@ public sealed partial class MoneyView : Component<MoneyViewState>
         var countAmount = State.CountAmount;
         var countNotes = State.CountNotes;
         var countBackdate = State.CountBackdate;
-        var countAtText = State.CountAtText;
+        var countAtDateTime = State.CountAtDateTime;
         var bookCash = BookCash;
         var selectedLoc = SelectedLoc;
 
@@ -570,9 +661,9 @@ public sealed partial class MoneyView : Component<MoneyViewState>
         DateTimeOffset? countedAt = null;
         if (countBackdate)
         {
-            if (!DateTime.TryParseExact(countAtText.Trim(), ["yyyy-MM-dd HH:mm", "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd"], CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out var localDt))
+            if (countAtDateTime is not { } localDt)
             {
-                SetState(s => s.Error = "Enter a valid backdated count timestamp (YYYY-MM-DD HH:mm).");
+                SetState(s => s.Error = "Select a backdated count date and time.");
                 return;
             }
             countedAt = new DateTimeOffset(localDt, TimeZoneInfo.Local.GetUtcOffset(localDt));
@@ -670,6 +761,17 @@ public sealed partial class MoneyView : Component<MoneyViewState>
             return;
         }
 
+        DateTimeOffset? txTime = null;
+        if ((expenses.CanBackdate || IsAdmin) && State.ExpBackdate)
+        {
+            if (State.ExpBackdateDateTime is not { } bdt)
+            {
+                SetState(s => s.Error = "Select a backdate date and time.");
+                return;
+            }
+            txTime = new DateTimeOffset(bdt, TimeZoneInfo.Local.GetUtcOffset(bdt));
+        }
+
         SetState(s =>
         {
             s.Saving = true;
@@ -682,12 +784,15 @@ public sealed partial class MoneyView : Component<MoneyViewState>
             Revision = editingExpense?.Revision ?? 0,
             CategoryId = expCategoryId.Value,
             PartyId = editingExpense?.PartyId ?? expenses.Parties.FirstOrDefault()?.Id ?? 0,
-            StockLocationId = editingExpense?.StockLocationId ?? expLocationId ?? expenses.ResolvedCashLocationId ?? expenses.UserDefaultLocationId,
+            StockLocationId = expMethod == PaymentMethod.Cash
+                ? (expLocationId ?? editingExpense?.StockLocationId ?? expenses.ResolvedCashLocationId ?? expenses.UserDefaultLocationId)
+                : null,
             Amount = amount,
             Method = expMethod,
-            Notes = expNotes.Trim()
+            Notes = expNotes.Trim(),
+            TransactionTime = txTime
         };
-        var workingDate = editingExpense is not null ? expenses.Date : expenses.WorkingDate;
+        var workingDate = editingExpense is not null ? expenses.Date : (txTime.HasValue ? DateOnly.FromDateTime(txTime.Value.ToLocalTime().DateTime) : expenses.WorkingDate);
         var res = await _moneyClient.SaveAsync("expenses", new MoneyEntryCommand(Guid.NewGuid(), workingDate, [input])).ToResultAsync();
         if (!_mounted) return;
         if (res.IsFailure)
@@ -707,6 +812,7 @@ public sealed partial class MoneyView : Component<MoneyViewState>
             s.EditingExpense = null;
             s.ExpAmount = string.Empty;
             s.ExpNotes = string.Empty;
+            s.ExpBackdate = false;
         });
         if (_toaster is not null)
         {
@@ -721,27 +827,50 @@ public sealed partial class MoneyView : Component<MoneyViewState>
     {
         var expenses = State.Expenses;
         if (State.Saving || expenses is null || !CanRecordExpense) return;
+
+        DateTimeOffset? txTime = null;
+        if ((expenses.CanBackdate || IsAdmin) && State.ExpBackdate)
+        {
+            if (State.ExpBackdateDateTime is not { } bdt)
+            {
+                SetState(s => s.Error = "Select a backdate date and time.");
+                return;
+            }
+            txTime = new DateTimeOffset(bdt, TimeZoneInfo.Local.GetUtcOffset(bdt));
+        }
+
         var entries = new List<MoneyEntryInput>();
         var partyFallback = expenses.Parties.FirstOrDefault()?.Id ?? 0;
-        var locFallback = State.ExpLocationId ?? expenses.ResolvedCashLocationId ?? expenses.UserDefaultLocationId;
-        foreach (var row in State.BatchLines)
+        var locFallback = State.ExpLocationId ?? expenses.ResolvedCashLocationId ?? expenses.UserDefaultLocationId ?? expenses.Locations.FirstOrDefault()?.Id;
+        for (var i = 0; i < State.BatchLines.Count; i++)
         {
+            var row = State.BatchLines[i];
             if (!decimal.TryParse(row.AmountText, NumberStyles.Any, CultureInfo.InvariantCulture, out var amt) || amt <= 0m)
-                continue;
+            {
+                SetState(s => s.Error = $"Row {i + 1}: enter an amount greater than 0.");
+                return;
+            }
+            if (!row.CategoryId.HasValue || row.CategoryId.Value <= 0)
+            {
+                SetState(s => s.Error = $"Row {i + 1}: select an expense category.");
+                return;
+            }
+            var rowLoc = row.Method == PaymentMethod.Cash ? (row.StockLocationId ?? locFallback) : null;
             entries.Add(new MoneyEntryInput
             {
                 RequestId = Guid.NewGuid(),
-                CategoryId = row.CategoryId,
+                CategoryId = row.CategoryId.Value,
                 PartyId = partyFallback,
-                StockLocationId = locFallback,
+                StockLocationId = rowLoc,
                 Amount = amt,
                 Method = row.Method,
-                Notes = row.Notes.Trim()
+                Notes = row.Notes.Trim(),
+                TransactionTime = txTime
             });
         }
         if (entries.Count == 0)
         {
-            SetState(s => s.Error = "Add at least one expense line with an amount greater than 0.");
+            SetState(s => s.Error = "Add at least one expense row.");
             return;
         }
         SetState(s =>
@@ -749,7 +878,8 @@ public sealed partial class MoneyView : Component<MoneyViewState>
             s.Saving = true;
             s.Error = null;
         });
-        var res = await _moneyClient.SaveAsync("expenses", new MoneyEntryCommand(Guid.NewGuid(), expenses.WorkingDate, entries)).ToResultAsync();
+        var workingDate = txTime.HasValue ? DateOnly.FromDateTime(txTime.Value.ToLocalTime().DateTime) : expenses.WorkingDate;
+        var res = await _moneyClient.SaveAsync("expenses", new MoneyEntryCommand(Guid.NewGuid(), workingDate, entries)).ToResultAsync();
         if (!_mounted) return;
         if (res.IsFailure)
         {
@@ -761,13 +891,17 @@ public sealed partial class MoneyView : Component<MoneyViewState>
             return;
         }
         CacheInvalidator.InvalidateMoney(_cache);
+        var lastRow = State.BatchLines.LastOrDefault();
+        var nextCat = State.Categories.FirstOrDefault(c => !c.IsArchived)?.Id;
+        var nextLoc = lastRow?.StockLocationId ?? locFallback;
+        var nextMethod = lastRow?.Method ?? PaymentMethod.Cash;
         SetState(s =>
         {
             s.Saving = false;
-            s.BatchLines = [];
-            s.BatchMode = false;
+            s.ExpBackdate = false;
+            s.BatchLines = [new BatchExpenseLine(Guid.NewGuid(), nextCat, nextLoc, string.Empty, nextMethod, string.Empty)];
         });
-        if (_toaster is not null) await _toaster.SuccessAsync($"Saved {entries.Count} expense line(s).");
+        if (_toaster is not null) await _toaster.SuccessAsync($"Saved {entries.Count} expense(s).");
         await LoadAsync();
     }
 
@@ -855,13 +989,16 @@ public sealed partial class MoneyView : Component<MoneyViewState>
 
     private void ShiftExpenseDate(int deltaDays)
     {
-        var next = ParseExpenseDate().AddDays(deltaDays);
+        var baseDate = State.ExpenseDateFilter ?? Today;
+        var next = baseDate.AddDays(deltaDays);
         SetState(s =>
         {
-            s.ExpenseDateText = next.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            s.ExpenseDateFilter = next;
+            s.ExpensePageNum = 1;
             s.EditingExpense = null;
+            s.SelectedExpenseRow = null;
         });
-        _ = LoadAsync(next);
+        _ = LoadAsync(overrideExpenseDate: next, useExplicitExpenseDate: true, overrideExpensePage: 1);
     }
 
     private async Task PrintShiftReportAsync(string reportType, bool thermal)
@@ -929,57 +1066,153 @@ public sealed partial class MoneyView : Component<MoneyViewState>
 
         return ScrollView(
             VStack(16,
-                Grid(compact ? "Auto,Auto" : "Auto", compact ? "*" : "*,Auto",
-                    UiHelpers.SegmentedTabs(
-                        [("drawer", "Cash Drawer"), ("expenses", "Expenses")],
-                        tab,
-                        next =>
-                        {
-                            if (next != State.Tab)
+                _lockTab
+                    ? HStack(8,
+                        new ShinyButton()
+                            .Text(loading ? "Refreshing…" : "Refresh")
+                            .Type(ButtonType.Secondary)
+                            .Appearance(ButtonAppearance.Outlined)
+                            .IsBusy(loading)
+                            .HeightRequest(38)
+                            .OnClicked(() => _ = LoadAsync())
+                    ).HEnd()
+                    : Grid(compact ? "Auto,Auto" : "Auto", compact ? "*" : "*,Auto",
+                        UiHelpers.SegmentedTabs(
+                            [("drawer", "Cash Drawer"), ("expenses", "Expenses")],
+                            tab,
+                            next =>
                             {
-                                SetState(s => s.Tab = next);
-                                _ = LoadAsync();
-                            }
-                        })
-                    .GridColumn(0),
+                                if (next != State.Tab)
+                                {
+                                    SetState(s => s.Tab = next);
+                                    _ = LoadAsync();
+                                }
+                            })
+                        .GridColumn(0),
 
-                    new ShinyButton()
-                        .Text(loading ? "Refreshing…" : "Refresh")
-                        .Type(ButtonType.Secondary)
-                        .Appearance(ButtonAppearance.Outlined)
-                        .IsBusy(loading)
-                        .HeightRequest(38)
-                        .Margin(0, compact ? 10 : 0, 0, 0)
-                        .OnClicked(() => _ = LoadAsync())
-                        .GridRow(compact ? 1 : 0)
-                        .GridColumn(compact ? 0 : 1)
-                ),
+                        new ShinyButton()
+                            .Text(loading ? "Refreshing…" : "Refresh")
+                            .Type(ButtonType.Secondary)
+                            .Appearance(ButtonAppearance.Outlined)
+                            .IsBusy(loading)
+                            .HeightRequest(38)
+                            .Margin(0, compact ? 10 : 0, 0, 0)
+                            .OnClicked(() => _ = LoadAsync())
+                            .GridRow(compact ? 1 : 0)
+                            .GridColumn(compact ? 0 : 1)
+                    ),
 
                 error is not null ? UiHelpers.ErrorBanner(error) : null,
 
                 (tab == "expenses"
                     ? RenderExpensesTab(
+                        _tier,
+                        IsAdmin,
                         expenses,
                         categories,
                         currency,
-                        State.ExpenseDateText,
-                        val => SetState(s => s.ExpenseDateText = val),
+                        State.ExpenseDateFilter,
+                        date =>
+                        {
+                            SetState(s =>
+                            {
+                                s.ExpenseDateFilter = date;
+                                s.ExpensePageNum = 1;
+                                s.EditingExpense = null;
+                                s.SelectedExpenseRow = null;
+                            });
+                            _ = LoadAsync(overrideExpenseDate: date, useExplicitExpenseDate: true, overrideExpensePage: 1);
+                        },
                         ShiftExpenseDate,
                         () =>
                         {
                             SetState(s =>
                             {
-                                s.ExpenseDateText = today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+                                s.ExpenseDateFilter = today;
+                                s.ExpensePageNum = 1;
                                 s.EditingExpense = null;
+                                s.SelectedExpenseRow = null;
                             });
-                            _ = LoadAsync(today);
+                            _ = LoadAsync(overrideExpenseDate: today, useExplicitExpenseDate: true, overrideExpensePage: 1);
                         },
-                        () => _ = LoadAsync(ParseExpenseDate()),
+                        State.ExpenseCategoryFilterId,
+                        cid =>
+                        {
+                            SetState(s =>
+                            {
+                                s.ExpenseCategoryFilterId = cid;
+                                s.ExpensePageNum = 1;
+                                s.SelectedExpenseRow = null;
+                            });
+                            _ = LoadAsync(overrideExpensePage: 1, overrideCategoryFilterId: cid, useExplicitCategoryFilter: true);
+                        },
+                        State.ExpenseSearch,
+                        q =>
+                        {
+                            _expSearchLive = q;
+                            SetState(s =>
+                            {
+                                s.ExpenseSearch = q;
+                                s.ExpensePageNum = 1;
+                                s.SelectedExpenseRow = null;
+                            });
+                            _ = LoadAsync(overrideExpensePage: 1, overrideExpenseSearch: q);
+                        },
+                        State.ExpenseSortKey,
+                        State.ExpenseSortDesc,
+                        (key, desc) =>
+                        {
+                            var sortParam = desc ? $"{key}-desc" : key;
+                            SetState(s =>
+                            {
+                                s.ExpenseSortKey = key;
+                                s.ExpenseSortDesc = desc;
+                                s.ExpensePageNum = 1;
+                            });
+                            _ = LoadAsync(overrideExpensePage: 1, overrideSort: sortParam);
+                        },
+                        State.ExpenseFiltersOpen,
+                        open => SetState(s => s.ExpenseFiltersOpen = open),
+                        () =>
+                        {
+                            _expSearchLive = string.Empty;
+                            SetState(s =>
+                            {
+                                s.ExpenseSearch = string.Empty;
+                                s.ExpenseCategoryFilterId = null;
+                                s.ExpenseDateFilter = null;
+                                s.ExpenseSortKey = "date";
+                                s.ExpenseSortDesc = true;
+                                s.ExpensePageNum = 1;
+                                s.SelectedExpenseRow = null;
+                            });
+                            _ = LoadAsync(
+                                overrideExpenseDate: null,
+                                useExplicitExpenseDate: true,
+                                overrideExpensePage: 1,
+                                overrideExpenseSearch: string.Empty,
+                                overrideCategoryFilterId: null,
+                                useExplicitCategoryFilter: true,
+                                overrideSort: "date-desc");
+                        },
+                        State.ExpensePageNum,
+                        nextPage =>
+                        {
+                            SetState(s =>
+                            {
+                                s.ExpensePageNum = nextPage;
+                                s.SelectedExpenseRow = null;
+                            });
+                            _ = LoadAsync(overrideExpensePage: nextPage);
+                        },
+                        State.SelectedExpenseRow,
+                        row => SetState(s => s.SelectedExpenseRow = row),
                         State.EditingExpense,
                         row => SetState(s =>
                         {
                             s.EditingExpense = row;
                             s.ExpCategoryId = row.CategoryId;
+                            s.ExpLocationId = row.StockLocationId ?? s.ExpLocationId;
                             s.ExpAmount = row.Amount.ToString("0.##", CultureInfo.InvariantCulture);
                             s.ExpMethod = row.Method;
                             s.ExpNotes = row.Notes;
@@ -990,6 +1223,7 @@ public sealed partial class MoneyView : Component<MoneyViewState>
                             s.EditingExpense = null;
                             s.ExpAmount = string.Empty;
                             s.ExpNotes = string.Empty;
+                            s.ExpBackdate = false;
                         }),
                         State.ExpCategoryId,
                         val => SetState(s => s.ExpCategoryId = val),
@@ -1001,8 +1235,10 @@ public sealed partial class MoneyView : Component<MoneyViewState>
                         val => SetState(s => s.ExpNotes = val),
                         State.ExpLocationId,
                         val => SetState(s => s.ExpLocationId = val),
-                        State.BatchMode,
-                        val => SetState(s => s.BatchMode = val),
+                        State.ExpBackdate,
+                        val => SetState(s => s.ExpBackdate = val),
+                        State.ExpBackdateDateTime,
+                        val => SetState(s => s.ExpBackdateDateTime = val),
                         State.BatchLines,
                         val => SetState(s => s.BatchLines = val),
                         SaveBatchExpensesAsync,
@@ -1013,6 +1249,7 @@ public sealed partial class MoneyView : Component<MoneyViewState>
                         State.CatNameInput,
                         val => SetState(s => s.CatNameInput = val),
                         saving,
+                        loading,
                         SaveExpenseAsync,
                         SaveCategoryAsync,
                         DeleteExpenseAsync).WithKey("money:expenses-tab")
@@ -1058,24 +1295,24 @@ public sealed partial class MoneyView : Component<MoneyViewState>
                         AdjustCashAsync,
                         AcceptVarianceAsync,
                         DeleteCountAsync,
-                        State.ExpectedAsOfText,
-                        val => SetState(s => s.ExpectedAsOfText = val),
+                        State.ExpectedAsOfDateTime,
+                        val => SetState(s => s.ExpectedAsOfDateTime = val),
                         State.ExpectedLookupValue,
                         State.ExpectedLookupBusy,
                         LookupExpectedAtAsync,
                         State.CountBackdate,
                         val => SetState(s => s.CountBackdate = val),
-                        State.CountAtText,
-                        val => SetState(s => s.CountAtText = val),
+                        State.CountAtDateTime,
+                        val => SetState(s => s.CountAtDateTime = val),
                         State.AssignLocByDrawer,
                         val => SetState(s => s.AssignLocByDrawer = val),
                         AssignLegacyDrawerAsync,
                         State.CountsPage,
                         val => SetState(s => s.CountsPage = val),
-                        State.CountsFromText,
-                        val => SetState(s => s.CountsFromText = val),
-                        State.CountsToText,
-                        val => SetState(s => s.CountsToText = val),
+                        State.CountsFromDate,
+                        val => SetState(s => s.CountsFromDate = val),
+                        State.CountsToDate,
+                        val => SetState(s => s.CountsToDate = val),
                         State.ShowDenomGrid,
                         val => SetState(s => s.ShowDenomGrid = val),
                         State.DenomCounts,
@@ -1130,24 +1367,24 @@ public sealed partial class MoneyView : Component<MoneyViewState>
         Func<Task> onAdjust,
         Func<CashCountRow, Task> onAcceptVariance,
         Func<CashCountRow, Task> onDeleteCount,
-        string expectedAsOfText,
-        Action<string> setExpectedAsOfText,
+        DateTime? expectedAsOfDateTime,
+        Action<DateTime?> setExpectedAsOfDateTime,
         decimal? expectedLookupValue,
         bool expectedLookupBusy,
         Func<Task> onLookupExpectedAt,
         bool countBackdate,
         Action<bool> setCountBackdate,
-        string countAtText,
-        Action<string> setCountAtText,
+        DateTime? countAtDateTime,
+        Action<DateTime?> setCountAtDateTime,
         Dictionary<int, int> assignLocByDrawer,
         Action<Dictionary<int, int>> setAssignLocByDrawer,
         Func<int, int, Task> onAssignDrawer,
         int countsPage,
         Action<int> setCountsPage,
-        string countsFromText,
-        Action<string> setCountsFromText,
-        string countsToText,
-        Action<string> setCountsToText,
+        DateOnly? countsFromDate,
+        Action<DateOnly?> setCountsFromDate,
+        DateOnly? countsToDate,
+        Action<DateOnly?> setCountsToDate,
         bool showDenomGrid,
         Action<bool> setShowDenomGrid,
         Dictionary<int, int> denomCounts,
@@ -1354,14 +1591,14 @@ public sealed partial class MoneyView : Component<MoneyViewState>
                             "expected" => VStack(8,
                                 Label($"Historical Expected Cash · {selectedLoc?.Name ?? "Drawer"}")
                                     .TextColor(BrandTheme.TextPrimary).FontSize(14).FontAttributes(FontAttributes.Bold),
-                                Label("Check the book cash balance at any past date and time (YYYY-MM-DD HH:mm).")
+                                Label("Check the book cash balance at any past date and time.")
                                     .TextColor(BrandTheme.TextMuted).FontSize(12),
                                 Grid("Auto", "*,Auto",
-                                    new ShinyTextEntry()
-                                        .Placeholder("YYYY-MM-DD HH:mm")
-                                        .Text(expectedAsOfText)
-                                        .OnTextChanged((_, e) => setExpectedAsOfText(e.NewTextValue ?? string.Empty))
-                                        .HeightRequest(42)
+                                    new AppDatePicker()
+                                        .DateTimeValue(expectedAsOfDateTime)
+                                        .IncludeTime(true)
+                                        .Placeholder("Select date & time…")
+                                        .OnDateTimeChanged(setExpectedAsOfDateTime)
                                         .GridColumn(0),
                                     new ShinyButton()
                                         .Text(expectedLookupBusy ? "Checking…" : "Lookup")
@@ -1373,11 +1610,11 @@ public sealed partial class MoneyView : Component<MoneyViewState>
                                         .OnClicked(onLookupExpectedAt)
                                         .GridColumn(1)
                                 ),
-                                expectedLookupValue.HasValue
+                                expectedLookupValue.HasValue && expectedAsOfDateTime.HasValue
                                     ? Border(
                                         HStack(10,
                                             new PillView().Text("EXPECTED").Type(PillType.Info).FontSize(10).VCenter(),
-                                            Label($"{UiHelpers.Money(expectedLookupValue.Value, currency)} as of {expectedAsOfText}")
+                                            Label($"{UiHelpers.Money(expectedLookupValue.Value, currency)} as of {expectedAsOfDateTime.Value:dd MMM yyyy HH:mm}")
                                                 .TextColor(BrandTheme.TextPrimary)
                                                 .FontSize(14)
                                                 .FontAttributes(FontAttributes.Bold)
@@ -1496,12 +1733,13 @@ public sealed partial class MoneyView : Component<MoneyViewState>
                                 new ShinyFlexLayout([
                                     UiHelpers.Chip(countBackdate ? "Backdate Count ON" : "Backdate Count", countBackdate, () => setCountBackdate(!countBackdate)),
                                     countBackdate
-                                        ? new ShinyTextEntry()
-                                            .Placeholder("YYYY-MM-DD HH:mm")
-                                            .Text(countAtText)
-                                            .OnTextChanged((_, e) => setCountAtText(e.NewTextValue ?? string.Empty))
-                                            .WidthRequest(170)
-                                            .HeightRequest(40)
+                                        ? new AppDatePicker()
+                                            .DateTimeValue(countAtDateTime ?? DateTime.Now)
+                                            .IncludeTime(true)
+                                            .Compact(true)
+                                            .Placeholder("Select date & time…")
+                                            .OnDateTimeChanged(setCountAtDateTime)
+                                            .WidthRequest(210)
                                         : null
                                 ]).Wrap(FlexWrap.Wrap).ColumnSpacing(8).RowSpacing(6),
                                 new ShinyButton()
@@ -1623,19 +1861,31 @@ public sealed partial class MoneyView : Component<MoneyViewState>
                     padding: 16)
                 : null,
 
-            drawer.CountHistory.Count > 0 || !string.IsNullOrWhiteSpace(countsFromText) || !string.IsNullOrWhiteSpace(countsToText)
+            drawer.CountHistory.Count > 0 || countsFromDate.HasValue || countsToDate.HasValue
                 ? UiHelpers.Card(
                     VStack(8,
                         Label($"Count Checkpoints ({drawer.CountHistory.Count})")
                             .TextColor(BrandTheme.TextPrimary).FontSize(14).FontAttributes(FontAttributes.Bold),
                         new ShinyFlexLayout([
-                            new ShinyTextEntry().Placeholder("From YYYY-MM-DD").Text(countsFromText).OnTextChanged((_, e) => { setCountsFromText(e.NewTextValue ?? string.Empty); setCountsPage(1); }).WidthRequest(138).HeightRequest(40),
-                            new ShinyTextEntry().Placeholder("To YYYY-MM-DD").Text(countsToText).OnTextChanged((_, e) => { setCountsToText(e.NewTextValue ?? string.Empty); setCountsPage(1); }).WidthRequest(138).HeightRequest(40),
-                            (!string.IsNullOrWhiteSpace(countsFromText) || !string.IsNullOrWhiteSpace(countsToText))
-                                ? new ShinyButton().Text("Clear").Type(ButtonType.Secondary).Appearance(ButtonAppearance.Outlined).HeightRequest(34).OnClicked(() => { setCountsFromText(string.Empty); setCountsToText(string.Empty); setCountsPage(1); })
+                            new AppDatePicker()
+                                .Value(countsFromDate)
+                                .Placeholder("From date…")
+                                .AllowClear(true)
+                                .Compact(true)
+                                .OnChanged(d => { setCountsFromDate(d); setCountsPage(1); })
+                                .WidthRequest(168),
+                            new AppDatePicker()
+                                .Value(countsToDate)
+                                .Placeholder("To date…")
+                                .AllowClear(true)
+                                .Compact(true)
+                                .OnChanged(d => { setCountsToDate(d); setCountsPage(1); })
+                                .WidthRequest(168),
+                            (countsFromDate.HasValue || countsToDate.HasValue)
+                                ? new ShinyButton().Text("Clear").Type(ButtonType.Secondary).Appearance(ButtonAppearance.Outlined).HeightRequest(34).OnClicked(() => { setCountsFromDate(null); setCountsToDate(null); setCountsPage(1); })
                                 : null
                         ]).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(6),
-                        BuildFilteredCountsView(drawer.CountHistory, countsFromText, countsToText, countsPage, setCountsPage, currency)
+                        BuildFilteredCountsView(drawer.CountHistory, countsFromDate, countsToDate, countsPage, setCountsPage, currency)
                     ),
                     padding: 16)
                 : null,
@@ -1682,14 +1932,29 @@ public sealed partial class MoneyView : Component<MoneyViewState>
     }
 
     private static VisualNode RenderExpensesTab(
+        LayoutTier tier,
+        bool isAdmin,
         MoneyEntryPage? expenses,
         IReadOnlyList<ExpenseCategoryOption> categories,
         string currency,
-        string expenseDateText,
-        Action<string> setExpenseDateText,
+        DateOnly? expenseDateFilter,
+        Action<DateOnly?> setExpenseDateFilter,
         Action<int> shiftDate,
         Action onToday,
-        Action onLoadDate,
+        int? categoryFilterId,
+        Action<int?> setCategoryFilterId,
+        string searchText,
+        Action<string> setSearchText,
+        string sortKey,
+        bool sortDesc,
+        Action<string, bool> onSortChanged,
+        bool filtersOpen,
+        Action<bool> setFiltersOpen,
+        Action onClearFilters,
+        int pageNum,
+        Action<int> setPageNum,
+        MoneyEntryRow? selectedRow,
+        Action<MoneyEntryRow?> setSelectedRow,
         MoneyEntryRow? editingExpense,
         Action<MoneyEntryRow> onStartEdit,
         Action onCancelEdit,
@@ -1703,8 +1968,10 @@ public sealed partial class MoneyView : Component<MoneyViewState>
         Action<string> setNotes,
         int? expLocationId,
         Action<int?> setExpLocationId,
-        bool batchMode,
-        Action<bool> setBatchMode,
+        bool expBackdate,
+        Action<bool> setExpBackdate,
+        DateTime? expBackdateDateTime,
+        Action<DateTime?> setExpBackdateDateTime,
         List<BatchExpenseLine> batchLines,
         Action<List<BatchExpenseLine>> setBatchLines,
         Func<Task> onSaveBatch,
@@ -1715,6 +1982,7 @@ public sealed partial class MoneyView : Component<MoneyViewState>
         string catNameInput,
         Action<string> setCatNameInput,
         bool saving,
+        bool loading,
         Func<Task> onSave,
         Func<int?, string, bool, Task> onSaveCategory,
         Func<MoneyEntryRow, Task> onDeleteExpense)
@@ -1734,30 +2002,122 @@ public sealed partial class MoneyView : Component<MoneyViewState>
             .MinimumHeightRequest(260);
         }
 
-        return VStack(14,
-            // Date picker toolbar for historical browsing
-            UiHelpers.Card(
-                new ShinyFlexLayout([
-                    Label("Date").TextColor(BrandTheme.TextSecondary).FontSize(12).FontAttributes(FontAttributes.Bold).VCenter(),
-                    new ShinyButton().Text("‹").Type(ButtonType.Secondary).Appearance(ButtonAppearance.Outlined).HeightRequest(34).WidthRequest(38).OnClicked(() => shiftDate(-1)),
-                    new ShinyTextEntry().Placeholder("YYYY-MM-DD").Text(expenseDateText).OnTextChanged((_, e) => setExpenseDateText(e.NewTextValue ?? string.Empty)).WidthRequest(126).HeightRequest(40),
-                    new ShinyButton().Text("›").Type(ButtonType.Secondary).Appearance(ButtonAppearance.Outlined).HeightRequest(34).WidthRequest(38).OnClicked(() => shiftDate(1)),
-                    new ShinyButton().Text("Today").Type(ButtonType.Secondary).Appearance(ButtonAppearance.Tonal).HeightRequest(34).OnClicked(onToday),
-                    new ShinyButton().Text("Go").Type(ButtonType.Primary).Appearance(ButtonAppearance.Tonal).HeightRequest(34).OnClicked(onLoadDate)
-                ]).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(6),
-                padding: 10),
+        var compact = tier == LayoutTier.Phone;
+        var activeCategories = categories.Where(c => !c.IsArchived).ToList();
+        var canBackdate = expenses.CanBackdate || isAdmin;
+        var activeFilterCount = (expenseDateFilter.HasValue ? 1 : 0) + (categoryFilterId.HasValue ? 1 : 0);
+        var defaultLocId = expLocationId ?? expenses.ResolvedCashLocationId ?? expenses.UserDefaultLocationId ?? expenses.Locations.FirstOrDefault()?.Id;
+        var pagination = expenses.Pagination;
+        var totalPages = pagination is not null && pagination.Size > 0
+            ? Math.Max(1, (int)Math.Ceiling(pagination.Total / (double)pagination.Size))
+            : 1;
+        var safePage = Math.Clamp(pagination?.Number ?? pageNum, 1, totalPages);
 
+        var draftCount = batchLines.Count;
+        var gridHeight = Math.Clamp(expenses.Rows.Count * 56 + 96, 260, 520);
+
+        IReadOnlyList<DataGridColumn> BuildExpenseColumns() =>
+        [
+            new()
+            {
+                Title = "#ID",
+                PropertyName = nameof(MoneyEntryRow.Id),
+                Width = new GridLength(68, GridUnitType.Absolute),
+                ValueGetter = x => ((MoneyEntryRow)x).Id,
+                TextFormatter = v => v is int id ? $"#{id}" : "—"
+            },
+            new()
+            {
+                Title = "Date / Time",
+                PropertyName = nameof(MoneyEntryRow.At),
+                Width = new GridLength(128, GridUnitType.Absolute),
+                ValueGetter = x => ((MoneyEntryRow)x).At,
+                TextFormatter = v => v is DateTimeOffset dt ? dt.ToLocalTime().ToString("dd MMM HH:mm", CultureInfo.InvariantCulture) : "—"
+            },
+            new()
+            {
+                Title = "Category",
+                PropertyName = nameof(MoneyEntryRow.Category),
+                Width = new GridLength(1.4, GridUnitType.Star),
+                Wrap = true,
+                MaxLines = 3,
+                ValueGetter = x => ((MoneyEntryRow)x).Category,
+                CellStyle = x => x is MoneyEntryRow r && r.IsVoided
+                    ? new DataGridCellStyle { TextColor = BrandTheme.TextMuted }
+                    : new DataGridCellStyle { TextColor = BrandTheme.TextPrimary, FontAttributes = FontAttributes.Bold }
+            },
+            new()
+            {
+                Title = "Method",
+                PropertyName = nameof(MoneyEntryRow.Method),
+                Width = new GridLength(108, GridUnitType.Absolute),
+                ValueGetter = x => ((MoneyEntryRow)x).Method.ToString()
+            },
+            new()
+            {
+                Title = "Notes",
+                PropertyName = nameof(MoneyEntryRow.Notes),
+                Width = new GridLength(1.8, GridUnitType.Star),
+                Wrap = true,
+                MaxLines = 3,
+                NullText = "—",
+                ValueGetter = x =>
+                {
+                    var r = (MoneyEntryRow)x;
+                    if (!string.IsNullOrWhiteSpace(r.Notes)) return r.Notes;
+                    return string.IsNullOrWhiteSpace(r.Party) ? null : r.Party;
+                }
+            },
+            new()
+            {
+                Title = "Location",
+                PropertyName = nameof(MoneyEntryRow.StockLocationName),
+                Width = new GridLength(120, GridUnitType.Absolute),
+                NullText = "—",
+                ValueGetter = x => ((MoneyEntryRow)x).StockLocationName
+            },
+            new()
+            {
+                Title = "Amount",
+                PropertyName = nameof(MoneyEntryRow.Amount),
+                Width = new GridLength(116, GridUnitType.Absolute),
+                Alignment = DataGridCellAlignment.End,
+                ValueGetter = x => ((MoneyEntryRow)x).Amount,
+                TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—",
+                CellStyle = x => x is MoneyEntryRow r
+                    ? new DataGridCellStyle
+                    {
+                        TextColor = r.IsVoided ? BrandTheme.TextMuted : BrandTheme.Danger,
+                        FontAttributes = FontAttributes.Bold
+                    }
+                    : null
+            }
+        ];
+
+        return VStack(14,
+            // KPI summary strip
             Grid("Auto", "*,*",
-                UiHelpers.KpiTile($"Expenses ({expenses.Date:MMM d})", UiHelpers.ShortMoney(expenses.Total, currency), $"{expenses.Count} entries logged", BrandTheme.Danger).GridColumn(0),
-                UiHelpers.KpiTile("Working Date", expenses.Date.ToString("MMM d, yyyy"), expenses.CanCreate ? "Quick entry ready" : "Read-only access", BrandTheme.Info).GridColumn(1)
+                UiHelpers.KpiTile(
+                    expenseDateFilter.HasValue ? $"Expenses ({expenseDateFilter.Value:MMM d})" : "Expenses (All Dates)",
+                    UiHelpers.ShortMoney(expenses.Total, currency),
+                    $"{(pagination?.Total ?? expenses.Count)} entries matching",
+                    BrandTheme.Danger,
+                    compact).GridColumn(0),
+                UiHelpers.KpiTile(
+                    "Working Date",
+                    expenses.WorkingDate.ToString("MMM d, yyyy"),
+                    expenses.CanCreate ? $"Bulk draft ready ({draftCount}/100)" : "Read-only access",
+                    BrandTheme.Info,
+                    compact).GridColumn(1)
             )
             .ColumnSpacing(12),
 
+            // Bulk expense entry card (or single edit form when editing an existing row)
             expenses.CanCreate || editingExpense is not null
                 ? UiHelpers.Card(
                     VStack(10,
                         new ShinyFlexLayout([
-                            Label(editingExpense is not null ? $"Edit Expense (#{editingExpense.Id})" : "Quick Log Expense")
+                            Label(editingExpense is not null ? $"Edit Expense (#{editingExpense.Id})" : $"Log Expenses ({draftCount} row{(draftCount == 1 ? "" : "s")})")
                                 .TextColor(BrandTheme.TextPrimary)
                                 .FontSize(15)
                                 .FontAttributes(FontAttributes.Bold)
@@ -1845,157 +2205,53 @@ public sealed partial class MoneyView : Component<MoneyViewState>
                             .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ChipRadius))
                             : null,
 
-                        expenses.Locations.Count > 1
+                        // Admin-only Backdate toggle
+                        canBackdate
                             ? new ShinyFlexLayout([
-                                Label("Location").TextColor(BrandTheme.TextSecondary).FontSize(11).FontAttributes(FontAttributes.Bold).VCenter(),
-                                ..expenses.Locations.Select(l => UiHelpers.Chip(l.Name, expLocationId == l.Id, () => setExpLocationId(l.Id)))
-                            ]).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(6)
-                            : null,
-
-                        editingExpense is null
-                            ? VStack(6,
-                                new ShinyFlexLayout([
-                                    UiHelpers.Chip("Single Entry", !batchMode, () => setBatchMode(false)),
-                                    UiHelpers.Chip("Batch Multi-Line", batchMode, () =>
-                                    {
-                                        setBatchMode(true);
-                                        if (batchLines.Count == 0 && categories.FirstOrDefault(c => !c.IsArchived) is { } fc)
-                                        {
-                                            setBatchLines([new BatchExpenseLine(Guid.NewGuid(), fc.Id, string.Empty, PaymentMethod.Cash, string.Empty)]);
-                                        }
-                                    })
-                                ]).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(6),
-                                !batchMode
-                                    ? new ShinyFlexLayout(
-                                        ExpenseTemplates.Select(tpl => (VisualNode)UiHelpers.Chip(
-                                            tpl,
-                                            string.Equals(notes.Trim(), tpl, StringComparison.OrdinalIgnoreCase),
-                                            () =>
-                                            {
-                                                setNotes(tpl);
-                                                var matchingCat = categories.FirstOrDefault(c =>
-                                                    !c.IsArchived && c.Name.Contains(tpl.Split(' ')[0], StringComparison.OrdinalIgnoreCase));
-                                                if (matchingCat is not null) setCategoryId(matchingCat.Id);
-                                            })).ToArray()
-                                    ).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(4)
+                                UiHelpers.Chip(expBackdate ? "Backdate ON" : "Backdate", expBackdate, () => setExpBackdate(!expBackdate)),
+                                expBackdate
+                                    ? new AppDatePicker()
+                                        .DateTimeValue(expBackdateDateTime ?? DateTime.Now)
+                                        .IncludeTime(true)
+                                        .Compact(true)
+                                        .Placeholder("Select date & time…")
+                                        .OnDateTimeChanged(setExpBackdateDateTime)
+                                        .WidthRequest(210)
                                     : null
-                            )
+                            ]).Wrap(FlexWrap.Wrap).ColumnSpacing(8).RowSpacing(6)
                             : null,
 
-                        batchMode && editingExpense is null
+                        editingExpense is not null
                             ? VStack(8,
-                                [
-                                    ..batchLines.Select((bl, bidx) =>
-                                    {
-                                        var catName = categories.FirstOrDefault(c => c.Id == bl.CategoryId)?.Name ?? "Category";
-                                        return Border(
-                                            VStack(6,
-                                                Grid("Auto", "*,Auto",
-                                                    new SearchablePicker<ExpenseCategoryOption>()
-                                                        .Placeholder("Category…")
-                                                        .Items(categories.Where(c => !c.IsArchived).ToList())
-                                                        .IdSelector(c => c.Id)
-                                                        .LabelSelector(c => c.Name)
-                                                        .SelectedId(bl.CategoryId)
-                                                        .OnSelectedId(cid =>
-                                                        {
-                                                            if (!cid.HasValue) return;
-                                                            var next = new List<BatchExpenseLine>(batchLines);
-                                                            next[bidx] = bl with { CategoryId = cid.Value };
-                                                            setBatchLines(next);
-                                                        })
-                                                        .GridColumn(0),
-                                                    new ShinyButton()
-                                                        .Text("×")
-                                                        .Type(ButtonType.Critical)
-                                                        .Appearance(ButtonAppearance.Outlined)
-                                                        .HeightRequest(38)
-                                                        .WidthRequest(38)
-                                                        .Margin(6, 0, 0, 0)
-                                                        .OnClicked(() =>
-                                                        {
-                                                            var next = new List<BatchExpenseLine>(batchLines);
-                                                            next.RemoveAt(bidx);
-                                                            setBatchLines(next);
-                                                        })
-                                                        .GridColumn(1)
-                                                ),
-                                                Grid("Auto", "1*,1.5*",
-                                                    new ShinyTextEntry()
-                                                        .Placeholder("Amount")
-                                                        .Text(bl.AmountText)
-                                                        .OnTextChanged((_, e) =>
-                                                        {
-                                                            var next = new List<BatchExpenseLine>(batchLines);
-                                                            next[bidx] = bl with { AmountText = e.NewTextValue ?? string.Empty };
-                                                            setBatchLines(next);
-                                                        })
-                                                        .HeightRequest(38)
-                                                        .GridColumn(0),
-                                                    new ShinyTextEntry()
-                                                        .Placeholder($"Memo ({catName})")
-                                                        .Text(bl.Notes)
-                                                        .OnTextChanged((_, e) =>
-                                                        {
-                                                            var next = new List<BatchExpenseLine>(batchLines);
-                                                            next[bidx] = bl with { Notes = e.NewTextValue ?? string.Empty };
-                                                            setBatchLines(next);
-                                                        })
-                                                        .HeightRequest(38)
-                                                        .GridColumn(1)
-                                                ).ColumnSpacing(6),
-                                                new ShinyFlexLayout([
-                                                    UiHelpers.Chip("Cash", bl.Method == PaymentMethod.Cash, () => { var n = new List<BatchExpenseLine>(batchLines); n[bidx] = bl with { Method = PaymentMethod.Cash }; setBatchLines(n); }),
-                                                    UiHelpers.Chip("Bank", bl.Method == PaymentMethod.BankTransfer, () => { var n = new List<BatchExpenseLine>(batchLines); n[bidx] = bl with { Method = PaymentMethod.BankTransfer }; setBatchLines(n); }),
-                                                    UiHelpers.Chip("Wallet", bl.Method == PaymentMethod.MobileWallet, () => { var n = new List<BatchExpenseLine>(batchLines); n[bidx] = bl with { Method = PaymentMethod.MobileWallet }; setBatchLines(n); })
-                                                ]).Wrap(FlexWrap.Wrap).ColumnSpacing(4).RowSpacing(4)
-                                            ).Padding(8)
-                                        ).BackgroundColor(BrandTheme.CardElevated).Stroke(BrandTheme.CardBorder).StrokeThickness(1).StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ChipRadius));
-                                    }),
-                                    new ShinyFlexLayout([
-                                        new ShinyButton()
-                                            .Text("+ Add Line")
-                                            .Type(ButtonType.Secondary)
-                                            .Appearance(ButtonAppearance.Tonal)
-                                            .HeightRequest(36)
-                                            .OnClicked(() =>
-                                            {
-                                                var defCat = categoryId ?? categories.FirstOrDefault(c => !c.IsArchived)?.Id ?? 0;
-                                                var next = new List<BatchExpenseLine>(batchLines)
-                                                {
-                                                    new(Guid.NewGuid(), defCat, string.Empty, PaymentMethod.Cash, string.Empty)
-                                                };
-                                                setBatchLines(next);
-                                            }),
-                                        new ShinyButton()
-                                            .Text(saving ? "Saving…" : $"Post {batchLines.Count} Line(s)")
-                                            .Type(ButtonType.Primary)
-                                            .Appearance(ButtonAppearance.Filled)
-                                            .IsBusy(saving)
-                                            .HeightRequest(36)
-                                            .OnClicked(onSaveBatch)
-                                    ]).Wrap(FlexWrap.Wrap).ColumnSpacing(8).RowSpacing(6)
-                                ]
-                            )
-                            : VStack(8,
-                                new ShinyFlexLayout(
-                                    categories.Where(c => !c.IsArchived).Select(cat => (VisualNode)UiHelpers.Chip(
-                                        cat.Name,
-                                        categoryId == cat.Id,
-                                        () => setCategoryId(cat.Id))).ToArray()
-                                ).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(6),
+                                new ExpenseCategoryPicker()
+                                    .Label("Category")
+                                    .Items(activeCategories)
+                                    .SelectedId(categoryId)
+                                    .Placeholder("Select expense category…")
+                                    .OnSelectedId(setCategoryId),
 
                                 new ShinyTextEntry()
                                     .Placeholder("Amount")
                                     .Text(amount)
+                                    .Keyboard(Keyboard.Numeric)
                                     .OnTextChanged((_, e) => setAmount(e.NewTextValue ?? string.Empty))
                                     .HeightRequest(42),
 
                                 new ShinyFlexLayout([
                                     UiHelpers.Chip("Cash", method == PaymentMethod.Cash, () => setMethod(PaymentMethod.Cash)),
                                     UiHelpers.Chip("Bank", method == PaymentMethod.BankTransfer, () => setMethod(PaymentMethod.BankTransfer)),
+                                    UiHelpers.Chip("Card", method == PaymentMethod.Card, () => setMethod(PaymentMethod.Card)),
                                     UiHelpers.Chip("Wallet", method == PaymentMethod.MobileWallet, () => setMethod(PaymentMethod.MobileWallet))
                                 ]).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(6),
+
+                                method == PaymentMethod.Cash && expenses.Locations.Count > 0
+                                    ? new LocationPicker()
+                                        .Label("Cash Location")
+                                        .StockLocations(expenses.Locations)
+                                        .SelectedId(defaultLocId)
+                                        .Placeholder("Select cash location…")
+                                        .OnSelectedId(setExpLocationId)
+                                    : null,
 
                                 new ShinyTextEntry()
                                     .Placeholder("Notes / memo")
@@ -2004,98 +2260,304 @@ public sealed partial class MoneyView : Component<MoneyViewState>
                                     .HeightRequest(42),
 
                                 new ShinyButton()
-                                    .Text(saving ? "Saving…" : editingExpense is not null ? "Update Expense" : "Log Expense")
+                                    .Text(saving ? "Saving…" : "Update Expense")
                                     .Type(ButtonType.Primary)
                                     .Appearance(ButtonAppearance.Filled)
                                     .IsBusy(saving)
                                     .HeightRequest(42)
                                     .OnClicked(onSave))
+                            : VStack(8,
+                                [
+                                    ..batchLines.Select((bl, bidx) =>
+                                    {
+                                        var rowNum = bidx + 1;
+                                        return Border(
+                                            VStack(8,
+                                                Grid("Auto", "*,Auto",
+                                                    Label($"Expense #{rowNum}")
+                                                        .TextColor(BrandTheme.TextSecondary)
+                                                        .FontSize(11)
+                                                        .FontAttributes(FontAttributes.Bold)
+                                                        .VCenter()
+                                                        .GridColumn(0),
+                                                    new ShinyButton()
+                                                        .Text("✕")
+                                                        .Type(ButtonType.Critical)
+                                                        .Appearance(ButtonAppearance.Outlined)
+                                                        .HeightRequest(32)
+                                                        .WidthRequest(34)
+                                                        .OnClicked(() =>
+                                                        {
+                                                            if (batchLines.Count <= 1)
+                                                            {
+                                                                setBatchLines([bl with { AmountText = string.Empty, Notes = string.Empty }]);
+                                                            }
+                                                            else
+                                                            {
+                                                                var next = new List<BatchExpenseLine>(batchLines);
+                                                                next.RemoveAt(bidx);
+                                                                setBatchLines(next);
+                                                            }
+                                                        })
+                                                        .GridColumn(1)
+                                                ),
+
+                                                Grid(compact ? "Auto,Auto" : "Auto", compact ? "*" : "1.4*,1*",
+                                                    new ExpenseCategoryPicker()
+                                                        .Items(activeCategories)
+                                                        .SelectedId(bl.CategoryId)
+                                                        .Placeholder("Category…")
+                                                        .Compact(true)
+                                                        .OnSelectedId(cid =>
+                                                        {
+                                                            var next = new List<BatchExpenseLine>(batchLines);
+                                                            next[bidx] = bl with { CategoryId = cid };
+                                                            setBatchLines(next);
+                                                        })
+                                                        .GridRow(0)
+                                                        .GridColumn(0),
+                                                    new ShinyTextEntry()
+                                                        .Placeholder("Amount")
+                                                        .Text(bl.AmountText)
+                                                        .Keyboard(Keyboard.Numeric)
+                                                        .OnTextChanged((_, e) =>
+                                                        {
+                                                            var next = new List<BatchExpenseLine>(batchLines);
+                                                            next[bidx] = bl with { AmountText = e.NewTextValue ?? string.Empty };
+                                                            setBatchLines(next);
+                                                        })
+                                                        .HeightRequest(38)
+                                                        .GridRow(compact ? 1 : 0)
+                                                        .GridColumn(compact ? 0 : 1)
+                                                ).ColumnSpacing(8).RowSpacing(6),
+
+                                                new ShinyFlexLayout([
+                                                    UiHelpers.Chip("Cash", bl.Method == PaymentMethod.Cash, () => { var n = new List<BatchExpenseLine>(batchLines); n[bidx] = bl with { Method = PaymentMethod.Cash }; setBatchLines(n); }),
+                                                    UiHelpers.Chip("Bank", bl.Method == PaymentMethod.BankTransfer, () => { var n = new List<BatchExpenseLine>(batchLines); n[bidx] = bl with { Method = PaymentMethod.BankTransfer }; setBatchLines(n); }),
+                                                    UiHelpers.Chip("Card", bl.Method == PaymentMethod.Card, () => { var n = new List<BatchExpenseLine>(batchLines); n[bidx] = bl with { Method = PaymentMethod.Card }; setBatchLines(n); }),
+                                                    UiHelpers.Chip("Wallet", bl.Method == PaymentMethod.MobileWallet, () => { var n = new List<BatchExpenseLine>(batchLines); n[bidx] = bl with { Method = PaymentMethod.MobileWallet }; setBatchLines(n); })
+                                                ]).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(4),
+
+                                                bl.Method == PaymentMethod.Cash && expenses.Locations.Count > 0
+                                                    ? new LocationPicker()
+                                                        .StockLocations(expenses.Locations)
+                                                        .SelectedId(bl.StockLocationId ?? defaultLocId)
+                                                        .Placeholder("Cash location…")
+                                                        .Compact(true)
+                                                        .OnSelectedId(lid =>
+                                                        {
+                                                            var next = new List<BatchExpenseLine>(batchLines);
+                                                            next[bidx] = bl with { StockLocationId = lid };
+                                                            setBatchLines(next);
+                                                        })
+                                                    : null,
+
+                                                new ShinyTextEntry()
+                                                    .Placeholder("Notes / memo (optional)")
+                                                    .Text(bl.Notes)
+                                                    .OnTextChanged((_, e) =>
+                                                    {
+                                                        var next = new List<BatchExpenseLine>(batchLines);
+                                                        next[bidx] = bl with { Notes = e.NewTextValue ?? string.Empty };
+                                                        setBatchLines(next);
+                                                    })
+                                                    .HeightRequest(38),
+
+                                                bidx == 0 && ExpenseTemplates.Length > 0
+                                                    ? new ShinyFlexLayout(
+                                                        ExpenseTemplates.Select(tpl => (VisualNode)UiHelpers.Chip(
+                                                            tpl,
+                                                            string.Equals(bl.Notes.Trim(), tpl, StringComparison.OrdinalIgnoreCase),
+                                                            () =>
+                                                            {
+                                                                var next = new List<BatchExpenseLine>(batchLines);
+                                                                var matchedCat = activeCategories.FirstOrDefault(c =>
+                                                                    c.Name.Contains(tpl.Split(' ')[0], StringComparison.OrdinalIgnoreCase));
+                                                                next[bidx] = bl with { Notes = tpl, CategoryId = matchedCat?.Id ?? bl.CategoryId };
+                                                                setBatchLines(next);
+                                                            })).ToArray()
+                                                    ).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(4)
+                                                    : null
+                                            ).Padding(10)
+                                        )
+                                        .BackgroundColor(BrandTheme.CardElevated)
+                                        .Stroke(BrandTheme.CardBorder)
+                                        .StrokeThickness(1)
+                                        .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ChipRadius))
+                                        .WithKey($"exp-draft:{bl.Id}");
+                                    }),
+
+                                    new ShinyFlexLayout([
+                                        new ShinyButton()
+                                            .Text("+ Add another expense")
+                                            .Type(ButtonType.Secondary)
+                                            .Appearance(ButtonAppearance.Tonal)
+                                            .HeightRequest(40)
+                                            .IsEnabled(batchLines.Count < 100 && !saving)
+                                            .OnClicked(() =>
+                                            {
+                                                if (batchLines.Count >= 100) return;
+                                                var last = batchLines.LastOrDefault();
+                                                var nextLoc = last?.StockLocationId ?? defaultLocId;
+                                                var nextMethod = last?.Method ?? PaymentMethod.Cash;
+                                                var nextCat = last?.CategoryId ?? categoryId ?? activeCategories.FirstOrDefault()?.Id;
+                                                var next = new List<BatchExpenseLine>(batchLines)
+                                                {
+                                                    new(Guid.NewGuid(), nextCat, nextLoc, string.Empty, nextMethod, string.Empty)
+                                                };
+                                                setBatchLines(next);
+                                            }),
+                                        new ShinyButton()
+                                            .Text(saving ? "Saving…" : $"Save {draftCount} expense{(draftCount == 1 ? "" : "s")}")
+                                            .Type(ButtonType.Primary)
+                                            .Appearance(ButtonAppearance.Filled)
+                                            .IsBusy(saving)
+                                            .IsEnabled(draftCount > 0 && !saving)
+                                            .HeightRequest(40)
+                                            .OnClicked(onSaveBatch)
+                                    ]).Wrap(FlexWrap.Wrap).ColumnSpacing(8).RowSpacing(6)
+                                ]
+                            )
                     ),
                     padding: 16)
                 : null,
 
-            UiHelpers.Card(
-                VStack(8,
-                    Label($"Entries ({expenses.Rows.Count})")
-                        .TextColor(BrandTheme.TextPrimary)
-                        .FontSize(14)
-                        .FontAttributes(FontAttributes.Bold),
+            // Server table toolbar + collapsible filter drawer
+            new ServerTableToolbar()
+                .Tier(tier)
+                .SearchText(searchText)
+                .SearchPlaceholder("Search expenses, category, notes…")
+                .OnSearchChanged(setSearchText)
+                .SortOptions(ExpenseSortOptions)
+                .SortKey(sortKey)
+                .SortDescending(sortDesc)
+                .OnSortChanged(onSortChanged)
+                .ShowFiltersButton(true)
+                .FiltersOpen(filtersOpen)
+                .ActiveFilterCount(activeFilterCount)
+                .OnToggleFilters(() => setFiltersOpen(!filtersOpen))
+                .OnClear(onClearFilters),
 
-                    expenses.Rows.Count == 0
-                        ? UiHelpers.EmptyState("No expenses on this date", "Logged expenses will appear here immediately.")
-                        : VStack(6,
-                            expenses.Rows.Take(50).Select(row =>
-                                Border(
-                                    Grid("Auto", "*,Auto,Auto,Auto",
-                                        VStack(2,
-                                            HStack(6,
-                                                Label(row.Category).TextColor(BrandTheme.TextPrimary).FontSize(13).FontAttributes(FontAttributes.Bold),
-                                                new PillView().Text(row.Method.ToString()).Type(PillType.Info).FontSize(10)
-                                            ),
-                                            Label($"{row.At.ToLocalTime():HH:mm} · {(string.IsNullOrWhiteSpace(row.Notes) ? row.Party : row.Notes)}")
-                                                .TextColor(BrandTheme.TextMuted)
-                                                .FontSize(11)
-                                                .LineBreakMode(LineBreakMode.TailTruncation)
-                                        ).GridColumn(0),
-                                        Label(UiHelpers.Money(row.Amount, currency))
-                                            .TextColor(row.IsVoided ? BrandTheme.TextMuted : BrandTheme.Danger)
-                                            .FontSize(13)
-                                            .FontAttributes(FontAttributes.Bold)
-                                            .VCenter()
-                                            .Margin(8, 0)
-                                            .GridColumn(1),
-                                        row.CanEdit && !row.IsVoided
-                                            ? new ShinyButton()
-                                                .Text("Edit")
-                                                .Type(ButtonType.Secondary)
-                                                .Appearance(ButtonAppearance.Tonal)
-                                                .HeightRequest(30)
-                                                .IsEnabled(!saving)
-                                                .Margin(0, 0, 6, 0)
-                                                .VCenter()
-                                                .OnClicked(() => onStartEdit(row))
-                                                .GridColumn(2)
-                                            : null,
-                                        row.CanEdit && !row.IsVoided
-                                            ? new ShinyButton()
-                                                .Text("Delete")
-                                                .Type(ButtonType.Critical)
-                                                .Appearance(ButtonAppearance.Outlined)
-                                                .HeightRequest(30)
-                                                .IsEnabled(!saving)
-                                                .VCenter()
-                                                .OnClicked(() => onDeleteExpense(row))
-                                                .GridColumn(3)
-                                            : null
-                                    )
-                                    .Padding(10, 8)
-                                )
-                                .BackgroundColor(editingExpense?.Id == row.Id ? BrandTheme.PrimarySoft : BrandTheme.CardElevated)
-                                .Stroke(editingExpense?.Id == row.Id ? BrandTheme.Primary : BrandTheme.CardBorder)
-                                .StrokeThickness(editingExpense?.Id == row.Id ? 1.5 : 1)
-                                .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ChipRadius)))
-                        )
-                ),
-                padding: 16)
+            filtersOpen
+                ? UiHelpers.Card(
+                    VStack(8,
+                        new ShinyFlexLayout([
+                            Label("Date").TextColor(BrandTheme.TextSecondary).FontSize(11).FontAttributes(FontAttributes.Bold).VCenter(),
+                            new ShinyButton().Text("‹").Type(ButtonType.Secondary).Appearance(ButtonAppearance.Outlined).HeightRequest(34).WidthRequest(38).OnClicked(() => shiftDate(-1)),
+                            new AppDatePicker()
+                                .Value(expenseDateFilter)
+                                .Placeholder("All dates")
+                                .AllowClear(true)
+                                .Compact(true)
+                                .OnChanged(setExpenseDateFilter)
+                                .WidthRequest(175),
+                            new ShinyButton().Text("›").Type(ButtonType.Secondary).Appearance(ButtonAppearance.Outlined).HeightRequest(34).WidthRequest(38).OnClicked(() => shiftDate(1)),
+                            new ShinyButton().Text("Today").Type(ButtonType.Secondary).Appearance(ButtonAppearance.Tonal).HeightRequest(34).OnClicked(onToday)
+                        ]).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(6),
+                        new ExpenseCategoryPicker()
+                            .Label("Category Filter")
+                            .Items(categories)
+                            .SelectedId(categoryFilterId)
+                            .AllLabel("All categories")
+                            .Placeholder("All categories")
+                            .AllowClear(true)
+                            .Compact(true)
+                            .OnSelectedId(setCategoryFilterId)
+                    ),
+                    padding: 12)
+                : null,
+
+            // Selected row action bar
+            selectedRow is { } sr
+                ? UiHelpers.Card(
+                    Grid("Auto", "*,Auto,Auto",
+                        VStack(1,
+                            Label($"#{sr.Id} · {sr.Category} · {UiHelpers.Money(sr.Amount, currency)}")
+                                .TextColor(BrandTheme.TextPrimary).FontSize(13).FontAttributes(FontAttributes.Bold),
+                            Label(sr.CanEdit && !sr.IsVoided
+                                ? $"{sr.Method} · {(string.IsNullOrWhiteSpace(sr.Notes) ? "Select Edit or Delete" : sr.Notes)}"
+                                : sr.LockedReason ?? (sr.IsVoided ? "Voided entry" : "Locked entry"))
+                                .TextColor(BrandTheme.TextMuted).FontSize(11)
+                        ).VCenter().GridColumn(0),
+                        sr.CanEdit && !sr.IsVoided
+                            ? new ShinyButton()
+                                .Text("Edit")
+                                .Type(ButtonType.Secondary)
+                                .Appearance(ButtonAppearance.Tonal)
+                                .HeightRequest(34)
+                                .Margin(0, 0, 6, 0)
+                                .IsEnabled(!saving)
+                                .OnClicked(() => onStartEdit(sr))
+                                .GridColumn(1)
+                            : null,
+                        sr.CanEdit && !sr.IsVoided
+                            ? new ShinyButton()
+                                .Text("Delete")
+                                .Type(ButtonType.Critical)
+                                .Appearance(ButtonAppearance.Outlined)
+                                .HeightRequest(34)
+                                .IsEnabled(!saving)
+                                .OnClicked(() => onDeleteExpense(sr))
+                                .GridColumn(2)
+                            : null
+                    ),
+                    padding: 10)
+                : null,
+
+            // Server-paginated expenses grid
+            new ShinyDataGrid<MoneyEntryRow>()
+                .ItemsSource(expenses.Rows)
+                .Columns($"expenses:{currency}:{BrandTheme.IsDark}:{compact}", BuildExpenseColumns)
+                .ServerPaginated()
+                .HorizontalScroll(true)
+                .SelectionMode(DataGridSelectionMode.Single)
+                .Striped(true)
+                .Bordered(true)
+                .Dense(compact)
+                .HeightRequest(gridHeight)
+                .IsLoading(loading)
+                .EmptyText("No expenses match the current filters")
+                .OnItemSelected(setSelectedRow),
+
+            pagination is not null && totalPages > 1
+                ? HStack(8,
+                    new ShinyButton()
+                        .Text("← Prev")
+                        .Type(ButtonType.Secondary)
+                        .Appearance(ButtonAppearance.Outlined)
+                        .HeightRequest(34)
+                        .IsEnabled(safePage > 1 && !loading)
+                        .OnClicked(() => setPageNum(Math.Max(1, safePage - 1))),
+                    Label($"Page {safePage} of {totalPages} ({pagination.Total} total)")
+                        .TextColor(BrandTheme.TextSecondary)
+                        .FontSize(12)
+                        .VCenter(),
+                    new ShinyButton()
+                        .Text("Next →")
+                        .Type(ButtonType.Secondary)
+                        .Appearance(ButtonAppearance.Outlined)
+                        .HeightRequest(34)
+                        .IsEnabled(safePage < totalPages && !loading)
+                        .OnClicked(() => setPageNum(Math.Min(totalPages, safePage + 1)))
+                ).HCenter()
+                : BoxView().HeightRequest(0)
         );
     }
 
     private static VisualNode BuildFilteredCountsView(
         IReadOnlyList<CashCountRow> allCounts,
-        string fromText,
-        string toText,
+        DateOnly? fromDate,
+        DateOnly? toDate,
         int page,
         Action<int> setPage,
         string currency)
     {
         const int pageSize = 15;
-        var hasFrom = DateOnly.TryParseExact(fromText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var fromD);
-        var hasTo = DateOnly.TryParseExact(toText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var toD);
         var filtered = allCounts.Where(c =>
         {
             var cd = DateOnly.FromDateTime(c.CountedAt.ToLocalTime().DateTime);
-            if (hasFrom && cd < fromD) return false;
-            if (hasTo && cd > toD) return false;
+            if (fromDate.HasValue && cd < fromDate.Value) return false;
+            if (toDate.HasValue && cd > toDate.Value) return false;
             return true;
         }).ToList();
 

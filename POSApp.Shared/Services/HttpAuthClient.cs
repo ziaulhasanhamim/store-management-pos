@@ -13,6 +13,12 @@ public sealed class HttpAuthClient(HttpClient http) : IAuthClient
         return await ReadRequiredAsync<AuthSessionDto>(response, ct);
     }
 
+    public async Task<AuthSessionDto> ExchangeMobileCodeAsync(MobileAuthExchangeRequest request, CancellationToken ct = default)
+    {
+        using var response = await ExecuteSafeAsync(() => http.PostAsJsonAsync("api/auth/mobile-exchange", request, ct), ct);
+        return await ReadRequiredAsync<AuthSessionDto>(response, ct);
+    }
+
     public async Task<AuthSessionDto?> GetCurrentSessionAsync(CancellationToken ct = default)
     {
         using var response = await ExecuteSafeAsync(() => http.GetAsync("api/auth/me", ct), ct);

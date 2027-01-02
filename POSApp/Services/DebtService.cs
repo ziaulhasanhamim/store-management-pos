@@ -188,6 +188,14 @@ public sealed class DebtService(IServiceScopeFactory scopes, IConfiguration conf
             {
                 input.TransactionTime = null;
             }
+            if (input.IsBackdate || input.TransactionTime.HasValue)
+            {
+                var isAdmin = await CashDrawerService.IsAdminAsync(db, actorId, ct);
+                if (!isAdmin)
+                {
+                    throw new UnauthorizedAccessException("Only administrators can record backdated debt transactions.");
+                }
+            }
             var at = input.TransactionTime.HasValue ? input.TransactionTime.Value.ToUniversalTime() : DateTimeOffset.UtcNow;
             var date = input.TransactionTime.HasValue ? DateOnly.FromDateTime(at.ToBusinessTime(configuration).DateTime) : await RequireDayAsync(db, actorId, input.WorkingDate, ct);
             var balance = await db.LenderBalances.Include(balance => balance.Lender)

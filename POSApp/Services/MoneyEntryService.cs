@@ -17,7 +17,7 @@ public sealed partial class MoneyEntryService(IServiceScopeFactory scopes, IConf
         _ => throw new ValidationException("Choose expenses, supplier payments or customer payments.")
     };
 
-    public async Task<MoneyEntryPage> ReadAsync(ClaimsPrincipal actor, string kind, DateOnly? date = null, CancellationToken ct = default, int page = 1, int pageSize = 30, int? partyId = null)
+    public async Task<MoneyEntryPage> ReadAsync(ClaimsPrincipal actor, string kind, DateOnly? date = null, CancellationToken ct = default, int page = 1, int pageSize = 30, int? partyId = null, string? search = null, int? categoryId = null, string? sort = null)
     {
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
@@ -81,16 +81,59 @@ public sealed partial class MoneyEntryService(IServiceScopeFactory scopes, IConf
         if (kind == "expenses")
         {
             var query = db.Expenses.AsNoTracking().Where(expense => expense.OccurredAt >= from && expense.OccurredAt < through);
+            if (categoryId.HasValue)
+            {
+                query = query.Where(expense => (expense.CategoryDefinitionId ?? -(int)expense.Category) == categoryId.Value);
+            }
+            if (!string.IsNullOrWhiteSpace(search))
+            {
+                var term = search.Trim();
+                var termLower = term.ToLowerInvariant();
+                var termNorm = NameNormalization.Normalize(term);
+                _ = int.TryParse(term.TrimStart('#'), out var entryId);
+                query = query.Where(expense => expense.Id == entryId
+                    || (expense.Notes != null && expense.Notes.ToLower().Contains(termLower))
+                    || (expense.ReceiptReference != null && expense.ReceiptReference.ToLower().Contains(termLower))
+                    || (expense.CategoryDefinition != null && expense.CategoryDefinition.NormalizedName.Contains(termNorm))
+                    || (expense.StockLocation != null && expense.StockLocation.NormalizedName.Contains(termNorm)));
+            }
             total = await query.Where(expense => !expense.IsVoided).Select(expense => (decimal?)expense.Amount).SumAsync(ct) ?? 0;
             count = await query.Where(expense => !expense.IsVoided).CountAsync(ct);
-            var categoryPage = await query.Select(expense => expense.CategoryDefinitionId ?? -(int)expense.Category)
-                .Distinct().OrderBy(id => id).ToPageAsync(page, pageSize, ct);
-            pagination = categoryPage.Pagination;
-            var categoryIds = categoryPage.Items.ToArray();
-            var expenses = await query.Where(expense => categoryIds.Contains(expense.CategoryDefinitionId ?? -(int)expense.Category))
-                .Include(expense => expense.CategoryDefinition)
-                .Include(expense => expense.StockLocation)
-                .OrderByDescending(expense => expense.Id).ToArrayAsync(ct);
+            var orderedExpenses = (sort?.Trim().ToLowerInvariant()) switch
+            {
+                "id" => query.OrderBy(e => e.Id),
+                "id-desc" => query.OrderByDescending(e => e.Id),
+                "date" => query.OrderBy(e => e.OccurredAt).ThenBy(e => e.Id),
+                "date-desc" => query.OrderByDescending(e => e.OccurredAt).ThenByDescending(e => e.Id),
+                "amount" => query.OrderBy(e => e.Amount).ThenByDescending(e => e.Id),
+                "amount-desc" => query.OrderByDescending(e => e.Amount).ThenByDescending(e => e.Id),
+                "method" => query.OrderBy(e => e.Method).ThenByDescending(e => e.Id),
+                "method-desc" => query.OrderByDescending(e => e.Method).ThenByDescending(e => e.Id),
+                "category" => query.OrderBy(e => e.CategoryDefinition != null ? e.CategoryDefinition.Name : e.Category.ToString()).ThenByDescending(e => e.Id),
+                "category-desc" => query.OrderByDescending(e => e.CategoryDefinition != null ? e.CategoryDefinition.Name : e.Category.ToString()).ThenByDescending(e => e.Id),
+                _ => query.OrderByDescending(e => e.Id)
+            };
+            Expense[] expenses;
+            if (!string.IsNullOrWhiteSpace(search) || categoryId.HasValue || !string.IsNullOrWhiteSpace(sort))
+            {
+                var result = await orderedExpenses
+                    .Include(expense => expense.CategoryDefinition)
+                    .Include(expense => expense.StockLocation)
+                    .ToPageAsync(page, pageSize, ct);
+                pagination = result.Pagination;
+                expenses = result.Items.ToArray();
+            }
+            else
+            {
+                var categoryPage = await query.Select(expense => expense.CategoryDefinitionId ?? -(int)expense.Category)
+                    .Distinct().OrderBy(id => id).ToPageAsync(page, pageSize, ct);
+                pagination = categoryPage.Pagination;
+                var categoryIds = categoryPage.Items.ToArray();
+                expenses = await query.Where(expense => categoryIds.Contains(expense.CategoryDefinitionId ?? -(int)expense.Category))
+                    .Include(expense => expense.CategoryDefinition)
+                    .Include(expense => expense.StockLocation)
+                    .OrderByDescending(expense => expense.Id).ToArrayAsync(ct);
+            }
             var expenseIds = expenses.Select(e => e.Id).ToArray();
             var payoutExpenseIds = (await db.PaymentPayouts.AsNoTracking()
                 .Where(p => p.ExpenseId != null && expenseIds.Contains(p.ExpenseId.Value))
@@ -108,10 +151,36 @@ public sealed partial class MoneyEntryService(IServiceScopeFactory scopes, IConf
         {
             var query = db.SupplierPayments.AsNoTracking().Where(payment => payment.PaidAt >= from && payment.PaidAt < through
                 && (payment.PurchaseId == null || !payment.Purchase!.IsDeleted));
+            if (!string.IsNullOrWhiteSpace(search))
+            {
+                var term = search.Trim();
+                var termLower = term.ToLowerInvariant();
+                var termNorm = NameNormalization.Normalize(term);
+                _ = int.TryParse(term.TrimStart('#'), out var entryId);
+                query = query.Where(payment => payment.Id == entryId
+                    || (payment.Notes != null && payment.Notes.ToLower().Contains(termLower))
+                    || (payment.Reference != null && payment.Reference.ToLower().Contains(termLower))
+                    || (payment.SupplierBalance != null && payment.SupplierBalance.Supplier != null
+                        && payment.SupplierBalance.Supplier.NormalizedName.Contains(termNorm)));
+            }
             total = await query.Where(payment => !payment.IsVoided).Select(payment => (decimal?)payment.Amount).SumAsync(ct) ?? 0;
             count = await query.Where(payment => !payment.IsVoided).CountAsync(ct);
-            var result = await query.Include(payment => payment.SupplierBalance!.Supplier).Include(payment => payment.Purchase)
-                .OrderByDescending(payment => payment.Id).ToPageAsync(page, pageSize, ct);
+            var orderedPayments = (sort?.Trim().ToLowerInvariant()) switch
+            {
+                "id" => query.OrderBy(p => p.Id),
+                "id-desc" => query.OrderByDescending(p => p.Id),
+                "date" => query.OrderBy(p => p.PaidAt).ThenBy(p => p.Id),
+                "date-desc" => query.OrderByDescending(p => p.PaidAt).ThenByDescending(p => p.Id),
+                "amount" => query.OrderBy(p => p.Amount).ThenByDescending(p => p.Id),
+                "amount-desc" => query.OrderByDescending(p => p.Amount).ThenByDescending(p => p.Id),
+                "method" => query.OrderBy(p => p.Method).ThenByDescending(p => p.Id),
+                "method-desc" => query.OrderByDescending(p => p.Method).ThenByDescending(p => p.Id),
+                "party" => query.OrderBy(p => p.SupplierBalance!.Supplier!.Name).ThenByDescending(p => p.Id),
+                "party-desc" => query.OrderByDescending(p => p.SupplierBalance!.Supplier!.Name).ThenByDescending(p => p.Id),
+                _ => query.OrderByDescending(p => p.Id)
+            };
+            var result = await orderedPayments.Include(payment => payment.SupplierBalance!.Supplier).Include(payment => payment.Purchase)
+                .ToPageAsync(page, pageSize, ct);
             pagination = result.Pagination;
             foreach (var payment in result.Items)
             {
@@ -128,10 +197,37 @@ public sealed partial class MoneyEntryService(IServiceScopeFactory scopes, IConf
         {
             var query = db.Payments.AsNoTracking().Where(payment => payment.SaleId == null && payment.CustomerBalanceId != null
                 && payment.PaidAt >= from && payment.PaidAt < through);
+            if (!string.IsNullOrWhiteSpace(search))
+            {
+                var term = search.Trim();
+                var termLower = term.ToLowerInvariant();
+                var termNorm = NameNormalization.Normalize(term);
+                _ = int.TryParse(term.TrimStart('#'), out var entryId);
+                query = query.Where(payment => payment.Id == entryId
+                    || (payment.Notes != null && payment.Notes.ToLower().Contains(termLower))
+                    || (payment.Reference != null && payment.Reference.ToLower().Contains(termLower))
+                    || (payment.CustomerBalance != null && payment.CustomerBalance.Customer != null
+                        && (payment.CustomerBalance.Customer.NormalizedName.Contains(termNorm)
+                            || (payment.CustomerBalance.Customer.Phone != null && payment.CustomerBalance.Customer.Phone.Contains(term)))));
+            }
             total = await query.Where(payment => !payment.IsVoided).Select(payment => (decimal?)payment.Amount).SumAsync(ct) ?? 0;
             count = await query.Where(payment => !payment.IsVoided).CountAsync(ct);
-            var result = await query.Include(payment => payment.CustomerBalance!.Customer)
-                .OrderByDescending(payment => payment.Id).ToPageAsync(page, pageSize, ct);
+            var orderedPayments = (sort?.Trim().ToLowerInvariant()) switch
+            {
+                "id" => query.OrderBy(p => p.Id),
+                "id-desc" => query.OrderByDescending(p => p.Id),
+                "date" => query.OrderBy(p => p.PaidAt).ThenBy(p => p.Id),
+                "date-desc" => query.OrderByDescending(p => p.PaidAt).ThenByDescending(p => p.Id),
+                "amount" => query.OrderBy(p => p.Amount).ThenByDescending(p => p.Id),
+                "amount-desc" => query.OrderByDescending(p => p.Amount).ThenByDescending(p => p.Id),
+                "method" => query.OrderBy(p => p.Method).ThenByDescending(p => p.Id),
+                "method-desc" => query.OrderByDescending(p => p.Method).ThenByDescending(p => p.Id),
+                "party" => query.OrderBy(p => p.CustomerBalance!.Customer!.Name).ThenByDescending(p => p.Id),
+                "party-desc" => query.OrderByDescending(p => p.CustomerBalance!.Customer!.Name).ThenByDescending(p => p.Id),
+                _ => query.OrderByDescending(p => p.Id)
+            };
+            var result = await orderedPayments.Include(payment => payment.CustomerBalance!.Customer)
+                .ToPageAsync(page, pageSize, ct);
             pagination = result.Pagination;
             foreach (var payment in result.Items)
             {

@@ -88,7 +88,7 @@
                                         class="flex w-full items-center rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
                                         disabled="@(!RendererInfo.IsInteractive || !RecoveryReady || !ServerRecoveryReady || Recovery is not null || Busy)"
                                         @onclick="() => { MoreActionsOpen = false; ConfirmRefresh = true; }">
-                                    Refresh expected stock
+                                    Sync live movements
                                 </button>
                                 <button type="button"
                                         class="flex w-full items-center rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
@@ -215,12 +215,12 @@
     </div>
 }
 
-@if (RecountNeededIds.Count > 0 && !IsApplied && !Review)
+@if (NeedsRecountCount > 0 && !IsApplied && !Review)
 {
     <div class="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50/80 px-4 py-3 text-xs text-amber-950" role="status">
         <span>
-            <strong class="font-semibold">@RecountNeededIds.Count @(RecountNeededIds.Count == 1 ? "item needs" : "items need") recounting</strong>
-            — live stock changed after you started counting, so previous counts were cleared.
+            <strong class="font-semibold">@NeedsRecountCount @(NeedsRecountCount == 1 ? "item needs" : "items need") recounting</strong>
+            — a non-physical adjustment, void, or stock conflict occurred after counting. Review the reason on each item and recount before applying.
         </span>
         <button type="button" class="rounded-md border border-amber-300 bg-white px-2.5 py-1 font-semibold text-amber-900 hover:bg-amber-100" @onclick='() => SelectTabAsync("recount")'>
             Show items
@@ -266,11 +266,11 @@ else if (!Data.CanEdit && !ConfirmDiscard)
 else if (ConfirmRefresh)
 {
     <section class="panel mb-5 border-blue-200 bg-blue-50/40 p-5">
-        <h2 class="mb-1 text-base font-semibold text-slate-900">Refresh expected stock?</h2>
-        <p class="mb-4 text-xs text-slate-600">Your draft will be saved first. Counts for items with new live stock movement will be cleared and flagged <strong>Recount needed</strong>. Unmoved counted items keep their counts.</p>
+        <h2 class="mb-1 text-base font-semibold text-slate-900">Sync live movements?</h2>
+        <p class="mb-4 text-xs text-slate-600">Your unsaved counts will be saved first. Physical live movements (sales, returns, purchases, and transfers) after a count automatically roll both Expected and Counted quantities forward while preserving your variance. Only non-physical adjustments, voids, or impossible negative totals are flagged <strong>Recount needed</strong>. Newly stocked catalog products are also added.</p>
         <div class="flex flex-wrap gap-2">
             <button type="button" class="btn-secondary" @onclick="() => ConfirmRefresh = false" disabled="@Busy">Cancel</button>
-            <button type="button" class="btn-primary" @onclick="RefreshAsync" disabled="@(Busy || HasInvalid)">Save &amp; refresh</button>
+            <button type="button" class="btn-primary" @onclick="RefreshAsync" disabled="@(Busy || HasInvalid)">Save &amp; sync live movements</button>
         </div>
     </section>
 }
@@ -534,7 +534,7 @@ else if (BulkFillMode is not null)
                 }
             </div>
             <textarea id="take-reason" class="field bg-white!" rows="2" maxlength="2000" placeholder="Required — e.g. Monthly audit, Shelf reconciliation…"
-                      @bind="Reason" @bind:event="oninput" @bind:after="() => ChangedAsync()" disabled="@Busy"></textarea>
+                      @bind="Reason" @bind:event="oninput" @bind:after="ReasonChangedAsync" disabled="@Busy"></textarea>
             @if (string.IsNullOrWhiteSpace(Reason))
             {
                 <p class="mt-1.5 text-xs font-medium text-amber-700">Enter a reason or click a quick preset above to enable applying.</p>
@@ -611,10 +611,10 @@ else if (BulkFillMode is not null)
                             All (@TotalScopedCount)
                         </button>
                     }
-                    @if (RecountNeededIds.Count > 0)
+                    @if (NeedsRecountCount > 0)
                     {
                         <button type="button" class="rounded-full px-3 py-1 text-xs font-medium transition-colors @(View == "recount" ? "bg-amber-600 text-white" : "bg-amber-50 text-amber-800 ring-1 ring-inset ring-amber-200 hover:bg-amber-100")" @onclick='() => SelectTabAsync("recount")'>
-                            Recount needed (@RecountNeededIds.Count)
+                            Recount needed (@NeedsRecountCount)
                         </button>
                     }
                     @if (HasCatalogExtras)
@@ -683,6 +683,18 @@ else if (BulkFillMode is not null)
                             <span class="mt-0.5 block text-xs text-slate-500">
                                 #@row.Item.ProductId@(string.IsNullOrWhiteSpace(row.Item.Barcode) ? "" : $" · {row.Item.Barcode}")@(string.IsNullOrWhiteSpace(row.Item.Category) ? "" : $" · {row.Item.Category}") · @row.Item.Unit
                             </span>
+                            @if (row.Item.PostCountDelta != 0m && row.Count.HasValue && row.Item.BaselineCounted.HasValue)
+                            {
+                                <span class="mt-1 inline-flex items-center rounded-full bg-sky-50 px-2 py-0.5 font-mono text-[11px] font-medium text-sky-800 ring-1 ring-inset ring-sky-200">
+                                    Orig @row.Item.BaselineCounted.Value.ToString("0.###") · @row.Item.PostCountDelta.ToString("+0.###;-0.###;0") live → @row.Count.Value.ToString("0.###")
+                                </span>
+                            }
+                            @if (row.Item.NeedsRecount && !string.IsNullOrWhiteSpace(row.Item.RecountReason))
+                            {
+                                <span class="mt-1 block text-[11px] font-medium text-amber-800">
+                                    @row.Item.RecountReason
+                                </span>
+                            }
                         </td>
                         <td class="whitespace-nowrap">
                             <span class="inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-medium ring-1 ring-inset @RowBadgeClass(row)">

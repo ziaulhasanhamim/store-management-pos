@@ -36,6 +36,7 @@ public sealed class StockViewState
     public int? SupplierFilterId { get; set; }
     public int? LocationFilterId { get; set; }
     public string SortKey { get; set; } = "id";
+    public bool FiltersOpen { get; set; }
     public string MinStockText { get; set; } = string.Empty;
     public string MaxStockText { get; set; } = string.Empty;
     public int LabelPresetIdx { get; set; }
@@ -44,6 +45,7 @@ public sealed class StockViewState
 
     // Lookup data
     public IReadOnlyList<Lookup> Categories { get; set; } = [];
+    public IReadOnlyList<ProductCategoryRow> CategoryRows { get; set; } = [];
     public IReadOnlyList<SupplierOption> Suppliers { get; set; } = [];
     public IReadOnlyList<Lookup> Locations { get; set; } = [];
     public IReadOnlyList<ProductAttributeDefinitionOption> AttrDefs { get; set; } = [];
@@ -136,8 +138,6 @@ public sealed partial class StockView : Component<StockViewState>
 
     private const int PageSize = 25;
 
-    private sealed record SortOption(string Key, string Label);
-
     private static readonly (int WidthMm, int HeightMm, string Label)[] LabelPresets =
     [
         (57, 25, "57×25 mm"),
@@ -149,25 +149,30 @@ public sealed partial class StockView : Component<StockViewState>
 
     private static readonly SortOption[] BaseSortOptions =
     [
-        new("id", "ID ↑"),
-        new("id-desc", "ID ↓"),
-        new("name", "Name A–Z"),
-        new("name-desc", "Name Z–A"),
-        new("price", "Price ↑"),
-        new("price-desc", "Price ↓"),
-        new("quantity", "Stock ↑"),
-        new("quantity-desc", "Stock ↓"),
-        new("supplier", "Supplier A–Z"),
-        new("supplier-desc", "Supplier Z–A")
+        new("id", "ID"),
+        new("name", "Name"),
+        new("barcode", "Barcode"),
+        new("supplier", "Supplier"),
+        new("price", "Price"),
+        new("quantity", "Stock")
     ];
 
     private static readonly SortOption[] CostSortOptions =
     [
-        new("cost", "Cost ↑"),
-        new("cost-desc", "Cost ↓"),
-        new("value", "Value ↑"),
-        new("value-desc", "Value ↓")
+        new("cost", "Cost"),
+        new("value", "Stock Value")
     ];
+
+    private static (string Key, bool Desc) ParseSort(string? sort)
+    {
+        if (string.IsNullOrWhiteSpace(sort)) return ("id", false);
+        return sort.EndsWith("-desc", StringComparison.OrdinalIgnoreCase)
+            ? (sort[..^5], true)
+            : (sort, false);
+    }
+
+    private static string BuildSort(string key, bool desc) =>
+        desc ? $"{key}-desc" : key;
 
     public sealed class AttrDraft
     {
@@ -390,17 +395,19 @@ public sealed partial class StockView : Component<StockViewState>
     {
         var cts = RequestCancellation.Replace(_metaCts, out var ct);
         var catsTask = _catalogClient.GetCategoriesAsync(ct).ToResultAsync(ct);
+        var catRowsTask = _catalogClient.GetCategoryRowsAsync(ct).ToResultAsync(ct);
         var locsTask = _catalogClient.GetLocationsAsync(ct).ToResultAsync(ct);
         var attrsTask = _attrClient.ReadAsync(ct).ToResultAsync(ct);
         var optsTask = CanManageInventory
             ? _receivingClient.OptionsAsync().ToResultAsync(ct)
             : Task.FromResult<BetterErrors.Result<ReceivingOptions>>(AppErrors.Canceled("Inventory permission not granted."));
 
-        await Task.WhenAll(catsTask, locsTask, attrsTask, optsTask);
+        await Task.WhenAll(catsTask, catRowsTask, locsTask, attrsTask, optsTask);
         RequestCancellation.ReleaseOwned(_metaCts, cts);
         if (!_mounted || ct.IsCancellationRequested) return;
 
         var catsRes = await catsTask;
+        var catRowsRes = await catRowsTask;
         var locsRes = await locsTask;
         var defsRes = await attrsTask;
         var optsRes = await optsTask;
@@ -413,6 +420,14 @@ public sealed partial class StockView : Component<StockViewState>
         SetState(s =>
         {
             if (catsRes.TryGetOk(out var cats) && cats is not null) s.Categories = cats;
+            if (catRowsRes.TryGetOk(out var catRows) && catRows is not null)
+            {
+                s.CategoryRows = catRows;
+            }
+            else if (catsRes.TryGetOk(out var fallbackCats) && fallbackCats is not null)
+            {
+                s.CategoryRows = fallbackCats.Select(c => new ProductCategoryRow(c.Id, c.Name, null, 0)).ToList();
+            }
             if (locsRes.TryGetOk(out var locs) && locs is not null) s.Locations = locs.Locations;
             if (defsRes.TryGetOk(out var defs) && defs is not null) s.AttrDefs = defs;
             if (optsRes.TryGetOk(out var opts) && opts is not null) s.Suppliers = opts.Suppliers;
@@ -1143,7 +1158,7 @@ public sealed partial class StockView : Component<StockViewState>
                 {
                     Title = "ID",
                     PropertyName = nameof(ItemRow.Id),
-                    Width = new GridLength(70, GridUnitType.Absolute),
+                    Width = new GridLength(74, GridUnitType.Absolute),
                     Alignment = DataGridCellAlignment.Center,
                     ValueGetter = x => ((ItemRow)x).Id,
                     TextFormatter = v => v is int id ? $"#{id}" : "—",
@@ -1152,91 +1167,83 @@ public sealed partial class StockView : Component<StockViewState>
                         TextColor = BrandTheme.PrimarySoftFg,
                         FontAttributes = FontAttributes.Bold
                     }
-                }
-            };
-
-            if (_tier != LayoutTier.Phone)
-            {
-                cols.Add(new()
+                },
+                new()
+                {
+                    Title = "Product Name",
+                    PropertyName = nameof(ItemRow.Name),
+                    Width = new GridLength(230, GridUnitType.Absolute),
+                    Wrap = true,
+                    ValueGetter = x => ((ItemRow)x).Name,
+                    CellStyle = _ => new DataGridCellStyle
+                    {
+                        FontAttributes = FontAttributes.Bold
+                    }
+                },
+                new()
                 {
                     Title = "Barcode",
                     PropertyName = nameof(ItemRow.Barcode),
-                    Width = new GridLength(118, GridUnitType.Absolute),
+                    Width = new GridLength(132, GridUnitType.Absolute),
                     NullText = "—",
                     ValueGetter = x => ((ItemRow)x).Barcode,
                     CellStyle = _ => new DataGridCellStyle
                     {
                         TextColor = BrandTheme.TextSecondary
                     }
-                });
-            }
-
-            cols.Add(new()
-            {
-                Title = "Item",
-                PropertyName = nameof(ItemRow.Name),
-                Width = new GridLength(2.6, GridUnitType.Star),
-                ValueGetter = x => ((ItemRow)x).Name,
-                CellStyle = _ => new DataGridCellStyle
-                {
-                    FontAttributes = FontAttributes.Bold
-                }
-            });
-
-            if (_tier == LayoutTier.Desktop)
-            {
-                cols.Add(new()
+                },
+                new()
                 {
                     Title = "Category",
                     PropertyName = nameof(ItemRow.Category),
-                    Width = new GridLength(1.25, GridUnitType.Star),
+                    Width = new GridLength(145, GridUnitType.Absolute),
+                    Wrap = true,
                     NullText = "—",
                     ValueGetter = x => ((ItemRow)x).Category
-                });
-                cols.Add(new()
+                },
+                new()
                 {
                     Title = "Supplier",
                     PropertyName = nameof(ItemRow.Supplier),
-                    Width = new GridLength(1.25, GridUnitType.Star),
+                    Width = new GridLength(155, GridUnitType.Absolute),
+                    Wrap = true,
                     NullText = "—",
                     ValueGetter = x => ((ItemRow)x).Supplier
-                });
-            }
+                },
+                new()
+                {
+                    Title = "Stock",
+                    PropertyName = nameof(ItemRow.Stock),
+                    Width = new GridLength(96, GridUnitType.Absolute),
+                    Alignment = DataGridCellAlignment.End,
+                    ValueGetter = x => ((ItemRow)x).IsNonStocked ? (object)"Service" : ((ItemRow)x).Stock,
+                    TextFormatter = v => v is decimal d ? $"{d:0.##}" : v?.ToString() ?? "—",
+                    CellStyle = x => x is ItemRow r && !r.IsNonStocked
+                        ? new DataGridCellStyle
+                        {
+                            TextColor = r.Stock <= 0 ? BrandTheme.Danger : BrandTheme.Success,
+                            FontAttributes = FontAttributes.Bold
+                        }
+                        : null
+                },
+                new()
+                {
+                    Title = "Price",
+                    PropertyName = nameof(ItemRow.Price),
+                    Width = new GridLength(110, GridUnitType.Absolute),
+                    Alignment = DataGridCellAlignment.End,
+                    ValueGetter = x => ((ItemRow)x).Price,
+                    TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—"
+                }
+            };
 
-            cols.Add(new()
-            {
-                Title = "Stock",
-                PropertyName = nameof(ItemRow.Stock),
-                Width = new GridLength(100, GridUnitType.Absolute),
-                Alignment = DataGridCellAlignment.End,
-                ValueGetter = x => ((ItemRow)x).IsNonStocked ? (object)"Service" : ((ItemRow)x).Stock,
-                TextFormatter = v => v is decimal d ? $"{d:0.##}" : v?.ToString() ?? "—",
-                CellStyle = x => x is ItemRow r && !r.IsNonStocked
-                    ? new DataGridCellStyle
-                    {
-                        TextColor = r.Stock <= 0 ? BrandTheme.Danger : BrandTheme.Success,
-                        FontAttributes = FontAttributes.Bold
-                    }
-                    : null
-            });
-
-            cols.Add(new()
-            {
-                Title = "Price",
-                PropertyName = nameof(ItemRow.Price),
-                Width = new GridLength(106, GridUnitType.Absolute),
-                Alignment = DataGridCellAlignment.End,
-                ValueGetter = x => ((ItemRow)x).Price,
-                TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—"
-            });
-
-            if (_tier == LayoutTier.Desktop && canViewCost)
+            if (canViewCost)
             {
                 cols.Add(new()
                 {
                     Title = "Cost",
                     PropertyName = nameof(ItemRow.Cost),
-                    Width = new GridLength(106, GridUnitType.Absolute),
+                    Width = new GridLength(110, GridUnitType.Absolute),
                     Alignment = DataGridCellAlignment.End,
                     NullText = "—",
                     ValueGetter = x => ((ItemRow)x).Cost,
@@ -1246,7 +1253,7 @@ public sealed partial class StockView : Component<StockViewState>
                 {
                     Title = "Stock Value",
                     PropertyName = "StockValue",
-                    Width = new GridLength(114, GridUnitType.Absolute),
+                    Width = new GridLength(124, GridUnitType.Absolute),
                     Alignment = DataGridCellAlignment.End,
                     NullText = "—",
                     ValueGetter = x =>
@@ -1276,7 +1283,7 @@ public sealed partial class StockView : Component<StockViewState>
                     {
                         Title = attrLabel,
                         PropertyName = $"attr_{capturedKey}",
-                        Width = new GridLength(110, GridUnitType.Absolute),
+                        Width = new GridLength(115, GridUnitType.Absolute),
                         NullText = "—",
                         ValueGetter = x => ((ItemRow)x).Attributes.FirstOrDefault(a => string.Equals(a.Key, capturedKey, StringComparison.OrdinalIgnoreCase))?.Value
                     });
@@ -1695,22 +1702,16 @@ public sealed partial class StockView : Component<StockViewState>
                                         .Wrap(FlexWrap.Wrap)
                                         .ColumnSpacing(6)
                                         .RowSpacing(6),
-                                        new SearchablePicker<Lookup>()
-                                            .Items(State.Categories)
-                                            .IdSelector(c => c.Id)
-                                            .LabelSelector(c => c.Name)
+                                        new CategoryPicker()
+                                            .Items(State.CategoryRows.Count > 0 ? State.CategoryRows : State.Categories.Select(c => new ProductCategoryRow(c.Id, c.Name, null, 0)).ToList())
                                             .SelectedId(State.EditCategoryId)
                                             .Placeholder("Select Category *")
-                                            .SearchPlaceholder("Filter categories…")
                                             .OnSelectedId(id => SetState(s => s.EditCategoryId = id)),
-                                        new SearchablePicker<SupplierOption>()
+                                        new SupplierPicker()
                                             .Items(State.Suppliers)
-                                            .IdSelector(s => s.Id)
-                                            .LabelSelector(s => s.Name)
-                                            .SubtitleSelector(s => s.Balance != 0m ? $"Balance: {s.Balance:N0}" : null)
                                             .SelectedId(State.EditSupplierId)
+                                            .Currency(currency)
                                             .Placeholder("Select Supplier *")
-                                            .SearchPlaceholder("Filter suppliers…")
                                             .OnSelectedId(id => SetState(s => s.EditSupplierId = id)),
                                         new ShinyTextEntry().Placeholder("Description").Text(State.EditDescription).OnTextChanged((_, e) => SetState(s => s.EditDescription = e.NewTextValue ?? string.Empty)).HeightRequest(40),
                                         RenderAttributeEditors(State.EditAttrs, next => SetState(s => s.EditAttrs = next)),
@@ -1862,23 +1863,17 @@ public sealed partial class StockView : Component<StockViewState>
                         new ShinyTextEntry().Placeholder("Reorder").Text(State.NewReorderText).OnTextChanged((_, e) => SetState(s => s.NewReorderText = e.NewTextValue ?? string.Empty)).HeightRequest(40).GridColumn(canViewCost ? 3 : 2)
                     ).ColumnSpacing(8),
                     Grid("Auto", "*,*",
-                        new SearchablePicker<Lookup>()
-                            .Items(State.Categories)
-                            .IdSelector(c => c.Id)
-                            .LabelSelector(c => c.Name)
+                        new CategoryPicker()
+                            .Items(State.CategoryRows.Count > 0 ? State.CategoryRows : State.Categories.Select(c => new ProductCategoryRow(c.Id, c.Name, null, 0)).ToList())
                             .SelectedId(State.NewCategoryId ?? State.Categories.FirstOrDefault()?.Id)
                             .Placeholder("Category *")
-                            .SearchPlaceholder("Search categories…")
                             .OnSelectedId(id => SetState(s => s.NewCategoryId = id))
                             .GridColumn(0),
-                        new SearchablePicker<SupplierOption>()
+                        new SupplierPicker()
                             .Items(State.Suppliers)
-                            .IdSelector(s => s.Id)
-                            .LabelSelector(s => s.Name)
-                            .SubtitleSelector(s => s.Balance != 0m ? $"Due: {s.Balance:N0}" : null)
                             .SelectedId(State.NewSupplierId ?? State.Suppliers.FirstOrDefault()?.Id)
+                            .Currency(currency)
                             .Placeholder("Supplier *")
-                            .SearchPlaceholder("Search suppliers…")
                             .OnSelectedId(id => SetState(s => s.NewSupplierId = id))
                             .GridColumn(1)
                     ).ColumnSpacing(8),
@@ -2102,29 +2097,51 @@ public sealed partial class StockView : Component<StockViewState>
                 .ColumnSpacing(8)
                 .GridRow(0),
 
-                // Row 1: Search + Export + Batch + New Product
+                // Row 1: ServerTableToolbar (Search + Sort + Filters badge + Clear) + action bar
                 VStack(8,
-                    Grid("Auto", "*,Auto",
-                        new ShinyTextEntry()
-                            .Placeholder("Search name, barcode, or supplier…")
-                            .Text(_query)
-                            .OnTextChanged((_, e) =>
+                    ((Func<VisualNode>)(() =>
+                    {
+                        var (curSortKey, curSortDesc) = ParseSort(State.SortKey);
+                        var activeFilterCount =
+                            (State.CategoryId.HasValue ? 1 : 0)
+                            + (State.SupplierFilterId.HasValue ? 1 : 0)
+                            + (State.LocationFilterId.HasValue ? 1 : 0)
+                            + (State.StockFilter != "all" ? 1 : 0)
+                            + (State.ArchiveFilter is not null ? 1 : 0)
+                            + (!string.IsNullOrWhiteSpace(State.MinStockText) ? 1 : 0)
+                            + (!string.IsNullOrWhiteSpace(State.MaxStockText) ? 1 : 0);
+
+                        return new ServerTableToolbar()
+                            .Tier(_tier)
+                            .SearchText(_query)
+                            .SearchPlaceholder("Search name, barcode, or supplier…")
+                            .OnSearchChanged(q =>
                             {
-                                _query = e.NewTextValue ?? string.Empty;
-                                _ = DebouncedLoadItemsAsync(_query);
+                                _query = q;
+                                _ = DebouncedLoadItemsAsync(q);
                             })
-                            .HeightRequest(44)
-                            .GridColumn(0),
+                            .SortOptions(sortOptions)
+                            .SortKey(curSortKey)
+                            .SortDescending(curSortDesc)
+                            .OnSortChanged((k, desc) =>
+                                ApplyFilter(1, State.CategoryId, State.SupplierFilterId, State.LocationFilterId, State.StockFilter, State.ArchiveFilter, targetSort: BuildSort(k, desc)))
+                            .ShowFiltersButton(true)
+                            .FiltersOpen(State.FiltersOpen)
+                            .ActiveFilterCount(activeFilterCount)
+                            .OnToggleFilters(() => SetState(s => s.FiltersOpen = !s.FiltersOpen))
+                            .OnClear(() =>
+                            {
+                                _query = string.Empty;
+                                ApplyFilter(1, null, null, null, "all", null, "id", string.Empty, string.Empty);
+                            });
+                    }))(),
+                    new ShinyFlexLayout([
                         new ShinyButton()
                             .Text("Scan")
                             .Type(ButtonType.Secondary)
                             .Appearance(ButtonAppearance.Outlined)
-                            .HeightRequest(44)
-                            .Margin(8, 0, 0, 0)
-                            .OnClicked(() => SetState(s => s.ShowCameraScanner = true))
-                            .GridColumn(1)
-                    ),
-                    new ShinyFlexLayout([
+                            .HeightRequest(36)
+                            .OnClicked(() => SetState(s => s.ShowCameraScanner = true)),
                         canManageInventory
                             ? new ShinyButton()
                                 .Text(State.ShowNewProduct ? "Cancel New" : "+ New Product")
@@ -2181,7 +2198,7 @@ public sealed partial class StockView : Component<StockViewState>
                 )
                 .GridRow(1),
 
-                // Row 2: Always-visible Location selector + Filter Chips + Searchable Pickers
+                // Row 2: Export columns + collapsible filters panel (unified CategoryPicker, SupplierPicker, LocationPicker)
                 VStack(8,
                     State.ShowExportPicker
                         ? Border(
@@ -2204,127 +2221,95 @@ public sealed partial class StockView : Component<StockViewState>
                             ]).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(4).Padding(10, 8)
                         ).BackgroundColor(BrandTheme.CardElevated).Stroke(BrandTheme.CardBorder).StrokeThickness(1).StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ChipRadius))
                         : null,
-                    State.Locations.Count > 0
-                        ? new ShinyFlexLayout([
-                            Label("LOCATION:")
-                                .TextColor(BrandTheme.TextMuted)
-                                .FontSize(10)
-                                .FontAttributes(FontAttributes.Bold)
-                                .VCenter(),
-                            UiHelpers.Chip("All Locations", State.LocationFilterId is null, () => ApplyFilter(1, State.CategoryId, State.SupplierFilterId, null, State.StockFilter, State.ArchiveFilter)),
-                            ..State.Locations.Select(loc =>
-                                UiHelpers.Chip(loc.Name, State.LocationFilterId == loc.Id, () => ApplyFilter(1, State.CategoryId, State.SupplierFilterId, loc.Id, State.StockFilter, State.ArchiveFilter)))
-                        ])
-                        .Wrap(FlexWrap.Wrap)
-                        .ColumnSpacing(6)
-                        .RowSpacing(6)
-                        : null,
+                    State.FiltersOpen
+                        ? Border(
+                            VStack(8,
+                                State.Locations.Count > 0
+                                    ? new ShinyFlexLayout([
+                                        Label("LOCATION:")
+                                            .TextColor(BrandTheme.TextMuted)
+                                            .FontSize(10)
+                                            .FontAttributes(FontAttributes.Bold)
+                                            .VCenter(),
+                                        UiHelpers.Chip("All Locations", State.LocationFilterId is null, () => ApplyFilter(1, State.CategoryId, State.SupplierFilterId, null, State.StockFilter, State.ArchiveFilter)),
+                                        ..State.Locations.Select(loc =>
+                                            UiHelpers.Chip(loc.Name, State.LocationFilterId == loc.Id, () => ApplyFilter(1, State.CategoryId, State.SupplierFilterId, loc.Id, State.StockFilter, State.ArchiveFilter)))
+                                    ])
+                                    .Wrap(FlexWrap.Wrap)
+                                    .ColumnSpacing(6)
+                                    .RowSpacing(6)
+                                    : null,
 
-                    new ShinyFlexLayout([
-                        UiHelpers.Chip("Active", State.ArchiveFilter is null, () => ApplyFilter(1, State.CategoryId, State.SupplierFilterId, State.LocationFilterId, State.StockFilter, null)),
-                        UiHelpers.Chip("Paused", State.ArchiveFilter == "partial", () => ApplyFilter(1, State.CategoryId, State.SupplierFilterId, State.LocationFilterId, State.StockFilter, "partial")),
-                        UiHelpers.Chip("Archived", State.ArchiveFilter == "archived", () => ApplyFilter(1, State.CategoryId, State.SupplierFilterId, State.LocationFilterId, State.StockFilter, "archived")),
-                        UiHelpers.Chip("All Stock", State.StockFilter == "all", () => ApplyFilter(1, State.CategoryId, State.SupplierFilterId, State.LocationFilterId, "all", State.ArchiveFilter)),
-                        UiHelpers.Chip("In Stock", State.StockFilter == "in", () => ApplyFilter(1, State.CategoryId, State.SupplierFilterId, State.LocationFilterId, "in", State.ArchiveFilter)),
-                        UiHelpers.Chip("Out of Stock", State.StockFilter == "out", () => ApplyFilter(1, State.CategoryId, State.SupplierFilterId, State.LocationFilterId, "out", State.ArchiveFilter))
-                    ])
-                    .Wrap(FlexWrap.Wrap)
-                    .ColumnSpacing(6)
-                    .RowSpacing(6),
+                                new ShinyFlexLayout([
+                                    UiHelpers.Chip("Active", State.ArchiveFilter is null, () => ApplyFilter(1, State.CategoryId, State.SupplierFilterId, State.LocationFilterId, State.StockFilter, null)),
+                                    UiHelpers.Chip("Paused", State.ArchiveFilter == "partial", () => ApplyFilter(1, State.CategoryId, State.SupplierFilterId, State.LocationFilterId, State.StockFilter, "partial")),
+                                    UiHelpers.Chip("Archived", State.ArchiveFilter == "archived", () => ApplyFilter(1, State.CategoryId, State.SupplierFilterId, State.LocationFilterId, State.StockFilter, "archived")),
+                                    UiHelpers.Chip("All Stock", State.StockFilter == "all", () => ApplyFilter(1, State.CategoryId, State.SupplierFilterId, State.LocationFilterId, "all", State.ArchiveFilter)),
+                                    UiHelpers.Chip("In Stock", State.StockFilter == "in", () => ApplyFilter(1, State.CategoryId, State.SupplierFilterId, State.LocationFilterId, "in", State.ArchiveFilter)),
+                                    UiHelpers.Chip("Out of Stock", State.StockFilter == "out", () => ApplyFilter(1, State.CategoryId, State.SupplierFilterId, State.LocationFilterId, "out", State.ArchiveFilter))
+                                ])
+                                .Wrap(FlexWrap.Wrap)
+                                .ColumnSpacing(6)
+                                .RowSpacing(6),
 
-                    Grid(_tier == LayoutTier.Phone ? "Auto,Auto,Auto" : "Auto", _tier == LayoutTier.Phone ? "*" : "*,*,*",
-                        new SearchablePicker<Lookup>()
-                            .Items(State.Categories)
-                            .IdSelector(c => c.Id)
-                            .LabelSelector(c => c.Name)
-                            .SelectedId(State.CategoryId)
-                            .AllLabel("All Categories")
-                            .AllowClear()
-                            .SearchPlaceholder("Filter categories…")
-                            .OnSelectedId(id => ApplyFilter(1, id, State.SupplierFilterId, State.LocationFilterId, State.StockFilter, State.ArchiveFilter))
-                            .GridRow(0)
-                            .GridColumn(0),
-                        new SearchablePicker<SupplierOption>()
-                            .Items(State.Suppliers)
-                            .IdSelector(s => s.Id)
-                            .LabelSelector(s => s.Name)
-                            .SelectedId(State.SupplierFilterId)
-                            .AllLabel("All Suppliers")
-                            .AllowClear()
-                            .SearchPlaceholder("Filter suppliers…")
-                            .OnSelectedId(id => ApplyFilter(1, State.CategoryId, id, State.LocationFilterId, State.StockFilter, State.ArchiveFilter))
-                            .GridRow(_tier == LayoutTier.Phone ? 1 : 0)
-                            .GridColumn(_tier == LayoutTier.Phone ? 0 : 1),
-                        new SearchablePicker<Lookup>()
-                            .Items(State.Locations)
-                            .IdSelector(l => l.Id)
-                            .LabelSelector(l => l.Name)
-                            .SelectedId(State.LocationFilterId)
-                            .AllLabel("All Locations")
-                            .AllowClear()
-                            .SearchPlaceholder("Filter locations…")
-                            .OnSelectedId(id => ApplyFilter(1, State.CategoryId, State.SupplierFilterId, id, State.StockFilter, State.ArchiveFilter))
-                            .GridRow(_tier == LayoutTier.Phone ? 2 : 0)
-                            .GridColumn(_tier == LayoutTier.Phone ? 0 : 2)
-                    )
-                    .ColumnSpacing(8)
-                    .RowSpacing(6),
+                                Grid(_tier == LayoutTier.Phone ? "Auto,Auto,Auto" : "Auto", _tier == LayoutTier.Phone ? "*" : "*,*,*",
+                                    new CategoryPicker()
+                                        .Items(State.CategoryRows.Count > 0 ? State.CategoryRows : State.Categories.Select(c => new ProductCategoryRow(c.Id, c.Name, null, 0)).ToList())
+                                        .SelectedId(State.CategoryId)
+                                        .AllLabel("All Categories")
+                                        .AllowClear()
+                                        .Compact()
+                                        .OnSelectedId(id => ApplyFilter(1, id, State.SupplierFilterId, State.LocationFilterId, State.StockFilter, State.ArchiveFilter))
+                                        .GridRow(0)
+                                        .GridColumn(0),
+                                    new SupplierPicker()
+                                        .Items(State.Suppliers)
+                                        .SelectedId(State.SupplierFilterId)
+                                        .Currency(currency)
+                                        .AllLabel("All Suppliers")
+                                        .AllowClear()
+                                        .Compact()
+                                        .OnSelectedId(id => ApplyFilter(1, State.CategoryId, id, State.LocationFilterId, State.StockFilter, State.ArchiveFilter))
+                                        .GridRow(_tier == LayoutTier.Phone ? 1 : 0)
+                                        .GridColumn(_tier == LayoutTier.Phone ? 0 : 1),
+                                    new LocationPicker()
+                                        .Items(State.Locations)
+                                        .SelectedId(State.LocationFilterId)
+                                        .AllLabel("All Locations")
+                                        .AllowClear()
+                                        .Compact()
+                                        .OnSelectedId(id => ApplyFilter(1, State.CategoryId, State.SupplierFilterId, id, State.StockFilter, State.ArchiveFilter))
+                                        .GridRow(_tier == LayoutTier.Phone ? 2 : 0)
+                                        .GridColumn(_tier == LayoutTier.Phone ? 0 : 2)
+                                )
+                                .ColumnSpacing(8)
+                                .RowSpacing(6),
 
-                    Grid(_tier == LayoutTier.Phone ? "Auto,Auto" : "Auto", _tier == LayoutTier.Phone ? "*" : "1.2*,0.7*,0.7*,Auto",
-                        new ShinyFlexLayout([
-                            ..sortOptions.Select(opt => (VisualNode)UiHelpers.Chip(opt.Label, State.SortKey == opt.Key, () => ApplyFilter(1, State.CategoryId, State.SupplierFilterId, State.LocationFilterId, State.StockFilter, State.ArchiveFilter, targetSort: opt.Key)))
-                        ]).Wrap(FlexWrap.Wrap).ColumnSpacing(4).RowSpacing(4).GridColumn(0),
-                        _tier == LayoutTier.Phone
-                            ? Grid("Auto", "*,*,Auto",
-                                new ShinyTextEntry()
-                                    .Placeholder("Min stock")
-                                    .Text(State.MinStockText)
-                                    .OnTextChanged((_, e) => SetState(s => s.MinStockText = e.NewTextValue ?? string.Empty))
-                                    .HeightRequest(40)
-                                    .GridColumn(0),
-                                new ShinyTextEntry()
-                                    .Placeholder("Max stock")
-                                    .Text(State.MaxStockText)
-                                    .OnTextChanged((_, e) => SetState(s => s.MaxStockText = e.NewTextValue ?? string.Empty))
-                                    .HeightRequest(40)
-                                    .GridColumn(1),
-                                new ShinyButton()
-                                    .Text("Apply")
-                                    .Type(ButtonType.Secondary)
-                                    .Appearance(ButtonAppearance.Tonal)
-                                    .HeightRequest(36)
-                                    .OnClicked(() => ApplyFilter(1, State.CategoryId, State.SupplierFilterId, State.LocationFilterId, State.StockFilter, State.ArchiveFilter, State.SortKey, State.MinStockText, State.MaxStockText))
-                                    .GridColumn(2)
-                            ).ColumnSpacing(6).GridRow(1).GridColumn(0)
-                            : null,
-                        _tier != LayoutTier.Phone
-                            ? new ShinyTextEntry()
-                                .Placeholder("Min stock")
-                                .Text(State.MinStockText)
-                                .OnTextChanged((_, e) => SetState(s => s.MinStockText = e.NewTextValue ?? string.Empty))
-                                .HeightRequest(40)
-                                .GridColumn(1)
-                            : null,
-                        _tier != LayoutTier.Phone
-                            ? new ShinyTextEntry()
-                                .Placeholder("Max stock")
-                                .Text(State.MaxStockText)
-                                .OnTextChanged((_, e) => SetState(s => s.MaxStockText = e.NewTextValue ?? string.Empty))
-                                .HeightRequest(40)
-                                .GridColumn(2)
-                            : null,
-                        _tier != LayoutTier.Phone
-                            ? new ShinyButton()
-                                .Text("Apply")
-                                .Type(ButtonType.Secondary)
-                                .Appearance(ButtonAppearance.Tonal)
-                                .HeightRequest(36)
-                                .OnClicked(() => ApplyFilter(1, State.CategoryId, State.SupplierFilterId, State.LocationFilterId, State.StockFilter, State.ArchiveFilter, State.SortKey, State.MinStockText, State.MaxStockText))
-                                .GridColumn(3)
-                            : null
-                    )
-                    .ColumnSpacing(6)
-                    .RowSpacing(6)
+                                Grid("Auto", "*,*,Auto",
+                                    new ShinyTextEntry()
+                                        .Placeholder("Min stock")
+                                        .Text(State.MinStockText)
+                                        .OnTextChanged((_, e) => SetState(s => s.MinStockText = e.NewTextValue ?? string.Empty))
+                                        .HeightRequest(38)
+                                        .GridColumn(0),
+                                    new ShinyTextEntry()
+                                        .Placeholder("Max stock")
+                                        .Text(State.MaxStockText)
+                                        .OnTextChanged((_, e) => SetState(s => s.MaxStockText = e.NewTextValue ?? string.Empty))
+                                        .HeightRequest(38)
+                                        .GridColumn(1),
+                                    new ShinyButton()
+                                        .Text("Apply")
+                                        .Type(ButtonType.Secondary)
+                                        .Appearance(ButtonAppearance.Tonal)
+                                        .HeightRequest(38)
+                                        .OnClicked(() => ApplyFilter(1, State.CategoryId, State.SupplierFilterId, State.LocationFilterId, State.StockFilter, State.ArchiveFilter, State.SortKey, State.MinStockText, State.MaxStockText))
+                                        .GridColumn(2)
+                                )
+                                .ColumnSpacing(6)
+                            ).Padding(10)
+                        ).BackgroundColor(BrandTheme.CardElevated).Stroke(BrandTheme.CardBorder).StrokeThickness(1).StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ControlRadius))
+                        : null
                 )
                 .GridRow(2),
 
@@ -2372,23 +2357,22 @@ public sealed partial class StockView : Component<StockViewState>
                                             .OnClicked(BulkApplyMarkupAsync)
                                         : null,
                                     canManageInventory
-                                        ? new SearchablePicker<Lookup>()
-                                            .Items(State.Categories)
-                                            .IdSelector(c => c.Id)
-                                            .LabelSelector(c => c.Name)
+                                        ? new CategoryPicker()
+                                            .Items(State.CategoryRows.Count > 0 ? State.CategoryRows : State.Categories.Select(c => new ProductCategoryRow(c.Id, c.Name, null, 0)).ToList())
                                             .SelectedId(State.BulkTargetCatId)
                                             .Placeholder("Set Category…")
                                             .AllowClear()
+                                            .Compact()
                                             .OnSelectedId(id => SetState(s => s.BulkTargetCatId = id))
                                         : null,
                                     canManageInventory
-                                        ? new SearchablePicker<SupplierOption>()
+                                        ? new SupplierPicker()
                                             .Items(State.Suppliers)
-                                            .IdSelector(s => s.Id)
-                                            .LabelSelector(s => s.Name)
                                             .SelectedId(State.BulkTargetSupId)
+                                            .Currency(currency)
                                             .Placeholder("Set Supplier…")
                                             .AllowClear()
+                                            .Compact()
                                             .OnSelectedId(id => SetState(s => s.BulkTargetSupId = id))
                                         : null,
                                     canManageInventory && (State.BulkTargetCatId.HasValue || State.BulkTargetSupId.HasValue)
@@ -2431,9 +2415,9 @@ public sealed partial class StockView : Component<StockViewState>
                 new ShinyDataGrid<ItemRow>()
                     .ItemsSource(State.ItemsPage?.Items ?? [])
                     .Columns($"stock:{_tier}:{canViewCost}:{currency}:{State.ArchiveFilter ?? "active"}:{State.StockFilter}:{State.LocationFilterId ?? 0}:{State.BatchMode}:{BrandTheme.IsDark}", BuildColumns)
-                    .RowHeight(_tier == LayoutTier.Phone ? 40 : 44)
-                    .SortMode(DataGridSortMode.Single)
-                    .FilterMode(DataGridFilterMode.Menu)
+                    .RowHeight(56)
+                    .ServerPaginated()
+                    .HorizontalScroll(true)
                     .SelectionMode(State.BatchMode ? DataGridSelectionMode.Multiple : DataGridSelectionMode.Single)
                     .Striped(true)
                     .Bordered(true)

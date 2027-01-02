@@ -242,24 +242,19 @@ public sealed partial class InventoryValuationReportPage : HookComponent
                     {
                         var cols = new List<DataGridColumn>
                         {
-                            new() { Title = "Product", Width = new GridLength(1.8, GridUnitType.Star), ValueGetter = x => ((InventoryValueRow)x).Name },
-                            new() { Title = "Qty", Width = new GridLength(0.8, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((InventoryValueRow)x).Quantity, TextFormatter = v => v is decimal q ? $"{q:0.##}" : "—" }
+                            new() { Title = "ID", Width = new GridLength(68, GridUnitType.Absolute), Alignment = DataGridCellAlignment.Center, ValueGetter = x => $"#{((InventoryValueRow)x).Id}" },
+                            new() { Title = "Product", Width = new GridLength(220, GridUnitType.Absolute), Wrap = true, ValueGetter = x => ((InventoryValueRow)x).Name },
+                            new() { Title = "Qty", Width = new GridLength(90, GridUnitType.Absolute), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((InventoryValueRow)x).Quantity, TextFormatter = v => v is decimal q ? $"{q:0.##}" : "—" },
+                            new() { Title = "Supplier", Width = new GridLength(160, GridUnitType.Absolute), Wrap = true, ValueGetter = x => ((InventoryValueRow)x).Supplier },
+                            new() { Title = "Category", Width = new GridLength(145, GridUnitType.Absolute), Wrap = true, ValueGetter = x => ((InventoryValueRow)x).Category ?? "—" }
                         };
-                        if (_tier != LayoutTier.Phone)
-                        {
-                            cols.Add(new() { Title = "Supplier", Width = new GridLength(1.2, GridUnitType.Star), ValueGetter = x => ((InventoryValueRow)x).Supplier });
-                            cols.Add(new() { Title = "Category", Width = new GridLength(1.0, GridUnitType.Star), ValueGetter = x => ((InventoryValueRow)x).Category ?? "—" });
-                            if (canViewCost)
-                            {
-                                cols.Add(new() { Title = "Unit Cost", Width = new GridLength(1.0, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((InventoryValueRow)x).UnitCost, TextFormatter = v => v is decimal c ? UiHelpers.Money(c, currency) : "—" });
-                            }
-                        }
                         if (canViewCost)
                         {
+                            cols.Add(new() { Title = "Unit Cost", Width = new GridLength(110, GridUnitType.Absolute), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((InventoryValueRow)x).UnitCost, TextFormatter = v => v is decimal c ? UiHelpers.Money(c, currency) : "—" });
                             cols.Add(new()
                             {
                                 Title = "Stock Value",
-                                Width = new GridLength(1.15, GridUnitType.Star),
+                                Width = new GridLength(122, GridUnitType.Absolute),
                                 Alignment = DataGridCellAlignment.End,
                                 ValueGetter = x => ((InventoryValueRow)x).Value,
                                 TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—",
@@ -283,8 +278,9 @@ public sealed partial class InventoryValuationReportPage : HookComponent
                         foreach (var c in cells) summary.Cells.Add(c);
                         return [summary];
                     })
-                    .SortMode(DataGridSortMode.Single)
-                    .FilterMode(DataGridFilterMode.Menu)
+                    .RowHeight(54)
+                    .ServerPaginated()
+                    .HorizontalScroll(true)
                     .Striped(true)
                     .Bordered(true)
                     .Dense(_tier == LayoutTier.Phone)

@@ -73,6 +73,7 @@ public static class SupplierDirectoryEndpoints
         bool? archived,
         int? page,
         int? pageSize,
+        string? sort,
         HttpContext context,
         SupplierService suppliers) =>
         suppliers.PageAsync(
@@ -81,7 +82,8 @@ public static class SupplierDirectoryEndpoints
             Math.Max(1, page ?? 1),
             Math.Clamp(pageSize ?? 30, 1, 250),
             context.RequestAborted,
-            archived: archived == true);
+            archived: archived == true,
+            sort: sort);
 
     public static async Task<IResult> GetSupplierAsync(
         int id,

@@ -333,29 +333,22 @@ internal static class ReportPageChrome
         string? validationError = null,
         LayoutTier tier = LayoutTier.Desktop)
     {
-        var startInput = Component.VStack(2,
-            Component.Label("Start Date (YYYY-MM-DD)")
-                .TextColor(BrandTheme.TextMuted)
-                .FontSize(10)
-                .FontAttributes(FontAttributes.Bold),
-            new ShinyTextEntry()
-                .Placeholder("2026-01-01")
-                .Text(startText)
-                .HeightRequest(40)
-                .OnTextChanged((_, e) => onStartChanged(e.NewTextValue ?? string.Empty))
-        );
+        DateOnly? parsedStart = TryParseDate(startText, out var sVal) ? sVal : null;
+        DateOnly? parsedEnd = TryParseDate(endText, out var eVal) ? eVal : null;
 
-        var endInput = Component.VStack(2,
-            Component.Label("End Date (YYYY-MM-DD)")
-                .TextColor(BrandTheme.TextMuted)
-                .FontSize(10)
-                .FontAttributes(FontAttributes.Bold),
-            new ShinyTextEntry()
-                .Placeholder("2026-01-31")
-                .Text(endText)
-                .HeightRequest(40)
-                .OnTextChanged((_, e) => onEndChanged(e.NewTextValue ?? string.Empty))
-        );
+        var startInput = new AppDatePicker()
+            .Label("Start Date")
+            .Value(parsedStart)
+            .MaxDate(parsedEnd)
+            .Compact()
+            .OnDateChanged(d => onStartChanged(d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)));
+
+        var endInput = new AppDatePicker()
+            .Label("End Date")
+            .Value(parsedEnd)
+            .MinDate(parsedStart)
+            .Compact()
+            .OnDateChanged(d => onEndChanged(d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)));
 
         var applyBtn = new ShinyButton()
             .Text("Apply")
@@ -371,7 +364,7 @@ internal static class ReportPageChrome
                     endInput.GridColumn(1)
                 ).ColumnSpacing(8),
                 applyBtn.HStart())
-            : Component.Grid("Auto", "190,190,Auto",
+            : Component.Grid("Auto", "200,200,Auto",
                 startInput.GridColumn(0),
                 endInput.GridColumn(1),
                 applyBtn.VEnd().GridColumn(2)
@@ -393,6 +386,189 @@ internal static class ReportPageChrome
         .StrokeThickness(1)
         .StrokeShape(new RoundRectangle().CornerRadius(BrandTheme.ControlRadius));
     }
+
+    public static (string Key, bool Desc) ParseSort(string? sort, string defaultKey = "date", bool defaultDesc = true)
+    {
+        if (string.IsNullOrWhiteSpace(sort)) return (defaultKey, defaultDesc);
+        var trimmed = sort.Trim();
+        if (trimmed.EndsWith("-desc", StringComparison.OrdinalIgnoreCase))
+            return (trimmed[..^5], true);
+        if (trimmed.EndsWith("_desc", StringComparison.OrdinalIgnoreCase))
+            return (trimmed[..^5], true);
+        return (trimmed, false);
+    }
+
+    public static string BuildSort(string key, bool desc) =>
+        desc ? $"{key}-desc" : key;
+
+    public static VisualNode ExportColumnsPanel(
+        string title,
+        IReadOnlyList<string> allColumns,
+        IReadOnlySet<string> selectedColumns,
+        Action<HashSet<string>> onSelectionChanged,
+        Func<Task> onExportCsv,
+        Func<Task> onExportJson,
+        bool exporting)
+    {
+        return Component.Border(
+            Component.VStack(8,
+                Component.Grid("Auto", "*,Auto",
+                    Component.Label(title)
+                        .TextColor(BrandTheme.TextSecondary)
+                        .FontSize(11)
+                        .FontAttributes(FontAttributes.Bold)
+                        .VCenter()
+                        .GridColumn(0),
+                    Component.HStack(6,
+                        UiHelpers.Chip("All", selectedColumns.Count == 0 || selectedColumns.Count == allColumns.Count, () =>
+                            onSelectionChanged([])),
+                        selectedColumns.Count > 0
+                            ? UiHelpers.Chip($"{selectedColumns.Count} selected", true, () => { })
+                            : null
+                    ).GridColumn(1)
+                ),
+                new ShinyFlexLayout([
+                    ..allColumns.Select(col =>
+                    {
+                        var isChecked = selectedColumns.Count == 0 || selectedColumns.Contains(col);
+                        return UiHelpers.Chip(isChecked ? $"☑ {col}" : $"☐ {col}", isChecked, () =>
+                        {
+                            var next = selectedColumns.Count == 0
+                                ? new HashSet<string>(allColumns, StringComparer.OrdinalIgnoreCase)
+                                : new HashSet<string>(selectedColumns, StringComparer.OrdinalIgnoreCase);
+                            if (next.Contains(col))
+                            {
+                                if (next.Count > 1) next.Remove(col);
+                            }
+                            else
+                            {
+                                next.Add(col);
+                            }
+                            onSelectionChanged(next.Count == allColumns.Count ? [] : next);
+                        });
+                    })
+                ])
+                .Wrap(FlexWrap.Wrap)
+                .ColumnSpacing(6)
+                .RowSpacing(6),
+                Component.HStack(8,
+                    new ShinyButton()
+                        .Text(exporting ? "Exporting…" : "Download CSV")
+                        .Type(ButtonType.Primary)
+                        .Appearance(ButtonAppearance.Filled)
+                        .HeightRequest(34)
+                        .IsBusy(exporting)
+                        .OnClicked(async () => await onExportCsv()),
+                    new ShinyButton()
+                        .Text("Download JSON")
+                        .Type(ButtonType.Secondary)
+                        .Appearance(ButtonAppearance.Tonal)
+                        .HeightRequest(34)
+                        .IsBusy(exporting)
+                        .OnClicked(async () => await onExportJson())
+                )
+            )
+            .Padding(12, 10)
+        )
+        .BackgroundColor(BrandTheme.CardElevated)
+        .Stroke(BrandTheme.CardBorder)
+        .StrokeThickness(1)
+        .StrokeShape(new RoundRectangle().CornerRadius(BrandTheme.ControlRadius));
+    }
+
+    public static VisualNode RowItemsModal(
+        string title,
+        string subtitle,
+        IReadOnlyList<(string Name, string Meta, string RightTop, string? RightBottom)> items,
+        Action onClose,
+        string? primaryActionText = null,
+        Action? onPrimaryAction = null) =>
+        Component.Grid("*", "*",
+            Component.BoxView()
+                .Color(Color.FromArgb("#80000000"))
+                .OnTapped(onClose),
+            Component.Border(
+                Component.VStack(10,
+                    Component.Grid("Auto", "*,Auto",
+                        Component.VStack(2,
+                            Component.Label(title)
+                                .TextColor(BrandTheme.TextPrimary)
+                                .FontSize(15)
+                                .FontAttributes(FontAttributes.Bold)
+                                .LineBreakMode(LineBreakMode.TailTruncation),
+                            Component.Label(subtitle)
+                                .TextColor(BrandTheme.TextMuted)
+                                .FontSize(11)
+                                .LineBreakMode(LineBreakMode.TailTruncation)
+                        ).GridColumn(0),
+                        new ShinyButton()
+                            .Text("Close")
+                            .Type(ButtonType.Secondary)
+                            .Appearance(ButtonAppearance.Outlined)
+                            .HeightRequest(32)
+                            .OnClicked(onClose)
+                            .GridColumn(1)
+                    ),
+                    Component.BoxView().HeightRequest(1).Color(BrandTheme.CardBorder),
+                    items.Count == 0
+                        ? UiHelpers.EmptyState("No line items", "This record has no item breakdown.")
+                        : Component.ScrollView(
+                            Component.VStack(6,
+                                items.Select(it =>
+                                    Component.Border(
+                                        Component.Grid("Auto", "*,Auto",
+                                            Component.VStack(2,
+                                                Component.Label(it.Name)
+                                                    .TextColor(BrandTheme.TextPrimary)
+                                                    .FontSize(12)
+                                                    .FontAttributes(FontAttributes.Bold)
+                                                    .LineBreakMode(LineBreakMode.WordWrap),
+                                                Component.Label(it.Meta)
+                                                    .TextColor(BrandTheme.TextMuted)
+                                                    .FontSize(10)
+                                                    .LineBreakMode(LineBreakMode.WordWrap)
+                                            ).GridColumn(0),
+                                            Component.VStack(1,
+                                                Component.Label(it.RightTop)
+                                                    .TextColor(BrandTheme.TextPrimary)
+                                                    .FontSize(12)
+                                                    .FontAttributes(FontAttributes.Bold)
+                                                    .HorizontalTextAlignment(TextAlignment.End),
+                                                !string.IsNullOrWhiteSpace(it.RightBottom)
+                                                    ? Component.Label(it.RightBottom!)
+                                                        .TextColor(BrandTheme.TextMuted)
+                                                        .FontSize(10)
+                                                        .HorizontalTextAlignment(TextAlignment.End)
+                                                    : null
+                                            ).VCenter().Margin(8, 0, 0, 0).GridColumn(1)
+                                        ).Padding(10, 8)
+                                    )
+                                    .BackgroundColor(BrandTheme.CardElevated)
+                                    .Stroke(BrandTheme.CardBorder)
+                                    .StrokeThickness(1)
+                                    .StrokeShape(new RoundRectangle().CornerRadius(BrandTheme.ChipRadius)))
+                            )
+                        ).MaximumHeightRequest(340),
+                    primaryActionText is not null && onPrimaryAction is not null
+                        ? new ShinyButton()
+                            .Text(primaryActionText)
+                            .Type(ButtonType.Primary)
+                            .Appearance(ButtonAppearance.Filled)
+                            .HeightRequest(38)
+                            .HFill()
+                            .OnClicked(onPrimaryAction)
+                        : null
+                ).Padding(14)
+            )
+            .MaximumWidthRequest(540)
+            .HFill()
+            .VCenter()
+            .Margin(16)
+            .BackgroundColor(BrandTheme.CardSurface)
+            .Stroke(BrandTheme.CardBorder)
+            .StrokeThickness(1)
+            .StrokeShape(new RoundRectangle().CornerRadius(BrandTheme.CardRadius))
+        );
 
     public static VisualNode LocationChips(
         IReadOnlyList<Lookup> locations,

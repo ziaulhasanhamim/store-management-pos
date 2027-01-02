@@ -46,7 +46,7 @@ public sealed partial class ReportsHubView : HookComponent
         var raw = Environment.GetEnvironmentVariable("SKIA_SNAPSHOT_SUBTAB")?.Trim().ToLowerInvariant();
         return raw is
             "sales" or "items" or "sales-timing" or "customers"
-            or "purchases" or "purchase-items" or "inventory" or "stock-intel" or "order-intel" or "loss"
+            or "purchases" or "receiving" or "purchase-items" or "inventory" or "stock-intel" or "order-intel" or "loss"
             or "categories" or "suppliers-sales" or "inventory-velocity" or "margin-matrix" or "expenses"
             or "profit-loss" or "outstanding" or "statements"
             ? raw
@@ -78,6 +78,7 @@ public sealed partial class ReportsHubView : HookComponent
                 "customers" => new CustomerAnalyticsReportPage().Tier(_tier).OnBack(goBack),
 
                 "purchases" => new PurchasesReportPage().Tier(_tier).OnBack(goBack),
+                "receiving" => new ReceivingReportPage().Tier(_tier).OnBack(goBack),
                 "purchase-items" => new PurchaseItemsReportPage().Tier(_tier).OnBack(goBack),
                 "inventory" => new InventoryValuationReportPage().Tier(_tier).OnBack(goBack),
                 "stock-intel" => new StockIntelligenceReportPage().Tier(_tier).OnBack(goBack),
@@ -110,6 +111,7 @@ public sealed partial class ReportsHubView : HookComponent
         ReportEntry[] purchasingAndInventory =
         [
             new("purchases", "Purchases & Receiving", "Supplier receiving bills, paid amounts and receipt drill-down.", "↓", BrandTheme.Info, BrandTheme.SkySoft, ["ManageInventory"]),
+            new("receiving", "Receiving Activity", "Combined purchase & transfer movements with line-item details.", "⇄", BrandTheme.PrimaryText, BrandTheme.PrimarySoft, ["ManageInventory"]),
             new("purchase-items", "Purchase Items", "Item-level purchased quantities, returns and weighted unit cost.", "▤", BrandTheme.PrimaryText, BrandTheme.PrimarySoft, ["ManageInventory"]),
             new("inventory", "Inventory Valuation", "Stock on hand valuation by location, supplier and category.", "◫", BrandTheme.Success, BrandTheme.SuccessSoft, ["ManageInventory"]),
             new("stock-intel", "Stock Intelligence", "Reorder urgency, days of supply and dead-stock capital.", "◎", BrandTheme.Warning, BrandTheme.WarningSoft, ["ManageInventory"]),

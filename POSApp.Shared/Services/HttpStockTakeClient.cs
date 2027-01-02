@@ -27,6 +27,8 @@ public sealed class HttpStockTakeClient(HttpReceivingClient http) : IStockTakeCl
     public Task<StockTakePage> ReadAsync(int id) => http.ReadAsync<StockTakePage>($"api/inventory/stock-takes/{id}");
     public Task<StockTakePage> SaveAsync(int id, StockTakeSave input) =>
         http.WriteAsync<StockTakeSave, StockTakePage>($"api/inventory/stock-takes/{id}/counts", input);
+    public Task<StockTakePage> UpsertCountsAsync(int id, StockTakeDeltaSave input, CancellationToken ct = default) =>
+        http.WriteAsync<StockTakeDeltaSave, StockTakePage>($"api/inventory/stock-takes/{id}/items", input, cancellationToken: ct);
     public Task<StockTakePage> RefreshAsync(int id, StockTakeRefresh input) =>
         http.WriteAsync<StockTakeRefresh, StockTakePage>($"api/inventory/stock-takes/{id}/refresh", input);
     public Task<StockTakePage> ApplyAsync(int id, StockTakeApply input) =>

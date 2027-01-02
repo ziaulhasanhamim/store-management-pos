@@ -11,6 +11,7 @@ public sealed record StockTakeCount(int ProductId, decimal? Quantity)
     public StockTakeLine? Snapshot { get; init; }
 }
 public sealed record StockTakeSave(long Revision, string Reason, IReadOnlyList<StockTakeCount> Counts);
+public sealed record StockTakeDeltaSave(string? Reason, IReadOnlyList<StockTakeCount> Counts, bool UpdateReason = false);
 public sealed record StockTakeRefresh(long Revision);
 public sealed record StockTakeApply(Guid RequestId, long Revision, bool Confirmed)
 {
@@ -26,6 +27,13 @@ public sealed record StockTakeLine(int ProductId, string Name, string? Barcode, 
     public int LastMovementId { get; init; }
     public int? CategoryId { get; init; }
     public string? Category { get; init; }
+    public decimal? BaselineExpected { get; init; }
+    public decimal? BaselineCounted { get; init; }
+    public decimal PostCountDelta { get; init; }
+    public DateTimeOffset? CountedAt { get; init; }
+    public string? CountedBy { get; init; }
+    public bool NeedsRecount { get; init; }
+    public string? RecountReason { get; init; }
     public decimal? Difference => Counted - Expected;
     public decimal? Value => Difference is not null
         ? decimal.Round(Difference.Value * UnitCost, 2, MidpointRounding.AwayFromZero) : null;
@@ -37,6 +45,9 @@ public sealed record StockTakePage(int Id, int LocationId, string Location, Date
 {
     public bool CanEdit { get; init; }
     public IReadOnlyList<int> RecountProductIds { get; init; } = [];
+    public int RolledForwardCount { get; init; }
+    public int AddedProductsCount { get; init; }
+    public int NeedsRecountCount { get; init; }
 }
 
 public sealed record StockTakeListRow(StockTakeLine Item, string? Category, bool Added);
@@ -49,6 +60,7 @@ public sealed record StockTakeList(int Id, string Location, DateOnly Date, DateT
     public int Uncounted { get; init; }
     public int Matched { get; init; }
     public int TotalCatalog { get; init; }
+    public int NeedsRecount { get; init; }
 }
 
 public sealed record StockTakeLocalDraft(string Version, long Revision, string Reason, IReadOnlyList<StockTakeLocalRow> Rows)

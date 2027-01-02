@@ -296,7 +296,7 @@ public sealed partial class SupplierPerformanceReportPage : HookComponent
                     {
                         var cols = new List<DataGridColumn>
                         {
-                            new() { Title = "Supplier", Width = new GridLength(1.65, GridUnitType.Star), ValueGetter = x => ((SupplierSalesRow)x).SupplierName },
+                            new() { Title = "Supplier", Width = new GridLength(200, GridUnitType.Absolute), Wrap = true, ValueGetter = x => ((SupplierSalesRow)x).SupplierName },
                             new() { Title = "Sold", Width = new GridLength(0.75, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((SupplierSalesRow)x).UnitsSold, TextFormatter = v => v is decimal q ? $"{q:0.##}" : "—" },
                             new() { Title = "Revenue", Width = new GridLength(1.1, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((SupplierSalesRow)x).TotalRevenue, TextFormatter = v => v is decimal r ? UiHelpers.Money(r, currency) : "—" }
                         };
@@ -348,6 +348,8 @@ public sealed partial class SupplierPerformanceReportPage : HookComponent
                         foreach (var c in cells) summary.Cells.Add(c);
                         return [summary];
                     })
+                    .RowHeight(54)
+                    .HorizontalScroll(true)
                     .SortMode(DataGridSortMode.Single)
                     .FilterMode(DataGridFilterMode.Menu)
                     .Striped(true)

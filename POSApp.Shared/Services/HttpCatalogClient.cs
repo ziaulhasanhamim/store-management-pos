@@ -63,8 +63,14 @@ public sealed class HttpCatalogClient(HttpReceivingClient http) : ICatalogClient
     public Task<IReadOnlyList<Lookup>> GetCategoriesAsync(CancellationToken ct = default) =>
         http.ReadAsync<IReadOnlyList<Lookup>>("api/catalog/categories", ct);
 
-    public Task<IReadOnlyList<ProductCategoryRow>> GetCategoryRowsAsync(CancellationToken ct = default) =>
-        http.ReadAsync<IReadOnlyList<ProductCategoryRow>>("api/catalog/categories/rows", ct);
+    public Task<IReadOnlyList<ProductCategoryRow>> GetCategoryRowsAsync(CancellationToken ct = default, string? search = null, string? sort = null)
+    {
+        var query = new List<string>();
+        if (!string.IsNullOrWhiteSpace(search)) query.Add($"search={Uri.EscapeDataString(search)}");
+        if (!string.IsNullOrWhiteSpace(sort)) query.Add($"sort={Uri.EscapeDataString(sort)}");
+        var suffix = query.Count > 0 ? "?" + string.Join("&", query) : string.Empty;
+        return http.ReadAsync<IReadOnlyList<ProductCategoryRow>>($"api/catalog/categories/rows{suffix}", ct);
+    }
 
     public Task<int> SaveCategoryAsync(CategoryInput input) =>
         http.WriteAsync<CategoryInput, int>("api/inventory/items/categories", input);

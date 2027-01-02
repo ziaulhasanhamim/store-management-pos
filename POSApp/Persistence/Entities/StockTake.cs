@@ -33,4 +33,11 @@ public sealed class StockTakeItem : Entity
     public bool IsIncluded { get; set; }
     public decimal UnitCost { get; set; }
     public int LastMovementId { get; set; }
+    public DateTimeOffset? CountedAt { get; set; }
+    public int? CountedByUserId { get; set; }
+    public decimal? BaselineExpectedQuantity { get; set; }
+    public decimal? BaselineCountedQuantity { get; set; }
+    public decimal PostCountMovementDelta { get; set; }
+    public bool NeedsRecount { get; set; }
+    public string? RecountReason { get; set; }
 }

@@ -54,6 +54,9 @@ public sealed partial class CustomersView : HookComponent
         var (directory, setDirectory) = UseState<CustomerDirectory?>(_cache.Get<CustomerDirectory>("more:customers"));
         var (pageNum, setPageNum) = UseState(1);
         var (showArchived, setShowArchived) = UseState(false);
+        var (sortKey, setSortKey) = UseState("id");
+        var (sortDesc, setSortDesc) = UseState(false);
+        var (searchText, setSearchText) = UseState(string.Empty);
         var (selected, setSelected) = UseState<CustomerAccount?>(null);
         var (ledgerParty, setLedgerParty) = UseState<(int Id, string Name)?>(null);
         var (loading, setLoading) = UseState(false);
@@ -74,13 +77,32 @@ public sealed partial class CustomersView : HookComponent
         var loadCtsRef = UseRef<CancellationTokenSource?>(null);
         var detailCtsRef = UseRef<CancellationTokenSource?>(null);
 
-        async Task LoadAsync(int? overridePage = null)
+        SortOption[] sortOptions =
+        [
+            new("id", "ID"),
+            new("name", "Name"),
+            new("phone", "Phone"),
+            new("balance", "Balance"),
+            new("due", "Due", DefaultDescending: true)
+        ];
+
+        string EffectiveSort(string key, bool desc) => desc ? $"{key}-desc" : key;
+
+        async Task LoadAsync(int? overridePage = null, string? overrideSort = null, string? overrideSearch = null)
         {
             var cts = RequestCancellation.Replace(loadCtsRef, out var ct);
             var targetPage = overridePage ?? pageNum;
+            var targetSort = overrideSort ?? EffectiveSort(sortKey, sortDesc);
             setLoading(true); setError(null);
-            var q = string.IsNullOrWhiteSpace(searchRef.Current) ? null : searchRef.Current.Trim();
-            var res = await _customerClient.GetCustomersAsync(q, page: targetPage, pageSize: 30, archived: showArchived, ct: CancellationToken.None).ToResultAsync(ct);
+            var rawSearch = overrideSearch ?? searchRef.Current;
+            var q = string.IsNullOrWhiteSpace(rawSearch) ? null : rawSearch.Trim();
+            var res = await _customerClient.GetCustomersAsync(
+                q,
+                page: targetPage,
+                pageSize: 30,
+                archived: showArchived,
+                ct: CancellationToken.None,
+                sort: string.Equals(targetSort, "id", StringComparison.OrdinalIgnoreCase) ? null : targetSort).ToResultAsync(ct);
             if (!ct.IsCancellationRequested)
             {
                 if (res.IsFailure)
@@ -89,7 +111,7 @@ public sealed partial class CustomersView : HookComponent
                 }
                 else if (res.TryGetOk(out var data) && data is not null)
                 {
-                    if (q is null && !showArchived && targetPage == 1) _cache.Set("more:customers", data);
+                    if (q is null && !showArchived && targetPage == 1 && targetSort == "id") _cache.Set("more:customers", data);
                     setDirectory(data);
                 }
                 setLoading(false);
@@ -127,7 +149,7 @@ public sealed partial class CustomersView : HookComponent
         UseEffect(() =>
         {
             _ = LoadAsync(pageNum);
-        }, [pageNum, showArchived]);
+        }, [pageNum, showArchived, sortKey, sortDesc]);
 
         async Task AddCustomerAsync()
         {
@@ -231,24 +253,49 @@ public sealed partial class CustomersView : HookComponent
         [
             new()
             {
+                Title = "ID",
+                PropertyName = nameof(CustomerRow.Id),
+                Width = new GridLength(74, GridUnitType.Absolute),
+                Alignment = DataGridCellAlignment.Center,
+                ValueGetter = x => ((CustomerRow)x).Id,
+                TextFormatter = v => v is int id ? $"#{id}" : "—",
+                CellStyle = _ => new DataGridCellStyle
+                {
+                    TextColor = BrandTheme.PrimarySoftFg,
+                    FontAttributes = FontAttributes.Bold
+                }
+            },
+            new()
+            {
                 Title = "Customer",
                 PropertyName = nameof(CustomerRow.Name),
-                Width = new GridLength(2, GridUnitType.Star),
-                ValueGetter = x => ((CustomerRow)x).Name
+                Width = new GridLength(220, GridUnitType.Absolute),
+                Wrap = true,
+                ValueGetter = x => ((CustomerRow)x).Name,
+                CellStyle = _ => new DataGridCellStyle { FontAttributes = FontAttributes.Bold }
             },
             new()
             {
                 Title = "Phone",
                 PropertyName = nameof(CustomerRow.Phone),
-                Width = new GridLength(1.2, GridUnitType.Star),
+                Width = new GridLength(140, GridUnitType.Absolute),
                 NullText = "—",
                 ValueGetter = x => ((CustomerRow)x).Phone
             },
             new()
             {
+                Title = "Address",
+                PropertyName = nameof(CustomerRow.Address),
+                Width = new GridLength(190, GridUnitType.Absolute),
+                Wrap = true,
+                NullText = "—",
+                ValueGetter = x => ((CustomerRow)x).Address
+            },
+            new()
+            {
                 Title = "Balance",
                 PropertyName = nameof(CustomerRow.Balance),
-                Width = new GridLength(1.1, GridUnitType.Star),
+                Width = new GridLength(130, GridUnitType.Absolute),
                 Alignment = DataGridCellAlignment.End,
                 ValueGetter = x => ((CustomerRow)x).Balance,
                 TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—",
@@ -316,34 +363,37 @@ public sealed partial class CustomersView : HookComponent
                     : null
             ).GridRow(1),
 
-            // Row 2: Search bar
-            Grid("Auto", "*,Auto",
-                new ShinyTextEntry()
-                    .Placeholder("Search customer name or phone…")
-                    .Text(searchRef.Current)
-                    .OnTextChanged((_, e) => searchRef.Current = e.NewTextValue ?? string.Empty)
-                    .HeightRequest(42)
-                    .GridColumn(0),
-                new ShinyButton()
-                    .Text("Search")
-                    .Type(ButtonType.Primary)
-                    .Appearance(ButtonAppearance.Tonal)
-                    .IsBusy(loading)
-                    .HeightRequest(42)
-                    .Margin(8, 0, 0, 0)
-                    .OnClicked(() =>
-                    {
-                        if (pageNum != 1)
-                        {
-                            setPageNum(1);
-                        }
-                        else
-                        {
-                            _ = LoadAsync(1);
-                        }
-                    })
-                    .GridColumn(1)
-            ).GridRow(2),
+            // Row 2: ServerTableToolbar (Search + Sort + Clear)
+            new ServerTableToolbar()
+                .Tier(_tier)
+                .SearchText(searchText)
+                .SearchPlaceholder("Search customer name or phone…")
+                .OnSearchChanged(val =>
+                {
+                    searchRef.Current = val;
+                    setSearchText(val);
+                    if (pageNum != 1) setPageNum(1);
+                    else _ = LoadAsync(1, overrideSearch: val);
+                })
+                .SortOptions(sortOptions)
+                .SortKey(sortKey)
+                .SortDescending(sortDesc)
+                .OnSortChanged((k, desc) =>
+                {
+                    setSortKey(k);
+                    setSortDesc(desc);
+                    setPageNum(1);
+                })
+                .OnClear(() =>
+                {
+                    searchRef.Current = string.Empty;
+                    setSearchText(string.Empty);
+                    setSortKey("id");
+                    setSortDesc(false);
+                    if (pageNum != 1) setPageNum(1);
+                    else _ = LoadAsync(1, overrideSort: "id", overrideSearch: string.Empty);
+                })
+                .GridRow(2),
 
             // Row 3: KPIs
             directory is not null
@@ -496,8 +546,9 @@ public sealed partial class CustomersView : HookComponent
             new ShinyDataGrid<CustomerRow>()
                 .ItemsSource(directory?.Listing.Items ?? [])
                 .Columns($"customers:{currency}:{BrandTheme.IsDark}", BuildColumns)
-                .SortMode(DataGridSortMode.Single)
-                .FilterMode(DataGridFilterMode.Menu)
+                .RowHeight(56)
+                .ServerPaginated()
+                .HorizontalScroll(true)
                 .SelectionMode(DataGridSelectionMode.Single)
                 .Striped(true)
                 .Bordered(true)

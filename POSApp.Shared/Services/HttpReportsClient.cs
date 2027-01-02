@@ -89,13 +89,15 @@ public sealed class HttpReportsClient(HttpReceivingClient http) : IReportsClient
         string? search = null,
         int page = 1,
         int pageSize = 30,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? sort = null)
     {
         var path = BuildRangePath("api/reports/stock-loss", period, start, end, page, pageSize, search, locationId);
         var extra = new List<string>();
         if (!string.IsNullOrWhiteSpace(reason)) extra.Add($"reason={Uri.EscapeDataString(reason)}");
         if (categoryId.HasValue) extra.Add($"categoryId={categoryId.Value}");
         if (supplierId.HasValue) extra.Add($"supplierId={supplierId.Value}");
+        if (!string.IsNullOrWhiteSpace(sort)) extra.Add($"sort={Uri.EscapeDataString(sort)}");
         if (extra.Count > 0) path += "&" + string.Join("&", extra);
         return http.ReadAsync<StockLossReportPage>(path, ct);
     }

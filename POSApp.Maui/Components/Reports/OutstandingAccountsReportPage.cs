@@ -234,11 +234,12 @@ public sealed partial class OutstandingAccountsReportPage : HookComponent
                     .ItemsSource(pageRows)
                     .Columns($"report:outstanding:{BrandTheme.IsDark}:{currency}:{isSuppliers}:{isCredits}", () =>
                     [
-                        new DataGridColumn { Title = isSuppliers ? "Supplier" : "Customer", Width = new GridLength(2.2, GridUnitType.Star), ValueGetter = x => ((OutstandingAccount)x).Name },
+                        new DataGridColumn { Title = "ID", Width = new GridLength(68, GridUnitType.Absolute), Alignment = DataGridCellAlignment.Center, ValueGetter = x => $"#{((OutstandingAccount)x).Id}" },
+                        new DataGridColumn { Title = isSuppliers ? "Supplier" : "Customer", Width = new GridLength(240, GridUnitType.Absolute), Wrap = true, ValueGetter = x => ((OutstandingAccount)x).Name },
                         new DataGridColumn
                         {
                             Title = isCredits ? "Credit Balance" : "Due Balance",
-                            Width = new GridLength(1.2, GridUnitType.Star),
+                            Width = new GridLength(145, GridUnitType.Absolute),
                             Alignment = DataGridCellAlignment.End,
                             ValueGetter = x => Math.Abs(((OutstandingAccount)x).Balance),
                             TextFormatter = v => v is decimal b ? UiHelpers.Money(b, currency) : "—",
@@ -249,8 +250,9 @@ public sealed partial class OutstandingAccountsReportPage : HookComponent
                             }
                         }
                     ])
-                    .SortMode(DataGridSortMode.Single)
-                    .FilterMode(DataGridFilterMode.Menu)
+                    .RowHeight(54)
+                    .ServerPaginated()
+                    .HorizontalScroll(true)
                     .Striped(true)
                     .Bordered(true)
                     .Dense(_tier == LayoutTier.Phone)

@@ -58,8 +58,6 @@ public interface IFinanceBookClient
     Task AdjustPartyAccountAsync(string kind, BalanceAdjustmentInput input, CancellationToken ct = default);
 
     Task<IReadOnlyList<BalanceIssue>> GetBalanceChecksAsync(CancellationToken ct = default);
-    Task<ReopenTarget> GetReopenTargetAsync(string kind, int id, DateOnly date, CancellationToken ct = default);
-    Task ReopenAsync(ReopenInput input, CancellationToken ct = default);
 
     Task<(byte[] Bytes, string FileName)> DownloadExcelAsync(string path, CancellationToken ct = default);
 }

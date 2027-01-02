@@ -33,6 +33,7 @@ public sealed class ReceivingViewState
     public string EntryType { get; set; } = "purchase"; // "purchase" | "return"
     public ReceivingOptions? Options { get; set; }
     public IReadOnlyList<Lookup> Categories { get; set; } = [];
+    public IReadOnlyList<ProductCategoryRow> CategoryRows { get; set; } = [];
 
     public int? SupplierId { get; set; }
     public bool ShowNewSupplier { get; set; }
@@ -84,9 +85,10 @@ public sealed class ReceivingViewState
     public bool LoadingReceipts { get; set; }
     public int? SelectedReceiptId { get; set; }
 
-    // Admin backdating & working date
+    // Admin backdating & responsive width
     public bool BackdateEnabled { get; set; }
-    public string WorkingDateText { get; set; } = string.Empty;
+    public DateTime? BackdateTime { get; set; }
+    public double ContainerWidth { get; set; }
 
     // Inline + New Location
     public bool ShowNewLocation { get; set; }
@@ -282,7 +284,8 @@ public sealed partial class ReceivingView : Component<ReceivingViewState>
     {
         var optsTask = _receivingClient.OptionsAsync().ToResultAsync();
         var catsTask = _catalogClient.GetCategoriesAsync(CancellationToken.None).ToResultAsync();
-        await Task.WhenAll(optsTask, catsTask);
+        var catRowsTask = _catalogClient.GetCategoryRowsAsync(CancellationToken.None).ToResultAsync();
+        await Task.WhenAll(optsTask, catsTask, catRowsTask);
         if (!_mounted) return;
 
         var optsRes = await optsTask;
@@ -297,6 +300,7 @@ public sealed partial class ReceivingView : Component<ReceivingViewState>
             if (!catsRes.IsCanceled()) SetState(s => s.Error = $"Unable to load receiving options. {catsRes.UserMessage()}");
             return;
         }
+        var catRowsRes = await catRowsTask;
 
         if (!optsRes.TryGetOk(out var opts) || opts is null) return;
         if (!catsRes.TryGetOk(out var cats) || cats is null) return;
@@ -305,6 +309,9 @@ public sealed partial class ReceivingView : Component<ReceivingViewState>
         {
             s.Options = opts;
             s.Categories = cats;
+            s.CategoryRows = catRowsRes.TryGetOk(out var rows) && rows is not null
+                ? rows
+                : cats.Select(c => new ProductCategoryRow(c.Id, c.Name, null, 0)).ToList();
             if (!s.LocationId.HasValue && opts.Locations.Count > 0)
             {
                 s.LocationId = opts.Locations[0].Id;
@@ -316,10 +323,6 @@ public sealed partial class ReceivingView : Component<ReceivingViewState>
             if (!s.NewProdCategoryId.HasValue && cats.Count > 0)
             {
                 s.NewProdCategoryId = cats[0].Id;
-            }
-            if (string.IsNullOrWhiteSpace(s.WorkingDateText) && opts.WorkingDate.HasValue)
-            {
-                s.WorkingDateText = opts.WorkingDate.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
             }
         });
     }
@@ -442,6 +445,8 @@ public sealed partial class ReceivingView : Component<ReceivingViewState>
             s.Lines = [];
             s.ExtraCostText = string.Empty;
             s.PaymentRows = [];
+            s.BackdateEnabled = false;
+            s.BackdateTime = null;
             s.Error = null;
         });
     }
@@ -764,10 +769,10 @@ public sealed partial class ReceivingView : Component<ReceivingViewState>
                 .ToArray();
         var primaryMethod = paymentsPayload.FirstOrDefault()?.Method ?? PaymentMethod.Cash;
 
-        DateOnly? effectiveWorkingDate = State.Options?.WorkingDate;
-        if (DateOnly.TryParseExact(State.WorkingDateText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedWd))
+        DateTimeOffset? transactionTime = null;
+        if (State.Options?.CanBackdate == true && State.BackdateEnabled && State.BackdateTime is { } bt)
         {
-            effectiveWorkingDate = parsedWd;
+            transactionTime = new DateTimeOffset(bt, TimeZoneInfo.Local.GetUtcOffset(bt));
         }
 
         var cmd = new ReceiveCommand(
@@ -780,9 +785,9 @@ public sealed partial class ReceivingView : Component<ReceivingViewState>
             Invoice: string.IsNullOrWhiteSpace(State.Invoice) ? null : State.Invoice.Trim(),
             Notes: string.IsNullOrWhiteSpace(State.Notes) ? null : State.Notes.Trim())
         {
-            WorkingDate = effectiveWorkingDate,
             AllowDuplicateInvoice = State.AllowDuplicateInvoice,
-            Payments = paymentsPayload
+            Payments = paymentsPayload,
+            TransactionTime = transactionTime
         };
 
         var res = await _receivingClient.ReceiveAsync(cmd).ToResultAsync();
@@ -921,7 +926,11 @@ public sealed partial class ReceivingView : Component<ReceivingViewState>
         var canViewCost = CanViewCost;
         var isReturnMode = IsReturnMode;
         var pad = _tier == LayoutTier.Phone ? 12 : 18;
-        var sidebarWidth = _tier == LayoutTier.Tablet ? 330 : 360;
+        var effectiveWidth = State.ContainerWidth;
+        var stackLayout = _tier == LayoutTier.Phone || (effectiveWidth > 0 && effectiveWidth < 900);
+        var sidebarWidth = effectiveWidth >= 900
+            ? Math.Clamp(Math.Min(360, effectiveWidth * 0.36), 280, 360)
+            : (_tier == LayoutTier.Tablet ? 300 : 360);
 
         var extraCost = ParseDecimal(State.ExtraCostText);
         var (allocation, allocMap, baseTotal, grandTotal) = GetTotals();
@@ -965,13 +974,10 @@ public sealed partial class ReceivingView : Component<ReceivingViewState>
                         UiHelpers.Chip(State.NewProdFraction ? "Fractional ON" : "Allow Fractions", State.NewProdFraction, () => SetState(s => s.NewProdFraction = !s.NewProdFraction)).VCenter().GridColumn(1)
                     ).ColumnSpacing(6),
                     new ShinyTextEntry().Placeholder("Description (optional)").Text(State.NewProdDescription).OnTextChanged((_, e) => SetState(s => s.NewProdDescription = e.NewTextValue ?? string.Empty)).HeightRequest(40),
-                    new SearchablePicker<Lookup>()
-                        .Items(State.Categories)
-                        .IdSelector(c => c.Id)
-                        .LabelSelector(c => c.Name)
+                    new CategoryPicker()
+                        .Items(State.CategoryRows.Count > 0 ? State.CategoryRows : State.Categories.Select(c => new ProductCategoryRow(c.Id, c.Name, null, 0)).ToList())
                         .SelectedId(State.NewProdCategoryId)
                         .Placeholder("Category *")
-                        .SearchPlaceholder("Filter categories…")
                         .OnSelectedId(id => SetState(s => s.NewProdCategoryId = id)),
                     new ShinyButton()
                         .Text(State.CreatingProduct ? "Creating…" : "Create & Add Line")
@@ -1036,9 +1042,10 @@ public sealed partial class ReceivingView : Component<ReceivingViewState>
                     VStack(0,
                         visible.Select(item =>
                         {
+                            var stockLabel = item.IsNonStocked ? "Service" : $"{item.Stock:0.##} {item.Unit} in stock";
                             var meta = string.IsNullOrWhiteSpace(item.Barcode)
-                                ? $"#{item.Id} · {item.Unit}"
-                                : $"#{item.Id} · {item.Barcode} · {item.Unit}";
+                                ? $"#{item.Id} · {stockLabel}"
+                                : $"#{item.Id} · {stockLabel} · {item.Barcode}";
                             var recAttrs = item.Attributes
                                 .Where(a => a.ShowInReceiving && !string.IsNullOrWhiteSpace(a.Value))
                                 .Take(3)
@@ -1300,7 +1307,7 @@ public sealed partial class ReceivingView : Component<ReceivingViewState>
                                                             ? new PillView().Text("RETURN").Type(PillType.Warning).FontSize(9).VCenter()
                                                             : null
                                                     ),
-                                                    Label($"#{line.Product.Id} · {line.Product.Unit}{(string.IsNullOrWhiteSpace(line.Product.Barcode) ? "" : $" · {line.Product.Barcode}")}")
+                                                    Label($"#{line.Product.Id} · {(line.Product.IsNonStocked ? "Service" : $"{line.Product.Stock:0.##} {line.Product.Unit} in stock")}{(string.IsNullOrWhiteSpace(line.Product.Barcode) ? "" : $" · {line.Product.Barcode}")}")
                                                         .TextColor(BrandTheme.TextMuted)
                                                         .FontSize(10)
                                                         .LineBreakMode(LineBreakMode.TailTruncation),
@@ -1556,14 +1563,11 @@ public sealed partial class ReceivingView : Component<ReceivingViewState>
                             .Stroke(BrandTheme.CardBorder)
                             .StrokeThickness(1)
                             .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ControlRadius))
-                            : new SearchablePicker<SupplierOption>()
+                            : new SupplierPicker()
                                 .Items(State.Options?.Suppliers ?? [])
-                                .IdSelector(s => s.Id)
-                                .LabelSelector(s => s.Name)
-                                .SubtitleSelector(s => s.Balance != 0m ? $"Balance: {UiHelpers.Money(s.Balance, currency)}" : null)
                                 .SelectedId(State.SupplierId)
+                                .Currency(currency)
                                 .Placeholder("Select Supplier *")
-                                .SearchPlaceholder("Search all suppliers…")
                                 .OnSelectedId(id =>
                                 {
                                     SetState(s => s.SupplierId = id);
@@ -1614,13 +1618,10 @@ public sealed partial class ReceivingView : Component<ReceivingViewState>
                             .Stroke(BrandTheme.CardBorder)
                             .StrokeThickness(1)
                             .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ControlRadius))
-                            : new SearchablePicker<Lookup>()
+                            : new LocationPicker()
                                 .Items(State.Options?.Locations ?? [])
-                                .IdSelector(l => l.Id)
-                                .LabelSelector(l => l.Name)
                                 .SelectedId(State.LocationId)
                                 .Placeholder("Select Location *")
-                                .SearchPlaceholder("Search locations…")
                                 .OnSelectedId(id =>
                                 {
                                     SetState(s => s.LocationId = id);
@@ -1628,24 +1629,32 @@ public sealed partial class ReceivingView : Component<ReceivingViewState>
                                 })
                     ),
 
-                    // Working Date + Admin Backdate
-                    VStack(6,
-                        Label("Working Date")
-                            .TextColor(BrandTheme.TextSecondary)
-                            .FontSize(11)
-                            .FontAttributes(FontAttributes.Bold),
-                        new ShinyTextEntry()
-                            .Placeholder("YYYY-MM-DD")
-                            .Text(State.WorkingDateText)
-                            .OnTextChanged((_, e) => SetState(s => s.WorkingDateText = e.NewTextValue ?? string.Empty))
-                            .HeightRequest(40),
-                        State.Options?.CanBackdate == true
-                            ? UiHelpers.Chip(
+                    // Admin-only Backdate (TransactionTime)
+                    State.Options?.CanBackdate == true
+                        ? VStack(6,
+                            UiHelpers.Chip(
                                 State.BackdateEnabled ? "☑ Record Historical Receipt (Backdate)" : "☐ Record Historical Receipt (Backdate)",
                                 State.BackdateEnabled,
-                                () => SetState(s => s.BackdateEnabled = !s.BackdateEnabled))
-                            : null
-                    ),
+                                () => SetState(s =>
+                                {
+                                    var next = !s.BackdateEnabled;
+                                    s.BackdateEnabled = next;
+                                    if (next && !s.BackdateTime.HasValue)
+                                    {
+                                        s.BackdateTime = DateTime.Now;
+                                    }
+                                })),
+                            State.BackdateEnabled
+                                ? new AppDatePicker()
+                                    .Label("Receipt Date & Time")
+                                    .DateTimeValue(State.BackdateTime ?? DateTime.Now)
+                                    .IncludeTime(true)
+                                    .MaxDate(DateOnly.FromDateTime(DateTime.Today))
+                                    .Compact()
+                                    .OnDateTimeSelected(dt => SetState(s => s.BackdateTime = dt))
+                                : null
+                        )
+                        : null,
 
                     // Invoice # + Allow Duplicate + Notes
                     VStack(6,
@@ -1994,7 +2003,7 @@ public sealed partial class ReceivingView : Component<ReceivingViewState>
 
         VisualNode RenderPurchaseBody()
         {
-            if (_tier == LayoutTier.Phone)
+            if (stackLayout)
             {
                 return ScrollView(
                     VStack(12,
@@ -2005,7 +2014,7 @@ public sealed partial class ReceivingView : Component<ReceivingViewState>
                 );
             }
 
-            return Grid("*", $"*,{sidebarWidth}",
+            return Grid("*", $"*,{sidebarWidth:0}",
                 ScrollView(
                     Grid(RenderItemsFirstLeftContent()).Padding(0, 0, 4, 16)
                 ).GridColumn(0),
@@ -2095,6 +2104,17 @@ public sealed partial class ReceivingView : Component<ReceivingViewState>
                     .OnClose(() => SetState(s => s.ShowCameraScanner = false))
                     .WithKey("receiving:scanner")
                 : null
-        );
+        )
+        .OnSizeChanged((sender, _) =>
+        {
+            if (sender is Microsoft.Maui.Controls.VisualElement ve && ve.Width > 0 && Math.Abs(ve.Width - State.ContainerWidth) > 20)
+            {
+                var w = ve.Width;
+                UiDispatch.OnMainThread(() =>
+                {
+                    if (_mounted) SetState(s => s.ContainerWidth = w);
+                });
+            }
+        });
     }
 }

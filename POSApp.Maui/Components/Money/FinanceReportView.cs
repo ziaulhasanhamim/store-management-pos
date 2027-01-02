@@ -43,8 +43,8 @@ public sealed partial class FinanceReportView : HookComponent
         var pad = new Thickness(compact ? 14 : 20);
         var thisMonth = new DateOnly(DateTime.Today.Year, DateTime.Today.Month, 1);
 
-        var (fromText, setFromText) = UseState(thisMonth.AddMonths(-2).ToString("yyyy-MM", CultureInfo.InvariantCulture));
-        var (toText, setToText) = UseState(thisMonth.ToString("yyyy-MM", CultureInfo.InvariantCulture));
+        var (fromMonth, setFromMonth) = UseState(thisMonth.AddMonths(-2));
+        var (toMonth, setToMonth) = UseState(thisMonth);
         var (locationId, setLocationId) = UseState<int?>(null);
         var (locations, setLocations) = UseState<IReadOnlyList<Lookup>>(_cache.Get<SalesOptions>("pos:options")?.Locations ?? []);
         var (tab, setTab) = UseState("profit");
@@ -55,16 +55,11 @@ public sealed partial class FinanceReportView : HookComponent
 
         var loadCtsRef = UseRef<CancellationTokenSource?>(null);
 
-        async Task LoadAsync(string? overrideFrom = null, string? overrideTo = null, int? overrideLocId = -1)
+        async Task LoadAsync(DateOnly? overrideFrom = null, DateOnly? overrideTo = null, int? overrideLocId = -1)
         {
-            var f = (overrideFrom ?? fromText).Trim();
-            var t = (overrideTo ?? toText).Trim();
+            var f = (overrideFrom ?? fromMonth).ToString("yyyy-MM", CultureInfo.InvariantCulture);
+            var t = (overrideTo ?? toMonth).ToString("yyyy-MM", CultureInfo.InvariantCulture);
             var effectiveLoc = overrideLocId == -1 ? locationId : overrideLocId;
-            if (!FinancialMonthRange.TryParseMonth(f, out _) || !FinancialMonthRange.TryParseMonth(t, out _))
-            {
-                setError("Enter both From and To months in YYYY-MM format.");
-                return;
-            }
             var cts = RequestCancellation.Replace(loadCtsRef, out var ct);
             setLoading(true);
             setError(null);
@@ -105,23 +100,46 @@ public sealed partial class FinanceReportView : HookComponent
 
         void ApplyPreset(DateOnly from, DateOnly to)
         {
-            var f = from.ToString("yyyy-MM", CultureInfo.InvariantCulture);
-            var t = to.ToString("yyyy-MM", CultureInfo.InvariantCulture);
-            setFromText(f);
-            setToText(t);
-            _ = LoadAsync(f, t);
+            setFromMonth(from);
+            setToMonth(to);
+            _ = LoadAsync(from, to);
+        }
+
+        void ShiftFromMonth(int delta)
+        {
+            var next = fromMonth.AddMonths(delta);
+            setFromMonth(next);
+            if (next > toMonth)
+            {
+                setToMonth(next);
+                _ = LoadAsync(next, next);
+            }
+            else
+            {
+                _ = LoadAsync(next, toMonth);
+            }
+        }
+
+        void ShiftToMonth(int delta)
+        {
+            var next = toMonth.AddMonths(delta);
+            setToMonth(next);
+            if (next < fromMonth)
+            {
+                setFromMonth(next);
+                _ = LoadAsync(next, next);
+            }
+            else
+            {
+                _ = LoadAsync(fromMonth, next);
+            }
         }
 
         async Task ExportExcelAsync()
         {
             if (exporting) return;
-            var f = fromText.Trim();
-            var t = toText.Trim();
-            if (!FinancialMonthRange.TryParseMonth(f, out _) || !FinancialMonthRange.TryParseMonth(t, out _))
-            {
-                setError("Enter valid YYYY-MM months before exporting.");
-                return;
-            }
+            var f = fromMonth.ToString("yyyy-MM", CultureInfo.InvariantCulture);
+            var t = toMonth.ToString("yyyy-MM", CultureInfo.InvariantCulture);
             setExporting(true);
             setError(null);
             var res = await ResultTaskExtensions.TryAsync(async () =>
@@ -151,13 +169,13 @@ public sealed partial class FinanceReportView : HookComponent
                 UiHelpers.Card(
                     VStack(10,
                         new ShinyFlexLayout([
-                            UiHelpers.Chip("This Month", fromText == thisMonth.ToString("yyyy-MM") && toText == thisMonth.ToString("yyyy-MM"),
+                            UiHelpers.Chip("This Month", fromMonth == thisMonth && toMonth == thisMonth,
                                 () => ApplyPreset(thisMonth, thisMonth)),
-                            UiHelpers.Chip("Last 3M", fromText == thisMonth.AddMonths(-2).ToString("yyyy-MM") && toText == thisMonth.ToString("yyyy-MM"),
+                            UiHelpers.Chip("Last 3M", fromMonth == thisMonth.AddMonths(-2) && toMonth == thisMonth,
                                 () => ApplyPreset(thisMonth.AddMonths(-2), thisMonth)),
-                            UiHelpers.Chip("Last 6M", fromText == thisMonth.AddMonths(-5).ToString("yyyy-MM") && toText == thisMonth.ToString("yyyy-MM"),
+                            UiHelpers.Chip("Last 6M", fromMonth == thisMonth.AddMonths(-5) && toMonth == thisMonth,
                                 () => ApplyPreset(thisMonth.AddMonths(-5), thisMonth)),
-                            UiHelpers.Chip("This Year", fromText == new DateOnly(thisMonth.Year, 1, 1).ToString("yyyy-MM") && toText == thisMonth.ToString("yyyy-MM"),
+                            UiHelpers.Chip("This Year", fromMonth == new DateOnly(thisMonth.Year, 1, 1) && toMonth == thisMonth,
                                 () => ApplyPreset(new DateOnly(thisMonth.Year, 1, 1), thisMonth))
                         ]).Wrap(FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(6),
 
@@ -169,8 +187,23 @@ public sealed partial class FinanceReportView : HookComponent
                             : null,
 
                         new ShinyFlexLayout([
-                            new ShinyTextEntry().Placeholder("From YYYY-MM").Text(fromText).OnTextChanged((_, e) => setFromText(e.NewTextValue ?? string.Empty)).WidthRequest(118).HeightRequest(40),
-                            new ShinyTextEntry().Placeholder("To YYYY-MM").Text(toText).OnTextChanged((_, e) => setToText(e.NewTextValue ?? string.Empty)).WidthRequest(118).HeightRequest(40),
+                            Border(
+                                HStack(4,
+                                    new ShinyButton().Text("←").Type(ButtonType.Secondary).Appearance(ButtonAppearance.Outlined).HeightRequest(32).WidthRequest(34).OnClicked(() => ShiftFromMonth(-1)),
+                                    Label(fromMonth.ToString("MMM yyyy", CultureInfo.InvariantCulture))
+                                        .TextColor(BrandTheme.TextPrimary).FontSize(12).FontAttributes(FontAttributes.Bold).WidthRequest(78).HorizontalTextAlignment(TextAlignment.Center).VCenter(),
+                                    new ShinyButton().Text("→").Type(ButtonType.Secondary).Appearance(ButtonAppearance.Outlined).HeightRequest(32).WidthRequest(34).OnClicked(() => ShiftFromMonth(1))
+                                ).Padding(4, 2)
+                            ).BackgroundColor(BrandTheme.SurfaceSubtle).Stroke(BrandTheme.CardBorder).StrokeThickness(1).StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ControlRadius)),
+                            Label("to").TextColor(BrandTheme.TextMuted).FontSize(12).VCenter(),
+                            Border(
+                                HStack(4,
+                                    new ShinyButton().Text("←").Type(ButtonType.Secondary).Appearance(ButtonAppearance.Outlined).HeightRequest(32).WidthRequest(34).OnClicked(() => ShiftToMonth(-1)),
+                                    Label(toMonth.ToString("MMM yyyy", CultureInfo.InvariantCulture))
+                                        .TextColor(BrandTheme.TextPrimary).FontSize(12).FontAttributes(FontAttributes.Bold).WidthRequest(78).HorizontalTextAlignment(TextAlignment.Center).VCenter(),
+                                    new ShinyButton().Text("→").Type(ButtonType.Secondary).Appearance(ButtonAppearance.Outlined).HeightRequest(32).WidthRequest(34).OnClicked(() => ShiftToMonth(1))
+                                ).Padding(4, 2)
+                            ).BackgroundColor(BrandTheme.SurfaceSubtle).Stroke(BrandTheme.CardBorder).StrokeThickness(1).StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ControlRadius)),
                             new ShinyButton().Text(loading ? "Loading…" : "Run Report").Type(ButtonType.Primary).Appearance(ButtonAppearance.Tonal).IsBusy(loading).HeightRequest(36).OnClicked(() => _ = LoadAsync()),
                             new ShinyButton().Text(exporting ? "Exporting…" : "Export Excel").Type(ButtonType.Primary).Appearance(ButtonAppearance.Filled).IsBusy(exporting).HeightRequest(36).OnClicked(ExportExcelAsync)
                         ]).Wrap(FlexWrap.Wrap).ColumnSpacing(8).RowSpacing(6)

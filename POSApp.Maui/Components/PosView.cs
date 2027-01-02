@@ -78,6 +78,7 @@ public sealed class PosViewState
     public int? ViewingBillId { get; set; }
     public bool BackdateEnabled { get; set; }
     public string BackdateText { get; set; } = string.Empty;
+    public DateTime? BackdateDateTime { get; set; }
     public bool SearchFocused { get; set; }
     public string SearchText { get; set; } = string.Empty;
     public bool ShowCameraScanner { get; set; }
@@ -369,6 +370,7 @@ public sealed partial class PosView : Component<PosViewState>
             s.ParkNoteDraft = string.Empty;
             s.BackdateEnabled = false;
             s.BackdateText = string.Empty;
+            s.BackdateDateTime = null;
         });
     }
 
@@ -1044,6 +1046,11 @@ public sealed partial class PosView : Component<PosViewState>
         transactionTime = null;
         validationError = null;
         if (State.Options?.CanBackdate != true || !State.BackdateEnabled) return true;
+        if (State.BackdateDateTime is { } pickedDt)
+        {
+            transactionTime = new DateTimeOffset(pickedDt, TimeZoneInfo.Local.GetUtcOffset(pickedDt));
+            return true;
+        }
         var raw = State.BackdateText.Trim();
         if (string.IsNullOrWhiteSpace(raw))
         {
@@ -1751,19 +1758,27 @@ public sealed partial class PosView : Component<PosViewState>
                             {
                                 var next = !s.BackdateEnabled;
                                 s.BackdateEnabled = next;
-                                if (next && string.IsNullOrWhiteSpace(s.BackdateText) && s.Options?.WorkingDate.HasValue == true)
+                                if (next && !s.BackdateDateTime.HasValue)
                                 {
-                                    s.BackdateText = $"{s.Options.WorkingDate.Value:yyyy-MM-dd} {DateTime.Now:HH:mm}";
+                                    var baseDate = s.Options?.WorkingDate ?? DateOnly.FromDateTime(DateTime.Today);
+                                    s.BackdateDateTime = baseDate.ToDateTime(TimeOnly.FromDateTime(DateTime.Now));
+                                    s.BackdateText = s.BackdateDateTime.Value.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
                                 }
                             }))
                             : null,
                         State.Options.CanBackdate && State.BackdateEnabled
-                            ? new ShinyTextEntry()
-                                .Placeholder("YYYY-MM-DD HH:mm")
-                                .Text(State.BackdateText)
-                                .OnTextChanged((_, e) => SetState(s => s.BackdateText = e.NewTextValue ?? string.Empty))
-                                .WidthRequest(154)
-                                .HeightRequest(40)
+                            ? ContentView(
+                                new AppDatePicker()
+                                    .DateTimeValue(State.BackdateDateTime ?? DateTime.Now)
+                                    .IncludeTime(true)
+                                    .MaxDate(DateOnly.FromDateTime(DateTime.Today))
+                                    .Compact()
+                                    .OnDateTimeSelected(dt => SetState(s =>
+                                    {
+                                        s.BackdateDateTime = dt;
+                                        s.BackdateText = dt.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+                                    }))
+                            ).WidthRequest(205)
                             : null
                     ])
                     .Wrap(FlexWrap.Wrap)
@@ -2102,6 +2117,16 @@ public sealed partial class PosView : Component<PosViewState>
                             .VCenter()
                             .GridColumn(2)
                     ),
+                    // Rich cart line metadata (skipped in Express POS mode)
+                    !_posPrefs.IsExpressMode
+                        ? Label(
+                            string.IsNullOrWhiteSpace(item.Product.Barcode)
+                                ? (item.Product.IsNonStocked ? "Service" : $"{item.Product.Available:0.##} {item.Product.Unit} in hand")
+                                : (item.Product.IsNonStocked ? $"{item.Product.Barcode} · Service" : $"{item.Product.Barcode} · {item.Product.Available:0.##} {item.Product.Unit} in hand"))
+                            .TextColor(overStock ? BrandTheme.DangerSoftFg : BrandTheme.TextMuted)
+                            .FontSize(10)
+                            .LineBreakMode(LineBreakMode.TailTruncation)
+                        : null,
                     // Row 1: Quantity steppers + Unit price input (>= 40px touch targets)
                     compactLine
                         ? Grid("Auto", "Auto,Auto,Auto,Auto,*",

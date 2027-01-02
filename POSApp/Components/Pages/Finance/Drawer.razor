@@ -21,7 +21,7 @@
 }
 @if (Data is not null)
 {
-    <DrawerView View="@View" Data="Data" Open="Open!" Close="Close!" Adjustment="Adjustment!" Location="Location!" Transfer="Transfer!" Assignment="Assignment!" CountInput="CountInput!" AcceptVarianceInput="AcceptVarianceInput!" DeleteCount="DeleteCount!" SelectLocationAsync="SelectLocationAsync" TransferAsync="TransferAsync" AssignAsync="AssignAsync" OpenAsync="OpenAsync" CloseAsync="CloseAsync" AdjustAsync="AdjustAsync" SubmitCountAsync="SubmitCountAsync" AcceptVarianceAsync="AcceptVarianceAsync" DeleteCountAsync="DeleteCountAsync" DepositServicingProfitAsync="DepositServicingProfitAsync" Saved="@Saved" SavedAmt="@SavedAmt" SavedSrc="@SavedSrc" SavedDst="@SavedDst" />
+    <DrawerView View="@View" Data="Data" Adjustment="Adjustment!" Location="Location!" Transfer="Transfer!" Assignment="Assignment!" CountInput="CountInput!" AcceptVarianceInput="AcceptVarianceInput!" DeleteCount="DeleteCount!" SelectLocationAsync="SelectLocationAsync" TransferAsync="TransferAsync" AssignAsync="AssignAsync" AdjustAsync="AdjustAsync" SubmitCountAsync="SubmitCountAsync" AcceptVarianceAsync="AcceptVarianceAsync" DeleteCountAsync="DeleteCountAsync" DepositServicingProfitAsync="DepositServicingProfitAsync" Saved="@Saved" SavedAmt="@SavedAmt" SavedSrc="@SavedSrc" SavedDst="@SavedDst" />
 }
 else
 {
@@ -37,12 +37,6 @@ else
 
     [SupplyParameterFromQuery]
     public int? SessionId { get; set; }
-
-    [SupplyParameterFromForm(FormName = "cash-open")]
-    private OpenCashInput? Open { get; set; }
-
-    [SupplyParameterFromForm(FormName = "cash-close")]
-    private CloseCashInput? Close { get; set; }
 
     [SupplyParameterFromForm(FormName = "cash-adjust")]
     private CashAdjustmentInput? Adjustment { get; set; }
@@ -91,9 +85,7 @@ else
 
     protected override async Task OnParametersSetAsync()
     {
-        View = View is "drawer" or "locations" or "transfer" or "history" or "counts" ? View : SessionId is not null ? "history" : "drawer";
-        Open ??= new();
-        Close ??= new();
+        View = View is "drawer" or "locations" or "transfer" or "counts" ? View : "drawer";
         Adjustment ??= new();
         Location ??= new();
         if (Saved == "transfer" || HttpContext.Request.Method != "POST" || Transfer is null)
@@ -146,15 +138,6 @@ else
     }
     private Task AssignAsync() => SubmitAsync(() => Drawers.AssignAsync(HttpContext.User, Assignment!, HttpContext.RequestAborted), "/cash-drawer?view=locations");
 
-    private Task OpenAsync() => SubmitAsync(async () => await Drawers.OpenAsync(HttpContext.User, Open!, HttpContext.RequestAborted));
-    private async Task CloseAsync()
-    {
-        if (Close is not null)
-        {
-            Close.Confirmed = true;
-            await SubmitAsync(() => Drawers.CloseAsync(HttpContext.User, Close, HttpContext.RequestAborted), $"/cash-drawer?view=history&sessionId={Close.SessionId}");
-        }
-    }
     private Task AdjustAsync() => SubmitAsync(() => Drawers.AdjustAsync(HttpContext.User, Adjustment!, HttpContext.RequestAborted), "/cash-drawer?view=transfer");
     private Task SubmitCountAsync() => SubmitAsync(() =>
     {

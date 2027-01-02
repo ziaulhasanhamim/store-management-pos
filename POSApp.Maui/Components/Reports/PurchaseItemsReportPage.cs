@@ -284,24 +284,22 @@ public sealed partial class PurchaseItemsReportPage : HookComponent
                     {
                         var cols = new List<DataGridColumn>
                         {
-                            new() { Title = "Product", Width = new GridLength(1.8, GridUnitType.Star), ValueGetter = x => ((PurchaseItemRow)x).Name },
-                            new() { Title = "Net Qty", Width = new GridLength(0.85, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((PurchaseItemRow)x).NetQuantity, TextFormatter = v => v is decimal q ? $"{q:0.##}" : "—" }
+                            new() { Title = "ID", Width = new GridLength(68, GridUnitType.Absolute), Alignment = DataGridCellAlignment.Center, ValueGetter = x => $"#{((PurchaseItemRow)x).ProductId}" },
+                            new() { Title = "Product", Width = new GridLength(220, GridUnitType.Absolute), Wrap = true, ValueGetter = x => ((PurchaseItemRow)x).Name },
+                            new() { Title = "Net Qty", Width = new GridLength(95, GridUnitType.Absolute), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((PurchaseItemRow)x).NetQuantity, TextFormatter = v => v is decimal q ? $"{q:0.##}" : "—" },
+                            new() { Title = "Supplier", Width = new GridLength(165, GridUnitType.Absolute), Wrap = true, ValueGetter = x => ((PurchaseItemRow)x).SupplierSummary }
                         };
-                        if (_tier != LayoutTier.Phone)
+                        if (canViewCost)
                         {
-                            cols.Add(new() { Title = "Supplier", Width = new GridLength(1.2, GridUnitType.Star), ValueGetter = x => ((PurchaseItemRow)x).SupplierSummary });
-                            if (canViewCost)
-                            {
-                                cols.Add(new() { Title = "Avg Cost", Width = new GridLength(1.0, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((PurchaseItemRow)x).AverageUnitCost, TextFormatter = v => v is decimal c ? UiHelpers.Money(c, currency) : "—" });
-                            }
-                            cols.Add(new() { Title = "Returned", Width = new GridLength(0.8, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((PurchaseItemRow)x).ReturnedQuantity, TextFormatter = v => v is decimal r ? $"{r:0.##}" : "—" });
+                            cols.Add(new() { Title = "Avg Cost", Width = new GridLength(110, GridUnitType.Absolute), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((PurchaseItemRow)x).AverageUnitCost, TextFormatter = v => v is decimal c ? UiHelpers.Money(c, currency) : "—" });
                         }
+                        cols.Add(new() { Title = "Returned", Width = new GridLength(95, GridUnitType.Absolute), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((PurchaseItemRow)x).ReturnedQuantity, TextFormatter = v => v is decimal r ? $"{r:0.##}" : "—" });
                         if (canViewCost)
                         {
                             cols.Add(new()
                             {
                                 Title = "Net Value",
-                                Width = new GridLength(1.1, GridUnitType.Star),
+                                Width = new GridLength(120, GridUnitType.Absolute),
                                 Alignment = DataGridCellAlignment.End,
                                 ValueGetter = x => ((PurchaseItemRow)x).NetValue,
                                 TextFormatter = v => v is decimal d ? UiHelpers.Money(d, currency) : "—",
@@ -325,8 +323,9 @@ public sealed partial class PurchaseItemsReportPage : HookComponent
                         foreach (var c in cells) row.Cells.Add(c);
                         return [row];
                     })
-                    .SortMode(DataGridSortMode.Single)
-                    .FilterMode(DataGridFilterMode.Menu)
+                    .RowHeight(54)
+                    .ServerPaginated()
+                    .HorizontalScroll(true)
                     .Striped(true)
                     .Bordered(true)
                     .Dense(_tier == LayoutTier.Phone)

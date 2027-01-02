@@ -10,6 +10,7 @@ public interface IStockTakeClient
     Task<StockTakeList> BrowseAsync(int id, string? search, string? status, int? categoryId, string sort, int page, int pageSize, CancellationToken ct = default);
     Task<StockTakePage> ReadAsync(int id);
     Task<StockTakePage> SaveAsync(int id, StockTakeSave input);
+    Task<StockTakePage> UpsertCountsAsync(int id, StockTakeDeltaSave input, CancellationToken ct = default);
     Task<StockTakePage> RefreshAsync(int id, StockTakeRefresh input);
     Task<StockTakePage> ApplyAsync(int id, StockTakeApply input);
     Task DiscardDraftAsync(int id);

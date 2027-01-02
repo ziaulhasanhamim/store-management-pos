@@ -323,8 +323,8 @@ public sealed partial class CategoryPerformanceReportPage : HookComponent
                     {
                         var cols = new List<DataGridColumn>
                         {
-                            new() { Title = "Category", Width = new GridLength(1.6, GridUnitType.Star), ValueGetter = x => ((CategoryPerformanceRow)x).CategoryName },
-                            new() { Title = "Top Product", Width = new GridLength(1.3, GridUnitType.Star), NullText = "—", ValueGetter = x => ((CategoryPerformanceRow)x).TopProductName },
+                            new() { Title = "Category", Width = new GridLength(180, GridUnitType.Absolute), Wrap = true, ValueGetter = x => ((CategoryPerformanceRow)x).CategoryName },
+                            new() { Title = "Top Product", Width = new GridLength(185, GridUnitType.Absolute), Wrap = true, NullText = "—", ValueGetter = x => ((CategoryPerformanceRow)x).TopProductName },
                             new()
                             {
                                 Title = "Bought",
@@ -455,6 +455,8 @@ public sealed partial class CategoryPerformanceReportPage : HookComponent
                         foreach (var c in cells) summary.Cells.Add(c);
                         return [summary];
                     })
+                    .RowHeight(54)
+                    .HorizontalScroll(true)
                     .SortMode(DataGridSortMode.Single)
                     .FilterMode(DataGridFilterMode.Menu)
                     .Striped(true)

@@ -143,6 +143,7 @@ public sealed class PersistedCookieHandler : DelegatingHandler
         }
 
         var text = uri.IsAbsoluteUri ? uri.AbsolutePath : uri.OriginalString;
-        return text.Contains("api/auth/login", StringComparison.OrdinalIgnoreCase);
+        return text.Contains("api/auth/login", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("api/auth/mobile-exchange", StringComparison.OrdinalIgnoreCase);
     }
 }

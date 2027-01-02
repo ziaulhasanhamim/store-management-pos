@@ -142,22 +142,43 @@ public sealed partial class MoreView : HookComponent
             await _session.LogoutAsync();
         }
 
-        var canAdmin = _session.CurrentSession?.HasPermission("ManageUsers") == true;
+        var current = _session.CurrentSession;
+        var canAdmin = current?.HasPermission("ManageUsers") == true;
+        var canManageDrawer = current?.HasPermission("ManageDrawer") == true;
+        var canRecordExpense = current?.HasPermission("RecordExpense") == true;
+        var canReports = current?.HasPermission("ViewFinancialReports") == true;
+        var canClearing = current?.HasPermission("ManagePaymentClearing") == true;
+        var canDebtBanking = current?.HasPermission("ManageDebtAndBanking") == true;
+        var canPayroll = current?.HasPermission("ManagePayroll") == true;
+        var canParties = current?.HasPermission("MakeSales") == true
+            || current?.HasPermission("ManageInventory") == true
+            || current?.HasPermission("ManageParties") == true;
 
         if (_section == "menu")
         {
             return ScrollView(
-                RenderQuickLaunchMenu(canAdmin, key =>
-                {
-                    if (key is "receiving" or "stock" or "admin")
+                RenderQuickLaunchMenu(
+                    canAdmin,
+                    canManageDrawer || canReports,
+                    canRecordExpense || canManageDrawer || canReports,
+                    canDebtBanking,
+                    canClearing,
+                    canPayroll,
+                    canReports,
+                    canParties,
+                    key =>
                     {
-                        _onNavigate?.Invoke(key);
-                    }
-                    else
-                    {
-                        _onSectionChanged?.Invoke(key);
-                    }
-                })
+                        if (key is "receiving" or "stock" or "admin"
+                            or "drawer" or "expenses" or "bank" or "clearing" or "payroll" or "finance_reports"
+                            or "payments" or "lenders")
+                        {
+                            _onNavigate?.Invoke(key);
+                        }
+                        else
+                        {
+                            _onSectionChanged?.Invoke(key);
+                        }
+                    })
                 .Padding(pad)
             );
         }
@@ -226,7 +247,16 @@ public sealed partial class MoreView : HookComponent
         );
     }
 
-    private static VStack RenderQuickLaunchMenu(bool canAdmin, Action<string> onLaunch)
+    private static VStack RenderQuickLaunchMenu(
+        bool canAdmin,
+        bool canDrawer,
+        bool canExpenses,
+        bool canDebtBanking,
+        bool canClearing,
+        bool canPayroll,
+        bool canFinanceReports,
+        bool canParties,
+        Action<string> onLaunch)
     {
         VisualNode Tile(string code, string title, string subtitle, Color accent, Action onTap) =>
             Border(
@@ -275,22 +305,46 @@ public sealed partial class MoreView : HookComponent
             .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.TileRadius))
             .OnTapped(onTap);
 
+        var moneyTiles = new List<VisualNode>();
+        if (canDrawer) moneyTiles.Add(Tile("CD", "Cash Drawer", "Live balances, counts, transfers & adjustments", BrandTheme.Primary, () => onLaunch("drawer")));
+        if (canExpenses) moneyTiles.Add(Tile("EX", "Expenses", "Daily expense log, categories & batch entry", BrandTheme.Warning, () => onLaunch("expenses")));
+        if (canDebtBanking) moneyTiles.Add(Tile("BK", "Bank", "Bank accounts, deposits & withdrawals", BrandTheme.Info, () => onLaunch("bank")));
+        if (canClearing) moneyTiles.Add(Tile("CL", "Clearing / COD", "Card, wallet & courier settlements", BrandTheme.Success, () => onLaunch("clearing")));
+        if (canPayroll) moneyTiles.Add(Tile("PR", "Payroll", "Staff salaries, advances & history", BrandTheme.TextSecondary, () => onLaunch("payroll")));
+        if (canFinanceReports) moneyTiles.Add(Tile("FR", "Summary & Report", "Daily summary & monthly finance pack", BrandTheme.Primary, () => onLaunch("finance_reports")));
+
         return VStack(16,
             VStack(8,
-                Label("OPERATIONS")
+                Label("OPERATIONS & INVENTORY")
                     .TextColor(BrandTheme.TextMuted)
                     .FontSize(10)
                     .FontAttributes(FontAttributes.Bold),
                 Tile("RC", "Receiving & Purchases", "Receive stock, supplier returns, and receipts", BrandTheme.Primary, () => onLaunch("receiving")),
                 Tile("ST", "Stock Ops", "Stock takes, damage & waste, adjustments, transfers", BrandTheme.Warning, () => onLaunch("stock"))
             ),
+            moneyTiles.Count > 0
+                ? VStack(8,
+                    [
+                        Label("MONEY")
+                            .TextColor(BrandTheme.TextMuted)
+                            .FontSize(10)
+                            .FontAttributes(FontAttributes.Bold),
+                        ..moneyTiles
+                    ])
+                : null,
             VStack(8,
-                Label("PEOPLE & FINANCE")
+                Label("PARTIES")
                     .TextColor(BrandTheme.TextMuted)
                     .FontSize(10)
                     .FontAttributes(FontAttributes.Bold),
                 Tile("CU", "Customers", "Customer accounts, dues, and ledger statements", BrandTheme.Success, () => onLaunch("customers")),
-                Tile("SP", "Suppliers", "Supplier payables, archives, and ledgers", BrandTheme.Info, () => onLaunch("suppliers"))
+                Tile("SP", "Suppliers", "Supplier payables, archives, and ledgers", BrandTheme.Info, () => onLaunch("suppliers")),
+                canDebtBanking
+                    ? Tile("LN", "Lenders", "Borrowings, repayments, and lender balances", BrandTheme.Warning, () => onLaunch("lenders"))
+                    : null,
+                canParties
+                    ? Tile("PP", "Party Payments", "Collect dues & record supplier payouts", BrandTheme.Primary, () => onLaunch("payments"))
+                    : null
             ),
             VStack(8,
                 Label("INSIGHTS & SYSTEM")

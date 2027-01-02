@@ -271,7 +271,7 @@ public sealed partial class CustomerAnalyticsReportPage : HookComponent
                     {
                         var cols = new List<DataGridColumn>
                         {
-                            new() { Title = "Customer", Width = new GridLength(1.6, GridUnitType.Star), ValueGetter = x => ((CustomerAnalyticsRow)x).Name },
+                            new() { Title = "Customer", Width = new GridLength(200, GridUnitType.Absolute), Wrap = true, ValueGetter = x => ((CustomerAnalyticsRow)x).Name },
                             new()
                             {
                                 Title = "Segment",
@@ -309,6 +309,8 @@ public sealed partial class CustomerAnalyticsReportPage : HookComponent
                         }
                         return cols;
                     })
+                    .RowHeight(54)
+                    .HorizontalScroll(true)
                     .SortMode(DataGridSortMode.Single)
                     .FilterMode(DataGridFilterMode.Menu)
                     .Striped(true)

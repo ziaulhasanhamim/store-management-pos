@@ -20,5 +20,16 @@
     <string>Scan product barcodes and QR codes with the camera.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>Required by the camera session when capturing media.</string>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>com.retailpos.app.auth</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>retailpos</string>
+            </array>
+        </dict>
+    </array>
 </dict>
 </plist>

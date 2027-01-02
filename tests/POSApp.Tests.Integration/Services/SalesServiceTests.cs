@@ -206,20 +206,9 @@ public class SalesServiceTests : PosIntegrationTestBase
         var productId = await SetupProductWithStockAsync(cost: 50m, price: 100m, quantity: 10m);
 
         await using var scope = CreateScope();
-        var drawerService = scope.ServiceProvider.GetRequiredService<CashDrawerService>();
         var sales = scope.ServiceProvider.GetRequiredService<SalesService>();
 
-        // 1. Close drawer for location 1
-        var closeInput = new CloseCashInput
-        {
-            SessionId = 1,
-            ActualCash = 99500m,
-            Confirmed = true,
-            Notes = "Closing for test"
-        };
-        await drawerService.CloseAsync(AdminUser, closeInput);
-
-        // 2. Under continuous ledger, completing a sale succeeds directly without an open shift
+        // 1. Under continuous ledger, completing a sale succeeds directly without an open shift
         var cashSale = new SalesCommand(
             RequestId: Guid.NewGuid(),
             LocationId: 1,
@@ -233,24 +222,23 @@ public class SalesServiceTests : PosIntegrationTestBase
         var result = await sales.SaveAsync(SalesUser, cashSale, complete: true);
         await result.Completed.Should().BeTrue();
 
-        // 3. Card sale also succeeds on continuous ledger
+        // 2. Card sale also succeeds on continuous ledger
         var cardSale = cashSale with { RequestId = Guid.NewGuid(), Method = PaymentMethod.Card };
         var cardResult = await sales.SaveAsync(SalesUser, cardSale, complete: true);
         await cardResult.Completed.Should().BeTrue();
 
-        // 4. Saving as draft (complete: false) also succeeds
-        var draftSale = cashSale with { RequestId = Guid.NewGuid(), Notes = "Draft saved while drawer closed" };
+        // 3. Saving as draft (complete: false) also succeeds
+        var draftSale = cashSale with { RequestId = Guid.NewGuid(), Notes = "Draft saved on continuous drawer" };
         var draftResult = await sales.SaveAsync(SalesUser, draftSale, complete: false);
         await draftResult.Should().NotBeNull();
     }
 
     [Test]
-    public async Task OptionsAsync_ReturnsAssignedDefaultLocation_AndAccurateOpenLocationIds()
+    public async Task OptionsAsync_ReturnsAssignedDefaultLocation()
     {
         await using var scope = CreateScope();
         var sales = scope.ServiceProvider.GetRequiredService<SalesService>();
         var inventory = scope.ServiceProvider.GetRequiredService<InventoryService>();
-        var drawerService = scope.ServiceProvider.GetRequiredService<CashDrawerService>();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
 
         // Add a second selling location (North Outlet)
@@ -261,24 +249,8 @@ public class SalesServiceTests : PosIntegrationTestBase
         user.CashLocationId = northId;
         await db.SaveChangesAsync();
 
-        // Check options: Location 1 drawer is open (seeded in DB), Location 2 (north) has no open drawer
         var options = await sales.OptionsAsync(SalesUser);
         await options.DefaultLocationId.Should().BeEqualTo(northId);
-        await options.OpenLocationIds.Should().Contain(1);
-        await options.OpenLocationIds.Should().NotContain(northId);
-
-        // Now open drawer for North Outlet
-        await drawerService.OpenAsync(AdminUser, new OpenCashInput
-        {
-            RequestId = Guid.NewGuid(),
-            StockLocationId = northId,
-            OpeningCash = 200m
-        });
-
-        // Re-check options: both location 1 and northId must be in OpenLocationIds
-        var optionsAfterOpen = await sales.OptionsAsync(SalesUser);
-        await optionsAfterOpen.OpenLocationIds.Should().Contain(1);
-        await optionsAfterOpen.OpenLocationIds.Should().Contain(northId);
     }
 
     [Test]

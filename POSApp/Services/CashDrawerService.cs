@@ -199,10 +199,7 @@ public sealed class CashDrawerService(IServiceScopeFactory scopes, IConfiguratio
 
 
 
-        // Sessions fallback for legacy inspection
-        var todayStartUtc = AccountingCalendar.At(date, TimeOnly.MinValue, configuration);
-        var sessions = await db.CashSessions.Where(session => session.BusinessDate == date || session.OpenedAt >= todayStartUtc)
-            .Select(session => new { session.CashDrawerId, session.Id, session.ClosedAt }).ToArrayAsync(ct);
+        // Sessions fallback for legacy movement inspection only
         var visible = db.CashSessions.Where(session => admin || session.CashDrawer!.StockLocationId == selected);
         var recent = await Rows(db, visible.OrderByDescending(session => session.Id)).ToPageAsync(sessionPage, pageSize, ct);
         var viewed = sessionId is null ? null : await Rows(db, visible.Where(session => session.Id == sessionId)).SingleOrDefaultAsync(ct);
@@ -257,15 +254,10 @@ public sealed class CashDrawerService(IServiceScopeFactory scopes, IConfiguratio
             Locations = locations.Select(location =>
             {
                 var drawer = drawers.SingleOrDefault(drawer => drawer.StockLocationId == location.Id);
-                var activeSession = sessions.FirstOrDefault(session => session.CashDrawerId == drawer?.Id && session.ClosedAt == null);
-                var closedSession = sessions.Where(session => session.CashDrawerId == drawer?.Id && session.ClosedAt != null)
-                    .OrderByDescending(session => session.Id).FirstOrDefault();
-                var isOpenToday = activeSession != null;
-                var isClosedToday = !isOpenToday && closedSession != null;
                 return new CashLocationRow(location.Id, location.Name, drawer?.CurrentCash ?? 0,
-                    drawer?.OpeningDate != null, activeSession?.Id, isClosedToday)
+                    drawer?.OpeningDate != null, null, false)
                 {
-                    ClosedSessionId = closedSession?.Id,
+                    ClosedSessionId = null,
                     LastCountedAt = drawer?.LastCountedAt,
                     LastCountedCash = drawer?.LastCountedCash
                 };
@@ -1158,142 +1150,6 @@ public sealed class CashDrawerService(IServiceScopeFactory scopes, IConfiguratio
         var actorId = await StoreAccess.RequireAsync(db, actor, AppRoles.InventoryManager, ct);
         return await db.Users.Where(user => user.Id == actorId && user.CashLocation != null && user.CashLocation.CanSell && !user.CashLocation.IsDeleted)
             .Select(user => user.CashLocation!.Name).SingleOrDefaultAsync(ct);
-    }
-
-    public async Task<int> OpenAsync(ClaimsPrincipal actor, OpenCashInput input, CancellationToken ct = default)
-    {
-        return await StoreOperation.RunAsync<int>(async () =>
-        {
-            StoreAccess.Money(input.OpeningCash, "Initial opening cash");
-            if (input.RequestId == Guid.Empty)
-            {
-                throw new ValidationException("Reload the opening form and try again.");
-            }
-            await using var scope = scopes.CreateAsyncScope();
-            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-            var actorId = await StoreAccess.RequireAsync(db, actor, AppRoles.SalesAssociate, ct);
-            await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
-            var locationId = input.StockLocationId ?? await ResolveLocationAsync(db, actorId, ct);
-            await ValidateLocationAsync(db, locationId, ct);
-            var date = AccountingCalendar.Today(configuration);
-            var drawer = await db.CashDrawers.SingleOrDefaultAsync(drawer => drawer.StockLocationId == locationId, ct);
-            if (drawer is null)
-            {
-                drawer = new CashDrawer
-                {
-                    StockLocationId = locationId,
-                    OpeningBalance = input.OpeningCash,
-                    OpeningDate = date,
-                    CurrentCash = input.OpeningCash,
-                    CreatedByUserId = actorId
-                };
-                db.CashDrawers.Add(drawer);
-                await db.SaveChangesAsync(ct);
-            }
-            else if (drawer.OpeningDate is null)
-            {
-                drawer.OpeningBalance = input.OpeningCash;
-                drawer.OpeningDate = date;
-                drawer.CurrentCash = input.OpeningCash;
-                await db.SaveChangesAsync(ct);
-            }
-
-            var session = new CashSession
-            {
-                RequestId = input.RequestId,
-                CashDrawer = drawer,
-                StockLocationId = locationId,
-                OpenedAt = DateTimeOffset.UtcNow,
-                OpeningCash = drawer.CurrentCash,
-                ExpectedCash = drawer.CurrentCash,
-                CreatedByUserId = actorId
-            };
-            db.CashSessions.Add(session);
-            drawer.CurrentSession = session;
-            drawer.CurrentSessionId = session.Id;
-            await db.SaveChangesAsync(ct);
-
-            (await db.Users.SingleAsync(user => user.Id == actorId, ct)).CashLocationId = locationId;
-            await db.SaveChangesAsync(ct);
-            await transaction.CommitAsync(ct);
-            if (cache is not null)
-            {
-                await cache.RemoveByTagAsync("user-locations", ct);
-            }
-            return session.Id;
-        }, ct);
-    }
-
-    public async Task CloseAsync(ClaimsPrincipal actor, CloseCashInput input, CancellationToken ct = default)
-    {
-        await StoreOperation.RunAsync(async () =>
-        {
-            var actual = input.ActualCash ?? throw new ValidationException("Enter the physically counted cash.");
-            StoreAccess.Money(actual, "Counted cash");
-            if (input.Notes?.Length > 2000)
-            {
-                throw new ValidationException("Closing notes must be at most 2,000 characters.");
-            }
-            await using var scope = scopes.CreateAsyncScope();
-            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-            var actorId = await StoreAccess.RequireAsync(db, actor, AppRoles.SalesAssociate, ct);
-            await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
-
-            var session = await db.CashSessions.Include(s => s.CashDrawer)
-                .SingleOrDefaultAsync(s => s.Id == input.SessionId, ct);
-
-            var drawer = session?.CashDrawer ?? await RequireDrawerAsync(db, actorId, ct);
-
-            var now = DateTimeOffset.UtcNow;
-            var difference = actual - drawer.CurrentCash;
-            if (difference != 0 && string.IsNullOrWhiteSpace(input.Notes))
-            {
-                throw new ValidationException("Add a note explaining the shortage or overage.");
-            }
-
-            var count = new CashCount
-            {
-                RequestId = Guid.NewGuid(),
-                CashDrawerId = drawer.Id,
-                StockLocationId = drawer.StockLocationId ?? 0,
-                BusinessDate = AccountingCalendar.Today(configuration),
-                CountedAt = now,
-                RecordedAt = now,
-                CountedByUserId = actorId,
-                CountedCash = actual,
-                ExpectedCash = drawer.CurrentCash,
-                AcceptedVariance = difference,
-                Notes = input.Notes?.Trim(),
-                Status = difference == 0 ? CashCountStatus.Completed : CashCountStatus.VarianceAccepted,
-                CompletedAt = now,
-                CompletedByUserId = actorId,
-                VarianceAcceptedAt = now,
-                VarianceAcceptedByUserId = actorId
-            };
-            db.CashCounts.Add(count);
-
-            drawer.LastCountedAt = now;
-            drawer.LastCountedCash = actual;
-            drawer.CurrentCash = actual;
-            drawer.CurrentSession = null;
-            drawer.CurrentSessionId = null;
-            drawer.UpdatedAt = now;
-            drawer.UpdatedByUserId = actorId;
-
-            if (session != null)
-            {
-                session.ExpectedClosingCash = session.ExpectedCash;
-                session.ActualClosingCash = actual;
-                session.Difference = difference;
-                session.ClosingNotes = input.Notes?.Trim();
-                session.ClosedAt = now;
-                session.UpdatedAt = now;
-                session.UpdatedByUserId = actorId;
-            }
-
-            await db.SaveChangesAsync(ct);
-            await transaction.CommitAsync(ct);
-        }, ct);
     }
 
     public async Task AssignAsync(ClaimsPrincipal actor, AssignCashDrawerInput input, CancellationToken ct = default)

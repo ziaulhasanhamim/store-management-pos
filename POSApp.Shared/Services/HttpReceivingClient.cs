@@ -159,21 +159,21 @@ public sealed class HttpReceivingClient(HttpClient http) : IReceivingClient
         return await ReadResponseAsync<T?>(response, cancellationToken, allowEmpty: true);
     }
 
-    public async Task<TResult> WriteAsync<TInput, TResult>(string path, TInput input, string tokenPath = "api/inventory/antiforgery")
+    public async Task<TResult> WriteAsync<TInput, TResult>(string path, TInput input, string tokenPath = "api/inventory/antiforgery", CancellationToken cancellationToken = default)
     {
         // The same-origin browser sends the Identity and antiforgery cookies automatically.
-        var token = await GetAntiforgeryTokenAsync(tokenPath);
+        var token = await GetAntiforgeryTokenAsync(tokenPath, cancellationToken);
 
         using var request = new HttpRequestMessage(HttpMethod.Post, path);
         request.Content = JsonContent.Create(input);
         request.Headers.Add("X-CSRF-TOKEN", token);
 
-        using var response = await SendSafeAsync(request);
+        using var response = await SendSafeAsync(request, cancellationToken);
         if (!response.IsSuccessStatusCode)
         {
             _cachedToken = null;
         }
-        return await ReadResponseAsync<TResult>(response);
+        return await ReadResponseAsync<TResult>(response, cancellationToken);
     }
 
     public async Task<TResult> PutAsync<TInput, TResult>(string path, TInput input, string tokenPath = "api/inventory/antiforgery")

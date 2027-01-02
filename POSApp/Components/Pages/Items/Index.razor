@@ -180,7 +180,7 @@
                         </TemplateColumn>
                     }
 
-                    <TemplateColumn Title="ID / Barcode" SortBy="@sortById" Sortable="true" Align="Align.Center"
+                    <TemplateColumn Title="ID / Barcode" Align="Align.Center"
                                     Class="w-20 text-center">
                         <HeaderTemplate Context="_">
                             <div class="flex items-center justify-center w-full">
@@ -204,7 +204,7 @@
                         </ChildContent>
                     </TemplateColumn>
 
-                    <TemplateColumn Title="Item" SortBy="@sortByName" Sortable="true">
+                    <TemplateColumn Title="Item">
                         <HeaderTemplate Context="_">
                             <div class="flex items-center justify-between w-full">
                                 <a class="col-title @GetSortClass("name")" href="@GetSortUrl("name")" title="Sort by item name">
@@ -259,7 +259,7 @@
                         </TemplateColumn>
                     }
 
-                    <TemplateColumn Title="Default supplier" SortBy="@sortBySupplier" Sortable="true">
+                    <TemplateColumn Title="Default supplier">
                         <HeaderTemplate Context="_">
                             <div class="flex items-center justify-between w-full">
                                 <a class="col-title @GetSortClass("supplier")" href="@GetSortUrl("supplier")"
@@ -295,7 +295,7 @@
                         </ChildContent>
                     </TemplateColumn>
 
-                    <TemplateColumn Title="Stock" SortBy="@sortByStock" Sortable="true" Align="Align.Right">
+                    <TemplateColumn Title="Stock" Align="Align.Right">
                         <HeaderTemplate Context="_">
                             <div class="flex items-center justify-end gap-1.5 w-full">
                                 <a class="col-title @GetSortClass("quantity")" href="@GetSortUrl("quantity")"
@@ -352,7 +352,7 @@
 
                     @if (canViewCostPrice)
                     {
-                        <TemplateColumn Title="Cost price" SortBy="@sortByCost" Sortable="true" Align="Align.Right">
+                        <TemplateColumn Title="Cost price" Align="Align.Right">
                             <HeaderTemplate Context="_">
                                 <a class="col-title @GetSortClass("cost")" href="@GetSortUrl("cost")" title="Sort by cost price">
                                     <span>Cost price</span>
@@ -366,7 +366,7 @@
                             </TemplateColumn>
                         }
 
-                        <TemplateColumn Title="Selling price" SortBy="@sortByPrice" Sortable="true" Align="Align.Right">
+                        <TemplateColumn Title="Selling price" Align="Align.Right">
                             <HeaderTemplate Context="_">
                                 <a class="col-title @GetSortClass("price")" href="@GetSortUrl("price")"
                                    title="Sort by selling price">
@@ -382,7 +382,7 @@
 
                         @if (canViewCostPrice)
                         {
-                            <TemplateColumn Title="Stock value" SortBy="@sortByValue" Sortable="true" Align="Align.Right">
+                            <TemplateColumn Title="Stock value" Align="Align.Right">
                                 <HeaderTemplate Context="_">
                                     <a class="col-title @GetSortClass("value")" href="@GetSortUrl("value")" title="Sort by stock value">
                                         <span>Stock value</span>
@@ -486,14 +486,6 @@ MinStock.HasValue;
     private IReadOnlyList<ItemAttributeColumn> AttributeColumns = [];
     private static readonly string[] ExportColumns = ["Item ID", "Item", "Category", "Supplier", "Barcode", "Unit", "Stock",
 "Selling price", "Cost price", "Stock value"];
-
-    private readonly GridSort<ItemRow> sortById = GridSort<ItemRow>.ByAscending(i => i.Id);
-    private readonly GridSort<ItemRow> sortByName = GridSort<ItemRow>.ByAscending(i => i.Name);
-    private readonly GridSort<ItemRow> sortBySupplier = GridSort<ItemRow>.ByAscending(i => i.Supplier);
-    private readonly GridSort<ItemRow> sortByStock = GridSort<ItemRow>.ByAscending(i => i.Stock);
-    private readonly GridSort<ItemRow> sortByPrice = GridSort<ItemRow>.ByAscending(i => i.Price);
-    private readonly GridSort<ItemRow> sortByCost = GridSort<ItemRow>.ByAscending(i => i.Cost ?? 0);
-    private readonly GridSort<ItemRow> sortByValue = GridSort<ItemRow>.ByAscending(i => i.Stock * (i.Cost ?? 0));
 
     private int ColumnCount => 7
         + (HttpContext.User.IsInRole(AppRoles.Admin) || HttpContext.User.IsInRole(AppRoles.InventoryManager) ||

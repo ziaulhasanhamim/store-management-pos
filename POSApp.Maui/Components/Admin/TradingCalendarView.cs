@@ -46,7 +46,7 @@ public sealed partial class TradingCalendarView : HookComponent
         var (saving, setSaving) = UseState(false);
         var (error, setError) = UseState<string?>(null);
 
-        var (dateText, setDateText) = UseState(today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+        var (selectedDate, setSelectedDate) = UseState(today);
         var (locationId, setLocationId) = UseState<int?>(null);
         var (reason, setReason) = UseState(string.Empty);
 
@@ -88,11 +88,7 @@ public sealed partial class TradingCalendarView : HookComponent
         async Task MarkClosedAsync()
         {
             if (saving) return;
-            if (!DateOnly.TryParseExact(dateText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date))
-            {
-                setError("Enter a valid date in YYYY-MM-DD format.");
-                return;
-            }
+            var date = selectedDate;
             setSaving(true); setError(null);
             var res = await _adminClient.MarkClosedDayAsync(new MarkNonTradingDayInput
             {
@@ -158,7 +154,12 @@ public sealed partial class TradingCalendarView : HookComponent
                     VStack(10,
                         Label("Mark Non-Trading Day").TextColor(BrandTheme.TextPrimary).FontSize(15).FontAttributes(FontAttributes.Bold),
                         Grid(compact ? "Auto,Auto" : "Auto", compact ? "*" : "1*,1.8*",
-                            new ShinyTextEntry().Placeholder("Date (YYYY-MM-DD)").Text(dateText).OnTextChanged((_, e) => setDateText(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridRow(0).GridColumn(0),
+                            new AppDatePicker()
+                                .Value(selectedDate)
+                                .Placeholder("Select date…")
+                                .OnChanged(d => setSelectedDate(d ?? today))
+                                .GridRow(0)
+                                .GridColumn(0),
                             new ShinyTextEntry().Placeholder("Reason (e.g., Holiday, Maintenance)").Text(reason).OnTextChanged((_, e) => setReason(e.NewTextValue ?? string.Empty)).HeightRequest(40).GridRow(compact ? 1 : 0).GridColumn(compact ? 0 : 1)
                         ).ColumnSpacing(8).RowSpacing(8),
                         data?.Locations.Count > 0

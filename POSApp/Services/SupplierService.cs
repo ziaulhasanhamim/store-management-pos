@@ -9,24 +9,24 @@ namespace POSApp.Services;
 
 public sealed class SupplierService(IServiceScopeFactory scopes, IConfiguration? configuration = null)
 {
-    public async Task<IReadOnlyList<SupplierRow>> ListAsync(ClaimsPrincipal actor, string? search = null, CancellationToken ct = default, bool archived = false)
+    public async Task<IReadOnlyList<SupplierRow>> ListAsync(ClaimsPrincipal actor, string? search = null, CancellationToken ct = default, bool archived = false, string? sort = null)
     {
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         await StoreAccess.RequireAsync(db, actor, AppRoles.InventoryManager, ct);
-        return await DirectoryQuery(db, search, archived).Take(10001).ToArrayAsync(ct);
+        return await DirectoryQuery(db, search, archived, sort).Take(10001).ToArrayAsync(ct);
     }
 
     public async Task<PagedResult<SupplierRow>> PageAsync(ClaimsPrincipal actor, string? search = null,
-        int page = 1, int pageSize = 30, CancellationToken ct = default, bool archived = false)
+        int page = 1, int pageSize = 30, CancellationToken ct = default, bool archived = false, string? sort = null)
     {
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         await StoreAccess.RequireAsync(db, actor, AppRoles.InventoryManager, ct);
-        return await DirectoryQuery(db, search, archived).ToPageAsync(page, pageSize, ct);
+        return await DirectoryQuery(db, search, archived, sort).ToPageAsync(page, pageSize, ct);
     }
 
-    private static IQueryable<SupplierRow> DirectoryQuery(AppDbContext db, string? search, bool archived = false)
+    private static IQueryable<SupplierRow> DirectoryQuery(AppDbContext db, string? search, bool archived = false, string? sort = null)
     {
         var query = db.Suppliers.AsNoTracking().Where(supplier => supplier.IsDeleted == archived);
         if (!string.IsNullOrWhiteSpace(search))
@@ -34,7 +34,19 @@ public sealed class SupplierService(IServiceScopeFactory scopes, IConfiguration?
             var term = NameNormalization.Normalize(search);
             query = query.Where(supplier => supplier.NormalizedName.Contains(term));
         }
-        return query.OrderBy(supplier => supplier.Id)
+        var ordered = (sort?.Trim().ToLowerInvariant()) switch
+        {
+            "id" => query.OrderBy(s => s.Id),
+            "id-desc" => query.OrderByDescending(s => s.Id),
+            "name" => query.OrderBy(s => s.Name).ThenBy(s => s.Id),
+            "name-desc" => query.OrderByDescending(s => s.Name).ThenBy(s => s.Id),
+            "phone" => query.OrderBy(s => s.Phone).ThenBy(s => s.Id),
+            "phone-desc" => query.OrderByDescending(s => s.Phone).ThenBy(s => s.Id),
+            "balance" or "due" => query.OrderBy(s => s.Balance == null ? 0m : s.Balance.CurrentBalance).ThenBy(s => s.Id),
+            "balance-desc" or "due-desc" => query.OrderByDescending(s => s.Balance == null ? 0m : s.Balance.CurrentBalance).ThenBy(s => s.Id),
+            _ => query.OrderBy(s => s.Id)
+        };
+        return ordered
             .Select(supplier => new SupplierRow(supplier.Id, supplier.Name, supplier.Phone,
                 supplier.Balance == null ? 0 : supplier.Balance.OpeningBalance,
                 supplier.Balance == null ? 0 : supplier.Balance.CurrentBalance,

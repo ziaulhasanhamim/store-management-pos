@@ -480,9 +480,12 @@ public sealed partial class StockTransferView : HookComponent
                                                             .FontSize(13)
                                                             .FontAttributes(FontAttributes.Bold)
                                                             .LineBreakMode(LineBreakMode.TailTruncation),
-                                                        Label($"Available: {line.Product.Stock:0.##} {line.Product.Unit}")
+                                                        Label(string.IsNullOrWhiteSpace(line.Product.Barcode)
+                                                            ? $"#{line.Product.Id} · Available: {line.Product.Stock:0.##} {line.Product.Unit}"
+                                                            : $"#{line.Product.Id} · {line.Product.Barcode} · Available: {line.Product.Stock:0.##} {line.Product.Unit}")
                                                             .TextColor(over ? BrandTheme.DangerSoftFg : BrandTheme.TextMuted)
                                                             .FontSize(11)
+                                                            .LineBreakMode(LineBreakMode.TailTruncation)
                                                     )
                                                     .GridColumn(0),
 

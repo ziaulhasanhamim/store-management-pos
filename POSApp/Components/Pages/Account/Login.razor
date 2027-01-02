@@ -13,7 +13,7 @@
 {
     <div role="alert" class="mb-5 rounded-lg bg-red-50 p-3 text-sm text-red-700">@Error</div>
 }
-<EditForm Model="Input" method="post" FormName="login" Enhance data-submit-indication="true" data-spinner-selector="#login-spinner" OnValidSubmit="SignInAsync" OnInvalidSubmit="ClearPassword">
+<EditForm Model="Input" method="post" FormName="login" Enhance="@(!IsMobileLoginFlow)" data-submit-indication="true" data-spinner-selector="#login-spinner" OnValidSubmit="SignInAsync" OnInvalidSubmit="ClearPassword">
     <DataAnnotationsValidator />
     <div class="space-y-5">
         <div>
@@ -41,6 +41,9 @@
     [SupplyParameterFromQuery] public string? ReturnUrl { get; set; }
     [SupplyParameterFromForm(FormName = "login")] private LoginInput? Input { get; set; }
     private string? Error;
+
+    private bool IsMobileLoginFlow =>
+        LocalReturnUrl.GetSafePath(ReturnUrl).StartsWith("/account/mobile-login", StringComparison.OrdinalIgnoreCase);
 
     protected override void OnInitialized()
     {

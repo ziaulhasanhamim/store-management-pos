@@ -157,8 +157,10 @@ public static class MauiProgram
         services.AddSingleton<IAdminClient>(sp => new HttpAdminClient(sp.GetRequiredService<HttpReceivingClient>()));
 
         // Persistent session coordinator
+        services.AddSingleton(sp => new BrowserAuthService(sp.GetRequiredService<ConnectionStore>()));
         services.AddSingleton(sp => new SessionController(
             sp.GetRequiredService<IAuthClient>(),
+            sp.GetRequiredService<BrowserAuthService>(),
             sp.GetRequiredService<HttpReceivingClient>(),
             sp.GetRequiredService<PersistedCookieHandler>(),
             sp.GetRequiredService<SessionStore>(),

@@ -35,9 +35,18 @@ public static class MoneyEntryEndpoints
         return new(antiforgery.GetAndStoreTokens(context).RequestToken!);
     }
 
-    public static Task<MoneyEntryPage> ReadAsync(string kind, DateOnly? date, HttpContext context, MoneyEntryService entries, int page = 1, int pageSize = 30)
+    public static Task<MoneyEntryPage> ReadAsync(
+        string kind,
+        DateOnly? date,
+        HttpContext context,
+        MoneyEntryService entries,
+        int page = 1,
+        int pageSize = 30,
+        string? search = null,
+        int? categoryId = null,
+        string? sort = null)
     {
-        return entries.ReadAsync(context.User, kind, date, context.RequestAborted, page, pageSize);
+        return entries.ReadAsync(context.User, kind, date, context.RequestAborted, page, pageSize, search: search, categoryId: categoryId, sort: sort);
     }
 
     public static Task<MoneyEntryResult> SaveAsync(string kind, MoneyEntryCommand input, HttpContext context, MoneyEntryService entries)

@@ -65,9 +65,19 @@ public sealed partial class StockLossReportView : HookComponent
         var (reasonFilter, setReasonFilter) = UseState<string?>(null);
         var (categoryId, setCategoryId) = UseState<int?>(null);
         var (supplierId, setSupplierId) = UseState<int?>(null);
+        var (sortFilter, setSortFilter) = UseState("date-desc");
+        var (filtersOpen, setFiltersOpen) = UseState(false);
         var (searchText, setSearchText) = UseState(string.Empty);
         var (appliedSearch, setAppliedSearch) = UseState(string.Empty);
         var (page, setPage) = UseState(1);
+
+        SortOption[] sortOptions =
+        [
+            new("date", "Date", true),
+            new("id", "ID"),
+            new("quantity", "Quantity", true),
+            new("value", "Loss Value", true)
+        ];
 
         var (report, setReport) = UseState<StockLossReportPage?>(_cache.Get<StockLossReportPage>(CacheKey("month", null, null, null, null, null, null, "", 1)));
         var (loading, setLoading) = UseState(false);
@@ -119,7 +129,8 @@ public sealed partial class StockLossReportView : HookComponent
                     search: string.IsNullOrWhiteSpace(appliedSearch) ? null : appliedSearch,
                     page: page,
                     pageSize: PageSize,
-                    ct: CancellationToken.None);
+                    ct: CancellationToken.None,
+                    sort: sortFilter);
                 if (mountedRef.Current && !token.IsCancellationRequested)
                 {
                     _cache.Set(key, data);
@@ -137,7 +148,7 @@ public sealed partial class StockLossReportView : HookComponent
         UseEffect(() =>
         {
             _ = LoadAsync();
-        }, [period, customStart, customEnd, locationId, reasonFilter, categoryId, supplierId, appliedSearch, page]);
+        }, [period, customStart, customEnd, locationId, reasonFilter, categoryId, supplierId, sortFilter, appliedSearch, page]);
 
         async Task PrintPdfAsync()
         {
@@ -211,7 +222,7 @@ public sealed partial class StockLossReportView : HookComponent
                     _reportsClient, _essentials, _toaster,
                     kind: "stock-loss", format: format,
                     period: period, start: s, end: e,
-                    locationId: locationId, categoryId: categoryId, supplierId: supplierId, reason: reasonFilter, search: appliedSearch);
+                    locationId: locationId, categoryId: categoryId, supplierId: supplierId, reason: reasonFilter, search: appliedSearch, sort: sortFilter);
             }
             finally
             {
@@ -240,6 +251,12 @@ public sealed partial class StockLossReportView : HookComponent
         var pageRows = report?.Rows ?? [];
         var pageQtySum = pageRows.Sum(r => r.Quantity);
         var pageLossSum = pageRows.Sum(r => r.TotalLoss);
+        var (curSortKey, curSortDesc) = ReportPageChrome.ParseSort(sortFilter);
+        var activeFilterCount =
+            (locationId.HasValue ? 1 : 0)
+            + (categoryId.HasValue ? 1 : 0)
+            + (supplierId.HasValue ? 1 : 0)
+            + (reasonFilter is not null ? 1 : 0);
 
         return ScrollView(
             VStack(10,
@@ -268,38 +285,83 @@ public sealed partial class StockLossReportView : HookComponent
                     ? ReportPageChrome.CustomDateBar(startInput, endInput, setStartInput, setEndInput, ApplyCustomDates, dateError, _tier)
                     : null,
 
-                ReportPageChrome.LocationChips(report?.Locations ?? [], locationId, loc =>
-                {
-                    setPage(1);
-                    setLocationId(loc);
-                }),
+                new ServerTableToolbar()
+                    .Tier(_tier)
+                    .SearchText(searchText)
+                    .SearchPlaceholder("Search product, barcode, reason or note…")
+                    .OnSearchChanged(val =>
+                    {
+                        setSearchText(val);
+                        _ = DebounceSearchAsync(val);
+                    })
+                    .SortOptions(sortOptions)
+                    .SortKey(curSortKey)
+                    .SortDescending(curSortDesc)
+                    .OnSortChanged((k, desc) =>
+                    {
+                        setPage(1);
+                        setSortFilter(ReportPageChrome.BuildSort(k, desc));
+                    })
+                    .ShowFiltersButton(true)
+                    .FiltersOpen(filtersOpen)
+                    .ActiveFilterCount(activeFilterCount)
+                    .OnToggleFilters(() => setFiltersOpen(!filtersOpen))
+                    .OnClear(() =>
+                    {
+                        setSearchText(string.Empty);
+                        setAppliedSearch(string.Empty);
+                        setLocationId(null);
+                        setCategoryId(null);
+                        setSupplierId(null);
+                        setReasonFilter(null);
+                        setSortFilter("date-desc");
+                        setPage(1);
+                    }),
 
-                (report?.Reasons.Count ?? 0) > 0
-                    ? new ShinyFlexLayout([
-                        UiHelpers.Chip("All Reasons", reasonFilter is null, () => { setPage(1); setReasonFilter(null); }),
-                        ..report!.Reasons.Select(r => UiHelpers.Chip(
-                            $"{r.Reason} ({(canViewCost ? UiHelpers.ShortMoney(r.Amount, currency) : $"{r.Quantity:0.##}")})",
-                            reasonFilter == r.Reason,
-                            () => { setPage(1); setReasonFilter(reasonFilter == r.Reason ? null : r.Reason); }))
-                    ]).Wrap(Microsoft.Maui.Layouts.FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(4)
+                filtersOpen
+                    ? UiHelpers.Card(
+                        VStack(8,
+                            Grid(_tier == LayoutTier.Phone ? "Auto,Auto,Auto" : "Auto", _tier == LayoutTier.Phone ? "*" : "*,*,*",
+                                new LocationPicker()
+                                    .Label("Location")
+                                    .Items(report?.Locations ?? [])
+                                    .SelectedId(locationId)
+                                    .AllLabel("All Locations")
+                                    .AllowClear()
+                                    .Compact()
+                                    .OnSelectedId(loc => { setPage(1); setLocationId(loc); })
+                                    .GridRow(0).GridColumn(0),
+                                new CategoryPicker()
+                                    .Label("Category")
+                                    .Items((report?.Categories ?? []).Select(c => new ProductCategoryRow(c.Id, c.Name, null, 0)).ToList())
+                                    .SelectedId(categoryId)
+                                    .AllLabel("All Categories")
+                                    .AllowClear()
+                                    .Compact()
+                                    .OnSelectedId(id => { setPage(1); setCategoryId(id); })
+                                    .GridRow(_tier == LayoutTier.Phone ? 1 : 0).GridColumn(_tier == LayoutTier.Phone ? 0 : 1),
+                                new SupplierPicker()
+                                    .Label("Supplier")
+                                    .Items((report?.Suppliers ?? []).Select(s => new SupplierOption(s.Id, s.Name, 0m)).ToList())
+                                    .SelectedId(supplierId)
+                                    .AllLabel("All Suppliers")
+                                    .AllowClear()
+                                    .Compact()
+                                    .OnSelectedId(id => { setPage(1); setSupplierId(id); })
+                                    .GridRow(_tier == LayoutTier.Phone ? 2 : 0).GridColumn(_tier == LayoutTier.Phone ? 0 : 2)
+                            ).ColumnSpacing(8).RowSpacing(6),
+                            (report?.Reasons.Count ?? 0) > 0
+                                ? new ShinyFlexLayout([
+                                    UiHelpers.Chip("All Reasons", reasonFilter is null, () => { setPage(1); setReasonFilter(null); }),
+                                    ..report!.Reasons.Select(r => UiHelpers.Chip(
+                                        $"{r.Reason} ({(canViewCost ? UiHelpers.ShortMoney(r.Amount, currency) : $"{r.Quantity:0.##}")})",
+                                        reasonFilter == r.Reason,
+                                        () => { setPage(1); setReasonFilter(reasonFilter == r.Reason ? null : r.Reason); }))
+                                ]).Wrap(Microsoft.Maui.Layouts.FlexWrap.Wrap).ColumnSpacing(6).RowSpacing(4)
+                                : null
+                        ),
+                        padding: 12)
                     : null,
-
-                (report?.Categories.Count ?? 0) > 0 || (report?.Suppliers.Count ?? 0) > 0
-                    ? Grid("Auto", "*,*",
-                        (report?.Categories.Count ?? 0) > 0
-                            ? new SearchablePicker<Lookup>().Placeholder("All Categories…").Items(report!.Categories).IdSelector(c => c.Id).LabelSelector(c => c.Name).SelectedId(categoryId).AllowClear(true).OnSelectedId(id => { setPage(1); setCategoryId(id); }).GridColumn(0)
-                            : BoxView().HeightRequest(0).GridColumn(0),
-                        (report?.Suppliers.Count ?? 0) > 0
-                            ? new SearchablePicker<Lookup>().Placeholder("All Suppliers…").Items(report!.Suppliers).IdSelector(s => s.Id).LabelSelector(s => s.Name).SelectedId(supplierId).AllowClear(true).OnSelectedId(id => { setPage(1); setSupplierId(id); }).GridColumn(1)
-                            : BoxView().HeightRequest(0).GridColumn(1)
-                    ).ColumnSpacing(8)
-                    : null,
-
-                ReportPageChrome.SearchBar(searchText, "Search product, barcode, reason or note…", val =>
-                {
-                    setSearchText(val);
-                    _ = DebounceSearchAsync(val);
-                }),
 
                 error is not null
                     ? ReportPageChrome.ErrorBanner(error, () => _ = LoadAsync(useCache: false))
@@ -320,38 +382,33 @@ public sealed partial class StockLossReportView : HookComponent
                     {
                         var cols = new List<DataGridColumn>
                         {
-                            new() { Title = "Product", Width = new GridLength(1.7, GridUnitType.Star), ValueGetter = x => ((StockLossReportRow)x).ProductName }
-                        };
-                        if (_tier != LayoutTier.Phone)
-                        {
-                            cols.Add(new()
+                            new() { Title = "ID", Width = new GridLength(68, GridUnitType.Absolute), Alignment = DataGridCellAlignment.Center, ValueGetter = x => $"#{((StockLossReportRow)x).ProductId}" },
+                            new() { Title = "Product", Width = new GridLength(210, GridUnitType.Absolute), Wrap = true, ValueGetter = x => ((StockLossReportRow)x).ProductName },
+                            new()
                             {
                                 Title = "Date & Time",
-                                Width = new GridLength(1.1, GridUnitType.Star),
+                                Width = new GridLength(122, GridUnitType.Absolute),
                                 ValueGetter = x => ((StockLossReportRow)x).OccurredAt,
                                 TextFormatter = v => v is DateTimeOffset dt ? dt.LocalDateTime.ToString("dd MMM HH:mm") : "—"
-                            });
-                            cols.Add(new() { Title = "Location", Width = new GridLength(1.0, GridUnitType.Star), ValueGetter = x => ((StockLossReportRow)x).LocationName });
-                        }
-                        cols.Add(new() { Title = "Reason", Width = new GridLength(1.05, GridUnitType.Star), ValueGetter = x => ((StockLossReportRow)x).Reason });
-                        cols.Add(new()
-                        {
-                            Title = "Qty",
-                            Width = new GridLength(0.75, GridUnitType.Star),
-                            Alignment = DataGridCellAlignment.End,
-                            ValueGetter = x => ((StockLossReportRow)x).Quantity,
-                            TextFormatter = v => v is decimal q ? $"{q:0.##}" : "—"
-                        });
+                            },
+                            new() { Title = "Location", Width = new GridLength(135, GridUnitType.Absolute), Wrap = true, ValueGetter = x => ((StockLossReportRow)x).LocationName },
+                            new() { Title = "Reason", Width = new GridLength(125, GridUnitType.Absolute), ValueGetter = x => ((StockLossReportRow)x).Reason },
+                            new()
+                            {
+                                Title = "Qty",
+                                Width = new GridLength(90, GridUnitType.Absolute),
+                                Alignment = DataGridCellAlignment.End,
+                                ValueGetter = x => ((StockLossReportRow)x).Quantity,
+                                TextFormatter = v => v is decimal q ? $"{q:0.##}" : "—"
+                            }
+                        };
                         if (canViewCost)
                         {
-                            if (_tier != LayoutTier.Phone)
-                            {
-                                cols.Add(new() { Title = "Unit Cost", Width = new GridLength(0.9, GridUnitType.Star), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((StockLossReportRow)x).UnitCost, TextFormatter = v => v is decimal uc ? UiHelpers.Money(uc, currency) : "—" });
-                            }
+                            cols.Add(new() { Title = "Unit Cost", Width = new GridLength(108, GridUnitType.Absolute), Alignment = DataGridCellAlignment.End, ValueGetter = x => ((StockLossReportRow)x).UnitCost, TextFormatter = v => v is decimal uc ? UiHelpers.Money(uc, currency) : "—" });
                             cols.Add(new()
                             {
                                 Title = "Loss",
-                                Width = new GridLength(1.05, GridUnitType.Star),
+                                Width = new GridLength(116, GridUnitType.Absolute),
                                 Alignment = DataGridCellAlignment.End,
                                 ValueGetter = x => ((StockLossReportRow)x).TotalLoss,
                                 TextFormatter = v => v is decimal l ? UiHelpers.Money(l, currency) : "—",
@@ -362,10 +419,7 @@ public sealed partial class StockLossReportView : HookComponent
                                 }
                             });
                         }
-                        if (_tier != LayoutTier.Phone)
-                        {
-                            cols.Add(new() { Title = "Notes", Width = new GridLength(1.15, GridUnitType.Star), NullText = "—", ValueGetter = x => ((StockLossReportRow)x).Notes });
-                        }
+                        cols.Add(new() { Title = "Notes", Width = new GridLength(175, GridUnitType.Absolute), Wrap = true, NullText = "—", ValueGetter = x => ((StockLossReportRow)x).Notes });
                         return cols;
                     })
                     .SummaryRows(() =>
@@ -383,8 +437,9 @@ public sealed partial class StockLossReportView : HookComponent
                         foreach (var c in cells) summary.Cells.Add(c);
                         return [summary];
                     })
-                    .SortMode(DataGridSortMode.Single)
-                    .FilterMode(DataGridFilterMode.Menu)
+                    .RowHeight(54)
+                    .ServerPaginated()
+                    .HorizontalScroll(true)
                     .Striped(true)
                     .Bordered(true)
                     .Dense(_tier == LayoutTier.Phone)

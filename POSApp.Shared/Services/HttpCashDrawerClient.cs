@@ -22,14 +22,8 @@ public sealed class HttpCashDrawerClient(HttpReceivingClient http) : ICashDrawer
         return http.ReadAsync<CashDrawerPage>("api/finance/cash-drawer?" + string.Join("&", query), ct);
     }
 
-    public Task<int> OpenAsync(OpenCashInput input, CancellationToken ct = default) =>
-        http.WriteAsync<OpenCashInput, int>("api/finance/cash-drawer/open", input, "api/auth/antiforgery");
-
     public Task<int> SubmitCountAsync(CashCountInput input, CancellationToken ct = default) =>
         http.WriteAsync<CashCountInput, int>("api/finance/cash-drawer/count", input, "api/auth/antiforgery");
-
-    public Task CloseAsync(CloseCashInput input, CancellationToken ct = default) =>
-        http.WriteNoContentAsync("api/finance/cash-drawer/close", input, HttpMethod.Post, "api/auth/antiforgery");
 
     public Task TransferAsync(CashTransferInput input, CancellationToken ct = default) =>
         http.WriteNoContentAsync("api/finance/cash-drawer/transfer", input, HttpMethod.Post, "api/auth/antiforgery");

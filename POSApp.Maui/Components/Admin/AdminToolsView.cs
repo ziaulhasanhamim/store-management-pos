@@ -28,19 +28,12 @@ public sealed class AdminToolsViewState
     public string Query { get; set; } = string.Empty;
     public IReadOnlyList<DateCorrectionCandidate> Candidates { get; set; } = [];
     public HashSet<int> SelectedIds { get; set; } = [];
-    public string NewTimestampText { get; set; } = $"{DateOnly.FromDateTime(DateTime.Today):yyyy-MM-dd} 12:00";
+    public DateTime? NewTimestamp { get; set; } = DateTime.Today.AddHours(12);
     public string CorrReason { get; set; } = string.Empty;
 
     // Balance Integrity Checks state
     public bool ChecksRun { get; set; }
     public IReadOnlyList<BalanceIssue> Issues { get; set; } = [];
-
-    // Reopen Closed Shift state (backend supports kind = "drawer")
-    public string ReopenIdText { get; set; } = string.Empty;
-    public string ReopenDateText { get; set; } = DateOnly.FromDateTime(DateTime.Today).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-    public IReadOnlyList<CashSessionRow> RecentClosedSessions { get; set; } = [];
-    public ReopenTarget? ReopenTarget { get; set; }
-    public string ReopenReason { get; set; } = string.Empty;
 
     // Record Edit / Void modal state
     public (string Kind, int Id)? EditingRecord { get; set; }
@@ -54,7 +47,6 @@ public sealed partial class AdminToolsView : Component<AdminToolsViewState>
     [Inject] SessionController _session;
     [Inject] IAdminClient _adminClient;
     [Inject] IFinanceBookClient _financeClient;
-    [Inject] ICashDrawerClient _drawerClient;
     [Inject] DeviceEssentials _essentials;
     [Inject] IDialogService? _dialogs;
     [Inject] IToaster? _toaster;
@@ -76,14 +68,6 @@ public sealed partial class AdminToolsView : Component<AdminToolsViewState>
     {
         base.OnMounted();
         _mounted = true;
-        _ = ResultTaskExtensions.TryAsync(async () =>
-        {
-            var page = await _drawerClient.GetCashDrawerAsync(sessionPage: 1, pageSize: 30);
-            if (!_mounted) return false;
-            var closed = page.Recent.Where(s => s.ClosedAt.HasValue).ToList();
-            SetState(s => s.RecentClosedSessions = closed);
-            return true;
-        });
     }
 
     protected override void OnWillUnmount()
@@ -155,11 +139,12 @@ public sealed partial class AdminToolsView : Component<AdminToolsViewState>
             SetState(s => s.Error = "A mandatory audit reason is required for date corrections.");
             return;
         }
-        if (!DateTimeOffset.TryParse(State.NewTimestampText.Trim(), CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out var newTs))
+        if (State.NewTimestamp is not { } pickedDt)
         {
-            SetState(s => s.Error = "Enter a valid timestamp (e.g., 2026-12-30 14:30).");
+            SetState(s => s.Error = "Select a new date and time for the correction.");
             return;
         }
+        var newTs = new DateTimeOffset(pickedDt, TimeZoneInfo.Local.GetUtcOffset(pickedDt));
 
         var recordType = State.RecordType;
         var ids = State.SelectedIds.ToArray();
@@ -252,113 +237,6 @@ public sealed partial class AdminToolsView : Component<AdminToolsViewState>
         }
 
         RequestCancellation.ReleaseOwned(_opCts, cts);
-    }
-
-    private async Task LookupReopenTargetAsync()
-    {
-        if (State.Busy) return;
-        if (!int.TryParse(State.ReopenIdText.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var id) || id <= 0)
-        {
-            SetState(s => s.Error = "Enter a valid closed drawer session ID.");
-            return;
-        }
-        if (!DateOnly.TryParseExact(State.ReopenDateText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date))
-        {
-            SetState(s => s.Error = "Enter a valid date in YYYY-MM-DD format.");
-            return;
-        }
-
-        var cts = RequestCancellation.Replace(_opCts, out var ct);
-        SetState(s =>
-        {
-            s.Busy = true;
-            s.Error = null;
-            s.ReopenTarget = null;
-        });
-
-        var res = await _financeClient.GetReopenTargetAsync("drawer", id, date, ct).ToResultAsync(ct);
-        if (_mounted && !ct.IsCancellationRequested)
-        {
-            SetState(s =>
-            {
-                if (res.IsFailure)
-                {
-                    if (!res.IsCanceled()) s.Error = res.UserMessage();
-                }
-                else if (res.TryGetOk(out var target))
-                {
-                    s.ReopenTarget = target;
-                }
-                s.Busy = false;
-            });
-        }
-
-        RequestCancellation.ReleaseOwned(_opCts, cts);
-    }
-
-    private async Task ConfirmReopenAsync()
-    {
-        var reopenTarget = State.ReopenTarget;
-        if (State.Busy || reopenTarget is null) return;
-        if (string.IsNullOrWhiteSpace(State.ReopenReason))
-        {
-            SetState(s => s.Error = "Enter a mandatory reason to reopen this closed shift.");
-            return;
-        }
-        var reason = State.ReopenReason.Trim();
-
-        if (_dialogs is not null)
-        {
-            var ok = await _dialogs.Confirm(
-                "Reopen Closed Shift",
-                $"Reopen {reopenTarget.Title} ({reopenTarget.Date:MMM d, yyyy})?",
-                "Reopen",
-                "Cancel");
-            if (!ok) return;
-        }
-
-        SetState(s =>
-        {
-            s.Busy = true;
-            s.Error = null;
-        });
-
-        var res = await _financeClient.ReopenAsync(new ReopenInput
-        {
-            RequestId = Guid.NewGuid(),
-            Kind = reopenTarget.Kind,
-            Id = reopenTarget.Id,
-            Date = reopenTarget.Date,
-            Revision = reopenTarget.Revision,
-            Reason = reason,
-            Confirmed = true
-        }, CancellationToken.None).ToResultAsync();
-
-        if (res.IsFailure)
-        {
-            if (_mounted)
-            {
-                SetState(s =>
-                {
-                    if (!res.IsCanceled()) s.Error = res.UserMessage();
-                    s.Busy = false;
-                });
-            }
-            return;
-        }
-
-        _essentials.HapticLongPress();
-        if (_toaster is not null) await _toaster.SuccessAsync($"Reopened {reopenTarget.Title}.");
-        if (_mounted)
-        {
-            SetState(s =>
-            {
-                s.ReopenTarget = null;
-                s.ReopenReason = string.Empty;
-                s.ReopenIdText = string.Empty;
-                s.Busy = false;
-            });
-        }
     }
 
     public override VisualNode Render()
@@ -471,7 +349,13 @@ public sealed partial class AdminToolsView : Component<AdminToolsViewState>
                         State.SelectedIds.Count > 0
                             ? VStack(8,
                                 Grid(compact ? "Auto,Auto" : "Auto", compact ? "*" : "1*,1.6*",
-                                    new ShinyTextEntry().Placeholder("YYYY-MM-DD HH:mm").Text(State.NewTimestampText).OnTextChanged((_, e) => SetState(s => s.NewTimestampText = e.NewTextValue ?? string.Empty)).HeightRequest(40).GridRow(0).GridColumn(0),
+                                    new AppDatePicker()
+                                        .DateTimeValue(State.NewTimestamp ?? DateTime.Today.AddHours(12))
+                                        .IncludeTime(true)
+                                        .Placeholder("Select date & time…")
+                                        .OnDateTimeChanged(dt => SetState(s => s.NewTimestamp = dt))
+                                        .GridRow(0)
+                                        .GridColumn(0),
                                     new ShinyTextEntry().Placeholder("Audit reason (required)").Text(State.CorrReason).OnTextChanged((_, e) => SetState(s => s.CorrReason = e.NewTextValue ?? string.Empty)).HeightRequest(40).GridRow(compact ? 1 : 0).GridColumn(compact ? 0 : 1)
                                 ).ColumnSpacing(8).RowSpacing(8),
                                 new ShinyButton()
@@ -512,57 +396,6 @@ public sealed partial class AdminToolsView : Component<AdminToolsViewState>
                                             ).Padding(10, 7)
                                         ).BackgroundColor(BrandTheme.DangerSoft).Stroke(BrandTheme.DangerSoftBorder).StrokeThickness(1).StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ChipRadius)))
                                 ))
-                            : null
-                    ),
-                    padding: 16),
-
-                // 3. Reopen Closed Shift
-                UiHelpers.Card(
-                    VStack(10,
-                        Label("Reopen Closed Drawer Shift").TextColor(BrandTheme.TextPrimary).FontSize(15).FontAttributes(FontAttributes.Bold),
-                        Label("Lookup the latest closed drawer session by session ID and business date to reopen it with an audit note.")
-                            .TextColor(BrandTheme.TextMuted).FontSize(11).LineBreakMode(LineBreakMode.WordWrap),
-                        State.RecentClosedSessions.Count > 0
-                            ? VStack(4,
-                                Label("Select Recent Closed Session")
-                                    .TextColor(BrandTheme.TextSecondary).FontSize(11).FontAttributes(FontAttributes.Bold),
-                                new SearchablePicker<CashSessionRow>()
-                                    .Placeholder("Choose a recent closed shift…")
-                                    .Items(State.RecentClosedSessions)
-                                    .IdSelector(s => s.Id)
-                                    .LabelSelector(s => $"#{s.Id} · {s.Location} · {s.BusinessDate:MMM d} ({s.Cashier})")
-                                    .SelectedId(int.TryParse(State.ReopenIdText, out var parsedSid) ? parsedSid : null)
-                                    .AllowClear(true)
-                                    .OnSelectedItem(picked => SetState(s =>
-                                    {
-                                        if (picked is not null)
-                                        {
-                                            s.ReopenIdText = picked.Id.ToString(CultureInfo.InvariantCulture);
-                                            s.ReopenDateText = picked.BusinessDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-                                        }
-                                        else
-                                        {
-                                            s.ReopenIdText = string.Empty;
-                                        }
-                                    }))
-                            )
-                            : null,
-                        Grid(compact ? "Auto,Auto,Auto" : "Auto", compact ? "*" : "1*,1*,Auto",
-                            new ShinyTextEntry().Placeholder("Or enter Session ID").Text(State.ReopenIdText).OnTextChanged((_, e) => SetState(s => s.ReopenIdText = e.NewTextValue ?? string.Empty)).HeightRequest(40).GridRow(0).GridColumn(0),
-                            new ShinyTextEntry().Placeholder("Date (YYYY-MM-DD)").Text(State.ReopenDateText).OnTextChanged((_, e) => SetState(s => s.ReopenDateText = e.NewTextValue ?? string.Empty)).HeightRequest(40).GridRow(compact ? 1 : 0).GridColumn(compact ? 0 : 1),
-                            new ShinyButton().Text("Lookup").Type(ButtonType.Secondary).Appearance(ButtonAppearance.Tonal).IsBusy(busy).HeightRequest(40).OnClicked(LookupReopenTargetAsync).GridRow(compact ? 2 : 0).GridColumn(compact ? 0 : 2)
-                        ).ColumnSpacing(8).RowSpacing(8),
-
-                        State.ReopenTarget is { } reopenTarget
-                            ? Border(
-                                VStack(8,
-                                    UiHelpers.InfoRow("Shift", reopenTarget.Title),
-                                    UiHelpers.InfoRow("Business Date", reopenTarget.Date.ToString("MMM d, yyyy")),
-                                    UiHelpers.InfoRow("Closed At", reopenTarget.ClosedAt.ToLocalTime().ToString("MMM d, yyyy HH:mm")),
-                                    new ShinyTextEntry().Placeholder("Reason for reopening (required)").Text(State.ReopenReason).OnTextChanged((_, e) => SetState(s => s.ReopenReason = e.NewTextValue ?? string.Empty)).HeightRequest(40),
-                                    new ShinyButton().Text("Confirm Reopen").Type(ButtonType.Critical).Appearance(ButtonAppearance.Filled).IsBusy(busy).HeightRequest(38).HStart().OnClicked(ConfirmReopenAsync)
-                                ).Padding(12)
-                            ).BackgroundColor(BrandTheme.WarningSoft).Stroke(BrandTheme.WarningSoftBorder).StrokeThickness(1).StrokeShape(RoundRectangle().CornerRadius(BrandTheme.TileRadius))
                             : null
                     ),
                     padding: 16)

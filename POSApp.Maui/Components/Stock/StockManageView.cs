@@ -62,7 +62,7 @@ public sealed class StockManageViewState
     public IReadOnlyList<ItemRow> BulkItems { get; set; } = [];
     public int BulkPage { get; set; } = 1;
     public int BulkTotalPages { get; set; } = 1;
-    public string ImportDateText { get; set; } = DateOnly.FromDateTime(DateTime.Today).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+    public DateOnly ImportDate { get; set; } = DateOnly.FromDateTime(DateTime.Today);
     public string BulkSearch { get; set; } = string.Empty;
     public string? BulkArchiveFilter { get; set; }
     public IReadOnlyList<ItemRow> BulkSelected { get; set; } = [];
@@ -578,7 +578,7 @@ public sealed partial class StockManageView : Component<StockManageViewState>
         var importKind = State.ImportKind;
         var importFileName = State.ImportFileName;
         var importLocationId = State.ImportLocationId;
-        var importDateText = State.ImportDateText;
+        var importDate = State.ImportDate;
         var importNotes = State.ImportNotes;
         if (string.IsNullOrWhiteSpace(json))
         {
@@ -604,13 +604,7 @@ public sealed partial class StockManageView : Component<StockManageViewState>
             s.Saving = true;
             s.Error = null;
         });
-        DateOnly? impDate = null;
-        if (importKind == "stock-adjustment")
-        {
-            impDate = DateOnly.TryParseExact(importDateText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedD)
-                ? parsedD
-                : DateOnly.FromDateTime(DateTime.Today);
-        }
+        DateOnly? impDate = importKind == "stock-adjustment" ? importDate : null;
         var res = await _importClient.EnqueueAsync(importKind, new ImportInput(
             RequestId: Guid.NewGuid(),
             FileName: string.IsNullOrWhiteSpace(importFileName) ? $"{importKind}.json" : importFileName.Trim(),
@@ -1146,12 +1140,13 @@ public sealed partial class StockManageView : Component<StockManageViewState>
                                         ..locations.Select(l => UiHelpers.Chip(l.Name, importLocationId == l.Id, () => SetState(s => s.ImportLocationId = l.Id)))
                                     ])
                             ),
-                            new ShinyTextEntry()
-                                .Placeholder("Adjustment Date (YYYY-MM-DD)")
-                                .Text(State.ImportDateText)
-                                .OnTextChanged((_, e) => SetState(s => s.ImportDateText = e.NewTextValue ?? string.Empty))
-                                .WidthRequest(190)
-                                .HeightRequest(40)
+                            new AppDatePicker()
+                                .Label("Adjustment Date")
+                                .Value(State.ImportDate)
+                                .Compact(true)
+                                .Placeholder("Select adjustment date…")
+                                .OnChanged(d => SetState(s => s.ImportDate = d ?? DateOnly.FromDateTime(DateTime.Today)))
+                                .WidthRequest(200)
                         )
                         : null,
 

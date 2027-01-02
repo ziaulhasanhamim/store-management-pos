@@ -26,15 +26,35 @@ public sealed partial class LoginView : HookComponent
 
         var mustChangePassword = _session.MustChangePassword;
 
-        var (username, setUsername) = UseState(string.Empty);
-        var (password, setPassword) = UseState(string.Empty);
-        var (currentPassword, setCurrentPassword) = UseState(string.Empty);
-        var (newPassword, setNewPassword) = UseState(string.Empty);
-        var (confirmPassword, setConfirmPassword) = UseState(string.Empty);
+        var usernameRef = UseRef(string.Empty);
+        var passwordRef = UseRef(string.Empty);
+        var currentPasswordRef = UseRef(string.Empty);
+        var newPasswordRef = UseRef(string.Empty);
+        var confirmPasswordRef = UseRef(string.Empty);
+
+        var usernameEntryRef = UseRef<Microsoft.Maui.Controls.Entry?>(null);
+        var passwordEntryRef = UseRef<Microsoft.Maui.Controls.Entry?>(null);
+        var currentPwdEntryRef = UseRef<Microsoft.Maui.Controls.Entry?>(null);
+        var newPwdEntryRef = UseRef<Microsoft.Maui.Controls.Entry?>(null);
+        var confirmPwdEntryRef = UseRef<Microsoft.Maui.Controls.Entry?>(null);
+
         var (busy, setBusy) = UseState(false);
+        var (browserWaiting, setBrowserWaiting) = UseState(false);
+        var (showPasswordForm, setShowPasswordForm) = UseState(false);
         var (error, setError) = UseState<string?>(null);
         var mountedRef = UseRef(true);
         var loginCtsRef = UseRef<CancellationTokenSource?>(null);
+        var busyRef = UseRef(false);
+        busyRef.Current = busy;
+
+        void DismissFocus()
+        {
+            usernameEntryRef.Current?.Unfocus();
+            passwordEntryRef.Current?.Unfocus();
+            currentPwdEntryRef.Current?.Unfocus();
+            newPwdEntryRef.Current?.Unfocus();
+            confirmPwdEntryRef.Current?.Unfocus();
+        }
 
         UseEffect(() =>
         {
@@ -46,19 +66,64 @@ public sealed partial class LoginView : HookComponent
             };
         }, []);
 
+        async Task HandleBrowserLoginAsync()
+        {
+            if (busyRef.Current) return;
+
+            DismissFocus();
+
+            var cts = RequestCancellation.Replace(loginCtsRef, out var ct);
+            busyRef.Current = true;
+            setBusy(true);
+            setBrowserWaiting(true);
+            setError(null);
+            var res = await _session.LoginWithBrowserAsync(ct).ToResultAsync(ct);
+            if (mountedRef.Current && !ct.IsCancellationRequested)
+            {
+                if (res.IsFailure && !res.IsCanceled())
+                {
+                    var prefix = res.TryGetError(out var fault) && fault is BetterErrors.UnavailableError
+                        ? $"Unable to reach {_connection.ServerHost}. "
+                        : string.Empty;
+                    setError($"{prefix}{res.UserMessage("Browser sign-in failed. Please try again.")}");
+                }
+                busyRef.Current = false;
+                setBusy(false);
+                setBrowserWaiting(false);
+            }
+            RequestCancellation.ReleaseOwned(loginCtsRef, cts);
+        }
+
+        void HandleCancelBrowserLogin()
+        {
+            RequestCancellation.CancelSlot(loginCtsRef);
+            busyRef.Current = false;
+            setBusy(false);
+            setBrowserWaiting(false);
+            setError(null);
+        }
+
         async Task HandleLoginAsync()
         {
-            if (busy) return;
-            if (string.IsNullOrWhiteSpace(username) || string.IsNullOrEmpty(password))
+            if (busyRef.Current) return;
+            var user = usernameEntryRef.Current?.Text ?? usernameRef.Current;
+            var pass = passwordEntryRef.Current?.Text ?? passwordRef.Current;
+            usernameRef.Current = user;
+            passwordRef.Current = pass;
+
+            DismissFocus();
+
+            if (string.IsNullOrWhiteSpace(user) || string.IsNullOrEmpty(pass))
             {
                 setError("Enter both username and password.");
                 return;
             }
 
             var cts = RequestCancellation.Replace(loginCtsRef, out var ct);
+            busyRef.Current = true;
             setBusy(true);
             setError(null);
-            var res = await _session.LoginAsync(username, password, ct).ToResultAsync(ct);
+            var res = await _session.LoginAsync(user, pass, ct).ToResultAsync(ct);
             if (mountedRef.Current && !ct.IsCancellationRequested)
             {
                 if (res.IsFailure)
@@ -73,8 +138,13 @@ public sealed partial class LoginView : HookComponent
                 }
                 else
                 {
-                    setPassword(string.Empty);
+                    passwordRef.Current = string.Empty;
+                    if (passwordEntryRef.Current is { } pe)
+                    {
+                        pe.Text = string.Empty;
+                    }
                 }
+                busyRef.Current = false;
                 setBusy(false);
             }
             RequestCancellation.ReleaseOwned(loginCtsRef, cts);
@@ -82,29 +152,39 @@ public sealed partial class LoginView : HookComponent
 
         async Task HandleChangePasswordAsync()
         {
-            if (busy) return;
-            if (string.IsNullOrEmpty(currentPassword) || string.IsNullOrEmpty(newPassword))
+            if (busyRef.Current) return;
+            var cur = currentPwdEntryRef.Current?.Text ?? currentPasswordRef.Current;
+            var next = newPwdEntryRef.Current?.Text ?? newPasswordRef.Current;
+            var confirm = confirmPwdEntryRef.Current?.Text ?? confirmPasswordRef.Current;
+            currentPasswordRef.Current = cur;
+            newPasswordRef.Current = next;
+            confirmPasswordRef.Current = confirm;
+
+            DismissFocus();
+
+            if (string.IsNullOrEmpty(cur) || string.IsNullOrEmpty(next))
             {
                 setError("Enter your current and new password.");
                 return;
             }
 
-            if (newPassword.Length < 6)
+            if (next.Length < 6)
             {
                 setError("New password must be at least 6 characters.");
                 return;
             }
 
-            if (!string.Equals(newPassword, confirmPassword, StringComparison.Ordinal))
+            if (!string.Equals(next, confirm, StringComparison.Ordinal))
             {
                 setError("New passwords do not match.");
                 return;
             }
 
             var cts = RequestCancellation.Replace(loginCtsRef, out var ct);
+            busyRef.Current = true;
             setBusy(true);
             setError(null);
-            var res = await _session.ChangePasswordAsync(currentPassword, newPassword, ct).ToResultAsync(ct);
+            var res = await _session.ChangePasswordAsync(cur, next, ct).ToResultAsync(ct);
             if (mountedRef.Current && !ct.IsCancellationRequested)
             {
                 if (res.IsFailure)
@@ -116,10 +196,14 @@ public sealed partial class LoginView : HookComponent
                 }
                 else
                 {
-                    setCurrentPassword(string.Empty);
-                    setNewPassword(string.Empty);
-                    setConfirmPassword(string.Empty);
+                    currentPasswordRef.Current = string.Empty;
+                    newPasswordRef.Current = string.Empty;
+                    confirmPasswordRef.Current = string.Empty;
+                    if (currentPwdEntryRef.Current is { } ce) ce.Text = string.Empty;
+                    if (newPwdEntryRef.Current is { } ne) ne.Text = string.Empty;
+                    if (confirmPwdEntryRef.Current is { } cf) cf.Text = string.Empty;
                 }
+                busyRef.Current = false;
                 setBusy(false);
             }
             RequestCancellation.ReleaseOwned(loginCtsRef, cts);
@@ -191,23 +275,32 @@ public sealed partial class LoginView : HookComponent
                                     new ShinyTextEntry()
                                         .Placeholder("Current password")
                                         .IsPassword(true)
-                                        .Text(currentPassword)
-                                        .OnTextChanged((_, e) => setCurrentPassword(e.NewTextValue ?? string.Empty))
-                                        .HeightRequest(48),
+                                        .ReturnType(ReturnType.Next)
+                                        .OnEntryAttached(e => currentPwdEntryRef.Current = e)
+                                        .OnTextChanged((_, e) => currentPasswordRef.Current = e.NewTextValue ?? string.Empty)
+                                        .OnCompleted(() => newPwdEntryRef.Current?.Focus())
+                                        .HeightRequest(48)
+                                        .WithKey("login:pwd-current"),
 
                                     new ShinyTextEntry()
                                         .Placeholder("New password")
                                         .IsPassword(true)
-                                        .Text(newPassword)
-                                        .OnTextChanged((_, e) => setNewPassword(e.NewTextValue ?? string.Empty))
-                                        .HeightRequest(48),
+                                        .ReturnType(ReturnType.Next)
+                                        .OnEntryAttached(e => newPwdEntryRef.Current = e)
+                                        .OnTextChanged((_, e) => newPasswordRef.Current = e.NewTextValue ?? string.Empty)
+                                        .OnCompleted(() => confirmPwdEntryRef.Current?.Focus())
+                                        .HeightRequest(48)
+                                        .WithKey("login:pwd-new"),
 
                                     new ShinyTextEntry()
                                         .Placeholder("Confirm new password")
                                         .IsPassword(true)
-                                        .Text(confirmPassword)
-                                        .OnTextChanged((_, e) => setConfirmPassword(e.NewTextValue ?? string.Empty))
-                                        .HeightRequest(48),
+                                        .ReturnType(ReturnType.Go)
+                                        .OnEntryAttached(e => confirmPwdEntryRef.Current = e)
+                                        .OnTextChanged((_, e) => confirmPasswordRef.Current = e.NewTextValue ?? string.Empty)
+                                        .OnCompleted(() => _ = HandleChangePasswordAsync())
+                                        .HeightRequest(48)
+                                        .WithKey("login:pwd-confirm"),
 
                                     error is not null
                                         ? UiHelpers.ErrorBanner(error)
@@ -220,7 +313,8 @@ public sealed partial class LoginView : HookComponent
                                         .IsBusy(busy)
                                         .HeightRequest(48)
                                         .HFill()
-                                        .OnClicked(HandleChangePasswordAsync),
+                                        .OnClicked(HandleChangePasswordAsync)
+                                        .WithKey("login:pwd-submit"),
 
                                     new ShinyButton()
                                         .Text("Sign Out")
@@ -231,32 +325,111 @@ public sealed partial class LoginView : HookComponent
                                         .OnClicked(() => _ = _session.LogoutAsync())
                                 )
                                 : VStack(12,
-                                    new ShinyTextEntry()
-                                        .Placeholder("Username")
-                                        .Text(username)
-                                        .OnTextChanged((_, e) => setUsername(e.NewTextValue ?? string.Empty))
-                                        .HeightRequest(48),
+                                    new ShinyButton()
+                                        .Text(browserWaiting ? "Waiting for browser sign-in…" : "Sign in with Browser")
+                                        .Type(ButtonType.Primary)
+                                        .Appearance(ButtonAppearance.Filled)
+                                        .IsBusy(browserWaiting)
+                                        .IsEnabled(!busy || browserWaiting)
+                                        .HeightRequest(48)
+                                        .HFill()
+                                        .OnClicked(HandleBrowserLoginAsync)
+                                        .WithKey("login:browser"),
 
-                                    new ShinyTextEntry()
-                                        .Placeholder("Password")
-                                        .IsPassword(true)
-                                        .Text(password)
-                                        .OnTextChanged((_, e) => setPassword(e.NewTextValue ?? string.Empty))
-                                        .HeightRequest(48),
+                                    browserWaiting
+                                        ? VStack(8,
+                                            Label("Waiting for browser sign-in…")
+                                                .TextColor(BrandTheme.TextSecondary)
+                                                .FontSize(12)
+                                                .HorizontalTextAlignment(TextAlignment.Center)
+                                                .HCenter(),
+                                            new ShinyButton()
+                                                .Text("Cancel")
+                                                .Type(ButtonType.Secondary)
+                                                .Appearance(ButtonAppearance.Outlined)
+                                                .HeightRequest(40)
+                                                .HFill()
+                                                .OnClicked(HandleCancelBrowserLogin)
+                                                .WithKey("login:browser-cancel")
+                                        )
+                                        : null,
 
-                                    error is not null
+                                    error is not null && !showPasswordForm
                                         ? UiHelpers.ErrorBanner(error)
                                         : null,
 
+                                    Grid("Auto", "*,Auto,*",
+                                        BoxView()
+                                            .HeightRequest(1)
+                                            .Color(BrandTheme.CardBorder)
+                                            .VCenter(),
+                                        Label("OR")
+                                            .TextColor(BrandTheme.TextMuted)
+                                            .FontSize(10)
+                                            .FontAttributes(FontAttributes.Bold)
+                                            .Margin(10, 0)
+                                            .GridColumn(1)
+                                            .VCenter(),
+                                        BoxView()
+                                            .HeightRequest(1)
+                                            .Color(BrandTheme.CardBorder)
+                                            .GridColumn(2)
+                                            .VCenter()
+                                    )
+                                    .Margin(0, 4),
+
                                     new ShinyButton()
-                                        .Text(busy ? "Signing in…" : "Sign In")
-                                        .Type(ButtonType.Primary)
-                                        .Appearance(ButtonAppearance.Filled)
-                                        .IsBusy(busy)
-                                        .HeightRequest(48)
+                                        .Text(showPasswordForm ? "Hide username & password" : "Or sign in with username & password")
+                                        .Type(ButtonType.Secondary)
+                                        .Appearance(ButtonAppearance.Outlined)
+                                        .IsEnabled(!browserWaiting)
+                                        .HeightRequest(40)
                                         .HFill()
-                                        .Margin(0, 4, 0, 0)
-                                        .OnClicked(HandleLoginAsync)
+                                        .OnClicked(() =>
+                                        {
+                                            setShowPasswordForm(!showPasswordForm);
+                                            setError(null);
+                                        })
+                                        .WithKey("login:toggle-password"),
+
+                                    showPasswordForm
+                                        ? VStack(12,
+                                            new ShinyTextEntry()
+                                                .Placeholder("Username")
+                                                .ReturnType(ReturnType.Next)
+                                                .OnEntryAttached(e => usernameEntryRef.Current = e)
+                                                .OnTextChanged((_, e) => usernameRef.Current = e.NewTextValue ?? string.Empty)
+                                                .OnCompleted(() => passwordEntryRef.Current?.Focus())
+                                                .HeightRequest(48)
+                                                .WithKey("login:user"),
+
+                                            new ShinyTextEntry()
+                                                .Placeholder("Password")
+                                                .IsPassword(true)
+                                                .ReturnType(ReturnType.Go)
+                                                .OnEntryAttached(e => passwordEntryRef.Current = e)
+                                                .OnTextChanged((_, e) => passwordRef.Current = e.NewTextValue ?? string.Empty)
+                                                .OnCompleted(() => _ = HandleLoginAsync())
+                                                .HeightRequest(48)
+                                                .WithKey("login:pass"),
+
+                                            error is not null
+                                                ? UiHelpers.ErrorBanner(error)
+                                                : null,
+
+                                            new ShinyButton()
+                                                .Text(busy && !browserWaiting ? "Signing in…" : "Sign In")
+                                                .Type(ButtonType.Primary)
+                                                .Appearance(ButtonAppearance.Filled)
+                                                .IsBusy(busy && !browserWaiting)
+                                                .IsEnabled(!browserWaiting)
+                                                .HeightRequest(48)
+                                                .HFill()
+                                                .Margin(0, 4, 0, 0)
+                                                .OnClicked(HandleLoginAsync)
+                                                .WithKey("login:submit")
+                                        )
+                                        : null
                                 ),
 
                             HStack(8,

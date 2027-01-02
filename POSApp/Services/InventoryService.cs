@@ -440,14 +440,33 @@ public sealed class InventoryService(IServiceScopeFactory scopes, IConfiguration
             .ToListAsync(ct);
     }
 
-    public async Task<IReadOnlyList<ProductCategoryRow>> CategoryRowsAsync(ClaimsPrincipal actor, CancellationToken ct = default)
+    public async Task<IReadOnlyList<ProductCategoryRow>> CategoryRowsAsync(ClaimsPrincipal actor, CancellationToken ct = default, string? search = null, string? sort = null)
     {
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         await RequireActor(db, actor, true, ct);
-        return await db.Categories.AsNoTracking()
-            .Where(category => !category.IsDeleted)
-            .OrderBy(category => category.Name)
+        var query = db.Categories.AsNoTracking()
+            .Where(category => !category.IsDeleted);
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var term = NameNormalization.Normalize(search.Trim());
+            var termLower = search.Trim().ToLowerInvariant();
+            _ = int.TryParse(search.Trim(), out var catId);
+            query = query.Where(c => c.NormalizedName.Contains(term)
+                || (c.Description != null && c.Description.ToLower().Contains(termLower))
+                || c.Id == catId);
+        }
+        var ordered = (sort?.Trim().ToLowerInvariant()) switch
+        {
+            "id" => query.OrderBy(c => c.Id),
+            "id-desc" => query.OrderByDescending(c => c.Id),
+            "name" => query.OrderBy(c => c.Name).ThenBy(c => c.Id),
+            "name-desc" => query.OrderByDescending(c => c.Name).ThenBy(c => c.Id),
+            "count" => query.OrderBy(c => c.Products.Count(p => !p.IsDeleted)).ThenBy(c => c.Id),
+            "count-desc" => query.OrderByDescending(c => c.Products.Count(p => !p.IsDeleted)).ThenBy(c => c.Id),
+            _ => query.OrderBy(c => c.Name).ThenBy(c => c.Id)
+        };
+        return await ordered
             .Select(category => new ProductCategoryRow(
                 category.Id,
                 category.Name,
@@ -1274,7 +1293,6 @@ public sealed class InventoryService(IServiceScopeFactory scopes, IConfiguration
             }
         }
 
-        var openDrawers = await db.CashSessions.CountAsync(s => s.BusinessDate == businessDate && s.ClosedAt == null, ct);
         var totalDrawers = await db.CashDrawers.CountAsync(d => d.StockLocationId != null, ct);
 
         // Location of the user
@@ -1436,7 +1454,7 @@ public sealed class InventoryService(IServiceScopeFactory scopes, IConfiguration
             TodayProfit = todayProfit,
             OfficeCash = officeCash,
             BankBalance = bankBalance,
-            OpenDrawersCount = openDrawers,
+            OpenDrawersCount = 0,
             TotalDrawersCount = totalDrawers,
             BusinessDate = businessDate,
             LocationName = locationName,

@@ -18,6 +18,7 @@ public sealed partial class StockTakeService
             .Select(take => new { take.Id, take.StockLocationId, Location = take.StockLocation!.Name, take.BusinessDate, take.CompletedAt })
             .SingleOrDefaultAsync(ct)
             ?? throw new ValidationException("Stock take not found.");
+        var isOpen = take.CompletedAt is null;
         var saved = db.StockTakeItems.AsNoTracking()
             .Where(item => item.StockTakeId == id && (item.IsIncluded || item.CountedQuantity != null));
         var products = db.Products.AsNoTracking().Where(product => !product.IsNonStocked
@@ -43,16 +44,23 @@ public sealed partial class StockTakeService
                         CategoryId = product.CategoryId,
                         Category = product.Category == null ? null : product.Category.Name,
                         Added = item != null,
-                        Expected = item == null
-                            ? product.InventoryBalances.Where(balance => balance.StockLocationId == take.StockLocationId)
-                                .Select(balance => (decimal?)balance.QuantityOnHand).Sum() ?? 0
+                        Expected = (item == null || (isOpen && item.CountedQuantity == null))
+                            ? (product.InventoryBalances.Where(balance => balance.StockLocationId == take.StockLocationId)
+                                .Select(balance => (decimal?)balance.QuantityOnHand).Sum() ?? 0)
                             : item.ExpectedQuantity,
                         Counted = item == null ? null : item.CountedQuantity,
-                        Cost = item == null ? product.CostPrice : item.UnitCost,
-                        MovementId = item == null
-                            ? db.InventoryMovements.Where(move => move.StockLocationId == take.StockLocationId && move.ProductId == product.Id)
-                                .Select(move => (int?)move.Id).Max() ?? 0
-                            : item.LastMovementId
+                        Cost = (item == null || (isOpen && item.CountedQuantity == null)) ? product.CostPrice : item.UnitCost,
+                        MovementId = (item == null || (isOpen && item.CountedQuantity == null))
+                            ? (db.InventoryMovements.Where(move => move.StockLocationId == take.StockLocationId && move.ProductId == product.Id)
+                                .Select(move => (int?)move.Id).Max() ?? 0)
+                            : item.LastMovementId,
+                        BaselineExpected = item == null ? null : item.BaselineExpectedQuantity,
+                        BaselineCounted = item == null ? null : item.BaselineCountedQuantity,
+                        PostCountDelta = item == null ? 0m : item.PostCountMovementDelta,
+                        CountedAt = item == null ? null : item.CountedAt,
+                        CountedByUserId = item == null ? null : item.CountedByUserId,
+                        NeedsRecount = item != null && item.NeedsRecount,
+                        RecountReason = item == null ? null : item.RecountReason
                     };
         if (!string.IsNullOrWhiteSpace(search))
         {
@@ -79,7 +87,8 @@ public sealed partial class StockTakeService
             Uncounted = group.Count(row => row.Added && row.Counted == null),
             Shortages = group.Count(row => row.Counted != null && row.Counted < row.Expected),
             Extras = group.Count(row => row.Counted != null && row.Counted > row.Expected),
-            Matched = group.Count(row => row.Counted != null && row.Counted == row.Expected)
+            Matched = group.Count(row => row.Counted != null && row.Counted == row.Expected),
+            NeedsRecount = group.Count(row => row.NeedsRecount)
         }).SingleOrDefaultAsync(ct);
         var normalizedStatus = (status ?? "").Trim().ToLowerInvariant();
         query = normalizedStatus switch
@@ -91,7 +100,7 @@ public sealed partial class StockTakeService
             "uncounted" => hasScoped
                 ? query.Where(row => row.Added && row.Counted == null)
                 : query.Where(row => !row.Added && row.Counted == null),
-            "recount" => query.Where(row => row.Added && row.Counted == null),
+            "recount" => query.Where(row => row.NeedsRecount),
             "shortage" => query.Where(row => row.Counted != null && row.Counted < row.Expected),
             "extra" => query.Where(row => row.Counted != null && row.Counted > row.Expected),
             "matched" => query.Where(row => row.Counted != null && row.Counted == row.Expected),
@@ -129,20 +138,40 @@ public sealed partial class StockTakeService
             _ => query.OrderBy(row => row.Name)
         };
         var rows = await ordered.ThenBy(row => row.Id).Skip((current - 1) * size).Take(size).ToArrayAsync(ct);
+
+        var userIds = rows
+            .Where(r => r.CountedByUserId.HasValue)
+            .Select(r => r.CountedByUserId!.Value)
+            .Distinct()
+            .ToArray();
+        var userMap = userIds.Length == 0
+            ? new Dictionary<int, string?>()
+            : await db.Users.AsNoTracking()
+                .Where(u => userIds.Contains(u.Id))
+                .ToDictionaryAsync(u => u.Id, u => u.UserName, ct);
+
         return new(take.Id, take.Location, take.BusinessDate, take.CompletedAt,
             rows.Select(row => new StockTakeListRow(new(row.Id, row.Name, row.Barcode, row.Unit,
                 row.AllowFraction, row.Expected, row.Counted, row.Cost)
                 {
                     LastMovementId = row.MovementId,
                     CategoryId = row.CategoryId,
-                    Category = row.Category
+                    Category = row.Category,
+                    BaselineExpected = row.BaselineExpected,
+                    BaselineCounted = row.BaselineCounted,
+                    PostCountDelta = row.PostCountDelta,
+                    CountedAt = row.CountedAt,
+                    CountedBy = row.CountedByUserId is { } uid && userMap.TryGetValue(uid, out var uname) ? uname : null,
+                    NeedsRecount = row.NeedsRecount,
+                    RecountReason = row.RecountReason
                 }, row.Category, row.Added)).ToArray(),
             categories, total, summary?.Counted ?? 0, summary?.Shortages ?? 0, summary?.Extras ?? 0, current, size)
         {
             TotalScoped = summary?.TotalScoped ?? 0,
             Uncounted = summary?.Uncounted ?? 0,
             Matched = summary?.Matched ?? 0,
-            TotalCatalog = summary?.TotalCatalog ?? 0
+            TotalCatalog = summary?.TotalCatalog ?? 0,
+            NeedsRecount = summary?.NeedsRecount ?? 0
         };
     }
 
@@ -161,5 +190,12 @@ public sealed partial class StockTakeService
         public decimal? Counted { get; init; }
         public decimal Cost { get; init; }
         public int MovementId { get; init; }
+        public decimal? BaselineExpected { get; init; }
+        public decimal? BaselineCounted { get; init; }
+        public decimal PostCountDelta { get; init; }
+        public DateTimeOffset? CountedAt { get; init; }
+        public int? CountedByUserId { get; init; }
+        public bool NeedsRecount { get; init; }
+        public string? RecountReason { get; init; }
     }
 }

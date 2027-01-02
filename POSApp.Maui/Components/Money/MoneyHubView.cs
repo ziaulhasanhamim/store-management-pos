@@ -25,10 +25,21 @@ public sealed partial class MoneyHubView : HookComponent
     private sealed record SubTab(string Key, string Label);
 
     private LayoutTier _tier = LayoutTier.Desktop;
+    private string? _focusGroup;
 
     public MoneyHubView Tier(LayoutTier tier)
     {
         _tier = tier;
+        return this;
+    }
+
+    /// <summary>
+    /// Optional focused section group (<c>clearing</c> or <c>finance_reports</c>)
+    /// so dedicated sidebar entries only show their relevant sub-tabs.
+    /// </summary>
+    public MoneyHubView FocusGroup(string? group)
+    {
+        _focusGroup = group;
         return this;
     }
 
@@ -60,7 +71,32 @@ public sealed partial class MoneyHubView : HookComponent
 
         var tabs = UseMemo(() =>
         {
-            var list = new List<SubTab> { new("drawer", "Drawer & Expenses") };
+            if (_focusGroup == "clearing")
+            {
+                var clr = new List<SubTab>();
+                if (canClearing)
+                {
+                    clr.Add(new("clearing", "Card & Wallet"));
+                    if (onlineDeliveryEnabled)
+                    {
+                        clr.Add(new("cod", "COD Delivery"));
+                    }
+                }
+                return clr;
+            }
+
+            if (_focusGroup == "finance_reports")
+            {
+                var fr = new List<SubTab>();
+                if (canReports)
+                {
+                    fr.Add(new("summary", "Daily Summary"));
+                    fr.Add(new("report", "Monthly Finance Report"));
+                }
+                return fr;
+            }
+
+            var list = new List<SubTab> { new("drawer", "Cash Drawer"), new("expenses", "Expenses") };
             if (canReports)
             {
                 list.Add(new("summary", "Summary"));
@@ -81,14 +117,14 @@ public sealed partial class MoneyHubView : HookComponent
             if (canDebtBanking)
             {
                 list.Add(new("bank", "Bank"));
-                list.Add(new("debts", "Debts & Loans"));
+                list.Add(new("debts", "Lenders & Debts"));
             }
             if (canPayroll)
             {
                 list.Add(new("payroll", "Payroll"));
             }
             return list;
-        }, canReports, canClearing, canParties, canDebtBanking, canPayroll, onlineDeliveryEnabled);
+        }, _focusGroup, canReports, canClearing, canParties, canDebtBanking, canPayroll, onlineDeliveryEnabled);
 
         var (activeSubTab, setActiveSubTab) = UseState(ResolveInitialSubTab(tabs));
         var (overview, setOverview) = UseState<DayOverview?>(_cache.Get<DayOverview>("money:overview"));
@@ -109,7 +145,9 @@ public sealed partial class MoneyHubView : HookComponent
             });
         }, []);
 
-        var effectiveTab = tabs.Any(t => t.Key == activeSubTab) ? activeSubTab : "drawer";
+        var effectiveTab = tabs.Any(t => t.Key == activeSubTab)
+            ? activeSubTab
+            : tabs.FirstOrDefault()?.Key ?? "drawer";
         var selectedIndex = Math.Max(0, tabs.FindIndex(t => t.Key == effectiveTab));
         var padH = _tier == LayoutTier.Phone ? 14 : 20;
         var currency = current?.CurrencyCode ?? _brand.Currency;
@@ -147,7 +185,8 @@ public sealed partial class MoneyHubView : HookComponent
             "bank" => new BankView().Tier(_tier),
             "debts" => new DebtsView().Tier(_tier),
             "payroll" => new PayrollView().Tier(_tier),
-            _ => new MoneyView().Tier(_tier)
+            "expenses" => new MoneyView().Tier(_tier).InitialTab("expenses").LockTab(true),
+            _ => new MoneyView().Tier(_tier).InitialTab("drawer").LockTab(true)
         };
 
         if (tabs.Count == 1)

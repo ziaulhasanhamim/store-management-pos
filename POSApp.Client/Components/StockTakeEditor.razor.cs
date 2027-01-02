@@ -26,7 +26,6 @@ public partial class StockTakeEditor : IAsyncDisposable
 
     private StockTakePage Data = default!;
     private List<CountRow> Rows = [];
-    private readonly HashSet<int> RecountNeededIds = [];
     private readonly HashSet<int> InitialScopedIds = [];
     private string Reason = "";
     private string Search = "";
@@ -76,6 +75,7 @@ public partial class StockTakeEditor : IAsyncDisposable
     private int TotalScopedCount => Rows.Count;
     private int CountedCount => Rows.Count(row => row.Count.HasValue);
     private int UncountedCount => Rows.Count(row => !row.Count.HasValue);
+    private int NeedsRecountCount => Rows.Count(row => row.Item.NeedsRecount);
     private int MatchedCount => Rows.Count(row => row.Difference == 0);
     private int ShortageCount => Rows.Count(row => row.Difference < 0);
     private int ExtraCount => Rows.Count(row => row.Difference > 0);
@@ -299,7 +299,7 @@ public partial class StockTakeEditor : IAsyncDisposable
         var wasInRows = Rows.Contains(row);
         IncludeRow(row);
         SetTotal(row, next);
-        RecountNeededIds.Remove(row.Item.ProductId);
+        MarkRowDirty(row);
         LastQuickScan = new(row.Item.ProductId, row.Item.Name, row.Item.Unit, previous, next, wasInRows);
         Notice = null;
         Error = null;
@@ -331,6 +331,7 @@ public partial class StockTakeEditor : IAsyncDisposable
                 Rows.Remove(row);
                 ListRows.Remove(row);
             }
+            DirtyProductIds.Add(last.ProductId);
             await ChangedAsync(immediate: true);
         }
         LastQuickScan = null;
@@ -459,7 +460,7 @@ public partial class StockTakeEditor : IAsyncDisposable
         }
         IncludeRow(row);
         SetTotal(row, total);
-        RecountNeededIds.Remove(row.Item.ProductId);
+        MarkRowDirty(row);
         Notice = AddToCurrentMode
             ? $"{row.Item.Name}: added {FoundQuantity:0.###}. Total counted: {total:0.###} {row.Item.Unit}."
             : $"{row.Item.Name}: counted total set to {total:0.###} {row.Item.Unit}.";
@@ -482,7 +483,7 @@ public partial class StockTakeEditor : IAsyncDisposable
         }
         IncludeRow(row);
         SetTotal(row, row.Item.Expected);
-        RecountNeededIds.Remove(row.Item.ProductId);
+        MarkRowDirty(row);
         Notice = $"{row.Item.Name}: marked as expected ({row.Item.Expected:0.###} {row.Item.Unit}).";
         Error = null;
         await ChangedAsync(immediate: true);
@@ -496,7 +497,7 @@ public partial class StockTakeEditor : IAsyncDisposable
         }
         IncludeRow(row);
         SetTotal(row, 0);
-        RecountNeededIds.Remove(row.Item.ProductId);
+        MarkRowDirty(row);
         Notice = $"{row.Item.Name}: counted total set to 0 {row.Item.Unit}.";
         Error = null;
         await ChangedAsync(immediate: true);
@@ -554,7 +555,7 @@ public partial class StockTakeEditor : IAsyncDisposable
                 continue;
             }
             SetTotal(row, value);
-            RecountNeededIds.Remove(row.Item.ProductId);
+            MarkRowDirty(row);
             applied++;
         }
         BulkFillMode = null;
@@ -590,9 +591,19 @@ public partial class StockTakeEditor : IAsyncDisposable
             ListRows.Remove(target);
             Notice = $"{target.Item.Name} removed from this count. Its stock will stay unchanged.";
         }
-        RecountNeededIds.Remove(target.Item.ProductId);
+        target.Item = target.Item with { NeedsRecount = false, RecountReason = null, PostCountDelta = 0m };
+        DirtyProductIds.Add(target.Item.ProductId);
         Error = null;
         await ChangedAsync(immediate: true);
+    }
+
+    private void MarkRowDirty(CountRow row)
+    {
+        if (row.Count.HasValue)
+        {
+            row.Item = row.Item with { NeedsRecount = false, RecountReason = null };
+        }
+        DirtyProductIds.Add(row.Item.ProductId);
     }
 
     private void IncludeRow(CountRow row)
@@ -619,6 +630,8 @@ public partial class StockTakeEditor : IAsyncDisposable
     {
         Data = data;
         Reason = data.Reason;
+        DirtyProductIds.Clear();
+        ReasonDirty = false;
         Rows = data.Items.Select(item => new CountRow
         {
             Item = item,
@@ -629,13 +642,6 @@ public partial class StockTakeEditor : IAsyncDisposable
         foreach (var item in data.Items)
         {
             InitialScopedIds.Add(item.ProductId);
-        }
-        if (data.RecountProductIds.Count > 0)
-        {
-            foreach (var id in data.RecountProductIds)
-            {
-                RecountNeededIds.Add(id);
-            }
         }
         Page = Math.Clamp(Page, 1, Math.Max(1, (Filtered.Count + 29) / 30));
     }
@@ -654,12 +660,13 @@ public partial class StockTakeEditor : IAsyncDisposable
         {
             row.Valid = true;
             row.Count = count;
-            RecountNeededIds.Remove(row.Item.ProductId);
+            row.Item = row.Item with { NeedsRecount = false, RecountReason = null };
         }
         if (row.Count.HasValue || row.Text.Length > 0)
         {
             IncludeRow(row);
         }
+        DirtyProductIds.Add(row.Item.ProductId);
         Notice = null;
         await ChangedAsync();
     }
@@ -718,9 +725,22 @@ public partial class StockTakeEditor : IAsyncDisposable
         Load(refreshed);
         ConfirmRefresh = false;
         await LoadListAsync();
-        Notice = refreshed.RecountProductIds.Count > 0
-            ? $"Expected stock refreshed. {refreshed.RecountProductIds.Count} {(refreshed.RecountProductIds.Count == 1 ? "item had" : "items had")} live stock movement and {(refreshed.RecountProductIds.Count == 1 ? "was" : "were")} cleared for recounting."
-            : "Expected stock refreshed. No counted items were affected by live stock changes.";
+        var parts = new List<string>();
+        if (refreshed.RolledForwardCount > 0)
+        {
+            parts.Add($"{refreshed.RolledForwardCount} counted {(refreshed.RolledForwardCount == 1 ? "item" : "items")} rolled forward with live movements");
+        }
+        if (refreshed.AddedProductsCount > 0)
+        {
+            parts.Add($"{refreshed.AddedProductsCount} new {(refreshed.AddedProductsCount == 1 ? "product" : "products")} added");
+        }
+        if (refreshed.NeedsRecountCount > 0)
+        {
+            parts.Add($"{refreshed.NeedsRecountCount} {(refreshed.NeedsRecountCount == 1 ? "item needs" : "items need")} recounting");
+        }
+        Notice = parts.Count > 0
+            ? $"Live movements synced: {string.Join(" · ", parts)}."
+            : "Live movements synced. All counts are up to date.";
     });
 
     private Task ApplyAsync() => RunAsync(async () =>
@@ -730,12 +750,27 @@ public partial class StockTakeEditor : IAsyncDisposable
             throw new ValidationException("Enter a reason or pick a preset note before applying adjustments.");
         }
         await SaveCountsAsync();
-        Load(await Takes.ApplyAsync(Data.Id, new(CompletionId, Data.Revision, Confirmed)));
-        Review = false;
-        RecountNeededIds.Clear();
-        View = DiscrepancyCount > 0 ? "differences" : "counted";
-        await LoadListAsync();
-        Notice = "Stock take applied. Every adjustment is recorded in the item's stock history.";
+        try
+        {
+            Load(await Takes.ApplyAsync(Data.Id, new(CompletionId, Data.Revision, Confirmed) { Reason = Reason.Trim() }));
+            Review = false;
+            View = DiscrepancyCount > 0 ? "differences" : "counted";
+            await LoadListAsync();
+            Notice = "Stock take applied. Every adjustment is recorded in the item's stock history.";
+        }
+        catch (Exception ex) when (ex is InventoryRequestException or ValidationException)
+        {
+            var latest = await Takes.ReadAsync(Data.Id);
+            Load(latest);
+            if (NeedsRecountCount > 0)
+            {
+                Review = false;
+                Confirmed = false;
+                View = "recount";
+            }
+            await LoadListAsync();
+            throw;
+        }
     });
 
     private async Task DiscardDraftAsync()
@@ -778,7 +813,14 @@ public partial class StockTakeEditor : IAsyncDisposable
     private void ApplyReasonPreset(string preset)
     {
         Reason = preset;
+        ReasonDirty = true;
         _ = ChangedAsync();
+    }
+
+    private Task ReasonChangedAsync()
+    {
+        ReasonDirty = true;
+        return ChangedAsync();
     }
 
     private async Task SaveCountsAsync()

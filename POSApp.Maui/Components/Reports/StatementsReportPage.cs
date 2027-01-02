@@ -402,8 +402,9 @@ public sealed partial class StatementsReportPage : HookComponent
                             }
                             return cols;
                         })
-                        .SortMode(DataGridSortMode.Single)
-                        .FilterMode(DataGridFilterMode.Menu)
+                        .RowHeight(54)
+                        .ServerPaginated()
+                        .HorizontalScroll(true)
                         .Striped(true)
                         .Bordered(true)
                         .Dense(_tier == LayoutTier.Phone)
@@ -440,8 +441,9 @@ public sealed partial class StatementsReportPage : HookComponent
                             }
                             return cols;
                         })
-                        .SortMode(DataGridSortMode.Single)
-                        .FilterMode(DataGridFilterMode.Menu)
+                        .RowHeight(54)
+                        .ServerPaginated()
+                        .HorizontalScroll(true)
                         .Striped(true)
                         .Bordered(true)
                         .Dense(_tier == LayoutTier.Phone)

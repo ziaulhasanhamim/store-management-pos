@@ -15,9 +15,7 @@ public static class FinanceEndpoints
         group.MapGet("/closing.xlsx", ExportClosingExcelAsync).RequireAuthorization(AppPolicies.ViewFinancialReports);
         group.MapGet("/cash-drawer/expected-at", GetHistoricalExpectedCashAsync).RequireAuthorization(AppPolicies.ManageDrawer);
         group.MapGet("/cash-drawer", GetCashDrawerAsync).RequireAuthorization(AppPolicies.ManageDrawer);
-        group.MapPost("/cash-drawer/open", OpenCashDrawerAsync).RequireAuthorization(AppPolicies.ManageDrawer);
         group.MapPost("/cash-drawer/count", SubmitCashCountAsync).RequireAuthorization(AppPolicies.ManageDrawer);
-        group.MapPost("/cash-drawer/close", CloseCashDrawerAsync).RequireAuthorization(AppPolicies.ManageDrawer);
         group.MapPost("/cash-drawer/transfer", TransferCashAsync).RequireAuthorization(AppPolicies.ManageDrawer);
         group.MapPost("/cash-drawer/adjust", AdjustCashAsync).RequireAuthorization(AppPolicies.ManageDrawer);
         group.MapPost("/cash-drawer/accept-variance", AcceptVarianceAsync).RequireAuthorization(AppPolicies.ManageDrawer);
@@ -44,18 +42,7 @@ public static class FinanceEndpoints
         group.MapPost("/accounts/{kind}/adjust", AdjustPartyAccountAsync).RequireAuthorization(AppPolicies.ManageParties);
 
         group.MapGet("/balance-checks", GetBalanceChecksAsync).RequireAuthorization(AppPolicies.ManageUsers);
-        group.MapGet("/reopen", GetReopenTargetAsync).RequireAuthorization(AppPolicies.ManageUsers);
-        group.MapPost("/reopen", ReopenAsync).RequireAuthorization(AppPolicies.ManageUsers);
         return group;
-    }
-
-    public static async Task<IResult> CloseCashDrawerAsync(
-        CloseCashInput input,
-        HttpContext context,
-        CashDrawerService drawerService)
-    {
-        await drawerService.CloseAsync(context.User, input, context.RequestAborted);
-        return Results.NoContent();
     }
 
     public static async Task<IResult> TransferCashAsync(
@@ -288,23 +275,6 @@ public static class FinanceEndpoints
         BalanceIntegrityService balanceIntegrity) =>
         balanceIntegrity.ReadAsync(context.User, context.RequestAborted);
 
-    public static Task<ReopenTarget> GetReopenTargetAsync(
-        string kind,
-        int id,
-        DateOnly date,
-        HttpContext context,
-        ClosureService closures) =>
-        closures.ReadAsync(context.User, kind, id, date, context.RequestAborted);
-
-    public static async Task<IResult> ReopenAsync(
-        ReopenInput input,
-        HttpContext context,
-        ClosureService closures)
-    {
-        await closures.ReopenAsync(context.User, input, context.RequestAborted);
-        return Results.NoContent();
-    }
-
     private static bool TryParsePartyKind(string kind, out bool suppliers)
     {
         if (string.Equals(kind, "suppliers", StringComparison.OrdinalIgnoreCase)
@@ -337,12 +307,6 @@ public static class FinanceEndpoints
             movementPage: Math.Max(1, movementPage ?? 1),
             sessionPage: Math.Max(1, sessionPage ?? 1),
             pageSize: Math.Clamp(pageSize ?? 30, 1, 250));
-
-    public static Task<int> OpenCashDrawerAsync(
-        OpenCashInput input,
-        HttpContext context,
-        CashDrawerService drawerService) =>
-        drawerService.OpenAsync(context.User, input, context.RequestAborted);
 
     public static Task<int> SubmitCashCountAsync(
         CashCountInput input,

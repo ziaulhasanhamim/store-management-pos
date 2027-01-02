@@ -9,7 +9,8 @@ public sealed class HttpSupplierDirectoryClient(HttpReceivingClient http) : ISup
         bool archived = false,
         int page = 1,
         int pageSize = 30,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? sort = null)
     {
         var query = new List<string>
         {
@@ -18,6 +19,7 @@ public sealed class HttpSupplierDirectoryClient(HttpReceivingClient http) : ISup
         };
         if (!string.IsNullOrWhiteSpace(search)) query.Add($"search={Uri.EscapeDataString(search)}");
         if (archived) query.Add("archived=true");
+        if (!string.IsNullOrWhiteSpace(sort)) query.Add($"sort={Uri.EscapeDataString(sort)}");
 
         return http.ReadAsync<PagedResult<SupplierRow>>("api/suppliers?" + string.Join("&", query), ct);
     }

@@ -31,7 +31,7 @@ public sealed class App : ReactorApplication<AppShell>
     protected override Microsoft.Maui.Controls.Window CreateWindow(Microsoft.Maui.IActivationState? activationState)
     {
         var window = base.CreateWindow(activationState);
-        window.Width = double.TryParse(Environment.GetEnvironmentVariable("SKIA_SNAPSHOT_WIDTH"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var w) && w > 0 ? w : 1280;
+        window.Width = AppShell.ResolveInitialWidth();
         window.Height = double.TryParse(Environment.GetEnvironmentVariable("SKIA_SNAPSHOT_HEIGHT"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var h) && h > 0 ? h : 820;
         window.MinimumWidth = 360;
         window.MinimumHeight = 560;

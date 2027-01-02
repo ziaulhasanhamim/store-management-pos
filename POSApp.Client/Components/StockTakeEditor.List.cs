@@ -23,8 +23,29 @@ public partial class StockTakeEditor
     {
         ListData = data;
         Page = data.Page;
-        ListRows = data.Rows.Select(row => Rows.FirstOrDefault(added => added.Item.ProductId == row.Item.ProductId)
-            ?? new CountRow { Item = row.Item, Count = row.Item.Counted, Text = row.Item.Counted?.ToString("0.###") ?? "" }).ToList();
+        var list = new List<CountRow>(data.Rows.Count);
+        foreach (var row in data.Rows)
+        {
+            var existing = Rows.FirstOrDefault(added => added.Item.ProductId == row.Item.ProductId);
+            if (existing is not null)
+            {
+                if (!DirtyProductIds.Contains(row.Item.ProductId) && EditingId != row.Item.ProductId)
+                {
+                    existing.Item = row.Item;
+                }
+                list.Add(existing);
+            }
+            else
+            {
+                list.Add(new CountRow
+                {
+                    Item = row.Item,
+                    Count = row.Item.Counted,
+                    Text = row.Item.Counted?.ToString("0.###") ?? ""
+                });
+            }
+        }
+        ListRows = list;
     }
 
     private async Task LoadListAsync()
@@ -173,7 +194,7 @@ public partial class StockTakeEditor
     private string RowStatus(CountRow row)
     {
         if (!row.Valid) return "Check count";
-        if (RecountNeededIds.Contains(row.Item.ProductId) && !row.Count.HasValue) return "Recount needed";
+        if (row.Item.NeedsRecount && !row.Count.HasValue) return "Recount needed";
         if (BlindCount && !Review && !IsApplied)
         {
             if (row.Count.HasValue) return "Counted";
@@ -191,7 +212,7 @@ public partial class StockTakeEditor
     private string RowAccentClass(CountRow row)
     {
         if (!row.Valid) return "border-l-2 border-l-red-500 bg-red-50/30";
-        if (RecountNeededIds.Contains(row.Item.ProductId) && !row.Count.HasValue) return "border-l-2 border-l-amber-500 bg-amber-50/60";
+        if (row.Item.NeedsRecount && !row.Count.HasValue) return "border-l-2 border-l-amber-500 bg-amber-50/60";
         if (BlindCount && !Review && !IsApplied)
         {
             return row.Count.HasValue ? "border-l-2 border-l-blue-500 bg-blue-50/25" : "";
@@ -208,7 +229,7 @@ public partial class StockTakeEditor
     private string RowBadgeClass(CountRow row)
     {
         if (!row.Valid) return "bg-red-50 text-red-700 ring-red-200";
-        if (RecountNeededIds.Contains(row.Item.ProductId) && !row.Count.HasValue) return "bg-amber-50 text-amber-800 ring-amber-200";
+        if (row.Item.NeedsRecount && !row.Count.HasValue) return "bg-amber-50 text-amber-800 ring-amber-200";
         if (BlindCount && !Review && !IsApplied)
         {
             return row.Count.HasValue ? "bg-blue-50 text-blue-700 ring-blue-200" : "bg-slate-100 text-slate-600 ring-slate-200";
@@ -233,6 +254,7 @@ public partial class StockTakeEditor
                     "differences" => Rows.Where(r => r.Count.HasValue && r.Difference != 0).OrderByDescending(r => Math.Abs(r.Value)).ToList(),
                     "counted" => Rows.Where(r => r.Count.HasValue).ToList(),
                     "uncounted" => Rows.Where(r => !r.Count.HasValue).ToList(),
+                    "recount" => Rows.Where(r => r.Item.NeedsRecount).ToList(),
                     _ => Rows
                 };
             }

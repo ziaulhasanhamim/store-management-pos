@@ -58,7 +58,7 @@ public sealed partial class BankView : HookComponent
         var (ownerAction, setOwnerAction) = UseState("contribution");
         var (adjustAction, setAdjustAction) = UseState("adjustment");
         var (amountText, setAmountText) = UseState(string.Empty);
-        var (dateText, setDateText) = UseState(today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+        var (selectedDate, setSelectedDate) = UseState(today);
         var (notes, setNotes) = UseState(string.Empty);
 
         var loadCtsRef = UseRef<CancellationTokenSource?>(null);
@@ -117,11 +117,7 @@ public sealed partial class BankView : HookComponent
                     : "Enter an amount greater than 0.");
                 return;
             }
-            if (!DateOnly.TryParseExact(dateText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date))
-            {
-                setError("Enter a valid date in YYYY-MM-DD format.");
-                return;
-            }
+            var date = selectedDate;
             if (action == "adjustment" && string.IsNullOrWhiteSpace(notes))
             {
                 setError("Add a reason note for direct bank adjustments.");
@@ -285,11 +281,10 @@ public sealed partial class BankView : HookComponent
                         .HeightRequest(42)
                         .GridRow(0)
                         .GridColumn(0),
-                    new ShinyTextEntry()
-                        .Placeholder("Date (YYYY-MM-DD)")
-                        .Text(dateText)
-                        .OnTextChanged((_, e) => setDateText(e.NewTextValue ?? string.Empty))
-                        .HeightRequest(42)
+                    new AppDatePicker()
+                        .Value(selectedDate)
+                        .Placeholder("Select date…")
+                        .OnChanged(d => setSelectedDate(d ?? today))
                         .GridRow(compact ? 1 : 0)
                         .GridColumn(compact ? 0 : 1)
                 ).ColumnSpacing(8).RowSpacing(8),

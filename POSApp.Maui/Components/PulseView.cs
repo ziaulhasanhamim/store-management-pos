@@ -239,11 +239,9 @@ public sealed partial class PulseView : Component<PulseViewState>
                                         .CornerRadius(4)
                                         .Color(BrandTheme.Success)
                                         .VCenter(),
-                                    Label(data?.TotalDrawersCount > 0
-                                            ? $"{data.OpenDrawersCount}/{data.TotalDrawersCount} drawers open"
-                                            : data?.LocationName is { Length: > 0 } locName
-                                                ? $"{locName} · Cash Active"
-                                                : "Continuous cash drawer")
+                                    Label(data?.LocationName is { Length: > 0 } locName
+                                            ? $"{locName} · Cash Active"
+                                            : "Continuous cash drawer")
                                         .TextColor(BrandTheme.TextSecondary)
                                         .FontSize(11)
                                         .VCenter()

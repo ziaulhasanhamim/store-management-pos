@@ -4,12 +4,24 @@ namespace POSApp.Shared.Services;
 
 public sealed class HttpMoneyEntryClient(HttpReceivingClient http) : IMoneyEntryClient
 {
-    public Task<MoneyEntryPage> ReadAsync(string kind, DateOnly? date = null, int page = 1, int pageSize = 30)
+    public Task<MoneyEntryPage> ReadAsync(string kind, DateOnly? date = null, int page = 1, int pageSize = 30, string? search = null, int? categoryId = null, string? sort = null)
     {
         var path = $"api/entries/{kind}?page={page}&pageSize={pageSize}";
         if (date is not null)
         {
             path += $"&date={date:yyyy-MM-dd}";
+        }
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            path += $"&search={Uri.EscapeDataString(search)}";
+        }
+        if (categoryId.HasValue)
+        {
+            path += $"&categoryId={categoryId.Value}";
+        }
+        if (!string.IsNullOrWhiteSpace(sort))
+        {
+            path += $"&sort={Uri.EscapeDataString(sort)}";
         }
         return http.ReadAsync<MoneyEntryPage>(path);
     }

@@ -9,7 +9,8 @@ public interface ISupplierDirectoryClient
         bool archived = false,
         int page = 1,
         int pageSize = 30,
-        CancellationToken ct = default);
+        CancellationToken ct = default,
+        string? sort = null);
 
     Task<SupplierDetail?> GetSupplierAsync(
         int id,

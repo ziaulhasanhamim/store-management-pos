@@ -3,6 +3,7 @@ using MauiReactor;
 using MauiReactor.Shapes;
 using Microsoft.Maui;
 using Microsoft.Maui.ApplicationModel;
+using Microsoft.Maui.Devices;
 using Microsoft.Maui.Graphics;
 using POSApp.Maui.Controls;
 using POSApp.Maui.Resources.Styles;
@@ -36,17 +37,33 @@ public sealed partial class AppShell : HookComponent
 
     private static readonly NavItem[] PrimaryTabs =
     [
-        new("pulse", "Pulse", "Pulse", "PL", "STORE", "Live sales, cash position, month pace, and alerts."),
-        new("pos", "Express POS", "POS", "PS", "STORE", "Barcode search, cart, customer lookup, and checkout."),
-        new("catalog", "Catalog & Items", "Catalog", "CT", "STORE", "Full catalog, filters, custom attributes, and barcode labels."),
-        new("receiving", "Receiving & Purchases", "Receive", "RC", "STORE", "Purchase receiving, supplier returns, and receipt history."),
-        new("stock", "Stock Ops", "Stock", "ST", "STORE", "Stock takes, damage & waste, adjustments, transfers, and setup."),
-        new("money", "Cash & Finance", "Money", "CS", "FINANCE & PEOPLE", "Drawer status, counts, clearing, and party payments."),
-        new("customers", "Customers", "Dues", "CU", "FINANCE & PEOPLE", "Customer accounts, dues, and ledger history."),
-        new("suppliers", "Suppliers", "Supply", "SP", "FINANCE & PEOPLE", "Supplier payables and account ledgers."),
+        // OPERATIONS
+        new("pulse", "Pulse", "Pulse", "PL", "OPERATIONS", "Live sales, cash position, month pace, and alerts."),
+        new("pos", "POS", "POS", "PS", "OPERATIONS", "Barcode search, cart, customer lookup, and checkout."),
+        new("catalog", "Items & Catalog", "Catalog", "CT", "OPERATIONS", "Full catalog, filters, custom attributes, and barcode labels."),
+        new("receiving", "Receiving & Purchases", "Receive", "RC", "OPERATIONS", "Purchase receiving, supplier returns, and receipt history."),
+
+        // INVENTORY
+        new("stock", "Stock Ops", "Stock", "ST", "INVENTORY", "Stock takes, waste, adjustments, transfers, and setup."),
+
+        // MONEY
+        new("drawer", "Cash Drawer", "Drawer", "CD", "MONEY", "Live cash balances, counts, transfers, and adjustments."),
+        new("expenses", "Expenses", "Expense", "EX", "MONEY", "Daily expense log, categories, and quick batch entry."),
+        new("bank", "Bank", "Bank", "BK", "MONEY", "Bank accounts, deposits, withdrawals, and statements."),
+        new("clearing", "Clearing / COD", "Clear", "CL", "MONEY", "Card & wallet settlements and COD courier collections."),
+        new("payroll", "Payroll", "Payroll", "PR", "MONEY", "Staff salaries, advances, and payroll history."),
+        new("finance_reports", "Summary & Monthly Report", "Finance", "FR", "MONEY", "Daily finance summary and monthly P&L pack."),
+
+        // PARTIES
+        new("customers", "Customers", "Dues", "CU", "PARTIES", "Customer accounts, dues, and ledger history."),
+        new("suppliers", "Suppliers", "Supply", "SP", "PARTIES", "Supplier payables and account ledgers."),
+        new("payments", "Party Payments", "Pay", "PP", "PARTIES", "Record customer collections and supplier payouts."),
+        new("lenders", "Lenders", "Loans", "LN", "PARTIES", "Borrowings, repayments, and lender balances."),
+
+        // INSIGHTS & SYSTEM
         new("reports", "Reports", "Report", "RP", "INSIGHTS & SYSTEM", "Sales, purchases, category margin, and stock loss."),
         new("admin", "Administration", "Admin", "AD", "INSIGHTS & SYSTEM", "Users, store settings, trading calendar, audit log, and backups."),
-        new("account", "Account & More", "More", "AC", "INSIGHTS & SYSTEM", "Profile, locked server info, appearance, and sign out.")
+        new("account", "Account & Settings", "More", "AC", "INSIGHTS & SYSTEM", "Profile, locked server info, appearance, and sign out.")
     ];
 
     private static readonly string[] TabletRailKeys = ["pulse", "pos", "catalog", "receiving", "stock", "money"];
@@ -60,14 +77,38 @@ public sealed partial class AppShell : HookComponent
         ("more", "More", "MR")
     ];
 
-    private static double ResolveInitialWidth() =>
-        double.TryParse(Environment.GetEnvironmentVariable("SKIA_SNAPSHOT_WIDTH"), NumberStyles.Float, CultureInfo.InvariantCulture, out var w) && w > 0 ? w : 1280;
+    public static double ResolveInitialWidth()
+    {
+        if (double.TryParse(Environment.GetEnvironmentVariable("SKIA_SNAPSHOT_WIDTH"), NumberStyles.Float, CultureInfo.InvariantCulture, out var w) && w > 0)
+        {
+            return w;
+        }
+
+        var idiom = DeviceInfo.Current.Idiom;
+        if (idiom == DeviceIdiom.Phone)
+        {
+            var display = DeviceDisplay.Current.MainDisplayInfo;
+            var logical = display.Density > 0 ? display.Width / display.Density : 0;
+            return logical > 0 ? Math.Clamp(logical, 360, 639) : 390;
+        }
+
+        if (idiom == DeviceIdiom.Tablet)
+        {
+            var display = DeviceDisplay.Current.MainDisplayInfo;
+            var logical = display.Density > 0 ? display.Width / display.Density : 0;
+            return logical > 0 ? Math.Clamp(logical, 640, 1023) : 820;
+        }
+
+        return 1280;
+    }
 
     private static string ResolveInitialTab()
     {
         var raw = Environment.GetEnvironmentVariable("SKIA_SNAPSHOT_TAB")?.Trim().ToLowerInvariant();
         return raw is "pulse" or "pos" or "catalog" or "receiving" or "stock" or "money"
-            or "customers" or "suppliers" or "reports" or "admin" or "account" or "more"
+            or "drawer" or "expenses" or "bank" or "clearing" or "payroll" or "finance_reports"
+            or "customers" or "suppliers" or "payments" or "lenders"
+            or "reports" or "admin" or "account" or "more"
             ? raw
             : "pulse";
     }
@@ -287,7 +328,12 @@ public sealed partial class AppShell : HookComponent
         var canManageInventory = currentSession?.HasPermission("ManageInventory") == true;
         var canManageStockAdjustment = currentSession?.HasPermission("ManageStockAdjustment") == true;
         var canManageDrawer = currentSession?.HasPermission("ManageDrawer") == true;
+        var canRecordExpense = currentSession?.HasPermission("RecordExpense") == true;
         var canViewFinancialReports = currentSession?.HasPermission("ViewFinancialReports") == true;
+        var canClearing = currentSession?.HasPermission("ManagePaymentClearing") == true;
+        var canDebtBanking = currentSession?.HasPermission("ManageDebtAndBanking") == true;
+        var canPayroll = currentSession?.HasPermission("ManagePayroll") == true;
+        var canManageParties = currentSession?.HasPermission("ManageParties") == true;
         var canAdmin = currentSession?.HasPermission("ManageUsers") == true;
         var visibleNavItems = PrimaryTabs
             .Where(item => item.Key switch
@@ -296,9 +342,16 @@ public sealed partial class AppShell : HookComponent
                 "catalog" => canManageInventory || canMakeSales,
                 "receiving" => canManageInventory,
                 "stock" => canManageInventory || canManageStockAdjustment,
-                "money" => canManageDrawer || canViewFinancialReports,
+                "drawer" => canManageDrawer || canViewFinancialReports,
+                "expenses" => canRecordExpense || canManageDrawer || canViewFinancialReports,
+                "bank" => canDebtBanking,
+                "clearing" => canClearing,
+                "payroll" => canPayroll,
+                "finance_reports" => canViewFinancialReports,
                 "customers" => canMakeSales,
                 "suppliers" => canManageInventory,
+                "payments" => canMakeSales || canManageInventory || canManageParties,
+                "lenders" => canDebtBanking,
                 "reports" => canMakeSales || canManageInventory || canViewFinancialReports,
                 "admin" => canAdmin,
                 _ => true
@@ -307,9 +360,11 @@ public sealed partial class AppShell : HookComponent
 
         var activeItem = activeKey == "more"
             ? (moreSection == "menu"
-                ? new NavItem("more", "More & Hub", "More", "MR", "INSIGHTS & SYSTEM", "Operations, people, reports, administration, and account.")
+                ? new NavItem("more", "More & Hub", "More", "MR", "INSIGHTS & SYSTEM", "Operations, money, parties, reports, administration, and account.")
                 : visibleNavItems.FirstOrDefault(t => t.Key == moreSection) ?? visibleNavItems[0])
-            : visibleNavItems.FirstOrDefault(t => t.Key == activeKey) ?? visibleNavItems[0];
+            : activeKey == "money"
+                ? new NavItem("money", "Cash & Finance", "Money", "CS", "MONEY", "Drawer, expenses, bank, clearing, payroll, and reports.")
+                : visibleNavItems.FirstOrDefault(t => t.Key == activeKey) ?? visibleNavItems[0];
 
         VisualNode RenderBody()
         {
@@ -321,6 +376,14 @@ public sealed partial class AppShell : HookComponent
                 "receiving" => new ReceivingView().Tier(tier),
                 "stock" => new StockHubView().Tier(tier),
                 "money" => new MoneyHubView().Tier(tier),
+                "drawer" => new MoneyView().Tier(tier).InitialTab("drawer").LockTab(true),
+                "expenses" => new MoneyView().Tier(tier).InitialTab("expenses").LockTab(true),
+                "bank" => new BankView().Tier(tier),
+                "clearing" => new MoneyHubView().Tier(tier).FocusGroup("clearing"),
+                "payroll" => new PayrollView().Tier(tier),
+                "finance_reports" => new MoneyHubView().Tier(tier).FocusGroup("finance_reports"),
+                "payments" => new PartyPaymentsView().Tier(tier),
+                "lenders" => new DebtsView().Tier(tier),
                 "admin" => new AdminHubView().Tier(tier),
                 "customers" or "suppliers" or "reports" or "account" or "more" =>
                     new MoreView()
@@ -416,7 +479,8 @@ public sealed partial class AppShell : HookComponent
                         .OnClose(() => setShowEod(false))
                         .WithKey("shell:eod")
                     : null,
-                new PickerOverlayHost().WithKey("shell:picker-overlay")
+                new PickerOverlayHost().WithKey("shell:picker-overlay"),
+                new DatePickerOverlayHost().WithKey("shell:date-picker-overlay")
             ).WithKey($"shell:{tier}");
 
         return Window(
@@ -743,7 +807,9 @@ public sealed partial class AppShell : HookComponent
         VisualNode body)
     {
         var railItems = TabletRailKeys
-            .Select(k => navItems.FirstOrDefault(t => t.Key == k))
+            .Select(k => k == "money"
+                ? new NavItem("money", "Cash & Finance", "Money", "CS", "MONEY", "Drawer, expenses, bank, clearing, payroll, and reports.")
+                : navItems.FirstOrDefault(t => t.Key == k))
             .Where(t => t is not null)
             .Cast<NavItem>()
             .Append(new NavItem("more", "More & Hub", "More", "MR", "INSIGHTS & SYSTEM", "All other modules"))
@@ -773,8 +839,10 @@ public sealed partial class AppShell : HookComponent
                             railItems.Select(item =>
                             {
                                 var selected = item.Key == "more"
-                                    ? activeKey is "more" or "customers" or "suppliers" or "reports" or "admin" or "account"
-                                    : item.Key == activeKey;
+                                    ? activeKey is "more" or "customers" or "suppliers" or "payments" or "lenders" or "reports" or "admin" or "account"
+                                    : item.Key == "money"
+                                        ? activeKey is "money" or "drawer" or "expenses" or "bank" or "clearing" or "payroll" or "finance_reports"
+                                        : item.Key == activeKey;
                                 return Border(
                                     Grid("Auto", "3,*",
                                         BoxView()
@@ -912,9 +980,11 @@ public sealed partial class AppShell : HookComponent
         VisualNode body)
     {
         var isMobileOs = OperatingSystem.IsAndroid() || OperatingSystem.IsIOS();
-        var activeTab = activeKey is "receiving" or "stock" or "customers" or "suppliers" or "reports" or "admin" or "account" or "more"
+        var activeTab = activeKey is "receiving" or "stock" or "customers" or "suppliers" or "payments" or "lenders" or "reports" or "admin" or "account" or "more"
             ? "more"
-            : activeKey;
+            : activeKey is "drawer" or "expenses" or "bank" or "clearing" or "payroll" or "finance_reports"
+                ? "money"
+                : activeKey;
 
         return Grid("56,Auto,1,*,1,Auto", "*",
             // Compact 56px Top Bar (no desktop menu bar, no 4-sided border)

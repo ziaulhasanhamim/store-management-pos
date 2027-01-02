@@ -31,6 +31,8 @@ public sealed class StockAdjustmentViewState
     public IReadOnlyList<Lookup> Locations { get; set; } = [];
     public int? LocationId { get; set; }
     public DateOnly WorkingDate { get; set; } = DateOnly.FromDateTime(DateTime.Today);
+    public bool CanBackdate { get; set; }
+    public Dictionary<int, decimal> StockByProductId { get; set; } = [];
 
     public StockAdjustmentReason Reason { get; set; } = StockAdjustmentReason.OpeningOrFound;
     public string SearchText { get; set; } = string.Empty;
@@ -220,9 +222,13 @@ public sealed partial class StockAdjustmentView : Component<StockAdjustmentViewS
                     if (picked is > 0) triggerSearchLocId = picked;
                 }
             }
-            if (recvRes.TryGetOk(out var recvData) && recvData?.WorkingDate is { } wd)
+            if (recvRes.TryGetOk(out var recvData) && recvData is not null)
             {
-                s.WorkingDate = wd;
+                s.CanBackdate = recvData.CanBackdate;
+                if (recvData.CanBackdate && recvData.WorkingDate is { } wd)
+                {
+                    s.WorkingDate = wd;
+                }
             }
         });
         if (triggerSearchLocId is { } locId)
@@ -284,10 +290,18 @@ public sealed partial class StockAdjustmentView : Component<StockAdjustmentViewS
         var cts = RequestCancellation.Replace(_searchCts, out var ct);
         var res = await ResultTaskExtensions.TryAsync(async () =>
         {
-            if (!immediate && !await RequestCancellation.DelayAsync(220, ct)) return (IReadOnlyList<StockAdjustmentProduct>?)null;
-            if (ct.IsCancellationRequested) return null;
+            if (!immediate && !await RequestCancellation.DelayAsync(220, ct)) return ((IReadOnlyList<StockAdjustmentProduct>?)null, (IReadOnlyList<ItemRow>?)null);
+            if (ct.IsCancellationRequested) return ((IReadOnlyList<StockAdjustmentProduct>?)null, (IReadOnlyList<ItemRow>?)null);
             if (_mounted) SetState(s => s.Searching = true);
-            return await _adjClient.SearchAsync(locId, q.Trim(), ct);
+            var adjTask = _adjClient.SearchAsync(locId, q.Trim(), ct).ToResultAsync(ct);
+            var stockTask = _receivingClient.SearchAsync(q.Trim(), ct, locationId: locId, receivableOnly: false).ToResultAsync(ct);
+            await Task.WhenAll(adjTask, stockTask);
+            var adjRes = await adjTask;
+            var stockRes = await stockTask;
+            return (
+                adjRes.TryGetOk(out var adjItems) ? adjItems : null,
+                stockRes.TryGetOk(out var stockItems) ? stockItems : null
+            );
         }, ct);
         RequestCancellation.ReleaseOwned(_searchCts, cts);
         if (!_mounted || ct.IsCancellationRequested) return;
@@ -306,9 +320,15 @@ public sealed partial class StockAdjustmentView : Component<StockAdjustmentViewS
         SetState(s =>
         {
             s.Searching = false;
-            if (res.TryGetOk(out var results) && results is not null)
+            if (res.TryGetOk(out var tuple))
             {
-                s.SearchResults = results;
+                if (tuple.Item1 is not null) s.SearchResults = tuple.Item1;
+                if (tuple.Item2 is not null && tuple.Item2.Count > 0)
+                {
+                    var map = new Dictionary<int, decimal>(s.StockByProductId);
+                    foreach (var row in tuple.Item2) map[row.Id] = row.Stock;
+                    s.StockByProductId = map;
+                }
             }
         });
     }
@@ -339,7 +359,23 @@ public sealed partial class StockAdjustmentView : Component<StockAdjustmentViewS
         {
             _ = SearchProductsAsync(locId.Value, string.Empty, immediate: true);
         }
+        if (locId.HasValue && !State.StockByProductId.ContainsKey(product.Id))
+        {
+            _ = FetchItemStockAsync(product.Id, locId.Value);
+        }
         _essentials.HapticClick();
+    }
+
+    private async Task FetchItemStockAsync(int productId, int locId)
+    {
+        var res = await _catalogClient.GetItemAsync(productId, locationId: locId).ToResultAsync();
+        if (!_mounted || !res.TryGetOk(out var detail) || detail is null) return;
+        var locQty = detail.Locations.FirstOrDefault(l => l.Id == locId)?.Quantity ?? detail.Item.Stock;
+        SetState(s =>
+        {
+            var map = new Dictionary<int, decimal>(s.StockByProductId) { [productId] = locQty };
+            s.StockByProductId = map;
+        });
     }
 
     private void TrySelectLocation(int locId)
@@ -350,7 +386,11 @@ public sealed partial class StockAdjustmentView : Component<StockAdjustmentViewS
             _ = _toaster?.WarningAsync("Clear or remove all adjustment lines before changing the stock location.");
             return;
         }
-        SetState(s => s.LocationId = locId);
+        SetState(s =>
+        {
+            s.LocationId = locId;
+            s.StockByProductId = [];
+        });
         if (locId > 0)
         {
             _ = SearchProductsAsync(locId, State.SearchText, immediate: true);
@@ -691,7 +731,8 @@ public sealed partial class StockAdjustmentView : Component<StockAdjustmentViewS
                                     VStack(0,
                                         searchResults.Select(prod =>
                                         {
-                                            var meta = $"#{prod.Id} · {(string.IsNullOrWhiteSpace(prod.Barcode) ? "No barcode" : prod.Barcode)} · {prod.Unit}";
+                                            var stockPart = State.StockByProductId.TryGetValue(prod.Id, out var qty) ? $" · {qty:0.##} {prod.Unit} in hand" : "";
+                                            var meta = $"#{prod.Id} · {(string.IsNullOrWhiteSpace(prod.Barcode) ? "No barcode" : prod.Barcode)} · {prod.Unit}{stockPart}";
                                             return Border(
                                                 Grid("Auto", "*,Auto,Auto",
                                                     VStack(1,
@@ -769,7 +810,8 @@ public sealed partial class StockAdjustmentView : Component<StockAdjustmentViewS
                                         && (line.Product.AllowFractionUnit || decimal.Truncate(parsed) == parsed);
                                     var total = LineValue(line);
                                     var qtyColor = qty < 0m ? BrandTheme.DangerSoftFg : qty > 0m ? BrandTheme.SuccessSoftFg : BrandTheme.TextMuted;
-                                    var meta = $"#{line.Product.Id} · {(string.IsNullOrWhiteSpace(line.Product.Barcode) ? "No barcode" : line.Product.Barcode)} · {line.Product.Unit}";
+                                    var stockPart = State.StockByProductId.TryGetValue(line.Product.Id, out var inHand) ? $" · {inHand:0.##} in hand" : "";
+                                    var meta = $"#{line.Product.Id} · {(string.IsNullOrWhiteSpace(line.Product.Barcode) ? "No barcode" : line.Product.Barcode)} · {line.Product.Unit}{stockPart}";
 
                                     var qtyControl = Grid("Auto", "30,*,30",
                                         Button("−", () => StepLineQty(line, -1m))
@@ -1008,59 +1050,26 @@ public sealed partial class StockAdjustmentView : Component<StockAdjustmentViewS
                     ),
 
                     VStack(6,
-                        Label("Working date")
+                        Label("Adjustment date")
                             .TextColor(BrandTheme.TextSecondary)
                             .FontSize(12)
                             .FontAttributes(FontAttributes.Bold),
-                        Grid("Auto", "34,*,34,Auto",
-                            Button("−", () => SetState(s => s.WorkingDate = s.WorkingDate.AddDays(-1)))
-                                .BackgroundColor(BrandTheme.SurfaceSubtle)
-                                .TextColor(BrandTheme.TextPrimary)
-                                .CornerRadius(7)
-                                .WidthRequest(34)
-                                .HeightRequest(36)
-                                .Padding(0)
-                                .GridColumn(0),
-                            Border(
-                                Label(workingDate.ToString("dd MMM yyyy", CultureInfo.InvariantCulture))
-                                    .TextColor(BrandTheme.TextPrimary)
+                        (State.CanBackdate || CanManageUsers)
+                            ? new AppDatePicker()
+                                .Value(workingDate)
+                                .MaxDate(today)
+                                .Compact()
+                                .OnDateChanged(d => SetState(s => s.WorkingDate = d))
+                            : Border(
+                                Label($"Today · {today:dd MMM yyyy} (admin only to backdate)")
+                                    .TextColor(BrandTheme.TextSecondary)
                                     .FontSize(12)
-                                    .FontAttributes(FontAttributes.Bold)
-                                    .HCenter()
-                                    .VCenter()
+                                    .Padding(12, 10)
                             )
-                            .BackgroundColor(BrandTheme.CardElevated)
+                            .BackgroundColor(BrandTheme.SurfaceSubtle)
                             .Stroke(BrandTheme.CardBorder)
                             .StrokeThickness(1)
-                            .StrokeShape(RoundRectangle().CornerRadius(7))
-                            .HeightRequest(36)
-                            .Margin(6, 0)
-                            .GridColumn(1),
-                            Button("+", () =>
-                            {
-                                var next = State.WorkingDate.AddDays(1);
-                                if (next <= today) SetState(s => s.WorkingDate = next);
-                            })
-                            .BackgroundColor(BrandTheme.SurfaceSubtle)
-                            .TextColor(workingDate < today ? BrandTheme.TextPrimary : BrandTheme.TextMuted)
-                            .IsEnabled(workingDate < today)
-                            .CornerRadius(7)
-                            .WidthRequest(34)
-                            .HeightRequest(36)
-                            .Padding(0)
-                            .GridColumn(2),
-                            workingDate != today
-                                ? Button("Today", () => SetState(s => s.WorkingDate = today))
-                                    .BackgroundColor(BrandTheme.PrimarySoft)
-                                    .TextColor(BrandTheme.PrimarySoftFg)
-                                    .CornerRadius(7)
-                                    .FontSize(11)
-                                    .HeightRequest(36)
-                                    .Padding(10, 0)
-                                    .Margin(6, 0, 0, 0)
-                                    .GridColumn(3)
-                                : BoxView().WidthRequest(0).HeightRequest(0).GridColumn(3)
-                        )
+                            .StrokeShape(RoundRectangle().CornerRadius(BrandTheme.ControlRadius))
                     ),
 
                     VStack(6,
@@ -1411,8 +1420,22 @@ public sealed partial class StockAdjustmentView : Component<StockAdjustmentViewS
             .GridRow(0),
 
             new ShinyFlexLayout([
-                new ShinyTextEntry().Placeholder("From YYYY-MM-DD").Text(histFromText).OnTextChanged((_, e) => SetState(s => { s.HistFromText = e.NewTextValue ?? string.Empty; s.HistoryPage = 1; })).WidthRequest(132).HeightRequest(40),
-                new ShinyTextEntry().Placeholder("To YYYY-MM-DD").Text(histToText).OnTextChanged((_, e) => SetState(s => { s.HistToText = e.NewTextValue ?? string.Empty; s.HistoryPage = 1; })).WidthRequest(132).HeightRequest(40),
+                ContentView(
+                    new AppDatePicker()
+                        .Value(hasFrom ? fromD : null)
+                        .Placeholder("From date…")
+                        .AllowClear()
+                        .Compact()
+                        .OnChanged(d => SetState(s => { s.HistFromText = d?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? string.Empty; s.HistoryPage = 1; }))
+                ).WidthRequest(168),
+                ContentView(
+                    new AppDatePicker()
+                        .Value(hasTo ? toD : null)
+                        .Placeholder("To date…")
+                        .AllowClear()
+                        .Compact()
+                        .OnChanged(d => SetState(s => { s.HistToText = d?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? string.Empty; s.HistoryPage = 1; }))
+                ).WidthRequest(168),
                 UiHelpers.Chip("All Locations", histLocFilter is null, () => SetState(s => { s.HistLocFilter = null; s.HistoryPage = 1; })),
                 ..history.Select(h => h.Location).Distinct().OrderBy(n => n).Select(loc => UiHelpers.Chip(loc, histLocFilter == loc, () => SetState(s => { s.HistLocFilter = loc; s.HistoryPage = 1; }))),
                 UiHelpers.Chip("All Reasons", !histReasonFilter.HasValue, () => SetState(s => { s.HistReasonFilter = null; s.HistoryPage = 1; })),

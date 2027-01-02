@@ -27,7 +27,7 @@ public interface ICatalogClient
         CancellationToken ct = default);
     Task<ItemRow?> FindByBarcodeAsync(string code, CancellationToken ct = default);
     Task<IReadOnlyList<Lookup>> GetCategoriesAsync(CancellationToken ct = default);
-    Task<IReadOnlyList<ProductCategoryRow>> GetCategoryRowsAsync(CancellationToken ct = default);
+    Task<IReadOnlyList<ProductCategoryRow>> GetCategoryRowsAsync(CancellationToken ct = default, string? search = null, string? sort = null);
     Task<int> SaveCategoryAsync(CategoryInput input);
     Task<ItemLocationOptions> GetLocationsAsync(CancellationToken ct = default);
     Task<IReadOnlyList<LocationRow>> GetLocationRowsAsync(CancellationToken ct = default);

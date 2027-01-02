@@ -3,23 +3,6 @@ using POSApp.Shared.Enums;
 
 namespace POSApp.Shared.DTOs;
 
-public sealed class OpenCashInput
-{
-    public Guid RequestId { get; set; } = Guid.NewGuid();
-    public int? StockLocationId { get; set; }
-    public decimal OpeningCash { get; set; }
-}
-
-public sealed class CloseCashInput
-{
-    public bool Confirmed { get; set; }
-    public decimal? ExpectedCash { get; set; }
-    public int SessionId { get; set; }
-    [Required]
-    public decimal? ActualCash { get; set; }
-    public string? Notes { get; set; }
-}
-
 public sealed class CashAdjustmentInput
 {
     public Guid RequestId { get; set; } = Guid.NewGuid();

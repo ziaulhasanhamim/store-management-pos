@@ -54,7 +54,8 @@ public interface IReportsClient
         string? search = null,
         int page = 1,
         int pageSize = 30,
-        CancellationToken ct = default);
+        CancellationToken ct = default,
+        string? sort = null);
 
     Task<PurchaseItemsReport> GetPurchaseItemsReportAsync(
         string? period = null,

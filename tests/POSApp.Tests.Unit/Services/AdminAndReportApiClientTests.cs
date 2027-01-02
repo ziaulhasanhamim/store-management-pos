@@ -88,13 +88,13 @@ public class AdminAndReportApiClientTests
         var service = new CustomerService(scopes, config);
         var context = CreateHttpContext();
 
-        var activeDir = await CustomerEndpoints.GetCustomersAsync(null, archived: null, page: 1, pageSize: 30, context, service);
+        var activeDir = await CustomerEndpoints.GetCustomersAsync(null, archived: null, page: 1, pageSize: 30, sort: null, context, service);
         await activeDir.Listing.Items.Count.Should().BeEqualTo(1);
         await activeDir.Listing.Items[0].Name.Should().BeEqualTo("Active Buyer");
         await activeDir.Listing.Items[0].IsArchived.Should().BeFalse();
         await activeDir.Due.Should().BeEqualTo(250m);
 
-        var archivedDir = await CustomerEndpoints.GetCustomersAsync(null, archived: true, page: 1, pageSize: 30, context, service);
+        var archivedDir = await CustomerEndpoints.GetCustomersAsync(null, archived: true, page: 1, pageSize: 30, sort: null, context, service);
         await archivedDir.Listing.Items.Count.Should().BeEqualTo(1);
         await archivedDir.Listing.Items[0].Name.Should().BeEqualTo("Archived Buyer");
         await archivedDir.Listing.Items[0].IsArchived.Should().BeTrue();
