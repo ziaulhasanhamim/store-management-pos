@@ -16,6 +16,9 @@ public partial class StockTakeEditor : IAsyncDisposable
     [Parameter]
     public string Currency { get; set; } = "BDT";
 
+    [Parameter]
+    public bool CanDelete { get; set; }
+
     private static readonly string[] ReasonPresets =
     [
         "Monthly audit",
@@ -65,7 +68,7 @@ public partial class StockTakeEditor : IAsyncDisposable
     private Task SearchTask = Task.CompletedTask;
 
     private bool IsApplied => Data.CompletedAt is not null;
-    private bool ReadOnly => !Data.CanEdit || Review || ConfirmRefresh || ConfirmDiscard || BulkFillMode is not null;
+    private bool ReadOnly => !Data.CanEdit || Review || ConfirmRefresh || (CanDelete && ConfirmDiscard) || BulkFillMode is not null;
     private bool ShowExpected => !BlindCount || Review || IsApplied;
     private bool HasInvalid => Rows.Any(row => !row.Valid);
     private CountRow? Selected => Rows.FirstOrDefault(row => row.Item.ProductId == SelectedId) ?? PendingSelection;
@@ -775,7 +778,7 @@ public partial class StockTakeEditor : IAsyncDisposable
 
     private async Task DiscardDraftAsync()
     {
-        if (Busy)
+        if (Busy || !CanDelete)
         {
             return;
         }

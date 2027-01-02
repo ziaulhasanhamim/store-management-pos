@@ -106,14 +106,17 @@
                         }
                     </div>
 
-                    <button type="button"
-                            class="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-xs font-medium text-rose-700 transition-colors hover:border-rose-300 hover:bg-rose-50 disabled:opacity-50"
-                            title="Delete this unapplied stock take"
-                            disabled="@(!RendererInfo.IsInteractive || Busy)"
-                            @onclick="() => { MoreActionsOpen = false; ConfirmDiscard = true; }">
-                        <Icon Name="trash" Class="size-3.5" />
-                        <span>Delete</span>
-                    </button>
+                    @if (CanDelete)
+                    {
+                        <button type="button"
+                                class="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-xs font-medium text-rose-700 transition-colors hover:border-rose-300 hover:bg-rose-50 disabled:opacity-50"
+                                title="Delete this unapplied stock take"
+                                disabled="@(!RendererInfo.IsInteractive || Busy)"
+                                @onclick="() => { MoreActionsOpen = false; ConfirmDiscard = true; }">
+                            <Icon Name="trash" Class="size-3.5" />
+                            <span>Delete</span>
+                        </button>
+                    }
 
                     <button type="button" class="btn-primary px-3.5! py-1.5! text-xs! sm:text-sm!"
                             @onclick="ReviewAsync"
@@ -123,19 +126,22 @@
                 }
                 else if (Data.CanEdit)
                 {
-                    <button type="button"
-                            class="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-xs font-medium text-rose-700 transition-colors hover:border-rose-300 hover:bg-rose-50 disabled:opacity-50"
-                            title="Delete this unapplied stock take"
-                            disabled="@(!RendererInfo.IsInteractive || Busy)"
-                            @onclick="() => ConfirmDiscard = true">
-                        <Icon Name="trash" Class="size-3.5" />
-                        <span>Delete</span>
-                    </button>
+                    @if (CanDelete)
+                    {
+                        <button type="button"
+                                class="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-xs font-medium text-rose-700 transition-colors hover:border-rose-300 hover:bg-rose-50 disabled:opacity-50"
+                                title="Delete this unapplied stock take"
+                                disabled="@(!RendererInfo.IsInteractive || Busy)"
+                                @onclick="() => ConfirmDiscard = true">
+                            <Icon Name="trash" Class="size-3.5" />
+                            <span>Delete</span>
+                        </button>
+                    }
                     <button type="button" class="btn-secondary px-3.5! py-1.5! text-xs!" @onclick="BackToCounting" disabled="@Busy">
                         ← Back to counting
                     </button>
                 }
-                else
+                else if (CanDelete)
                 {
                     <button type="button"
                             class="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-xs font-medium text-rose-700 transition-colors hover:border-rose-300 hover:bg-rose-50 disabled:opacity-50"
@@ -257,10 +263,12 @@
         </div>
     </div>
 }
-else if (!Data.CanEdit && !ConfirmDiscard)
+else if (!Data.CanEdit && !(CanDelete && ConfirmDiscard))
 {
     <p class="mb-5 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-600">
-        This draft belongs to an archived location and cannot be edited. Delete it or start a new stock take on an active location.
+        @(CanDelete
+            ? "This draft belongs to an archived location and cannot be edited. Delete it or start a new stock take on an active location."
+            : "This draft belongs to an archived location and cannot be edited. Ask an admin to delete it or start a new stock take on an active location.")
     </p>
 }
 else if (ConfirmRefresh)
@@ -274,7 +282,7 @@ else if (ConfirmRefresh)
         </div>
     </section>
 }
-else if (ConfirmDiscard)
+else if (CanDelete && ConfirmDiscard)
 {
     <section class="panel mb-5 border-rose-200 bg-rose-50/50 p-5">
         <h2 class="mb-1 text-base font-semibold text-rose-900">Delete this stock take?</h2>

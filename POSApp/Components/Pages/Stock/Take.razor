@@ -24,7 +24,7 @@ else if (Data is null)
 }
 else
 {
-    <StockTakeEditor @key="Data.Id" InitialData="Data" InitialList="List" DraftOwner="@HttpContext.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value" Currency="@(Configuration["CurrencyCode"] ?? "BDT")" @rendermode="InteractiveAuto" />
+    <StockTakeEditor @key="Data.Id" InitialData="Data" InitialList="List" CanDelete="@HttpContext.User.IsInRole(AppRoles.Admin)" DraftOwner="@HttpContext.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value" Currency="@(Configuration["CurrencyCode"] ?? "BDT")" @rendermode="InteractiveAuto" />
 }
 
 @code {

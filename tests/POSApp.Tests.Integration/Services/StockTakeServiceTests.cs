@@ -398,7 +398,10 @@ public sealed class StockTakeServiceTests : PosIntegrationTestBase
             Guid.NewGuid(), sup, 1, [new(p, 6m, 10m)], 0m, PaymentMethod.Cash, null, "Seed"));
 
         var draftId = await takes.StartAsync(InventoryUser, new StockTakeStartInput { LocationId = 1 });
-        await takes.DiscardDraftAsync(InventoryUser, draftId);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(
+            () => takes.DiscardDraftAsync(InventoryUser, draftId));
+
+        await takes.DiscardDraftAsync(AdminUser, draftId);
         await Assert.ThrowsAsync<ValidationException>(
             () => takes.ReadAsync(InventoryUser, draftId));
 
@@ -410,6 +413,6 @@ public sealed class StockTakeServiceTests : PosIntegrationTestBase
         await takes.ApplyAsync(InventoryUser, appliedId, new StockTakeApply(Guid.NewGuid(), saved.Revision, true));
 
         await Assert.ThrowsAsync<ValidationException>(
-            () => takes.DiscardDraftAsync(InventoryUser, appliedId));
+            () => takes.DiscardDraftAsync(AdminUser, appliedId));
     }
 }

@@ -73,15 +73,22 @@
                         </div>
                     </div>
                     <div class="flex items-center justify-between gap-2">
-                        <form method="post" @formname="@($"stock-take-delete-{draft.Id}")" @onsubmit="() => DeleteDraftAsync(draft.Id)" data-enhance>
-                            <AntiforgeryToken />
-                            <button type="submit"
-                                    class="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-xs font-medium text-rose-700 transition-colors hover:border-rose-300 hover:bg-rose-50"
-                                    onclick="return confirm('Delete Stock take #@draft.Id? Unapplied counts will be permanently removed and inventory will not be changed.');">
-                                <Icon Name="trash" Class="size-3.5" />
-                                Delete
-                            </button>
-                        </form>
+                        @if (IsAdmin)
+                        {
+                            <form method="post" @formname="@($"stock-take-delete-{draft.Id}")" @onsubmit="() => DeleteDraftAsync(draft.Id)" data-enhance>
+                                <AntiforgeryToken />
+                                <button type="submit"
+                                        class="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-xs font-medium text-rose-700 transition-colors hover:border-rose-300 hover:bg-rose-50"
+                                        onclick="return confirm('Delete Stock take #@draft.Id? Unapplied counts will be permanently removed and inventory will not be changed.');">
+                                    <Icon Name="trash" Class="size-3.5" />
+                                    Delete
+                                </button>
+                            </form>
+                        }
+                        else
+                        {
+                            <span></span>
+                        }
                         <a href="@($"/stock/takes/{draft.Id}")" class="btn-primary text-xs sm:text-sm">
                             Resume counting
                             <Icon Name="arrow" Class="size-4" />
@@ -196,6 +203,7 @@
     private IReadOnlyList<StockTakeRow>? Rows;
     private string? Error;
     private string? Notice;
+    private bool IsAdmin => HttpContext.User.IsInRole(AppRoles.Admin);
 
     protected override async Task OnParametersSetAsync()
     {

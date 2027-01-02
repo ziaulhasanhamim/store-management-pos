@@ -13,7 +13,8 @@ public static class StockTakeEndpoints
         group.MapPost("/{id:int}/items", UpsertCountsAsync);
         group.MapPost("/{id:int}/refresh", RefreshAsync);
         group.MapPost("/{id:int}/apply", ApplyAsync);
-        group.MapDelete("/{id:int}", DiscardDraftAsync);
+        group.MapDelete("/{id:int}", DiscardDraftAsync)
+            .RequireAuthorization(AppPolicies.ManageUsers);
         return group;
     }
 

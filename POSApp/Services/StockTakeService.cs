@@ -558,7 +558,7 @@ public sealed partial class StockTakeService(IServiceScopeFactory scopes, IConfi
         {
             await using var scope = scopes.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-            await StoreAccess.RequireAsync(db, actor, AppRoles.InventoryManager, ct);
+            await StoreAccess.RequireAsync(db, actor, AppRoles.Admin, ct);
             await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
             var take = await db.StockTakes.Include(item => item.Items).SingleOrDefaultAsync(item => item.Id == id, ct);
             if (take is null)

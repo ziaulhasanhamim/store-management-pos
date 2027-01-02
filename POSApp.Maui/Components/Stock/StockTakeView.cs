@@ -9,6 +9,7 @@ using POSApp.Maui.Controls;
 using POSApp.Maui.Resources.Styles;
 using POSApp.Maui.Services;
 using POSApp.Shared.DTOs;
+using POSApp.Shared.Security;
 using POSApp.Shared.Services;
 using Shiny.Maui.Controls.Dialogs;
 using Shiny.Maui.Controls.Toast;
@@ -646,9 +647,12 @@ public sealed partial class StockTakeView : Component<StockTakeViewState>
         await SaveBatchCountsAsync(batch, asZero ? $"Set {targets.Count} items to 0" : $"Filled {targets.Count} items as Expected");
     }
 
+    private bool IsAdmin =>
+        _session.CurrentSession?.Roles.Contains(AppRoles.Admin, StringComparer.OrdinalIgnoreCase) == true;
+
     private async Task DeleteDraftByIdAsync(int id, bool returnToDirectory)
     {
-        if (State.BusyAction) return;
+        if (State.BusyAction || !IsAdmin) return;
         if (_dialogs is not null)
         {
             var ok = await _dialogs.Confirm(
@@ -885,15 +889,17 @@ public sealed partial class StockTakeView : Component<StockTakeViewState>
                         ),
 
                         Grid("Auto", "Auto,*,Auto",
-                            new ShinyButton()
-                                .Text("Delete")
-                                .Type(ButtonType.Critical)
-                                .Appearance(ButtonAppearance.Outlined)
-                                .HeightRequest(34)
-                                .FontSize(12)
-                                .IsEnabled(!busyAction)
-                                .OnClicked(() => _ = DeleteDraftByIdAsync(draft.Id, returnToDirectory: false))
-                                .GridColumn(0),
+                            IsAdmin
+                                ? new ShinyButton()
+                                    .Text("Delete")
+                                    .Type(ButtonType.Critical)
+                                    .Appearance(ButtonAppearance.Outlined)
+                                    .HeightRequest(34)
+                                    .FontSize(12)
+                                    .IsEnabled(!busyAction)
+                                    .OnClicked(() => _ = DeleteDraftByIdAsync(draft.Id, returnToDirectory: false))
+                                    .GridColumn(0)
+                                : BoxView().WidthRequest(0).HeightRequest(0).GridColumn(0),
                             BoxView().WidthRequest(0).HeightRequest(0).GridColumn(1),
                             new ShinyButton()
                                 .Text("Resume counting →")
@@ -1234,14 +1240,16 @@ public sealed partial class StockTakeView : Component<StockTakeViewState>
                                         .FontSize(11)
                                         .OnClicked(() => SetState(s => s.MoreActionsOpen = !s.MoreActionsOpen))
                                     : BoxView().WidthRequest(0).HeightRequest(0),
-                                new ShinyButton()
-                                    .Text("Delete")
-                                    .Type(ButtonType.Critical)
-                                    .Appearance(ButtonAppearance.Outlined)
-                                    .HeightRequest(32)
-                                    .FontSize(11)
-                                    .IsEnabled(!busyAction)
-                                    .OnClicked(() => _ = DeleteDraftByIdAsync(activeTakeId.Value, returnToDirectory: true)),
+                                IsAdmin
+                                    ? new ShinyButton()
+                                        .Text("Delete")
+                                        .Type(ButtonType.Critical)
+                                        .Appearance(ButtonAppearance.Outlined)
+                                        .HeightRequest(32)
+                                        .FontSize(11)
+                                        .IsEnabled(!busyAction)
+                                        .OnClicked(() => _ = DeleteDraftByIdAsync(activeTakeId.Value, returnToDirectory: true))
+                                    : BoxView().WidthRequest(0).HeightRequest(0),
                                 canEdit && !reviewMode
                                     ? new ShinyButton()
                                         .Text($"Review & apply ({countedCount})")
