@@ -39,6 +39,8 @@ public sealed class StockTakeViewState
     public bool LoadingHistory { get; set; }
     public IReadOnlyList<Lookup> Locations { get; set; } = [];
     public int? StartLocId { get; set; }
+    public string StartName { get; set; } = string.Empty;
+    public string StartNote { get; set; } = string.Empty;
     public bool Starting { get; set; }
 
     // Active count state
@@ -47,6 +49,10 @@ public sealed class StockTakeViewState
     public StockTakeList? ListData { get; set; }
     public bool LoadingActive { get; set; }
     public bool BusyAction { get; set; }
+    public string MetaName { get; set; } = string.Empty;
+    public string MetaNote { get; set; } = string.Empty;
+    public bool MetaDirty { get; set; }
+    public bool SavingMeta { get; set; }
 
     public bool BlindMode { get; set; }
     public bool MoreActionsOpen { get; set; }
@@ -272,6 +278,10 @@ public sealed partial class StockTakeView : Component<StockTakeViewState>
             s.MoreActionsOpen = false;
             s.StatusFilter = "all";
             s.SearchText = string.Empty;
+            s.MetaName = string.Empty;
+            s.MetaNote = string.Empty;
+            s.MetaDirty = false;
+            s.SavingMeta = false;
             s.Error = null;
         });
         var res = await ResultTaskExtensions.TryAsync(async () =>
@@ -298,6 +308,9 @@ public sealed partial class StockTakeView : Component<StockTakeViewState>
                 s.LoadingActive = false;
                 s.ActivePage = data.Page;
                 s.ListData = data.List;
+                s.MetaName = data.Page.Name;
+                s.MetaNote = data.Page.Note;
+                s.MetaDirty = false;
             });
         }
         else
@@ -314,7 +327,13 @@ public sealed partial class StockTakeView : Component<StockTakeViewState>
             s.Starting = true;
             s.Error = null;
         });
-        var res = await _stockTakeClient.StartAsync(new StockTakeStartInput { RequestId = Guid.NewGuid(), LocationId = locId }).ToResultAsync();
+        var res = await _stockTakeClient.StartAsync(new StockTakeStartInput
+        {
+            RequestId = Guid.NewGuid(),
+            LocationId = locId,
+            Name = State.StartName.Trim(),
+            Note = State.StartNote.Trim()
+        }).ToResultAsync();
         if (!_mounted) return;
         if (res.IsFailure)
         {
@@ -328,6 +347,11 @@ public sealed partial class StockTakeView : Component<StockTakeViewState>
         if (res.TryGetOk(out var takeId))
         {
             _essentials.HapticClick();
+            SetState(s =>
+            {
+                s.StartName = string.Empty;
+                s.StartNote = string.Empty;
+            });
             if (_toaster is not null) await _toaster.SuccessAsync($"Started stock take #{takeId}");
             await OpenTakeAsync(takeId);
         }
@@ -402,22 +426,88 @@ public sealed partial class StockTakeView : Component<StockTakeViewState>
         await SaveBatchCountsAsync([new StockTakeCount(productId, qty)], toastLabel);
     }
 
+    private async Task<bool> SaveMetadataAsync()
+    {
+        var activeTakeId = State.ActiveTakeId;
+        var activePage = _activePageRef ?? State.ActivePage;
+        if (!activeTakeId.HasValue || activePage is null || !activePage.CanEdit || State.SavingMeta)
+        {
+            return false;
+        }
+        var nameSnapshot = State.MetaName;
+        var noteSnapshot = State.MetaNote;
+        SetState(s =>
+        {
+            s.SavingMeta = true;
+            s.Error = null;
+        });
+
+        var res = await _stockTakeClient.UpsertCountsAsync(
+            activeTakeId.Value,
+            new StockTakeDeltaSave(
+                null,
+                [],
+                UpdateReason: false,
+                Name: nameSnapshot,
+                Note: noteSnapshot,
+                UpdateMetadata: true)).ToResultAsync();
+        if (!_mounted) return false;
+        if (res.IsFailure)
+        {
+            SetState(s =>
+            {
+                s.SavingMeta = false;
+                if (!res.IsCanceled()) s.Error = $"Unable to save details. {res.UserMessage()}";
+            });
+            return false;
+        }
+        if (res.TryGetOk(out var updated) && updated is not null)
+        {
+            _activePageRef = updated;
+            SetState(s =>
+            {
+                s.SavingMeta = false;
+                s.ActivePage = updated;
+                if (s.MetaName == nameSnapshot && s.MetaNote == noteSnapshot)
+                {
+                    s.MetaName = updated.Name;
+                    s.MetaNote = updated.Note;
+                    s.MetaDirty = false;
+                }
+            });
+            await LoadHistoryAsync();
+            if (_mounted && _toaster is not null) await _toaster.SuccessAsync("Stock take details saved");
+            return true;
+        }
+        SetState(s => s.SavingMeta = false);
+        return false;
+    }
+
     private async Task FlushDirtyCountsAsync()
     {
         var pageSnapshot = _activePageRef;
         var activeTakeId = State.ActiveTakeId;
-        if (!activeTakeId.HasValue || pageSnapshot is null || !pageSnapshot.CanEdit || _dirtyCounts.Count == 0)
+        if (!activeTakeId.HasValue || pageSnapshot is null || !pageSnapshot.CanEdit || (_dirtyCounts.Count == 0 && !State.MetaDirty))
         {
             return;
         }
 
         var batch = _dirtyCounts.Values.ToArray();
         _dirtyCounts.Clear();
+        var updateMeta = State.MetaDirty;
+        var nameSnapshot = State.MetaName;
+        var noteSnapshot = State.MetaNote;
         SetState(s => s.PendingDirtyCount = 0);
 
         var res = await _stockTakeClient.UpsertCountsAsync(
             activeTakeId.Value,
-            new StockTakeDeltaSave(null, batch, UpdateReason: false)).ToResultAsync();
+            new StockTakeDeltaSave(
+                null,
+                batch,
+                UpdateReason: false,
+                Name: updateMeta ? nameSnapshot : null,
+                Note: updateMeta ? noteSnapshot : null,
+                UpdateMetadata: updateMeta)).ToResultAsync();
         if (!_mounted) return;
         if (res.IsFailure)
         {
@@ -436,7 +526,16 @@ public sealed partial class StockTakeView : Component<StockTakeViewState>
         if (res.TryGetOk(out var updated) && updated is not null)
         {
             _activePageRef = updated;
-            SetState(s => s.ActivePage = updated);
+            SetState(s =>
+            {
+                s.ActivePage = updated;
+                if (updateMeta && s.MetaName == nameSnapshot && s.MetaNote == noteSnapshot)
+                {
+                    s.MetaName = updated.Name;
+                    s.MetaNote = updated.Note;
+                    s.MetaDirty = false;
+                }
+            });
         }
     }
 
@@ -843,16 +942,26 @@ public sealed partial class StockTakeView : Component<StockTakeViewState>
                         Grid("Auto", "*,Auto",
                             VStack(3,
                                 HStack(8,
-                                    Label($"Stock take #{draft.Id}")
+                                    Label(string.IsNullOrWhiteSpace(draft.Name) ? $"Stock take #{draft.Id}" : draft.Name)
                                         .TextColor(BrandTheme.TextPrimary)
                                         .FontSize(14)
                                         .FontAttributes(FontAttributes.Bold)
+                                        .LineBreakMode(LineBreakMode.TailTruncation)
                                         .VCenter(),
                                     Badge("In progress", BrandTheme.WarningSoftFg, BrandTheme.WarningSoft, 10, BrandTheme.WarningSoftBorder)
                                 ),
-                                Label($"{draft.Location} · {draft.Date:dd MMM yyyy}")
+                                Label(string.IsNullOrWhiteSpace(draft.Name)
+                                    ? $"{draft.Location} · {draft.Date:dd MMM yyyy}"
+                                    : $"#{draft.Id} · {draft.Location} · {draft.Date:dd MMM yyyy}")
                                     .TextColor(BrandTheme.TextMuted)
-                                    .FontSize(11)
+                                    .FontSize(11),
+                                !string.IsNullOrWhiteSpace(draft.Note)
+                                    ? Label(draft.Note)
+                                        .TextColor(BrandTheme.TextSecondary)
+                                        .FontSize(11)
+                                        .LineBreakMode(LineBreakMode.TailTruncation)
+                                        .MaxLines(2)
+                                    : BoxView().WidthRequest(0).HeightRequest(0)
                             ).GridColumn(0),
                             Label(varText)
                                 .TextColor(varColor)
@@ -1007,6 +1116,16 @@ public sealed partial class StockTakeView : Component<StockTakeViewState>
                                     .Placeholder("Select location…")
                                     .SearchPlaceholder("Filter locations…")
                                     .OnSelectedId(id => SetState(s => s.StartLocId = id)),
+                                new ShinyTextEntry()
+                                    .Placeholder("Optional name (e.g., Yearly Stock Take 2027)")
+                                    .Text(State.StartName)
+                                    .OnTextChanged((_, e) => SetState(s => s.StartName = e.NewTextValue ?? string.Empty))
+                                    .HeightRequest(40),
+                                new ShinyTextEntry()
+                                    .Placeholder("Optional note or scope (e.g., Aisles A–C)")
+                                    .Text(State.StartNote)
+                                    .OnTextChanged((_, e) => SetState(s => s.StartNote = e.NewTextValue ?? string.Empty))
+                                    .HeightRequest(40),
                                 new ShinyButton()
                                     .Text(starting ? "Preparing count…" : "+ Start stock take")
                                     .Type(ButtonType.Primary)
@@ -1017,28 +1136,41 @@ public sealed partial class StockTakeView : Component<StockTakeViewState>
                                     .HFill()
                                     .OnClicked(StartNewTakeAsync)
                             )
-                            : Grid("Auto", "300,Auto,*",
-                                new SearchablePicker<Lookup>()
-                                    .Items(State.Locations)
-                                    .IdSelector(l => l.Id)
-                                    .LabelSelector(l => l.Name)
-                                    .SelectedId(startLocId)
-                                    .Placeholder("Select location…")
-                                    .SearchPlaceholder("Filter locations…")
-                                    .OnSelectedId(id => SetState(s => s.StartLocId = id))
-                                    .GridColumn(0),
-                                new ShinyButton()
-                                    .Text(starting ? "Preparing count…" : "+ Start stock take")
-                                    .Type(ButtonType.Primary)
-                                    .Appearance(ButtonAppearance.Filled)
-                                    .IsBusy(starting)
-                                    .IsEnabled(startLocId.HasValue && startLocId.Value > 0 && !starting)
-                                    .HeightRequest(40)
-                                    .Margin(12, 0, 0, 0)
-                                    .VCenter()
-                                    .OnClicked(StartNewTakeAsync)
-                                    .GridColumn(1),
-                                BoxView().WidthRequest(0).HeightRequest(0).GridColumn(2)
+                            : VStack(10,
+                                Grid("Auto", "260,*,Auto",
+                                    new SearchablePicker<Lookup>()
+                                        .Items(State.Locations)
+                                        .IdSelector(l => l.Id)
+                                        .LabelSelector(l => l.Name)
+                                        .SelectedId(startLocId)
+                                        .Placeholder("Select location…")
+                                        .SearchPlaceholder("Filter locations…")
+                                        .OnSelectedId(id => SetState(s => s.StartLocId = id))
+                                        .GridColumn(0),
+                                    new ShinyTextEntry()
+                                        .Placeholder("Optional name (e.g., Yearly Stock Take 2027)")
+                                        .Text(State.StartName)
+                                        .OnTextChanged((_, e) => SetState(s => s.StartName = e.NewTextValue ?? string.Empty))
+                                        .HeightRequest(40)
+                                        .Margin(10, 0, 0, 0)
+                                        .GridColumn(1),
+                                    new ShinyButton()
+                                        .Text(starting ? "Preparing count…" : "+ Start stock take")
+                                        .Type(ButtonType.Primary)
+                                        .Appearance(ButtonAppearance.Filled)
+                                        .IsBusy(starting)
+                                        .IsEnabled(startLocId.HasValue && startLocId.Value > 0 && !starting)
+                                        .HeightRequest(40)
+                                        .Margin(10, 0, 0, 0)
+                                        .VCenter()
+                                        .OnClicked(StartNewTakeAsync)
+                                        .GridColumn(2)
+                                ),
+                                new ShinyTextEntry()
+                                    .Placeholder("Optional note or scope (e.g., Aisles A–C)")
+                                    .Text(State.StartNote)
+                                    .OnTextChanged((_, e) => SetState(s => s.StartNote = e.NewTextValue ?? string.Empty))
+                                    .HeightRequest(38)
                             )
                     ),
                     padding: 16,
@@ -1066,8 +1198,9 @@ public sealed partial class StockTakeView : Component<StockTakeViewState>
                             .ItemsSource(completedRows)
                             .Columns($"stock-takes:{_tier}:{currency}:{BrandTheme.IsDark}", () =>
                             [
-                                new DataGridColumn { Title = "Reference", PropertyName = nameof(StockTakeRow.Id), Width = new GridLength(1.1, GridUnitType.Star), ValueGetter = x => $"Stock take #{((StockTakeRow)x).Id}" },
-                                new DataGridColumn { Title = "Working date", PropertyName = nameof(StockTakeRow.Date), Width = new GridLength(1.0, GridUnitType.Star), ValueGetter = x => ((StockTakeRow)x).Date.ToString("dd MMM yyyy") },
+                                new DataGridColumn { Title = "Reference", PropertyName = nameof(StockTakeRow.Id), Width = new GridLength(1.4, GridUnitType.Star), ValueGetter = x => { var r = (StockTakeRow)x; return string.IsNullOrWhiteSpace(r.Name) ? $"Stock take #{r.Id}" : $"{r.Name} (#{r.Id})"; } },
+                                new DataGridColumn { Title = "Note", PropertyName = nameof(StockTakeRow.Note), Width = new GridLength(1.2, GridUnitType.Star), NullText = "—", ValueGetter = x => string.IsNullOrWhiteSpace(((StockTakeRow)x).Note) ? null : ((StockTakeRow)x).Note },
+                                new DataGridColumn { Title = "Working date", PropertyName = nameof(StockTakeRow.Date), Width = new GridLength(0.95, GridUnitType.Star), ValueGetter = x => ((StockTakeRow)x).Date.ToString("dd MMM yyyy") },
                                 new DataGridColumn { Title = "Location", PropertyName = nameof(StockTakeRow.Location), Width = new GridLength(1.3, GridUnitType.Star), ValueGetter = x => ((StockTakeRow)x).Location },
                                 new DataGridColumn
                                 {
@@ -1208,13 +1341,20 @@ public sealed partial class StockTakeView : Component<StockTakeViewState>
                                         s.SelectedProductId = null;
                                         s.MoreActionsOpen = false;
                                         s.ReviewMode = false;
+                                        s.MetaName = string.Empty;
+                                        s.MetaNote = string.Empty;
+                                        s.MetaDirty = false;
                                     });
                                     _ = LoadHistoryAsync();
                                 }),
                             RenderStepBadge("1", "Count items", !reviewMode && !isApplied, reviewMode || isApplied),
                             Label("→").TextColor(BrandTheme.TextMuted).FontSize(12).VCenter(),
                             RenderStepBadge("2", isApplied ? "Applied" : "Review & apply", reviewMode && !isApplied, isApplied),
-                            Label(activePage is null ? $"· #{activeTakeId}" : $"· {activePage.Location} · {activePage.Date:dd MMM yyyy}")
+                            Label(activePage is null
+                                ? $"· #{activeTakeId}"
+                                : string.IsNullOrWhiteSpace(activePage.Name)
+                                    ? $"· #{activeTakeId} · {activePage.Location} · {activePage.Date:dd MMM yyyy}"
+                                    : $"· {activePage.Name} (#{activeTakeId}) · {activePage.Location} · {activePage.Date:dd MMM yyyy}")
                                 .TextColor(BrandTheme.TextMuted)
                                 .FontSize(11)
                                 .LineBreakMode(LineBreakMode.TailTruncation)
@@ -1290,6 +1430,79 @@ public sealed partial class StockTakeView : Component<StockTakeViewState>
                     .AlignItems(FlexAlignItems.Center)
                     .RowSpacing(8)
                     .ColumnSpacing(12),
+
+                    canEdit
+                        ? (isPhone
+                            ? VStack(6,
+                                new ShinyTextEntry()
+                                    .Placeholder("Stock take name (optional)")
+                                    .Text(State.MetaName)
+                                    .OnTextChanged((_, e) =>
+                                    {
+                                        var val = e.NewTextValue ?? string.Empty;
+                                        SetState(s => { s.MetaName = val; s.MetaDirty = true; });
+                                    })
+                                    .HeightRequest(36),
+                                new ShinyTextEntry()
+                                    .Placeholder("Note or scope (optional)")
+                                    .Text(State.MetaNote)
+                                    .OnTextChanged((_, e) =>
+                                    {
+                                        var val = e.NewTextValue ?? string.Empty;
+                                        SetState(s => { s.MetaNote = val; s.MetaDirty = true; });
+                                    })
+                                    .HeightRequest(36),
+                                new ShinyButton()
+                                    .Text(State.SavingMeta ? "Saving…" : "Save details")
+                                    .Type(ButtonType.Secondary)
+                                    .Appearance(State.MetaDirty ? ButtonAppearance.Tonal : ButtonAppearance.Outlined)
+                                    .HeightRequest(32)
+                                    .FontSize(11)
+                                    .IsBusy(State.SavingMeta)
+                                    .IsEnabled(State.MetaDirty && !State.SavingMeta && !busyAction)
+                                    .OnClicked(() => _ = SaveMetadataAsync())
+                                    .HEnd()
+                            )
+                            : Grid("Auto", "*,1.4*,Auto",
+                                new ShinyTextEntry()
+                                    .Placeholder("Stock take name (optional)")
+                                    .Text(State.MetaName)
+                                    .OnTextChanged((_, e) =>
+                                    {
+                                        var val = e.NewTextValue ?? string.Empty;
+                                        SetState(s => { s.MetaName = val; s.MetaDirty = true; });
+                                    })
+                                    .HeightRequest(36)
+                                    .GridColumn(0),
+                                new ShinyTextEntry()
+                                    .Placeholder("Note or scope (optional)")
+                                    .Text(State.MetaNote)
+                                    .OnTextChanged((_, e) =>
+                                    {
+                                        var val = e.NewTextValue ?? string.Empty;
+                                        SetState(s => { s.MetaNote = val; s.MetaDirty = true; });
+                                    })
+                                    .HeightRequest(36)
+                                    .Margin(8, 0, 0, 0)
+                                    .GridColumn(1),
+                                new ShinyButton()
+                                    .Text(State.SavingMeta ? "Saving…" : "Save details")
+                                    .Type(ButtonType.Secondary)
+                                    .Appearance(State.MetaDirty ? ButtonAppearance.Tonal : ButtonAppearance.Outlined)
+                                    .HeightRequest(36)
+                                    .FontSize(11)
+                                    .Margin(8, 0, 0, 0)
+                                    .IsBusy(State.SavingMeta)
+                                    .IsEnabled(State.MetaDirty && !State.SavingMeta && !busyAction)
+                                    .OnClicked(() => _ = SaveMetadataAsync())
+                                    .GridColumn(2)
+                            ))
+                        : !string.IsNullOrWhiteSpace(activePage?.Note)
+                            ? Label($"Note: {activePage.Note}")
+                                .TextColor(BrandTheme.TextSecondary)
+                                .FontSize(11)
+                                .LineBreakMode(LineBreakMode.WordWrap)
+                            : BoxView().WidthRequest(0).HeightRequest(0),
 
                     moreActionsOpen && canEdit && !reviewMode
                         ? Tile(

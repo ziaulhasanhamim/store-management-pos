@@ -59,6 +59,8 @@ internal static class PosModelConfiguration
         {
             entity.HasIndex(take => take.RequestId).IsUnique();
             entity.HasIndex(take => new { take.StockLocationId, take.BusinessDate });
+            entity.Property(take => take.Name).HasMaxLength(160);
+            entity.Property(take => take.Note).HasMaxLength(2000);
             entity.Property(take => take.Reason).HasMaxLength(2000);
             entity.Property(take => take.VoidReason).HasMaxLength(2000);
             entity.Property(take => take.Revision).IsConcurrencyToken();

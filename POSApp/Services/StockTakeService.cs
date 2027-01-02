@@ -19,7 +19,11 @@ public sealed partial class StockTakeService(IServiceScopeFactory scopes, IConfi
         return takes.Select(take => new StockTakeRow(take.Id, take.StockLocation!.Name, take.BusinessDate,
             take.Items.Count(item => item.CountedQuantity.HasValue), take.Items.Count,
             take.Items.Sum(item => Round(((item.CountedQuantity ?? item.ExpectedQuantity) - item.ExpectedQuantity) * item.UnitCost)),
-            take.CompletedAt)).ToArray();
+            take.CompletedAt)
+        {
+            Name = take.Name,
+            Note = take.Note
+        }).ToArray();
     }
 
     public async Task<PagedResult<StockTakeRow>> HistoryPageAsync(ClaimsPrincipal actor,
@@ -34,7 +38,11 @@ public sealed partial class StockTakeService(IServiceScopeFactory scopes, IConfi
         return new(result.Items.Select(take => new StockTakeRow(take.Id, take.StockLocation!.Name, take.BusinessDate,
             take.Items.Count(item => item.CountedQuantity.HasValue), take.Items.Count,
             take.Items.Sum(item => Round(((item.CountedQuantity ?? item.ExpectedQuantity) - item.ExpectedQuantity) * item.UnitCost)),
-            take.CompletedAt)).ToArray(), result.Pagination);
+            take.CompletedAt)
+        {
+            Name = take.Name,
+            Note = take.Note
+        }).ToArray(), result.Pagination);
     }
 
     public async Task<int> StartAsync(ClaimsPrincipal actor, StockTakeStartInput input, CancellationToken ct = default)
@@ -44,6 +52,16 @@ public sealed partial class StockTakeService(IServiceScopeFactory scopes, IConfi
             if (input.RequestId == Guid.Empty)
             {
                 throw new ValidationException("A stock take reference is required.");
+            }
+            var name = (input.Name ?? "").Trim();
+            var note = (input.Note ?? "").Trim();
+            if (name.Length > 160)
+            {
+                throw new ValidationException("Keep the stock take name within 160 characters.");
+            }
+            if (note.Length > 2000)
+            {
+                throw new ValidationException("Keep the stock take note within 2,000 characters.");
             }
             await using var scope = scopes.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
@@ -69,6 +87,8 @@ public sealed partial class StockTakeService(IServiceScopeFactory scopes, IConfi
                 RequestId = input.RequestId,
                 StockLocationId = input.LocationId,
                 BusinessDate = date,
+                Name = name,
+                Note = note,
                 CreatedByUserId = actorId
             };
             db.StockTakes.Add(take);
@@ -161,6 +181,19 @@ public sealed partial class StockTakeService(IServiceScopeFactory scopes, IConfi
             {
                 throw new ValidationException("Enter valid counts and keep the reason within 2,000 characters.");
             }
+            var trimmedName = (input.Name ?? "").Trim();
+            var trimmedNote = (input.Note ?? "").Trim();
+            if (input.UpdateMetadata)
+            {
+                if (trimmedName.Length > 160)
+                {
+                    throw new ValidationException("Keep the stock take name within 160 characters.");
+                }
+                if (trimmedNote.Length > 2000)
+                {
+                    throw new ValidationException("Keep the stock take note within 2,000 characters.");
+                }
+            }
             await using var scope = scopes.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
             var actorId = await StoreAccess.RequireAsync(db, actor, AppRoles.InventoryManager, ct);
@@ -237,6 +270,20 @@ public sealed partial class StockTakeService(IServiceScopeFactory scopes, IConfi
                 if (take.Reason != trimmedReason)
                 {
                     take.Reason = trimmedReason;
+                    changed = true;
+                }
+            }
+
+            if (input.UpdateMetadata)
+            {
+                if (take.Name != trimmedName)
+                {
+                    take.Name = trimmedName;
+                    changed = true;
+                }
+                if (take.Note != trimmedNote)
+                {
+                    take.Note = trimmedNote;
                     changed = true;
                 }
             }
@@ -773,6 +820,8 @@ public sealed partial class StockTakeService(IServiceScopeFactory scopes, IConfi
                 };
             }).ToArray())
         {
+            Name = take.Name,
+            Note = take.Note,
             CanEdit = take.CompletedAt is null && !take.StockLocation.IsDeleted,
             RecountProductIds = recountIds is { Count: > 0 } ? recountIds : persistedRecountIds,
             RolledForwardCount = rolledForwardCount,

@@ -7,6 +7,8 @@ public sealed class StockTake : AuditableEntity
     public StockLocation? StockLocation { get; set; }
     public DateOnly BusinessDate { get; set; }
     public long Revision { get; set; }
+    public string Name { get; set; } = "";
+    public string Note { get; set; } = "";
     public string Reason { get; set; } = "";
     public DateTimeOffset? CompletedAt { get; set; }
     public int? CompletedByUserId { get; set; }

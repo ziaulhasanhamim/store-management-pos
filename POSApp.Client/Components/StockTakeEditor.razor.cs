@@ -30,6 +30,8 @@ public partial class StockTakeEditor : IAsyncDisposable
     private StockTakePage Data = default!;
     private List<CountRow> Rows = [];
     private readonly HashSet<int> InitialScopedIds = [];
+    private string TakeName = "";
+    private string TakeNote = "";
     private string Reason = "";
     private string Search = "";
     private string View = "uncounted";
@@ -632,9 +634,12 @@ public partial class StockTakeEditor : IAsyncDisposable
     private void Load(StockTakePage data)
     {
         Data = data;
+        TakeName = data.Name;
+        TakeNote = data.Note;
         Reason = data.Reason;
         DirtyProductIds.Clear();
         ReasonDirty = false;
+        MetadataDirty = false;
         Rows = data.Items.Select(item => new CountRow
         {
             Item = item,
@@ -823,6 +828,12 @@ public partial class StockTakeEditor : IAsyncDisposable
     private Task ReasonChangedAsync()
     {
         ReasonDirty = true;
+        return ChangedAsync();
+    }
+
+    private Task MetadataChangedAsync()
+    {
+        MetadataDirty = true;
         return ChangedAsync();
     }
 

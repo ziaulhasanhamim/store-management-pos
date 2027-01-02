@@ -1,6 +1,14 @@
 using System.ComponentModel.DataAnnotations;
+using System.Security.Claims;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using POSApp.Persistence;
 using POSApp.Persistence.Entities;
 using POSApp.Services;
+using POSApp.Shared.DTOs;
+using POSApp.Shared.Security;
 
 namespace POSApp.Tests.Unit.Services;
 
@@ -252,5 +260,124 @@ public class StockTakeLiveReconciliationTests
             StockTakeLiveReconciliation.StampLiveCount(itemA, Snapshot(8m, 90, allowFraction: false, name: "Item A"), 2.5m, t1, actorId: 1);
             return Task.CompletedTask;
         });
+    }
+
+    [Test]
+    public async Task NameAndNote_StartValidateUpdateIndependentlyAndReturnInQueries()
+    {
+        var dbName = Guid.NewGuid().ToString();
+        var services = new ServiceCollection();
+        services.AddDbContext<AppDbContext>(options =>
+            options.UseInMemoryDatabase(dbName)
+                .ConfigureWarnings(w => w.Ignore(InMemoryEventId.TransactionIgnoredWarning)));
+
+        await using var provider = services.BuildServiceProvider();
+        var scopes = provider.GetRequiredService<IServiceScopeFactory>();
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["BusinessTimeZone"] = "Asia/Dhaka",
+            ["StoreName"] = "RetailPOS"
+        }).Build();
+
+        await using (var seedScope = scopes.CreateAsyncScope())
+        {
+            var db = seedScope.ServiceProvider.GetRequiredService<AppDbContext>();
+            db.Roles.Add(new() { Id = 1, Name = AppRoles.Admin, NormalizedName = "ADMIN" });
+            db.Users.Add(new() { Id = 1, UserName = "manager", NormalizedUserName = "MANAGER" });
+            db.UserRoles.Add(new() { RoleId = 1, UserId = 1 });
+            db.StockLocations.Add(new() { Id = 1, Name = "Main Store", Code = "MAIN", CanSell = true });
+            db.Categories.Add(new() { Id = 1, Name = "General" });
+            db.Suppliers.Add(new() { Id = 1, Name = "Default Supplier" });
+            db.Products.Add(new()
+            {
+                Id = 1,
+                Name = "Test Widget",
+                Unit = "pcs",
+                CategoryId = 1,
+                SupplierId = 1,
+                CostPrice = 10m,
+                SellingPrice = 20m
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var actor = new ClaimsPrincipal(new ClaimsIdentity([
+            new(ClaimTypes.NameIdentifier, "1"),
+            new(ClaimTypes.Name, "manager"),
+            new(ClaimTypes.Role, AppRoles.Admin)
+        ], "test"));
+
+        var service = new StockTakeService(scopes, config);
+
+        // Oversized Name / Note rejected on StartAsync
+        await Assert.ThrowsAsync<ValidationException>(() =>
+            service.StartAsync(actor, new StockTakeStartInput
+            {
+                LocationId = 1,
+                Name = new string('A', 161)
+            }));
+        await Assert.ThrowsAsync<ValidationException>(() =>
+            service.StartAsync(actor, new StockTakeStartInput
+            {
+                LocationId = 1,
+                Note = new string('B', 2001)
+            }));
+
+        // StartAsync stores trimmed Name and Note
+        var takeId = await service.StartAsync(actor, new StockTakeStartInput
+        {
+            LocationId = 1,
+            Name = "  Yearly Stock Take 2027  ",
+            Note = "  Aisles A-C full count  "
+        });
+
+        var readInitial = await service.ReadAsync(actor, takeId);
+        await readInitial.Name.Should().BeEqualTo("Yearly Stock Take 2027");
+        await readInitial.Note.Should().BeEqualTo("Aisles A-C full count");
+
+        var historyInitial = await service.HistoryPageAsync(actor);
+        var histRow = historyInitial.Items.Single(r => r.Id == takeId);
+        await histRow.Name.Should().BeEqualTo("Yearly Stock Take 2027");
+        await histRow.Note.Should().BeEqualTo("Aisles A-C full count");
+
+        var browseInitial = await service.BrowseAsync(actor, takeId);
+        await browseInitial.Name.Should().BeEqualTo("Yearly Stock Take 2027");
+        await browseInitial.Note.Should().BeEqualTo("Aisles A-C full count");
+
+        // Oversized Name / Note rejected on UpsertCountsAsync when UpdateMetadata is true
+        await Assert.ThrowsAsync<ValidationException>(() =>
+            service.UpsertCountsAsync(actor, takeId, new StockTakeDeltaSave(
+                null, [], UpdateReason: false, Name: new string('X', 161), Note: "ok", UpdateMetadata: true)));
+        await Assert.ThrowsAsync<ValidationException>(() =>
+            service.UpsertCountsAsync(actor, takeId, new StockTakeDeltaSave(
+                null, [], UpdateReason: false, Name: "ok", Note: new string('Y', 2001), UpdateMetadata: true)));
+
+        // UpsertCountsAsync updates Name & Note independently of counts (Counts empty)
+        var updated = await service.UpsertCountsAsync(actor, takeId, new StockTakeDeltaSave(
+            null, [], UpdateReason: false, Name: "  Q1 Audit 2027  ", Note: "  Updated scope  ", UpdateMetadata: true));
+        await updated.Name.Should().BeEqualTo("Q1 Audit 2027");
+        await updated.Note.Should().BeEqualTo("Updated scope");
+        await updated.Reason.Should().BeEqualTo("");
+        await updated.Revision.Should().BeEqualTo(readInitial.Revision + 1);
+
+        var readAfter = await service.ReadAsync(actor, takeId);
+        await readAfter.Name.Should().BeEqualTo("Q1 Audit 2027");
+        await readAfter.Note.Should().BeEqualTo("Updated scope");
+
+        var historyAfter = await service.HistoryPageAsync(actor);
+        var histAfterRow = historyAfter.Items.Single(r => r.Id == takeId);
+        await histAfterRow.Name.Should().BeEqualTo("Q1 Audit 2027");
+        await histAfterRow.Note.Should().BeEqualTo("Updated scope");
+
+        var browseAfter = await service.BrowseAsync(actor, takeId);
+        await browseAfter.Name.Should().BeEqualTo("Q1 Audit 2027");
+        await browseAfter.Note.Should().BeEqualTo("Updated scope");
+
+        // When UpdateMetadata is false, Name and Note remain unchanged
+        var ignoredMeta = await service.UpsertCountsAsync(actor, takeId, new StockTakeDeltaSave(
+            null, [new StockTakeCount(1, 3m)], UpdateReason: false, Name: "Should Not Apply", Note: "Ignored", UpdateMetadata: false));
+        await ignoredMeta.Name.Should().BeEqualTo("Q1 Audit 2027");
+        await ignoredMeta.Note.Should().BeEqualTo("Updated scope");
+        await ignoredMeta.Items.Single(i => i.ProductId == 1).Counted.Should().BeEqualTo(3m);
     }
 }

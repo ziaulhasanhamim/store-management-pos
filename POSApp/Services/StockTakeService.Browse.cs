@@ -15,7 +15,7 @@ public sealed partial class StockTakeService
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         await StoreAccess.RequireAsync(db, actor, AppRoles.InventoryManager, ct);
         var take = await db.StockTakes.AsNoTracking().Where(take => take.Id == id)
-            .Select(take => new { take.Id, take.StockLocationId, Location = take.StockLocation!.Name, take.BusinessDate, take.CompletedAt })
+            .Select(take => new { take.Id, take.StockLocationId, Location = take.StockLocation!.Name, take.BusinessDate, take.CompletedAt, take.Name, take.Note })
             .SingleOrDefaultAsync(ct)
             ?? throw new ValidationException("Stock take not found.");
         var isOpen = take.CompletedAt is null;
@@ -167,6 +167,8 @@ public sealed partial class StockTakeService
                 }, row.Category, row.Added)).ToArray(),
             categories, total, summary?.Counted ?? 0, summary?.Shortages ?? 0, summary?.Extras ?? 0, current, size)
         {
+            Name = take.Name,
+            Note = take.Note,
             TotalScoped = summary?.TotalScoped ?? 0,
             Uncounted = summary?.Uncounted ?? 0,
             Matched = summary?.Matched ?? 0,

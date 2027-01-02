@@ -19,6 +19,7 @@ public partial class StockTakeEditor
     private readonly string SessionId = Guid.NewGuid().ToString("N");
     private readonly HashSet<int> DirtyProductIds = [];
     private bool ReasonDirty;
+    private bool MetadataDirty;
     private long ChangeVersion;
     private long SavedVersion;
     private long BackupVersion;
@@ -31,7 +32,7 @@ public partial class StockTakeEditor
     private bool Disposed;
     private bool Saving;
     private string? StorageWarning;
-    private bool CountsDirty => DirtyProductIds.Count > 0 || ReasonDirty || ChangeVersion != SavedVersion || HasInvalid;
+    private bool CountsDirty => DirtyProductIds.Count > 0 || ReasonDirty || MetadataDirty || ChangeVersion != SavedVersion || HasInvalid;
     private bool Unsaved => CountsDirty;
     private string DraftKey => $"pos:stock-take:{DraftOwner}:{Data.Id}";
     private string DraftVersion => $"{SessionId}:{BackupVersion}";
@@ -85,14 +86,19 @@ public partial class StockTakeEditor
     }
 
     private bool MatchesSaved(StockTakeLocalDraft draft) => draft.Reason.Trim() == Data.Reason
+        && draft.Name.Trim() == Data.Name
+        && draft.Note.Trim() == Data.Note
         && draft.Rows.Count == Data.Items.Count
         && draft.Rows.All(row => row.Valid && Data.Items.Any(item => item.ProductId == row.Item.ProductId
             && item.Counted == row.Count));
 
     private async Task RestoreDraftAsync(StockTakeLocalDraft draft)
     {
+        TakeName = draft.Name;
+        TakeNote = draft.Note;
         Reason = draft.Reason;
         ReasonDirty = Reason.Trim() != Data.Reason;
+        MetadataDirty = TakeName.Trim() != Data.Name || TakeNote.Trim() != Data.Note;
         DirtyProductIds.Clear();
         Rows = draft.Rows.Select(saved =>
         {
@@ -137,7 +143,11 @@ public partial class StockTakeEditor
     }
 
     private StockTakeLocalDraft ServerRecoveryState => new(DraftVersion, Data.Revision, Reason,
-        Rows.Select(row => new StockTakeLocalRow(row.Item, row.Text, row.Count, row.Valid)).ToArray());
+        Rows.Select(row => new StockTakeLocalRow(row.Item, row.Text, row.Count, row.Valid)).ToArray())
+    {
+        Name = TakeName,
+        Note = TakeNote
+    };
 
     private async Task RestoreServerRecoveryAsync(StockTakeLocalDraft draft)
     {
@@ -162,6 +172,7 @@ public partial class StockTakeEditor
         {
             DirtyProductIds.Clear();
             ReasonDirty = false;
+            MetadataDirty = false;
             Load(await Takes.ReadAsync(Data.Id));
             Recovery = null;
             SavedVersion = ChangeVersion;
@@ -183,7 +194,11 @@ public partial class StockTakeEditor
         try
         {
             await DraftModule.InvokeVoidAsync("save", DraftKey, new StockTakeLocalDraft(DraftVersion, Data.Revision,
-                Reason, Rows.Select(row => new StockTakeLocalRow(row.Item, row.Text, row.Count, row.Valid)).ToArray()));
+                Reason, Rows.Select(row => new StockTakeLocalRow(row.Item, row.Text, row.Count, row.Valid)).ToArray())
+            {
+                Name = TakeName,
+                Note = TakeNote
+            });
         }
         catch (JSException)
         {
@@ -236,7 +251,10 @@ public partial class StockTakeEditor
             var dirtyIds = DirtyProductIds.ToArray();
             var updateReason = ReasonDirty;
             var reasonSnapshot = Reason;
-            if (dirtyIds.Length == 0 && !updateReason)
+            var updateMetadata = MetadataDirty;
+            var nameSnapshot = TakeName;
+            var noteSnapshot = TakeNote;
+            if (dirtyIds.Length == 0 && !updateReason && !updateMetadata)
             {
                 SavedVersion = ChangeVersion;
                 if (DraftModule is not null)
@@ -265,7 +283,13 @@ public partial class StockTakeEditor
             var sentMap = counts.ToDictionary(c => c.ProductId, c => c.Quantity);
             var saved = await Takes.UpsertCountsAsync(
                 Data.Id,
-                new StockTakeDeltaSave(updateReason ? reasonSnapshot : null, counts, updateReason));
+                new StockTakeDeltaSave(
+                    updateReason ? reasonSnapshot : null,
+                    counts,
+                    updateReason,
+                    updateMetadata ? nameSnapshot : null,
+                    updateMetadata ? noteSnapshot : null,
+                    updateMetadata));
             Data = saved;
 
             foreach (var (productId, sentQty) in sentMap)
@@ -279,6 +303,15 @@ public partial class StockTakeEditor
             if (updateReason && Reason == reasonSnapshot)
             {
                 ReasonDirty = false;
+            }
+            if (updateMetadata && TakeName == nameSnapshot && TakeNote == noteSnapshot)
+            {
+                MetadataDirty = false;
+            }
+            if (!MetadataDirty)
+            {
+                TakeName = saved.Name;
+                TakeNote = saved.Note;
             }
 
             var existingByProduct = Rows.ToDictionary(r => r.Item.ProductId);
@@ -310,12 +343,12 @@ public partial class StockTakeEditor
             }
             SearchResults = SearchResults.Select(result => Rows.FirstOrDefault(row => row.Item.ProductId == result.Item.ProductId)
                 ?? result).ToList();
-            if (DirtyProductIds.Count == 0 && !ReasonDirty)
+            if (DirtyProductIds.Count == 0 && !ReasonDirty && !MetadataDirty)
             {
                 SavedVersion = version;
             }
             Error = null;
-            if (DirtyProductIds.Count == 0 && !ReasonDirty && version == ChangeVersion && backupVersion == DraftVersion)
+            if (DirtyProductIds.Count == 0 && !ReasonDirty && !MetadataDirty && version == ChangeVersion && backupVersion == DraftVersion)
             {
                 if (DraftModule is not null)
                 {

@@ -156,6 +156,40 @@
         }
     </div>
 
+    @* Name & Note Metadata Row *@
+    @if (Data.CanEdit)
+    {
+        <div class="mt-3.5 grid gap-2.5 border-t border-slate-100 pt-3.5 sm:grid-cols-[minmax(12rem,1fr)_minmax(16rem,2fr)]">
+            <div>
+                <label class="mb-1 block text-[11px] font-medium text-slate-500" for="take-meta-name">Name</label>
+                <input id="take-meta-name" type="text" class="field py-1.5! text-xs!" maxlength="160"
+                       placeholder="e.g., Yearly Stock Take 2027"
+                       @bind="TakeName" @bind:event="oninput" @bind:after="MetadataChangedAsync"
+                       disabled="@(!RendererInfo.IsInteractive || !RecoveryReady || !ServerRecoveryReady || Recovery is not null || Busy)" />
+            </div>
+            <div>
+                <label class="mb-1 block text-[11px] font-medium text-slate-500" for="take-meta-note">Note</label>
+                <input id="take-meta-note" type="text" class="field py-1.5! text-xs!" maxlength="2000"
+                       placeholder="Optional note or scope (e.g., Aisles A–C)"
+                       @bind="TakeNote" @bind:event="oninput" @bind:after="MetadataChangedAsync"
+                       disabled="@(!RendererInfo.IsInteractive || !RecoveryReady || !ServerRecoveryReady || Recovery is not null || Busy)" />
+            </div>
+        </div>
+    }
+    else if (!string.IsNullOrWhiteSpace(Data.Name) || !string.IsNullOrWhiteSpace(Data.Note))
+    {
+        <div class="mt-3.5 border-t border-slate-100 pt-3 text-xs text-slate-600">
+            @if (!string.IsNullOrWhiteSpace(Data.Name))
+            {
+                <p><span class="font-semibold text-slate-700">Name:</span> @Data.Name</p>
+            }
+            @if (!string.IsNullOrWhiteSpace(Data.Note))
+            {
+                <p class="mt-0.5"><span class="font-semibold text-slate-700">Note:</span> @Data.Note</p>
+            }
+        </div>
+    }
+
     @* Compact Progress Bar & Inline Summary *@
     <div class="mt-4 border-t border-slate-100 pt-3.5">
         @if (TotalScopedCount > 0)

@@ -4,11 +4,23 @@
 @inject StockTakeService TakesService
 @inject ILogger<Take> Logger
 
-<PageTitle>Stock take #@Id · @(Configuration["StoreName"] ?? "RetailPOS")</PageTitle>
+<PageTitle>@(string.IsNullOrWhiteSpace(Data?.Name) ? $"Stock take #{Id}" : $"{Data.Name} (#{Id})") · @(Configuration["StoreName"] ?? "RetailPOS")</PageTitle>
 <div class="page-heading">
     <div>
-        <p class="eyebrow">@Data?.Location · @Data?.Date.ToString("dd MMM yyyy")</p>
-        <h1>Stock take #@Id</h1>
+        @if (!string.IsNullOrWhiteSpace(Data?.Name))
+        {
+            <p class="eyebrow">Stock take #@Id · @Data.Location · @Data.Date.ToString("dd MMM yyyy")</p>
+            <h1>@Data.Name</h1>
+        }
+        else
+        {
+            <p class="eyebrow">@Data?.Location · @Data?.Date.ToString("dd MMM yyyy")</p>
+            <h1>Stock take #@Id</h1>
+        }
+        @if (!string.IsNullOrWhiteSpace(Data?.Note))
+        {
+            <p class="mt-1 max-w-3xl text-sm text-slate-600">@Data.Note</p>
+        }
     </div>
     <div class="flex gap-3">
         <a href="/stock/takes" class="btn-secondary">Stock takes</a>
